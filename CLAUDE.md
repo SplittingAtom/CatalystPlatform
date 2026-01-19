@@ -287,34 +287,44 @@ npm run dev > /tmp/ui.log 2>&1 &
 
 ## UI Features
 
-### Navigation
+### Header Bar
 
-The application header includes an **App Menu** dropdown (click the Atom icon) with navigation to:
-- **Dashboard** (`/`) - Main application dashboard with data management tabs
-- **Configurations** (`/configurations`) - System configuration settings
-- **User Management** (`/user-management`) - User and role management (placeholder)
-- **Personal Settings** (`/settings`) - Personal preferences and theme settings
+The application header contains all navigation and status elements in a single line:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│ [Menu] │ Catalog │ Ingestion │ Wrangling │ Query │    │ Logs │ Scheduler │ ● API │ ☀ │
+│        └─────────────────────────────────────────┘    └───────────────────┘ └─────┘└───┘
+│                  Workload Bar                              System Bar       Status Theme
+└─────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **App Menu** (Atom icon): Navigation dropdown to Dashboard, Configurations, User Management, Settings
+- **Workload Bar**: Catalog, Ingestion, Wrangling, Query tabs
+- **System Bar**: Logs, Scheduler (coming soon) tabs
+- **Status Bar**: API connection status (green=online, red=offline, yellow=checking)
+- **Theme Toggle**: Cycles through Light (☀), Dark (☽), Tokyo Night (✦)
 
 ### Pages
 
 #### Dashboard (`/`) - Main Data Management
 
-The dashboard tab bar is organized into two groups:
+The main dashboard with data management modules:
 
-**Persona Workload Modules** (left-justified):
+**Workload Modules** (left side of header):
 1. **Catalog** - Browse data catalog hierarchy
 2. **Ingestion** - Upload and ingest data files
 3. **Wrangling** - Transform data with Polars
 4. **Query** - SQL and visual query interface
 
-**System Bar** (right-justified):
+**System Modules** (right side of header):
 5. **Logs** - Application log viewer
 6. **Scheduler** - Job scheduling (coming soon, disabled)
 
 ---
 
 1. **Catalog** - Browse data catalog hierarchy
-   - Hierarchical tree view (Domain → Database → Table)
+   - Hierarchical tree view (Database → Schema → Table)
    - Table detail panel with schema and metadata
    - Snapshot history viewer
 
@@ -322,11 +332,11 @@ The dashboard tab bar is organized into two groups:
    - **Single File**: Upload CSV, JSON, or Parquet files via drag-and-drop
      - File preview before ingestion
      - Auto-generated table name from filename
-     - Domain and database configuration
+     - Database and schema configuration
    - **Bulk Upload**: Upload multiple files at once via drag-and-drop
      - Multi-file drag-and-drop support
      - Auto-preview with table names and schemas
-     - Domain, database, and quality tier selection (bronze/silver/gold)
+     - Database, schema, and quality tier selection (bronze/silver/gold)
      - Each file becomes a separate table (table name derived from filename)
      - Import results tracking with success/failure summary
      - Supports CSV, JSON, and Parquet files
@@ -357,9 +367,9 @@ The dashboard tab bar is organized into two groups:
 
 4. **Query** - SQL and Visual query interface
    - **Table Tree Panel** (left):
-     - Hierarchical table browser (Domain → Database → Table)
+     - Hierarchical table browser (Database → Schema → Table)
      - SQL/Visual mode toggle in panel header
-     - Database icons colored by quality tier (bronze=amber, silver=slate, gold=yellow)
+     - Schema icons colored by quality tier (bronze=amber, silver=slate, gold=yellow)
      - Search to filter tables
      - Tables are always draggable in both modes
      - Hover tooltips show row count and schema preview
