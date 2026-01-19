@@ -88,7 +88,7 @@ export async function getTableMetadata(namespace: string, table: string) {
 
 export async function getCatalogTree() {
   return fetchApi<{
-    tree: Record<string, { databases: Record<string, { tables: string[] }> }>;
+    tree: Record<string, { databases: Record<string, { tables: string[]; quality?: string }> }>;
   }>("/catalog/tree");
 }
 

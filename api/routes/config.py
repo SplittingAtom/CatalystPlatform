@@ -12,7 +12,7 @@ class S3ConfigRequest(BaseModel):
     """S3 configuration request model."""
     endpoint: str
     access_key: str
-    secret_key: str
+    secret_key: Optional[str] = None  # None means use existing value
     bucket: str
     region: str
 
@@ -98,10 +98,13 @@ def update_s3_config(config: S3ConfigRequest):
     Note: This updates environment variables for the current process.
     For persistent changes, update the .env file and restart the server.
     """
+    # Use provided secret_key or keep existing env var
+    secret_key = config.secret_key if config.secret_key else os.getenv("S3_SECRET_KEY", "")
+
     # Update environment variables
     os.environ["S3_ENDPOINT"] = config.endpoint
     os.environ["S3_ACCESS_KEY"] = config.access_key
-    os.environ["S3_SECRET_KEY"] = config.secret_key
+    os.environ["S3_SECRET_KEY"] = secret_key
     os.environ["S3_BUCKET"] = config.bucket
     os.environ["S3_REGION"] = config.region
 
@@ -120,7 +123,7 @@ def update_s3_config(config: S3ConfigRequest):
     s3_vars = {
         "S3_ENDPOINT": config.endpoint,
         "S3_ACCESS_KEY": config.access_key,
-        "S3_SECRET_KEY": config.secret_key,
+        "S3_SECRET_KEY": secret_key,
         "S3_BUCKET": config.bucket,
         "S3_REGION": config.region,
     }
@@ -163,11 +166,14 @@ def test_s3_connection(config: S3ConfigRequest):
         from botocore.config import Config
         from botocore.exceptions import ClientError
 
+        # Use provided secret_key or fall back to existing env var
+        secret_key = config.secret_key if config.secret_key else os.getenv("S3_SECRET_KEY", "")
+
         s3_client = boto3.client(
             "s3",
             endpoint_url=config.endpoint,
             aws_access_key_id=config.access_key,
-            aws_secret_access_key=config.secret_key,
+            aws_secret_access_key=secret_key,
             region_name=config.region,
             config=Config(signature_version="s3v4"),
         )
@@ -201,6 +207,53 @@ def test_s3_connection(config: S3ConfigRequest):
         return TestConnectionResponse(
             success=False,
             error="boto3 not installed"
+        )
+    except Exception as e:
+        return TestConnectionResponse(
+            success=False,
+            error=str(e)
+        )
+
+
+@router.get("/postgres/status", response_model=TestConnectionResponse)
+def get_postgres_status():
+    """Check PostgreSQL connection status."""
+    db_backend = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+
+    if db_backend != "postgresql":
+        return TestConnectionResponse(
+            success=False,
+            error="PostgreSQL is not configured as the catalog backend"
+        )
+
+    try:
+        import psycopg2
+
+        host = os.getenv("CATALOG_PG_HOST", "localhost")
+        port = int(os.getenv("CATALOG_PG_PORT", "5432"))
+        database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
+        user = os.getenv("CATALOG_PG_USER", "catalyst")
+        password = os.getenv("CATALOG_PG_PASSWORD", "")
+
+        conn = psycopg2.connect(
+            host=host,
+            port=port,
+            database=database,
+            user=user,
+            password=password,
+            connect_timeout=5
+        )
+        conn.close()
+
+        return TestConnectionResponse(
+            success=True,
+            details={"host": host, "port": port, "database": database}
+        )
+
+    except ImportError:
+        return TestConnectionResponse(
+            success=False,
+            error="psycopg2 not installed"
         )
     except Exception as e:
         return TestConnectionResponse(

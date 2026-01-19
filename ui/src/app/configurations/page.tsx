@@ -49,6 +49,7 @@ export default function ConfigurationsPage() {
   const [s3Endpoint, setS3Endpoint] = useState("");
   const [s3AccessKey, setS3AccessKey] = useState("");
   const [s3SecretKey, setS3SecretKey] = useState("");
+  const [s3SecretKeyChanged, setS3SecretKeyChanged] = useState(false);
   const [s3Bucket, setS3Bucket] = useState("");
   const [s3Region, setS3Region] = useState("");
   const [catalogName, setCatalogName] = useState("");
@@ -58,10 +59,32 @@ export default function ConfigurationsPage() {
   const [catalogPgPort, setCatalogPgPort] = useState("");
   const [catalogPgDatabase, setCatalogPgDatabase] = useState("");
   const [catalogPgUser, setCatalogPgUser] = useState("");
+  const [pgStatus, setPgStatus] = useState<"checking" | "online" | "offline" | "not_configured">("checking");
+  const [pgStatusError, setPgStatusError] = useState<string | null>(null);
 
   useEffect(() => {
     loadConfig();
   }, []);
+
+  async function checkPostgresStatus() {
+    setPgStatus("checking");
+    setPgStatusError(null);
+    try {
+      const response = await fetch(`${API_BASE}/config/postgres/status`);
+      const data = await response.json();
+      if (data.success) {
+        setPgStatus("online");
+      } else if (data.error?.includes("not configured")) {
+        setPgStatus("not_configured");
+      } else {
+        setPgStatus("offline");
+        setPgStatusError(data.error || "Connection failed");
+      }
+    } catch {
+      setPgStatus("offline");
+      setPgStatusError("Failed to check PostgreSQL status");
+    }
+  }
 
   async function loadConfig() {
     setLoading(true);
@@ -76,7 +99,8 @@ export default function ConfigurationsPage() {
         // Populate form
         setS3Endpoint(data.s3?.endpoint || "");
         setS3AccessKey(data.s3?.access_key || "");
-        setS3SecretKey(data.s3?.secret_key || "");
+        setS3SecretKey(""); // Don't populate masked value, leave empty
+        setS3SecretKeyChanged(false);
         setS3Bucket(data.s3?.bucket || "");
         setS3Region(data.s3?.region || "");
         setCatalogName(data.catalog?.name || "");
@@ -86,6 +110,13 @@ export default function ConfigurationsPage() {
         setCatalogPgPort(data.catalog?.pg_port?.toString() || "5432");
         setCatalogPgDatabase(data.catalog?.pg_database || "");
         setCatalogPgUser(data.catalog?.pg_user || "");
+
+        // Check PostgreSQL status if using PostgreSQL backend
+        if (data.catalog?.db_backend === "postgresql") {
+          checkPostgresStatus();
+        } else {
+          setPgStatus("not_configured");
+        }
       } else {
         setApiStatus("offline");
         setError("Failed to load configuration");
@@ -109,7 +140,7 @@ export default function ConfigurationsPage() {
         body: JSON.stringify({
           endpoint: s3Endpoint,
           access_key: s3AccessKey,
-          secret_key: s3SecretKey,
+          secret_key: s3SecretKeyChanged ? s3SecretKey : null, // Only send if changed
           bucket: s3Bucket,
           region: s3Region,
         }),
@@ -140,7 +171,7 @@ export default function ConfigurationsPage() {
         body: JSON.stringify({
           endpoint: s3Endpoint,
           access_key: s3AccessKey,
-          secret_key: s3SecretKey,
+          secret_key: s3SecretKeyChanged ? s3SecretKey : null, // Only send if changed
           bucket: s3Bucket,
           region: s3Region,
         }),
@@ -278,10 +309,16 @@ export default function ConfigurationsPage() {
                           <label className="text-sm font-medium">Secret Key</label>
                           <Input
                             type="password"
-                            placeholder="Secret key"
+                            placeholder={s3SecretKeyChanged ? "Enter new secret key" : "Leave empty to use existing"}
                             value={s3SecretKey}
-                            onChange={(e) => setS3SecretKey(e.target.value)}
+                            onChange={(e) => {
+                              setS3SecretKey(e.target.value);
+                              setS3SecretKeyChanged(true);
+                            }}
                           />
+                          <p className="text-xs text-muted-foreground mt-1">
+                            {s3SecretKeyChanged ? "New secret key will be used" : "Leave empty to keep current secret key"}
+                          </p>
                         </div>
                         <div>
                           <label className="text-sm font-medium">Bucket Name</label>
@@ -369,6 +406,32 @@ export default function ConfigurationsPage() {
                         <Badge variant={catalogDbBackend === "postgresql" ? "default" : "secondary"}>
                           {catalogDbBackend === "postgresql" ? "PostgreSQL" : "SQLite"}
                         </Badge>
+                        {catalogDbBackend === "postgresql" && (
+                          <div className="flex items-center gap-2 ml-2">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                pgStatus === "online"
+                                  ? "bg-green-500"
+                                  : pgStatus === "offline"
+                                  ? "bg-red-500"
+                                  : "bg-yellow-500"
+                              }`}
+                            />
+                            <span className="text-sm text-muted-foreground">
+                              {pgStatus === "checking" && "Checking..."}
+                              {pgStatus === "online" && "Connected"}
+                              {pgStatus === "offline" && (pgStatusError || "Disconnected")}
+                            </span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={checkPostgresStatus}
+                              className="h-6 px-2"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        )}
                       </div>
 
                       <div className="space-y-4">

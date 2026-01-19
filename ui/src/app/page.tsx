@@ -12,10 +12,28 @@ import { QueryTab } from "@/components/query/query-tab";
 import { LogsTab } from "@/components/logs/logs-tab";
 import { getHealth } from "@/lib/api";
 
+const STORAGE_KEY = "catalyst-active-tab";
+const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "logs"];
+
 export default function Home() {
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">(
     "checking"
   );
+  const [activeTab, setActiveTab] = useState<string>("catalog");
+
+  // Load saved tab from localStorage on mount
+  useEffect(() => {
+    const savedTab = localStorage.getItem(STORAGE_KEY);
+    if (savedTab && VALID_TABS.includes(savedTab)) {
+      setActiveTab(savedTab);
+    }
+  }, []);
+
+  // Save tab to localStorage when it changes
+  const handleTabChange = (value: string) => {
+    setActiveTab(value);
+    localStorage.setItem(STORAGE_KEY, value);
+  };
 
   useEffect(() => {
     const checkHealth = async () => {
@@ -57,7 +75,7 @@ export default function Home() {
 
       {/* Main Content */}
       <main className="px-4 py-4 flex-1 overflow-hidden">
-        <Tabs defaultValue="catalog" className="h-full flex flex-col">
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
           <TabsList className="grid w-fit grid-cols-5 flex-shrink-0">
             <TabsTrigger value="catalog" className="flex items-center gap-2">
               <Database className="h-4 w-4" />

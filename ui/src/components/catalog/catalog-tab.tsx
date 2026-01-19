@@ -22,9 +22,23 @@ interface CatalogTree {
     databases: {
       [database: string]: {
         tables: string[];
+        quality?: string;
       };
     };
   };
+}
+
+// Quality tier colors: bronze (orange), silver (gray), gold (yellow)
+function getQualityColor(quality?: string): string {
+  switch (quality?.toLowerCase()) {
+    case "gold":
+      return "text-yellow-500";
+    case "silver":
+      return "text-slate-400";
+    case "bronze":
+    default:
+      return "text-orange-500";
+  }
 }
 
 type SelectionType = "none" | "domain" | "database" | "table";
@@ -210,6 +224,7 @@ export function CatalogTab() {
                       <div className="ml-4">
                         {Object.entries(data.databases).map(([database, dbData]) => {
                           const dbKey = `${domain}.${database}`;
+                          const qualityColor = getQualityColor(dbData.quality);
                           return (
                             <div key={dbKey}>
                               <button
@@ -230,7 +245,7 @@ export function CatalogTab() {
                                     <ChevronRight className="h-4 w-4" />
                                   )}
                                 </span>
-                                <Database className="h-4 w-4 text-yellow-500" />
+                                <Database className={`h-4 w-4 ${qualityColor}`} />
                                 <span>{database}</span>
                               </button>
 

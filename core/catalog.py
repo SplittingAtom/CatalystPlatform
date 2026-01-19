@@ -295,7 +295,10 @@ class Catalog:
                 if domain not in tree:
                     tree[domain] = {"databases": {}}
                 if database not in tree[domain]["databases"]:
-                    tree[domain]["databases"][database] = {"tables": []}
+                    # Get namespace properties to extract quality tier
+                    props = self.get_namespace_properties(namespace)
+                    quality = props.get("quality", "bronze")
+                    tree[domain]["databases"][database] = {"tables": [], "quality": quality}
 
                 tables = self.list_tables(namespace)
                 tree[domain]["databases"][database]["tables"] = tables
