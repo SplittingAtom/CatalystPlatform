@@ -705,10 +705,16 @@ The v2 configuration system stores values in PostgreSQL with:
 ### SQL Query Execution
 The `/query/sql` endpoint uses DuckDB to execute SQL against Iceberg tables:
 1. Loads all Iceberg tables from the catalog
-2. Converts them to Arrow tables
-3. Registers them as DuckDB views with underscored names (e.g., `baseball.imported.batting` → `baseball_imported_batting`)
-4. Preprocesses SQL to replace dotted table names
-5. Executes query and returns results
+2. Creates DuckDB schemas matching Iceberg namespaces (e.g., `baseball.bronze` → `baseball_bronze`)
+3. Registers tables within their schemas (e.g., `batting` in schema `baseball_bronze`)
+4. Executes SQL directly using standard `schema.table` notation
+
+**Table naming convention:**
+| Iceberg Format | DuckDB Format | Example |
+|----------------|---------------|---------|
+| `domain.database.table` | `domain_database.table` | `baseball.bronze.batting` → `baseball_bronze.batting` |
+
+This allows natural SQL syntax: `SELECT * FROM baseball_bronze.batting`
 
 ### NaN Handling
 Float NaN/Infinity values are sanitized to `null` before JSON serialization to prevent errors.

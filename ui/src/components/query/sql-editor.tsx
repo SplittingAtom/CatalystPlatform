@@ -64,9 +64,8 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         for (const [domain, domainData] of Object.entries(result.data.tree)) {
           for (const [database, dbData] of Object.entries(domainData.databases)) {
             for (const table of dbData.tables) {
-              // Add both dotted and underscore versions
-              names.push(`${domain}.${database}.${table}`);
-              names.push(`${domain}_${database}_${table}`);
+              // Use DuckDB schema.table format: domain_database.table
+              names.push(`${domain}_${database}.${table}`);
             }
           }
         }
@@ -315,7 +314,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
               extensions={extensions}
               theme={resolvedTheme === "tokyo-night" ? tokyoNight : resolvedTheme === "dark" ? oneDark : undefined}
               height="200px"
-              placeholder="Enter SQL query... (table names use underscores, e.g., domain_database_table)"
+              placeholder="Enter SQL query... (tables: schema.table, e.g., baseball_bronze.batting)"
               basicSetup={{
                 lineNumbers: true,
                 highlightActiveLineGutter: true,
@@ -362,8 +361,13 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
 }
 
 // Export the insertTableRef method for external use
+// Converts Iceberg table name (domain.database.table) to DuckDB format (domain_database.table)
 export function createSqlWithTable(currentSql: string, tableName: string): string {
-  const sqlName = tableName.replace(/\./g, "_");
+  // Convert domain.database.table -> domain_database.table
+  const parts = tableName.split(".");
+  const sqlName = parts.length === 3
+    ? `${parts[0]}_${parts[1]}.${parts[2]}`
+    : tableName.replace(/\./g, "_");
   if (!currentSql.trim()) {
     return `SELECT *\nFROM ${sqlName}\nLIMIT 1000`;
   }

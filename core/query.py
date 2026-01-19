@@ -70,36 +70,42 @@ def query_sql(
         PyArrow Table with query results
 
     Note:
-        Tables are referenced as 'namespace.table_name' and will be
-        converted to underscore format for DuckDB compatibility.
+        Tables are referenced using standard SQL dotted notation:
+        schema.table (e.g., baseball_bronze.batting)
+
+        The namespace hierarchy maps to DuckDB as:
+        - Iceberg namespace "domain.database" -> DuckDB schema "domain_database"
+        - Iceberg table "name" -> DuckDB table "name"
+        - Full reference: domain_database.table_name
     """
     import duckdb
 
     con = duckdb.connect()
-    table_mapping: dict[str, str] = {}
+    created_schemas: set[str] = set()
 
-    # Register all tables from the catalog with DuckDB
+    # Register all tables from the catalog with DuckDB using schema hierarchy
     for namespace in catalog.list_namespaces():
+        # Convert namespace (domain.database) to DuckDB schema (domain_database)
+        # We use underscore here because DuckDB schemas are single-level identifiers
+        schema_name = namespace.replace(".", "_")
+
+        # Create schema if not exists
+        if schema_name not in created_schemas:
+            con.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"')
+            created_schemas.add(schema_name)
+
+        # Register tables within the schema
         for table_name in catalog.list_tables(namespace):
-            full_name = f"{namespace}.{table_name}"
-            table = catalog.get_table(full_name)
+            full_iceberg_name = f"{namespace}.{table_name}"
+            table = catalog.get_table(full_iceberg_name)
             arrow_table = table.scan().to_arrow()
-            # Register with underscore-separated name for SQL compatibility
-            sql_name = full_name.replace(".", "_")
-            table_mapping[full_name] = sql_name
-            con.register(sql_name, arrow_table)
 
-    # Preprocess SQL to replace dotted table names with underscore versions
-    processed_sql = sql
-    for dotted_name in sorted(table_mapping.keys(), key=len, reverse=True):
-        safe_name = table_mapping[dotted_name]
-        processed_sql = processed_sql.replace(f'"{dotted_name}"', safe_name)
-        processed_sql = processed_sql.replace(f"'{dotted_name}'", safe_name)
-        processed_sql = re.sub(
-            rf"\b{re.escape(dotted_name)}\b", safe_name, processed_sql
-        )
+            # Register as schema.table (e.g., baseball_bronze.batting)
+            con.register(f"{schema_name}.{table_name}", arrow_table)
 
-    result = con.execute(processed_sql).fetch_arrow_table()
+    # Execute SQL directly - users reference tables as schema.table
+    # e.g., SELECT * FROM baseball_bronze.batting
+    result = con.execute(sql).fetch_arrow_table()
     con.close()
     return result
 

@@ -45,7 +45,8 @@ export function QueryTab() {
       visualBuilderRef.current?.addTable(domain, database, table);
     } else {
       // In SQL mode, double-click generates a full SELECT query
-      const tableName = `${domain}_${database}_${table}`;
+      // DuckDB format: schema.table where schema = domain_database
+      const tableName = `${domain}_${database}.${table}`;
       setSql(`SELECT *\nFROM ${tableName}\nLIMIT 1000`);
     }
   }

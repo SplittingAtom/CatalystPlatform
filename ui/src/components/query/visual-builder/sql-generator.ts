@@ -49,11 +49,16 @@ function sanitizeColumnName(name: string): string {
 }
 
 /**
- * Format a table name for SQL using dot notation with quotes.
- * e.g., "domain.database.table"
+ * Convert Iceberg table name to DuckDB schema.table format.
+ * Iceberg: domain.database.table -> DuckDB: domain_database.table
  */
 function formatTableName(table: CanvasTable): string {
-  // Use the fullName (domain.database.table) with quoting
+  const parts = table.schema.fullName.split(".");
+  if (parts.length === 3) {
+    // domain.database.table -> domain_database.table
+    return `${parts[0]}_${parts[1]}.${parts[2]}`;
+  }
+  // Fallback: quote the full name
   return quoteIdentifier(table.schema.fullName);
 }
 
