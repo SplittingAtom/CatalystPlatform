@@ -74,7 +74,7 @@ export default function Home() {
           </div>
 
           {/* Right: System Tabs + API Status + Theme Toggle */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2">
             <TabsList className="grid w-fit grid-cols-2">
               <TabsTrigger value="logs" className="flex items-center gap-2">
                 <FileText className="h-4 w-4" />
@@ -85,21 +85,23 @@ export default function Home() {
                 Scheduler
               </TabsTrigger>
             </TabsList>
-            <div className="flex items-center gap-2 text-sm">
+            <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
               <span
                 className={`h-2 w-2 rounded-full ${
                   apiStatus === "online"
                     ? "bg-green-500"
                     : apiStatus === "offline"
                     ? "bg-red-500"
-                    : "bg-yellow-500"
+                    : "bg-yellow-500 animate-pulse"
                 }`}
               />
-              <span className="text-muted-foreground">
-                API {apiStatus === "checking" ? "Checking..." : apiStatus}
+              <span className="text-muted-foreground font-medium">
+                {apiStatus === "checking" ? "Checking..." : apiStatus === "online" ? "API Online" : "API Offline"}
               </span>
             </div>
-            <ThemeToggle />
+            <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg p-[3px]">
+              <ThemeToggle />
+            </div>
           </div>
         </div>
       </header>

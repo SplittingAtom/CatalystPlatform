@@ -3,7 +3,6 @@
 import * as React from "react";
 import { Moon, Sun, Sparkles } from "lucide-react";
 import { useTheme } from "next-themes";
-import { Button } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipContent,
@@ -37,17 +36,21 @@ export function ThemeToggle() {
   };
 
   const nextTheme = THEME_ORDER[(THEME_ORDER.indexOf(theme as typeof THEME_ORDER[number]) + 1) % THEME_ORDER.length];
+  const currentLabel = THEME_LABELS[theme as string] || "Theme";
 
   return (
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" onClick={cycleTheme}>
-            {theme === "light" && <Sun className="h-5 w-5" />}
-            {theme === "dark" && <Moon className="h-5 w-5" />}
-            {theme === "tokyo-night" && <Sparkles className="h-5 w-5 text-[#7aa2f7]" />}
-            <span className="sr-only">Toggle theme</span>
-          </Button>
+          <button
+            onClick={cycleTheme}
+            className="inline-flex h-[calc(100%-1px)] items-center justify-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+          >
+            {theme === "light" && <Sun className="h-4 w-4" />}
+            {theme === "dark" && <Moon className="h-4 w-4" />}
+            {theme === "tokyo-night" && <Sparkles className="h-4 w-4 text-[#7aa2f7]" />}
+            <span>{currentLabel}</span>
+          </button>
         </TooltipTrigger>
         <TooltipContent>
           <p>Switch to {THEME_LABELS[nextTheme]}</p>
