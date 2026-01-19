@@ -110,8 +110,15 @@ def query_sql(
             table = catalog.get_table(full_iceberg_name)
             arrow_table = table.scan().to_arrow()
 
-            # Register as database.schema.table (e.g., baseball.bronze.batting)
-            con.register(f"{db_name}.{schema_name}.{table_name}", arrow_table)
+            # Register Arrow table as temp view, then create table in target schema
+            # (DuckDB's register doesn't support full paths)
+            temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
+            con.register(temp_name, arrow_table)
+            con.execute(
+                f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
+                f"AS SELECT * FROM {temp_name}"
+            )
+            con.execute(f"DROP VIEW {temp_name}")
 
     # Execute SQL directly - users reference tables as database.schema.table
     # e.g., SELECT * FROM baseball.bronze.batting
