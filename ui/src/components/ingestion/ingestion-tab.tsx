@@ -171,7 +171,7 @@ function SingleFileUpload() {
           {/* Target Configuration */}
           <div className="space-y-3">
             <div>
-              <label className="text-sm font-medium">Domain</label>
+              <label className="text-sm font-medium">Database</label>
               <Input
                 placeholder="e.g., sales, analytics"
                 value={domain}
@@ -179,15 +179,16 @@ function SingleFileUpload() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium">Database</label>
+              <label className="text-sm font-medium">Schema</label>
               <Input
                 placeholder="e.g., bronze, silver, gold"
                 value={database}
                 onChange={(e) => setDatabase(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
               />
+              <p className="text-xs text-muted-foreground mt-1">Quality tier: bronze (raw), silver (cleaned), gold (aggregated)</p>
             </div>
             <div>
-              <label className="text-sm font-medium">Table Name</label>
+              <label className="text-sm font-medium">Table</label>
               <Input
                 placeholder="e.g., orders, customers"
                 value={tableName}

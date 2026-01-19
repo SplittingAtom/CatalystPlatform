@@ -30,16 +30,16 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 
 **Note**: Authentication is not implemented initially. All endpoints are public.
 
-## Domain Model
+## Data Model
 
-The platform uses a hierarchical namespace structure:
+The platform uses a hierarchical namespace structure aligned with SQL conventions:
 
 ```
-Domain → Database → Table → Fields
+Database → Schema → Table → Fields
 ```
 
-- **Domain**: Top-level business domain (e.g., `sales`, `baseball`, `mlb`)
-- **Database**: Quality tier within a domain with quality levels:
+- **Database**: Top-level logical grouping (e.g., `sales`, `baseball`, `analytics`)
+- **Schema**: Namespace within a database, typically with quality tier:
   - `bronze` - Raw, unprocessed data
   - `silver` - Cleaned, validated data
   - `gold` - Aggregated, business-ready data
@@ -48,7 +48,11 @@ Domain → Database → Table → Fields
 
 **Naming Convention**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
 
-**Table Identifier Format**: `domain.database.table` (e.g., `baseball.imported.batting`)
+**Table Identifier Formats**:
+| Context | Format | Example |
+|---------|--------|---------|
+| Iceberg | `database.schema.table` | `baseball.bronze.batting` |
+| DuckDB SQL | `database_schema.table` | `baseball_bronze.batting` |
 
 ## Project Structure
 

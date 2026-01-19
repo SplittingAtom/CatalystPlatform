@@ -234,7 +234,7 @@ export function BulkUpload() {
           {/* Target Configuration */}
           <div className="space-y-3">
             <div>
-              <label className="text-sm font-medium">Domain</label>
+              <label className="text-sm font-medium">Database</label>
               <Input
                 placeholder="e.g., sales, analytics"
                 value={domain}
@@ -244,7 +244,7 @@ export function BulkUpload() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium">Database</label>
+              <label className="text-sm font-medium">Schema</label>
               <Input
                 placeholder="e.g., imported, raw"
                 value={database}
@@ -265,6 +265,7 @@ export function BulkUpload() {
                   <SelectItem value="gold">Gold (Aggregated)</SelectItem>
                 </SelectContent>
               </Select>
+              <p className="text-xs text-muted-foreground mt-1">Applied as schema metadata</p>
             </div>
           </div>
 
