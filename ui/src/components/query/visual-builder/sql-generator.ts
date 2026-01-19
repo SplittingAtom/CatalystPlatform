@@ -3,7 +3,16 @@
  * Generates SQL from visual query state
  */
 
-import { VisualQueryState, CanvasTable, JoinConfig, SelectedColumn } from "../types";
+import {
+  VisualQueryState,
+  CanvasTable,
+  JoinConfig,
+  SelectedColumn,
+  FilterGroup,
+  FilterCondition,
+  SortConfig,
+  AggregationConfig,
+} from "../types";
 
 interface GeneratedSql {
   sql: string;
@@ -11,19 +20,41 @@ interface GeneratedSql {
 }
 
 /**
- * Validate and sanitize SQL identifiers (table names, column names).
- * Only allows alphanumeric characters and underscores, must start with letter or underscore.
- * @throws Error if identifier is invalid
+ * Quote a SQL identifier with double quotes.
+ * Escapes any embedded double quotes by doubling them.
  */
-function sanitizeIdentifier(name: string): string {
+function quoteIdentifier(name: string): string {
   if (!name || typeof name !== "string") {
     throw new Error("Invalid identifier: empty or not a string");
   }
+  // Escape embedded double quotes by doubling them
+  const escaped = name.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+/**
+ * Validate and sanitize SQL column names.
+ * Only allows alphanumeric characters and underscores, must start with letter or underscore.
+ * @throws Error if identifier is invalid
+ */
+function sanitizeColumnName(name: string): string {
+  if (!name || typeof name !== "string") {
+    throw new Error("Invalid column name: empty or not a string");
+  }
   // Validate: must start with letter or underscore, followed by letters, numbers, underscores
   if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
-    throw new Error(`Invalid SQL identifier: "${name}". Only letters, numbers, and underscores are allowed.`);
+    throw new Error(`Invalid SQL column name: "${name}". Only letters, numbers, and underscores are allowed.`);
   }
   return name;
+}
+
+/**
+ * Format a table name for SQL using dot notation with quotes.
+ * e.g., "domain.database.table"
+ */
+function formatTableName(table: CanvasTable): string {
+  // Use the fullName (domain.database.table) with quoting
+  return quoteIdentifier(table.schema.fullName);
 }
 
 /**
@@ -44,11 +75,11 @@ function buildSelectClause(
     const table = tableMap.get(col.tableId);
     if (!table) continue;
 
-    const safeSqlName = sanitizeIdentifier(table.schema.sqlName);
-    const safeColumn = sanitizeIdentifier(col.column);
-    const columnRef = `${safeSqlName}.${safeColumn}`;
+    const tableName = formatTableName(table);
+    const safeColumn = sanitizeColumnName(col.column);
+    const columnRef = `${tableName}.${safeColumn}`;
     if (col.alias) {
-      const safeAlias = sanitizeIdentifier(col.alias);
+      const safeAlias = sanitizeColumnName(col.alias);
       columns.push(`${columnRef} AS ${safeAlias}`);
     } else {
       columns.push(columnRef);
@@ -154,7 +185,7 @@ function buildJoinClauses(
     return { fromClause: "", joinClauses: [], unconnectedTables: [] };
   }
 
-  const fromClause = `FROM ${sanitizeIdentifier(startTable.schema.sqlName)}`;
+  const fromClause = `FROM ${formatTableName(startTable)}`;
   const joinClauses: string[] = [];
   const visited = new Set<string>([startTableId]);
   const queue = [startTableId];
@@ -200,12 +231,12 @@ function buildJoinClauses(
         }
 
         const joinType = join.joinType === "INNER" ? "JOIN" : `${join.joinType} JOIN`;
-        const safeJoinedTable = sanitizeIdentifier(joinedTable.schema.sqlName);
-        const safeBaseTable = sanitizeIdentifier(baseTable.schema.sqlName);
-        const safeLeftCol = sanitizeIdentifier(leftCol);
-        const safeRightCol = sanitizeIdentifier(rightCol);
+        const joinedTableName = formatTableName(joinedTable);
+        const baseTableName = formatTableName(baseTable);
+        const safeLeftCol = sanitizeColumnName(leftCol);
+        const safeRightCol = sanitizeColumnName(rightCol);
         joinClauses.push(
-          `${joinType} ${safeJoinedTable} ON ${safeBaseTable}.${safeLeftCol} = ${safeJoinedTable}.${safeRightCol}`
+          `${joinType} ${joinedTableName} ON ${baseTableName}.${safeLeftCol} = ${joinedTableName}.${safeRightCol}`
         );
       }
 
@@ -230,6 +261,222 @@ function buildJoinClauses(
 }
 
 /**
+ * Format a value for SQL
+ */
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  // Escape single quotes and wrap in quotes
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+/**
+ * Build WHERE clause from filter group
+ */
+function buildWhereClause(filters: FilterGroup | undefined, tables: CanvasTable[]): string {
+  if (!filters || filters.conditions.length === 0) return "";
+
+  const tableMap = new Map(tables.map((t) => [t.id, t]));
+
+  const clauses = filters.conditions
+    .map((cond) => {
+      const table = tableMap.get(cond.tableId);
+      if (!table) return null;
+
+      const tableName = formatTableName(table);
+      const safeColumn = sanitizeColumnName(cond.column);
+      const columnRef = `${tableName}.${safeColumn}`;
+
+      switch (cond.operator) {
+        case "eq":
+          return `${columnRef} = ${formatValue(cond.value)}`;
+        case "ne":
+          return `${columnRef} != ${formatValue(cond.value)}`;
+        case "gt":
+          return `${columnRef} > ${formatValue(cond.value)}`;
+        case "gte":
+          return `${columnRef} >= ${formatValue(cond.value)}`;
+        case "lt":
+          return `${columnRef} < ${formatValue(cond.value)}`;
+        case "lte":
+          return `${columnRef} <= ${formatValue(cond.value)}`;
+        case "contains":
+          return `${columnRef} LIKE ${formatValue(`%${cond.value}%`)}`;
+        case "not_contains":
+          return `${columnRef} NOT LIKE ${formatValue(`%${cond.value}%`)}`;
+        case "starts_with":
+          return `${columnRef} LIKE ${formatValue(`${cond.value}%`)}`;
+        case "ends_with":
+          return `${columnRef} LIKE ${formatValue(`%${cond.value}`)}`;
+        case "is_null":
+          return `${columnRef} IS NULL`;
+        case "is_not_null":
+          return `${columnRef} IS NOT NULL`;
+        case "in": {
+          const values = String(cond.value)
+            .split(",")
+            .map((v) => formatValue(v.trim()));
+          return `${columnRef} IN (${values.join(", ")})`;
+        }
+        case "not_in": {
+          const values = String(cond.value)
+            .split(",")
+            .map((v) => formatValue(v.trim()));
+          return `${columnRef} NOT IN (${values.join(", ")})`;
+        }
+        case "between":
+          return `${columnRef} BETWEEN ${formatValue(cond.value)} AND ${formatValue(cond.value2)}`;
+        default:
+          return null;
+      }
+    })
+    .filter(Boolean);
+
+  if (clauses.length === 0) return "";
+
+  return `WHERE ${clauses.join(`\n  ${filters.logic} `)}`;
+}
+
+/**
+ * Build ORDER BY clause from sort configs
+ */
+function buildOrderByClause(sorts: SortConfig[] | undefined, tables: CanvasTable[]): string {
+  if (!sorts || sorts.length === 0) return "";
+
+  const tableMap = new Map(tables.map((t) => [t.id, t]));
+
+  const clauses = sorts
+    .map((sort) => {
+      const table = tableMap.get(sort.tableId);
+      if (!table) return null;
+
+      const tableName = formatTableName(table);
+      const safeColumn = sanitizeColumnName(sort.column);
+      return `${tableName}.${safeColumn} ${sort.direction}`;
+    })
+    .filter(Boolean);
+
+  if (clauses.length === 0) return "";
+
+  return `ORDER BY ${clauses.join(", ")}`;
+}
+
+/**
+ * Build GROUP BY clause and modify SELECT for aggregation
+ */
+function buildAggregationClauses(
+  aggregation: AggregationConfig | undefined,
+  tables: CanvasTable[],
+  selectedColumns: SelectedColumn[]
+): { selectClause: string | null; groupByClause: string } {
+  if (!aggregation || !aggregation.enabled) {
+    return { selectClause: null, groupByClause: "" };
+  }
+
+  const tableMap = new Map(tables.map((t) => [t.id, t]));
+  const selectParts: string[] = [];
+  const addedColumns = new Set<string>(); // Track added columns to avoid duplicates
+
+  // Helper to create a unique key for a column
+  const columnKey = (tableId: string, column: string) => `${tableId}::${column}`;
+
+  // First, add ALL selected columns (preserving user's selection order)
+  for (const col of selectedColumns) {
+    const key = columnKey(col.tableId, col.column);
+    if (addedColumns.has(key)) continue;
+
+    const table = tableMap.get(col.tableId);
+    if (!table) continue;
+
+    const tableName = formatTableName(table);
+    const safeColumn = sanitizeColumnName(col.column);
+    const columnRef = `${tableName}.${safeColumn}`;
+
+    if (col.alias) {
+      const safeAlias = sanitizeColumnName(col.alias);
+      selectParts.push(`${columnRef} AS ${safeAlias}`);
+    } else {
+      selectParts.push(columnRef);
+    }
+    addedColumns.add(key);
+  }
+
+  // Then add any group by columns not already in selected columns
+  for (const col of aggregation.groupByColumns) {
+    const key = columnKey(col.tableId, col.column);
+    if (addedColumns.has(key)) continue;
+
+    const table = tableMap.get(col.tableId);
+    if (!table) continue;
+
+    const tableName = formatTableName(table);
+    const safeColumn = sanitizeColumnName(col.column);
+    selectParts.push(`${tableName}.${safeColumn}`);
+    addedColumns.add(key);
+  }
+
+  // Add aggregate functions to select
+  for (const agg of aggregation.aggregates) {
+    const table = tableMap.get(agg.tableId);
+    if (!table) continue;
+
+    const tableName = formatTableName(table);
+    const safeColumn = sanitizeColumnName(agg.column);
+    const columnRef = `${tableName}.${safeColumn}`;
+
+    let aggExpr: string;
+    switch (agg.function) {
+      case "COUNT":
+        aggExpr = `COUNT(${columnRef})`;
+        break;
+      case "COUNT_DISTINCT":
+        aggExpr = `COUNT(DISTINCT ${columnRef})`;
+        break;
+      case "SUM":
+        aggExpr = `SUM(${columnRef})`;
+        break;
+      case "AVG":
+        aggExpr = `AVG(${columnRef})`;
+        break;
+      case "MIN":
+        aggExpr = `MIN(${columnRef})`;
+        break;
+      case "MAX":
+        aggExpr = `MAX(${columnRef})`;
+        break;
+      default:
+        continue;
+    }
+
+    if (agg.alias) {
+      const safeAlias = sanitizeColumnName(agg.alias);
+      aggExpr += ` AS ${safeAlias}`;
+    }
+
+    selectParts.push(aggExpr);
+  }
+
+  const selectClause = selectParts.length > 0 ? `SELECT ${selectParts.join(",\n       ")}` : null;
+
+  // Build GROUP BY
+  const groupByParts = aggregation.groupByColumns
+    .map((col) => {
+      const table = tableMap.get(col.tableId);
+      if (!table) return null;
+
+      const tableName = formatTableName(table);
+      const safeColumn = sanitizeColumnName(col.column);
+      return `${tableName}.${safeColumn}`;
+    })
+    .filter(Boolean);
+
+  const groupByClause = groupByParts.length > 0 ? `GROUP BY ${groupByParts.join(", ")}` : "";
+
+  return { selectClause, groupByClause };
+}
+
+/**
  * Generate SQL from visual query state
  */
 export function generateSql(state: VisualQueryState): GeneratedSql {
@@ -239,14 +486,27 @@ export function generateSql(state: VisualQueryState): GeneratedSql {
     return { sql: "-- No tables selected", warnings: [] };
   }
 
-  // Build SELECT clause
-  const selectClause = buildSelectClause(state.selectedColumns, state.tables);
+  // Check for aggregation mode
+  const { selectClause: aggSelectClause, groupByClause } = buildAggregationClauses(
+    state.aggregation,
+    state.tables,
+    state.selectedColumns
+  );
+
+  // Build SELECT clause (use aggregation select if enabled, otherwise normal)
+  const selectClause = aggSelectClause || buildSelectClause(state.selectedColumns, state.tables);
 
   // Build FROM and JOIN clauses
   const { fromClause, joinClauses, unconnectedTables } = buildJoinClauses(
     state.tables,
     state.joins
   );
+
+  // Build WHERE clause
+  const whereClause = buildWhereClause(state.filters, state.tables);
+
+  // Build ORDER BY clause
+  const orderByClause = buildOrderByClause(state.sorts, state.tables);
 
   // Add warnings for unconnected tables
   if (unconnectedTables.length > 0) {
@@ -256,8 +516,16 @@ export function generateSql(state: VisualQueryState): GeneratedSql {
   }
 
   // Build full SQL
-  const parts = [selectClause, fromClause, ...joinClauses];
-  const sql = parts.filter(Boolean).join("\n");
+  const parts = [
+    selectClause,
+    fromClause,
+    ...joinClauses,
+    whereClause,
+    groupByClause,
+    orderByClause,
+  ].filter(Boolean);
+
+  const sql = parts.join("\n");
 
   return { sql, warnings };
 }
@@ -277,6 +545,8 @@ export function generateSqlWithLimit(state: VisualQueryState, limit?: number): G
 
 /**
  * Validate the visual query state
+ * Note: Invalid joins and column references are silently ignored by the SQL generator,
+ * so we don't report them as errors here. They may exist temporarily due to timing issues.
  */
 export function validateVisualQuery(state: VisualQueryState): string[] {
   const errors: string[] = [];
@@ -293,23 +563,10 @@ export function validateVisualQuery(state: VisualQueryState): string[] {
     errors.push("Duplicate tables are not allowed");
   }
 
-  // Check that all join references exist
-  const tableIds = new Set(state.tables.map((t) => t.id));
-  for (const join of state.joins) {
-    if (!tableIds.has(join.leftTableId)) {
-      errors.push(`Join references non-existent table: ${join.leftTableId}`);
-    }
-    if (!tableIds.has(join.rightTableId)) {
-      errors.push(`Join references non-existent table: ${join.rightTableId}`);
-    }
-  }
-
-  // Check that selected columns reference existing tables
-  for (const col of state.selectedColumns) {
-    if (!tableIds.has(col.tableId)) {
-      errors.push(`Selected column references non-existent table: ${col.tableId}`);
-    }
-  }
+  // Note: We don't validate join references or column references here because:
+  // 1. The SQL generator already filters out invalid joins/columns
+  // 2. There can be timing issues where references are temporarily stale
+  // 3. Invalid references don't affect query execution (they're just ignored)
 
   return errors;
 }

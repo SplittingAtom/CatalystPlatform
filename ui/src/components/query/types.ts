@@ -8,6 +8,23 @@ export interface CatalogTree {
     databases: {
       [database: string]: {
         tables: string[];
+        quality?: "bronze" | "silver" | "gold";
+      };
+    };
+  };
+}
+
+// Extended catalog tree with schema info (for enhanced tree panel)
+export interface CatalogTreeWithSchema {
+  [domain: string]: {
+    databases: {
+      [database: string]: {
+        tables: {
+          name: string;
+          rowCount?: number;
+          schema?: Array<{ name: string; type: string }>;
+        }[];
+        quality?: "bronze" | "silver" | "gold";
       };
     };
   };
@@ -68,11 +85,64 @@ export interface JoinSuggestion {
   reason: string;
 }
 
+// Filter condition types
+export type FilterOperator =
+  | "eq" | "ne" | "gt" | "gte" | "lt" | "lte"
+  | "contains" | "not_contains" | "starts_with" | "ends_with"
+  | "is_null" | "is_not_null"
+  | "in" | "not_in"
+  | "between";
+
+export type FilterLogic = "AND" | "OR";
+
+export interface FilterCondition {
+  id: string;
+  tableId: string;
+  column: string;
+  operator: FilterOperator;
+  value: string | number | boolean | null;
+  value2?: string | number; // For BETWEEN operator
+}
+
+export interface FilterGroup {
+  id: string;
+  logic: FilterLogic;
+  conditions: FilterCondition[];
+}
+
+// Sort configuration
+export interface SortConfig {
+  id: string;
+  tableId: string;
+  column: string;
+  direction: "ASC" | "DESC";
+}
+
+// Aggregation configuration
+export type AggregateFunction = "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "COUNT_DISTINCT";
+
+export interface AggregateColumn {
+  id: string;
+  tableId: string;
+  column: string;
+  function: AggregateFunction;
+  alias?: string;
+}
+
+export interface AggregationConfig {
+  enabled: boolean;
+  groupByColumns: SelectedColumn[];
+  aggregates: AggregateColumn[];
+}
+
 // Visual query state
 export interface VisualQueryState {
   tables: CanvasTable[];
   joins: JoinConfig[];
   selectedColumns: SelectedColumn[];
+  filters?: FilterGroup;
+  sorts?: SortConfig[];
+  aggregation?: AggregationConfig;
 }
 
 // Query execution mode

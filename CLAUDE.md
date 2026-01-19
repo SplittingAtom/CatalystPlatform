@@ -115,14 +115,23 @@ Domain → Database → Table → Fields
 │   │   │   │   ├── types.ts             # TypeScript interfaces for query builder
 │   │   │   │   ├── table-tree.tsx       # Hierarchical table browser (draggable)
 │   │   │   │   ├── sql-editor.tsx       # SQL editor component
+│   │   │   │   ├── results-panel.tsx    # Query results display with export
+│   │   │   │   ├── query-history.tsx    # Query history panel (localStorage)
+│   │   │   │   ├── saved-queries.tsx    # Saved queries panel
+│   │   │   │   ├── save-query-dialog.tsx # Dialog for saving queries
 │   │   │   │   └── visual-builder/      # Visual query builder module
 │   │   │   │       ├── index.ts         # Module exports
 │   │   │   │       ├── visual-builder.tsx   # Main visual builder container
 │   │   │   │       ├── table-card.tsx       # Draggable table card with columns
-│   │   │   │       ├── join-line.tsx        # SVG join visualization
+│   │   │   │       ├── join-line.tsx        # SVG join visualization with boxes
 │   │   │   │       ├── join-dialog.tsx      # Join configuration dialog
 │   │   │   │       ├── join-detection.ts    # Auto-join suggestion algorithm
-│   │   │   │       └── sql-generator.ts     # Generates SQL from visual state
+│   │   │   │       ├── sql-generator.ts     # Generates SQL from visual state
+│   │   │   │       ├── canvas-toolbar.tsx   # Zoom and layout controls
+│   │   │   │       ├── field-selection.tsx  # Selected columns summary panel
+│   │   │   │       ├── filter-builder.tsx   # WHERE clause builder
+│   │   │   │       ├── sort-builder.tsx     # ORDER BY builder
+│   │   │   │       └── aggregation-builder.tsx # GROUP BY and aggregates
 │   │   │   ├── logs/               # Log viewer components
 │   │   │   │   └── logs-tab.tsx
 │   │   │   ├── theme-provider.tsx
@@ -331,20 +340,39 @@ Contains tabs/modules for data operations:
    - Code generation panel showing executable Polars Python code
    - Save transformed data back to Iceberg tables
 
-4. **Query** - SQL and Visual query interface (tabbed: SQL | Visual)
-   - Left panel: Hierarchical table browser (Domain → Database → Table)
+4. **Query** - SQL and Visual query interface
+   - **Table Tree Panel** (left):
+     - Hierarchical table browser (Domain → Database → Table)
+     - SQL/Visual mode toggle in panel header
+     - Database icons colored by quality tier (bronze=amber, silver=slate, gold=yellow)
+     - Search to filter tables
+     - Tables are always draggable in both modes
+     - Hover tooltips show row count and schema preview
+     - **Right-click context menu** with SQL query templates:
+       - `SELECT * FROM table LIMIT 1000` - Preview table data
+       - `SELECT COUNT(*) FROM table` - Get row count
+       - `SELECT with WHERE template` - Filter template with `WHERE 1=1`
+       - `SELECT with GROUP BY template` - Aggregation template
    - **SQL Mode**:
-     - SQL editor for custom queries
+     - SQL editor with syntax highlighting (CodeMirror)
+     - Autocomplete for SQL keywords and table names (Ctrl+Space)
      - Click tables in tree to insert table reference
-     - Ctrl+Enter to execute
+     - Drag tables from tree to insert `SELECT * FROM table LIMIT 1000`
+     - Right-click tables in tree for SQL query templates (automatically switches to SQL mode)
+     - Format SQL (Ctrl+Shift+F), Execute (Ctrl+Enter or F5)
+     - History and Saved Queries buttons in header
    - **Visual Mode** (Visual Query Builder):
      - Drag tables from tree onto visual canvas
-     - Auto-detect join suggestions when adding tables (based on column names like `player_id`)
+     - Auto-join detection with high-confidence joins created automatically
      - Create joins by dragging columns between tables or clicking link button
-     - Configure join type (INNER, LEFT, RIGHT, FULL) via dialog
+     - Right-click join boxes to cycle through join types (INNER → LEFT → RIGHT → FULL)
+     - Click join boxes to edit join configuration in dialog
+     - Join types visualized with colors: INNER (blue), LEFT (green), RIGHT (amber), FULL (purple)
      - Select columns to include in query via checkboxes
+     - Filter, Sort, and Aggregation builders below canvas
      - View generated SQL and copy to clipboard
-     - Switch to SQL mode with generated query
+     - History and Saved Queries buttons in header
+   - **Right Panel**: Toggle Query History or Saved Queries from editor headers
    - Results viewer with sticky headers and export to CSV
 
 5. **Logs** - Application log viewer
@@ -690,32 +718,50 @@ The Polars-based wrangling system provides stateful data transformation:
 The visual query builder provides a drag-and-drop interface for constructing SQL queries:
 
 1. **Architecture**: Uses `@dnd-kit/core` for drag-and-drop functionality with a canvas-based approach
-   - Tables are draggable from the tree panel onto the visual canvas
+   - Tables are draggable from the tree panel onto the visual canvas or SQL editor
+   - Dropping on SQL editor inserts `SELECT * FROM table LIMIT 1000`
+   - Dropping on visual canvas adds table card to canvas
    - Columns within table cards are both draggable and droppable for creating joins
+   - Tables are always draggable regardless of current mode (SQL or Visual)
 
 2. **Join Detection Algorithm** (`join-detection.ts`):
    - Automatically suggests joins based on column name patterns
    - **High confidence**: Matching ID columns (`id`, `_id`, `_key`, `_pk`) or FK patterns (`table_id` to `id`)
    - **Medium confidence**: Matching column names ending in `_id`, `_key`, or exact name matches
    - Considers type compatibility (integers, strings, UUIDs, timestamps)
+   - **Auto-join**: High-confidence joins are automatically created when adding tables
 
-3. **SQL Generation** (`sql-generator.ts`):
+3. **Join Interaction** (`join-line.tsx`):
+   - Joins visualized as colored boxes between table cards
+   - **Left-click**: Opens join configuration dialog to edit join type, columns, or delete
+   - **Right-click**: Cycles through join types (INNER → LEFT → RIGHT → FULL → INNER)
+   - Join boxes show join type label and column names
+
+4. **SQL Generation** (`sql-generator.ts`):
    - Builds SELECT clause from selected columns (or `*` if none selected)
    - Constructs JOIN graph using BFS traversal
    - Handles connected components (warns about unjoined tables)
    - Sanitizes identifiers to prevent SQL injection
    - Auto-adds `LIMIT 1000` for safety
 
-4. **State Management**: Uses React state with immutable updates
+5. **State Management**: Uses React state with immutable updates
    ```typescript
    interface VisualQueryState {
-     tables: CanvasTable[];      // Tables on canvas with positions
-     joins: JoinConfig[];         // Join configurations
-     selectedColumns: SelectedColumn[];  // Columns to SELECT
+     tables: CanvasTable[];           // Tables on canvas with positions
+     joins: JoinConfig[];             // Join configurations
+     selectedColumns: SelectedColumn[]; // Columns to SELECT
+     filters: FilterGroup;            // WHERE conditions
+     sorts: SortConfig[];             // ORDER BY columns
+     aggregation: AggregationConfig;  // GROUP BY and aggregates
    }
    ```
 
-5. **Join Types**: INNER (blue), LEFT (green), RIGHT (amber), FULL (purple dashed)
+6. **Join Types**: INNER (blue), LEFT (green), RIGHT (amber), FULL (purple)
+
+7. **UI Organization**:
+   - SQL/Visual mode toggle moved to Table Tree panel header
+   - History and Saved Queries buttons in SQL Editor and Visual Builder headers
+   - Database icons colored by quality tier (bronze=amber, silver=slate, gold=yellow)
 
 ### API-Based Ingestion
 The API import feature allows ingesting data from external REST APIs:

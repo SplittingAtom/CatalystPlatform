@@ -1,47 +1,253 @@
 # Query Tool
 
-The Query tab provides a powerful SQL interface for querying Iceberg tables.
+The Query tab provides a powerful interface for querying Iceberg tables with both SQL and Visual query building modes.
 
 ## Interface Layout
 
-### Left Panel - Table Browser
-Hierarchical tree view of all tables:
+The Query interface consists of three main areas:
+
 ```
-Domain
-└── Database
-    └── Table
-        ├── column1 (type)
-        ├── column2 (type)
+┌─────────────────┬─────────────────────────────────────┬─────────────────┐
+│                 │                                     │                 │
+│   Table Tree    │       SQL / Visual Editor           │  History/Saved  │
+│   (Left Panel)  │       (Center Panel)                │  (Right Panel)  │
+│                 │                                     │                 │
+│  - SQL/Visual   │  SQL: Code editor with syntax       │  Query History  │
+│    mode toggle  │       highlighting                  │  or Saved       │
+│  - Search       │                                     │  Queries        │
+│  - Hierarchical │  Visual: Drag-and-drop canvas       │                 │
+│    tree view    │         with table cards            │                 │
+│                 │                                     │                 │
+└─────────────────┴─────────────────────────────────────┴─────────────────┘
+                  │                                     │
+                  │          Results Panel              │
+                  │    (Below editor, both modes)       │
+                  └─────────────────────────────────────┘
+```
+
+### Left Panel - Table Tree
+
+Hierarchical tree view of all tables in the catalog:
+
+```
+Domain (folder icon - blue)
+└── Database (database icon - colored by tier)
+    └── Table (table icon - draggable)
+        ├── column1 (type icon)
+        ├── column2 (type icon)
         └── ...
 ```
 
-- Click to expand/collapse nodes
-- Drag tables to the Visual Builder
-- Search to filter tables
+**Features:**
+- **SQL/Visual Mode Toggle**: Switch between modes using the tabs in the panel header
+- **Search**: Filter tables by name using the search input
+- **Expand/Collapse**: Click chevrons to expand or collapse nodes
+- **Drag Tables**: All tables are draggable in both SQL and Visual modes
+- **Click Tables**: In SQL mode, clicking a table inserts a reference
+- **Double-Click**: In SQL mode, generates a full SELECT query; in Visual mode, adds table to canvas
+- **Right-Click Context Menu**: Opens SQL query templates menu (see below)
+- **Hover Tooltips**: Hover over tables to see row count, column count, and schema preview
 
-### Right Panel - Query Tabs
+**Database Icon Colors by Quality Tier:**
+- **Bronze**: Amber/orange color
+- **Silver**: Slate/gray color
+- **Gold**: Yellow color
 
-#### Visual Tab
-Drag-and-drop query builder:
-- Drag tables from the browser onto the canvas
-- Drag columns between tables to create joins
-- Check/uncheck columns to include in SELECT
-- Configure join types (INNER, LEFT, RIGHT, FULL)
-- Auto-generates SQL
+### Table Context Menu
 
-#### SQL Tab
-Direct SQL editor:
-- Syntax highlighting
-- Ctrl+Enter to execute
-- Shows generated SQL from Visual Builder
-- Copy to clipboard
+Right-click on any table in the tree to open a context menu with SQL query templates:
 
-#### Results Tab
-Query results display:
-- Row count and column count
-- Execution time
-- Horizontal scroll slider for wide tables
-- Export to CSV
+| Menu Option | Generated SQL |
+|-------------|---------------|
+| **SELECT * FROM table** | `SELECT *`<br>`FROM domain_database_table`<br>`LIMIT 1000` |
+| **SELECT COUNT(*) FROM table** | `SELECT COUNT(*)`<br>`FROM domain_database_table` |
+| **SELECT with WHERE template** | `SELECT`<br>`  *`<br>`FROM domain_database_table`<br>`WHERE 1=1`<br>`LIMIT 1000` |
+| **SELECT with GROUP BY template** | `SELECT`<br>`  column1,`<br>`  column2`<br>`FROM domain_database_table`<br>`GROUP BY column1`<br>`ORDER BY column1` |
+
+**Behavior:**
+- Selecting any option inserts the SQL into the editor
+- If in Visual mode, automatically switches to SQL mode
+- Table names use underscore format (e.g., `baseball_bronze_batting`)
+- Templates provide starting points to modify
+
+**Use Cases:**
+- Quickly preview table data with `SELECT *`
+- Check table size with `SELECT COUNT(*)`
+- Start building filtered queries with WHERE template
+- Begin aggregation queries with GROUP BY template
+
+### Center Panel - Editor
+
+The center panel shows either the SQL Editor or Visual Builder based on the selected mode.
+
+#### SQL Mode
+
+Direct SQL editor with full syntax highlighting:
+
+**Features:**
+- Syntax highlighting with CodeMirror
+- Autocomplete for SQL keywords and table names (Ctrl+Space)
+- Format SQL (Ctrl+Shift+F)
+- Execute query (Ctrl+Enter or F5)
+- Copy SQL to clipboard
+- Query History and Saved Queries buttons in header
+
+**Drag-and-Drop:**
+- Drag a table from the tree onto the SQL editor
+- Automatically inserts: `SELECT * FROM table_name LIMIT 1000`
+- The editor highlights when a table is being dragged over it
+
+#### Visual Mode (Visual Query Builder)
+
+Drag-and-drop query builder with a visual canvas:
+
+**Features:**
+- Drag tables from the tree onto the canvas
+- Auto-join detection creates joins automatically for high-confidence matches
+- Visual join boxes show join type and columns
+- Select columns to include via checkboxes
+- Filter, Sort, and Aggregation builders
+- View and copy generated SQL
+- Query History and Saved Queries buttons in header
+
+**Canvas Toolbar:**
+- Zoom controls (zoom in, zoom out, fit all)
+- Auto-layout button to arrange tables in a grid
+- Reset canvas to clear all tables
+- Table and join count display
+
+### Right Panel - History & Saved Queries
+
+Toggle the right panel using the History or Bookmark buttons in the editor header:
+
+- **Query History**: Recent queries with execution status, row count, and duration
+- **Saved Queries**: Queries saved with custom names for reuse
+
+Click any query in either panel to load it into the SQL editor.
+
+## Table Interactions
+
+Tables support multiple interaction methods in the tree panel:
+
+### Click Behavior
+
+| Action | SQL Mode | Visual Mode |
+|--------|----------|-------------|
+| **Single Click** | Inserts table reference at cursor | No action |
+| **Double Click** | Generates `SELECT * FROM table LIMIT 1000` | Adds table to canvas |
+| **Right Click** | Opens context menu with SQL templates | Opens context menu (switches to SQL mode) |
+
+### Drag-and-Drop Behavior
+
+Tables are **always draggable** in both SQL and Visual modes. The drop behavior depends on the target:
+
+| Drop Target | Action |
+|-------------|--------|
+| SQL Editor | Inserts `SELECT * FROM table_name LIMIT 1000` and switches to SQL mode |
+| Visual Canvas | Adds table card to canvas and switches to Visual mode |
+
+## Visual Query Builder
+
+### Adding Tables
+
+1. **Drag from Tree**: Drag a table from the left panel onto the canvas
+2. **Double-Click**: Double-click a table in the tree to add it to the canvas
+
+Tables appear as cards showing the table name and columns with checkboxes.
+
+### Creating Joins
+
+There are multiple ways to create joins:
+
+#### 1. Auto-Join Detection (Automatic)
+
+When you add a table to the canvas, the system automatically detects potential joins:
+
+- **High Confidence**: Matching ID columns (`id`, `_id`, `_key`, `_pk`) or foreign key patterns (`table_id` to `id`)
+- **Medium Confidence**: Matching column names ending in `_id`, `_key`, or exact name matches
+
+**High-confidence joins are automatically created** when you add a table. For example, if you add a `people` table with a `player_id` column to a canvas that already has a `batting` table with `player_id`, an INNER JOIN is automatically created.
+
+#### 2. Drag Column to Column (Manual)
+
+1. Drag a column from one table card
+2. Drop it onto a column in another table card
+3. A join is created between those columns
+
+#### 3. Link Button (Manual)
+
+1. Click the link icon on a table card (only visible when multiple tables are on canvas)
+2. Opens the join dialog to configure the join
+
+#### 4. Click Existing Join Box (Edit)
+
+Click on a join box between tables to open the join configuration dialog.
+
+### Join Types
+
+Joins are visualized with colored boxes between table cards:
+
+| Join Type | Color | Description |
+|-----------|-------|-------------|
+| **INNER** | Blue | Returns only matching rows from both tables |
+| **LEFT** | Green | Returns all rows from left table, matched rows from right |
+| **RIGHT** | Amber | Returns all rows from right table, matched rows from left |
+| **FULL** | Purple | Returns all rows from both tables |
+
+### Changing Join Type
+
+**Right-Click on Join Box**: Cycles through join types in order:
+```
+INNER → LEFT → RIGHT → FULL → INNER
+```
+
+**Click on Join Box**: Opens the join configuration dialog to:
+- Change join type via dropdown
+- Change the join columns
+- Delete the join
+
+### Selecting Columns
+
+- Check/uncheck columns in table cards to include them in the SELECT clause
+- If no columns are selected, `SELECT *` is used
+- The Field Selection panel below the canvas shows all selected columns
+- Click X on a column chip to remove it, or "Clear All" to deselect all
+
+### Query Modifiers
+
+Below the canvas are three collapsible panels:
+
+1. **Filters**: Add WHERE conditions with column, operator, and value
+2. **Sort**: Add ORDER BY with column and direction (ASC/DESC)
+3. **Aggregation**: Enable GROUP BY with aggregate functions (COUNT, SUM, AVG, MIN, MAX)
+
+### Generated SQL
+
+Click "View SQL" to see the generated SQL query. The SQL generator:
+
+- Builds SELECT clause from selected columns
+- Constructs JOIN graph using BFS traversal
+- Handles multiple join paths correctly
+- Warns about unjoined tables (Cartesian product)
+- Auto-adds `LIMIT 1000` for safety
+- Sanitizes identifiers to prevent SQL injection
+
+### Example Generated SQL
+
+```sql
+SELECT
+  t0.player_id,
+  t0.year_id,
+  t0.h AS hits,
+  t1.first_name,
+  t1.last_name
+FROM baseball_imported_batting AS t0
+INNER JOIN baseball_imported_people AS t1
+  ON t0.player_id = t1.player_id
+WHERE t0.year_id > 2000
+ORDER BY t0.h DESC
+LIMIT 1000
+```
 
 ## SQL Execution
 
@@ -57,12 +263,30 @@ Queries are executed using DuckDB against Iceberg tables:
 
 Both formats work in SQL:
 ```sql
--- Dotted format (auto-converted)
+-- Dotted format (auto-converted internally)
 SELECT * FROM baseball.imported.batting
 
--- Underscore format
+-- Underscore format (direct)
 SELECT * FROM baseball_imported_batting
 ```
+
+### Results Panel
+
+Query results display below the editor:
+
+- Row count and column count
+- Execution time in milliseconds
+- Horizontally scrollable table with sticky headers
+- Export to CSV button
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+Enter | Execute query |
+| F5 | Execute query |
+| Ctrl+Shift+F | Format SQL |
+| Ctrl+Space | Autocomplete |
 
 ## API Endpoints
 
@@ -116,33 +340,22 @@ GET /query/{namespace}/{table_name}?limit=100
 GET /query/{namespace}/{table_name}/count
 ```
 
-## Visual Query Builder
-
-### Creating Joins
-
-1. Drag first table to canvas
-2. Drag second table to canvas
-3. Drag a column from one table to a column on another
-4. A join is created between those columns
-5. Select join type from dropdown
-
-### Generated SQL Example
-
-```sql
-SELECT t0.player_id, t0.year_id, t1.first_name, t1.last_name
-FROM baseball.imported.batting AS t0
-INNER JOIN baseball.imported.people AS t1
-  ON t0.player_id = t1.player_id
-LIMIT 100
-```
-
 ## UI Components
 
-- `ui/components/query/query-tab.tsx` - Main query interface
-- `ui/components/query/table-browser.tsx` - Hierarchical table tree
-- `ui/components/query/visual-query-builder.tsx` - Drag-and-drop builder
-- `ui/components/query/sql-editor.tsx` - SQL text editor
-- `ui/components/query/results-viewer.tsx` - Results display with slider
+| Component | Location | Purpose |
+|-----------|----------|---------|
+| `query-tab.tsx` | `ui/components/query/` | Main query interface container |
+| `table-tree.tsx` | `ui/components/query/` | Hierarchical table browser with context menu |
+| `sql-editor.tsx` | `ui/components/query/` | SQL code editor |
+| `visual-builder.tsx` | `ui/components/query/visual-builder/` | Visual query builder |
+| `table-card.tsx` | `ui/components/query/visual-builder/` | Draggable table card |
+| `join-line.tsx` | `ui/components/query/visual-builder/` | SVG join visualization |
+| `join-dialog.tsx` | `ui/components/query/visual-builder/` | Join configuration dialog |
+| `join-detection.ts` | `ui/components/query/visual-builder/` | Auto-join suggestion algorithm |
+| `sql-generator.ts` | `ui/components/query/visual-builder/` | Generates SQL from visual state |
+| `results-panel.tsx` | `ui/components/query/` | Query results display |
+| `query-history.tsx` | `ui/components/query/` | Query history panel |
+| `saved-queries.tsx` | `ui/components/query/` | Saved queries panel |
 
 ## Notes
 
@@ -150,3 +363,5 @@ LIMIT 100
 - Maximum 10,000 rows returned by default
 - Use LIMIT clause for large tables
 - Results can be exported to CSV
+- Query history is stored in browser localStorage
+- Visual builder state is not persisted between sessions

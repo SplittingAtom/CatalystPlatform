@@ -1,18 +1,23 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { Search, Wand2 } from "lucide-react";
+import { History, Bookmark } from "lucide-react";
 import { DndContext, DragEndEvent, DragOverlay, DragStartEvent, useSensor, useSensors, PointerSensor } from "@dnd-kit/core";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableTree } from "./table-tree";
 import { SqlEditor, createSqlWithTable } from "./sql-editor";
 import { VisualBuilder, VisualBuilderRef } from "./visual-builder";
+import { QueryHistory } from "./query-history";
+import { SavedQueries } from "./saved-queries";
 import { QueryMode, DRAG_TYPES, DragTableData, DragColumnData } from "./types";
+
+type RightPanel = "history" | "saved" | null;
 
 export function QueryTab() {
   const [mode, setMode] = useState<QueryMode>("sql");
   const [sql, setSql] = useState("");
   const [activeDragItem, setActiveDragItem] = useState<DragTableData | null>(null);
+  const [rightPanel, setRightPanel] = useState<RightPanel>(null);
 
   // Ref to access VisualBuilder's addTable method
   const visualBuilderRef = useRef<VisualBuilderRef>(null);
@@ -34,6 +39,38 @@ export function QueryTab() {
     }
   }
 
+  // Handle table double-click to add to visual canvas
+  function handleTableDoubleClick(domain: string, database: string, table: string) {
+    if (mode === "visual") {
+      visualBuilderRef.current?.addTable(domain, database, table);
+    } else {
+      // In SQL mode, double-click generates a full SELECT query
+      const tableName = `${domain}_${database}_${table}`;
+      setSql(`SELECT *\nFROM ${tableName}\nLIMIT 1000`);
+    }
+  }
+
+  // Handle generating a query from context menu
+  function handleGenerateQuery(query: string) {
+    setSql(query);
+    if (mode !== "sql") {
+      setMode("sql");
+    }
+  }
+
+  // Handle loading a query from history or saved queries
+  function handleLoadQuery(querySql: string) {
+    setSql(querySql);
+    if (mode === "visual") {
+      setMode("sql");
+    }
+  }
+
+  // Toggle right panel
+  function toggleRightPanel(panel: RightPanel) {
+    setRightPanel((prev) => (prev === panel ? null : panel));
+  }
+
   // Drag handlers
   function handleDragStart(event: DragStartEvent) {
     const data = event.active.data.current;
@@ -46,16 +83,16 @@ export function QueryTab() {
     const { active, over } = event;
     setActiveDragItem(null);
 
-    // Only handle drops in visual mode
-    if (mode !== "visual") return;
+    const data = active.data.current as DragTableData;
 
-    // Check if dropped on canvas (table drop)
-    if (over?.id === "visual-canvas") {
-      const data = active.data.current as DragTableData;
-      if (data && data.type === DRAG_TYPES.TABLE) {
-        // Call the VisualBuilder's addTable method
-        visualBuilderRef.current?.addTable(data.domain, data.database, data.table);
+    // Handle drops on visual canvas
+    if (over?.id === "visual-canvas" && data?.type === DRAG_TYPES.TABLE) {
+      visualBuilderRef.current?.addTable(data.domain, data.database, data.table);
+      // Switch to visual mode if not already
+      if (mode !== "visual") {
+        setMode("visual");
       }
+      return;
     }
 
     // Check if column dropped on another column (join creation)
@@ -82,46 +119,75 @@ export function QueryTab() {
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
     >
-      <div className="flex gap-6 h-full">
+      <div className="flex gap-4 h-full">
         {/* Tables Tree */}
         <TableTree
           onTableClick={handleTableClick}
-          draggable={mode === "visual"}
+          onTableDoubleClick={handleTableDoubleClick}
+          onGenerateQuery={handleGenerateQuery}
+          mode={mode}
+          onModeChange={setMode}
         />
 
         {/* Query Interface */}
-        <div className="flex-1 flex flex-col">
+        <div className="flex-1 flex flex-col min-w-0">
           <Tabs
             value={mode}
             onValueChange={(v) => setMode(v as QueryMode)}
-            className="flex-1 flex flex-col"
+            className="flex-1 flex flex-col min-h-0"
           >
-            <TabsList className="w-fit mb-4">
-              <TabsTrigger value="sql" className="flex items-center gap-2">
-                <Search className="h-4 w-4" />
-                SQL
-              </TabsTrigger>
-              <TabsTrigger value="visual" className="flex items-center gap-2">
-                <Wand2 className="h-4 w-4" />
-                Visual
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="sql" className="flex-1 mt-0">
-              <SqlEditor initialSql={sql} onSqlChange={setSql} />
+            <TabsContent value="sql" className="flex-1 mt-0 min-h-0 flex flex-col">
+              <div className="flex-1 min-h-0">
+                <SqlEditor
+                  initialSql={sql}
+                  onSqlChange={setSql}
+                  rightPanel={rightPanel}
+                  onToggleRightPanel={toggleRightPanel}
+                />
+              </div>
             </TabsContent>
 
-            <TabsContent value="visual" className="flex-1 mt-0">
+            <TabsContent value="visual" className="flex-1 mt-0 min-h-0 flex flex-col">
               <VisualBuilder
                 ref={visualBuilderRef}
                 onSwitchToSql={(generatedSql) => {
                   setSql(generatedSql);
                   setMode("sql");
                 }}
+                rightPanel={rightPanel}
+                onToggleRightPanel={toggleRightPanel}
               />
             </TabsContent>
           </Tabs>
         </div>
+
+        {/* Right Panel - History / Saved Queries */}
+        {rightPanel && (
+          <div className="w-72 border rounded-lg bg-card flex flex-col overflow-hidden">
+            <Tabs
+              value={rightPanel}
+              onValueChange={(v) => setRightPanel(v as RightPanel)}
+              className="flex-1 flex flex-col"
+            >
+              <TabsList className="w-full rounded-none border-b">
+                <TabsTrigger value="history" className="flex-1 text-xs">
+                  <History className="h-3 w-3 mr-1" />
+                  History
+                </TabsTrigger>
+                <TabsTrigger value="saved" className="flex-1 text-xs">
+                  <Bookmark className="h-3 w-3 mr-1" />
+                  Saved
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="history" className="flex-1 mt-0 overflow-hidden">
+                <QueryHistory onLoadQuery={handleLoadQuery} />
+              </TabsContent>
+              <TabsContent value="saved" className="flex-1 mt-0 overflow-hidden">
+                <SavedQueries onLoadQuery={handleLoadQuery} currentSql={sql} />
+              </TabsContent>
+            </Tabs>
+          </div>
+        )}
       </div>
 
       {/* Drag overlay */}

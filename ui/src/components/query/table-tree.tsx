@@ -1,16 +1,103 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, GripVertical } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useState, useEffect, useMemo, useCallback } from "react";
+import {
+  ChevronRight,
+  ChevronDown,
+  Database,
+  Table2,
+  Folder,
+  GripVertical,
+  Search,
+  Type,
+  Hash,
+  Calendar,
+  ToggleLeft,
+  Clock,
+  Binary,
+  List,
+  FileText,
+  Wand2,
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { getCatalogTree } from "@/lib/api";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { getCatalogTree, getFullTableInfo } from "@/lib/api";
 import { useDraggable } from "@dnd-kit/core";
-import { CatalogTree, DRAG_TYPES, DragTableData } from "./types";
+import { CatalogTree, DRAG_TYPES, DragTableData, QueryMode } from "./types";
 
 interface TableTreeProps {
   onTableClick?: (domain: string, database: string, table: string) => void;
-  draggable?: boolean;
+  onTableDoubleClick?: (domain: string, database: string, table: string) => void;
+  onGenerateQuery?: (query: string) => void;
+  mode?: QueryMode;
+  onModeChange?: (mode: QueryMode) => void;
+}
+
+// Table schema cache for tooltips
+interface TableMetaCache {
+  [key: string]: {
+    rowCount?: number;
+    columnCount?: number;
+    columns?: Array<{ name: string; type: string }>;
+    loading: boolean;
+  };
+}
+
+// Field type icon component
+function FieldTypeIcon({ type }: { type: string }) {
+  const normalizedType = type.toLowerCase();
+
+  if (normalizedType.includes("string") || normalizedType.includes("varchar") || normalizedType.includes("char") || normalizedType.includes("text")) {
+    return <Type className="h-3 w-3 text-green-500" />;
+  }
+  if (normalizedType.includes("int") || normalizedType.includes("long") || normalizedType.includes("short") || normalizedType.includes("decimal") || normalizedType.includes("float") || normalizedType.includes("double") || normalizedType.includes("number") || normalizedType.includes("numeric")) {
+    return <Hash className="h-3 w-3 text-blue-500" />;
+  }
+  if (normalizedType.includes("timestamp") || normalizedType.includes("datetime")) {
+    return <Clock className="h-3 w-3 text-purple-500" />;
+  }
+  if (normalizedType.includes("date")) {
+    return <Calendar className="h-3 w-3 text-orange-500" />;
+  }
+  if (normalizedType.includes("bool")) {
+    return <ToggleLeft className="h-3 w-3 text-pink-500" />;
+  }
+  if (normalizedType.includes("binary") || normalizedType.includes("bytes")) {
+    return <Binary className="h-3 w-3 text-gray-500" />;
+  }
+  if (normalizedType.includes("array") || normalizedType.includes("list")) {
+    return <List className="h-3 w-3 text-cyan-500" />;
+  }
+  return <FileText className="h-3 w-3 text-muted-foreground" />;
+}
+
+// Get database icon color based on quality tier
+function getDatabaseIconColor(quality?: string): string {
+  switch (quality) {
+    case "bronze":
+      return "text-amber-500";
+    case "silver":
+      return "text-slate-400";
+    case "gold":
+      return "text-yellow-500";
+    default:
+      return "text-yellow-500"; // Default yellow for unknown tiers
+  }
 }
 
 // Draggable table item component
@@ -19,13 +106,19 @@ function DraggableTableItem({
   database,
   table,
   onTableClick,
+  onTableDoubleClick,
+  onGenerateQuery,
   draggable,
+  tableMeta,
 }: {
   domain: string;
   database: string;
   table: string;
   onTableClick?: (domain: string, database: string, table: string) => void;
+  onTableDoubleClick?: (domain: string, database: string, table: string) => void;
+  onGenerateQuery?: (query: string) => void;
   draggable?: boolean;
+  tableMeta?: TableMetaCache[string];
 }) {
   const fullName = `${domain}.${database}.${table}`;
 
@@ -41,29 +134,126 @@ function DraggableTableItem({
     disabled: !draggable,
   });
 
+  const tooltipContent = useMemo(() => {
+    if (!tableMeta) {
+      return (
+        <div className="space-y-1">
+          <p className="font-semibold">{fullName}</p>
+          <p className="text-muted-foreground text-[10px]">Hover to load info</p>
+        </div>
+      );
+    }
+    if (tableMeta.loading) {
+      return (
+        <div className="space-y-1">
+          <p className="font-semibold">{fullName}</p>
+          <p className="text-muted-foreground text-[10px]">Loading...</p>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-1 min-w-[200px]">
+        <p className="font-semibold">{table}</p>
+        <p className="text-[10px] text-muted-foreground">{fullName}</p>
+        <div className="flex gap-4 mt-1">
+          {tableMeta.rowCount !== undefined && (
+            <div>
+              <span className="text-muted-foreground">Rows:</span>{" "}
+              <span className="font-medium">{tableMeta.rowCount.toLocaleString()}</span>
+            </div>
+          )}
+          {tableMeta.columnCount !== undefined && (
+            <div>
+              <span className="text-muted-foreground">Columns:</span>{" "}
+              <span className="font-medium">{tableMeta.columnCount}</span>
+            </div>
+          )}
+        </div>
+        {tableMeta.columns && tableMeta.columns.length > 0 && (
+          <div className="mt-2 space-y-0.5 max-h-40 overflow-y-auto">
+            {tableMeta.columns.slice(0, 8).map((col) => (
+              <div key={col.name} className="flex items-center gap-1.5 text-[10px]">
+                <FieldTypeIcon type={col.type} />
+                <span className="font-mono truncate">{col.name}</span>
+                <span className="text-muted-foreground">({col.type})</span>
+              </div>
+            ))}
+            {tableMeta.columns.length > 8 && (
+              <p className="text-[10px] text-muted-foreground">
+                +{tableMeta.columns.length - 8} more columns
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }, [tableMeta, table, fullName]);
+
+  const tableIdentifier = `${domain}_${database}_${table}`;
+
   return (
-    <button
-      ref={setNodeRef}
-      onClick={() => onTableClick?.(domain, database, table)}
-      className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm hover:bg-accent ${
-        isDragging ? "opacity-50" : ""
-      }`}
-      {...(draggable ? { ...attributes, ...listeners } : {})}
-    >
-      {draggable && (
-        <GripVertical className="h-3 w-3 text-muted-foreground cursor-grab" />
-      )}
-      <Table2 className="h-3.5 w-3.5 flex-shrink-0" />
-      <span className="truncate">{table}</span>
-    </button>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div>
+          <Tooltip delayDuration={300}>
+            <TooltipTrigger asChild>
+              <button
+                ref={setNodeRef}
+                onClick={() => onTableClick?.(domain, database, table)}
+                onDoubleClick={() => onTableDoubleClick?.(domain, database, table)}
+                className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm hover:bg-accent ${
+                  isDragging ? "opacity-50" : ""
+                }`}
+                {...(draggable ? { ...attributes, ...listeners } : {})}
+              >
+                {draggable && (
+                  <GripVertical className="h-3 w-3 text-muted-foreground cursor-grab" />
+                )}
+                <Table2 className="h-3.5 w-3.5 flex-shrink-0" />
+                <span className="truncate">{table}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="bg-popover text-popover-foreground border">
+              {tooltipContent}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-56">
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT *\nFROM ${tableIdentifier}\nLIMIT 1000`)}
+        >
+          SELECT * FROM {table}
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT COUNT(*)\nFROM ${tableIdentifier}`)}
+        >
+          SELECT COUNT(*) FROM {table}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT\n  *\nFROM ${tableIdentifier}\nWHERE 1=1\nLIMIT 1000`)}
+        >
+          SELECT with WHERE template
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT\n  column1,\n  column2\nFROM ${tableIdentifier}\nGROUP BY column1\nORDER BY column1`)}
+        >
+          SELECT with GROUP BY template
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
-export function TableTree({ onTableClick, draggable = false }: TableTreeProps) {
+export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, mode, onModeChange }: TableTreeProps) {
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
   const [expandedDatabases, setExpandedDatabases] = useState<Set<string>>(new Set());
+  const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
+  const [tableMeta, setTableMeta] = useState<TableMetaCache>({});
 
   useEffect(() => {
     loadCatalog();
@@ -88,6 +278,45 @@ export function TableTree({ onTableClick, draggable = false }: TableTreeProps) {
     setLoading(false);
   }
 
+  // Load table metadata on hover for tooltips
+  const loadTableMeta = useCallback(async (domain: string, database: string, table: string) => {
+    const key = `${domain}.${database}.${table}`;
+    if (tableMeta[key] && !tableMeta[key].loading) return; // Already loaded
+    if (tableMeta[key]?.loading) return; // Currently loading
+
+    setTableMeta((prev) => ({
+      ...prev,
+      [key]: { loading: true },
+    }));
+
+    try {
+      const result = await getFullTableInfo(domain, database, table);
+      if (result.data) {
+        setTableMeta((prev) => ({
+          ...prev,
+          [key]: {
+            loading: false,
+            columnCount: result.data!.schema.length,
+            columns: result.data!.schema.map((c) => ({ name: c.name, type: c.type })),
+            rowCount: result.data!.snapshots?.[0]?.summary?.["total-records"]
+              ? parseInt(result.data!.snapshots[0].summary["total-records"], 10)
+              : undefined,
+          },
+        }));
+      } else {
+        setTableMeta((prev) => ({
+          ...prev,
+          [key]: { loading: false },
+        }));
+      }
+    } catch {
+      setTableMeta((prev) => ({
+        ...prev,
+        [key]: { loading: false },
+      }));
+    }
+  }, [tableMeta]);
+
   function toggleDomain(domain: string, e: React.MouseEvent) {
     e.stopPropagation();
     const newExpanded = new Set(expandedDomains);
@@ -110,6 +339,72 @@ export function TableTree({ onTableClick, draggable = false }: TableTreeProps) {
     setExpandedDatabases(newExpanded);
   }
 
+  function toggleTable(key: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    const newExpanded = new Set(expandedTables);
+    if (newExpanded.has(key)) {
+      newExpanded.delete(key);
+    } else {
+      newExpanded.add(key);
+      // Load table schema when expanding
+      const [domain, database, table] = key.split(".");
+      loadTableMeta(domain, database, table);
+    }
+    setExpandedTables(newExpanded);
+  }
+
+  // Filter tree based on search query
+  const filteredTree = useMemo(() => {
+    if (!searchQuery.trim()) return tree;
+
+    const query = searchQuery.toLowerCase();
+    const filtered: CatalogTree = {};
+
+    for (const [domain, domainData] of Object.entries(tree)) {
+      const filteredDatabases: CatalogTree[string]["databases"] = {};
+
+      for (const [database, dbData] of Object.entries(domainData.databases)) {
+        const filteredTables = dbData.tables.filter(
+          (table) =>
+            table.toLowerCase().includes(query) ||
+            database.toLowerCase().includes(query) ||
+            domain.toLowerCase().includes(query)
+        );
+
+        if (filteredTables.length > 0) {
+          filteredDatabases[database] = {
+            ...dbData,
+            tables: filteredTables,
+          };
+        }
+      }
+
+      if (Object.keys(filteredDatabases).length > 0) {
+        filtered[domain] = { databases: filteredDatabases };
+      }
+    }
+
+    return filtered;
+  }, [tree, searchQuery]);
+
+  // Auto-expand filtered results
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      const newExpandedDomains = new Set<string>();
+      const newExpandedDatabases = new Set<string>();
+
+      for (const domain of Object.keys(filteredTree)) {
+        newExpandedDomains.add(domain);
+        for (const database of Object.keys(filteredTree[domain].databases)) {
+          newExpandedDatabases.add(`${domain}.${database}`);
+        }
+      }
+
+      setExpandedDomains(newExpandedDomains);
+      setExpandedDatabases(newExpandedDatabases);
+    }
+  }, [filteredTree, searchQuery]);
+
   if (loading) {
     return (
       <Card className="w-72 flex-shrink-0 flex flex-col">
@@ -127,90 +422,162 @@ export function TableTree({ onTableClick, draggable = false }: TableTreeProps) {
   }
 
   return (
-    <Card className="w-72 flex-shrink-0 flex flex-col">
-      <CardHeader className="flex-shrink-0 pb-2">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Database className="h-5 w-5" />
-          Tables
-        </CardTitle>
-        <CardDescription className="text-xs">
-          {draggable ? "Drag tables to canvas" : "Click to insert table reference"}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex-1 overflow-hidden">
-        <ScrollArea className="h-full">
-          {Object.keys(tree).length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground text-sm">
-              No tables found. Use the Ingestion tab to add data.
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {Object.entries(tree).map(([domain, data]) => (
-                <div key={domain}>
-                  {/* Domain */}
-                  <button
-                    onClick={(e) => toggleDomain(domain, e)}
-                    className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent"
-                  >
-                    <span className="hover:bg-accent/50 rounded p-0.5">
-                      {expandedDomains.has(domain) ? (
-                        <ChevronDown className="h-4 w-4" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
-                    </span>
-                    <Folder className="h-4 w-4 text-blue-500" />
-                    <span className="font-medium text-sm">{domain}</span>
-                  </button>
+    <TooltipProvider>
+      <Card className="w-72 flex-shrink-0 flex flex-col">
+        <CardHeader className="flex-shrink-0 pb-2">
+          <div className="flex items-center justify-between">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Database className="h-5 w-5" />
+              Tables
+            </CardTitle>
+            {mode && onModeChange && (
+              <Tabs value={mode} onValueChange={(v) => onModeChange(v as QueryMode)}>
+                <TabsList className="h-7">
+                  <TabsTrigger value="sql" className="text-xs px-2 h-5">
+                    <Search className="h-3 w-3 mr-1" />
+                    SQL
+                  </TabsTrigger>
+                  <TabsTrigger value="visual" className="text-xs px-2 h-5">
+                    <Wand2 className="h-3 w-3 mr-1" />
+                    Visual
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="flex-1 overflow-hidden flex flex-col gap-2">
+          {/* Search input */}
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search tables..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-8 h-9 text-sm"
+            />
+          </div>
 
-                  {expandedDomains.has(domain) && (
-                    <div className="ml-4">
-                      {Object.entries(data.databases).map(([database, dbData]) => {
-                        const dbKey = `${domain}.${database}`;
-                        return (
-                          <div key={dbKey}>
-                            {/* Database */}
-                            <button
-                              onClick={(e) => toggleDatabase(dbKey, e)}
-                              className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent"
-                            >
-                              <span className="hover:bg-accent/50 rounded p-0.5">
-                                {expandedDatabases.has(dbKey) ? (
-                                  <ChevronDown className="h-4 w-4" />
-                                ) : (
-                                  <ChevronRight className="h-4 w-4" />
-                                )}
-                              </span>
-                              <Database className="h-4 w-4 text-yellow-500" />
-                              <span className="text-sm">{database}</span>
-                            </button>
+          <ScrollArea className="flex-1">
+            {Object.keys(filteredTree).length === 0 ? (
+              <div className="text-center py-8 text-muted-foreground text-sm">
+                {searchQuery ? "No tables match your search" : "No tables found. Use the Ingestion tab to add data."}
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {Object.entries(filteredTree).map(([domain, data]) => (
+                  <div key={domain}>
+                    {/* Domain */}
+                    <button
+                      onClick={(e) => toggleDomain(domain, e)}
+                      className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <span className="hover:bg-accent/50 rounded p-0.5">
+                        {expandedDomains.has(domain) ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                      </span>
+                      <Folder className="h-4 w-4 text-blue-500" />
+                      <span className="font-medium text-sm">{domain}</span>
+                    </button>
 
-                            {/* Tables */}
-                            {expandedDatabases.has(dbKey) && (
-                              <div className="ml-8 space-y-0.5">
-                                {dbData.tables.map((table) => (
-                                  <DraggableTableItem
-                                    key={`${dbKey}.${table}`}
-                                    domain={domain}
-                                    database={database}
-                                    table={table}
-                                    onTableClick={onTableClick}
-                                    draggable={draggable}
-                                  />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </ScrollArea>
-      </CardContent>
-    </Card>
+                    {expandedDomains.has(domain) && (
+                      <div className="ml-4">
+                        {Object.entries(data.databases).map(([database, dbData]) => {
+                          const dbKey = `${domain}.${database}`;
+                          // Try to get quality from database name pattern
+                          const quality = dbData.quality ||
+                            (database.includes("bronze") ? "bronze" :
+                             database.includes("silver") ? "silver" :
+                             database.includes("gold") ? "gold" : undefined);
+                          return (
+                            <div key={dbKey}>
+                              {/* Database */}
+                              <button
+                                onClick={(e) => toggleDatabase(dbKey, e)}
+                                className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent"
+                              >
+                                <span className="hover:bg-accent/50 rounded p-0.5">
+                                  {expandedDatabases.has(dbKey) ? (
+                                    <ChevronDown className="h-4 w-4" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4" />
+                                  )}
+                                </span>
+                                <Database className={`h-4 w-4 ${getDatabaseIconColor(quality)}`} />
+                                <span className="text-sm">{database}</span>
+                              </button>
+
+                              {/* Tables */}
+                              {expandedDatabases.has(dbKey) && (
+                                <div className="ml-4 space-y-0.5">
+                                  {dbData.tables.map((table) => {
+                                    const tableKey = `${domain}.${database}.${table}`;
+                                    return (
+                                      <div key={tableKey}>
+                                        {/* Table with expand/collapse for fields */}
+                                        <div className="flex items-center">
+                                          <button
+                                            onClick={(e) => toggleTable(tableKey, e)}
+                                            className="p-0.5 hover:bg-accent/50 rounded"
+                                          >
+                                            {expandedTables.has(tableKey) ? (
+                                              <ChevronDown className="h-3 w-3" />
+                                            ) : (
+                                              <ChevronRight className="h-3 w-3" />
+                                            )}
+                                          </button>
+                                          <div
+                                            className="flex-1"
+                                            onMouseEnter={() => loadTableMeta(domain, database, table)}
+                                          >
+                                            <DraggableTableItem
+                                              domain={domain}
+                                              database={database}
+                                              table={table}
+                                              onTableClick={onTableClick}
+                                              onTableDoubleClick={onTableDoubleClick}
+                                              onGenerateQuery={onGenerateQuery}
+                                              draggable={true}
+                                              tableMeta={tableMeta[tableKey]}
+                                            />
+                                          </div>
+                                        </div>
+
+                                        {/* Fields (when table is expanded) */}
+                                        {expandedTables.has(tableKey) && tableMeta[tableKey]?.columns && (
+                                          <div className="ml-8 space-y-0.5 py-1">
+                                            {tableMeta[tableKey].columns!.map((col) => (
+                                              <div
+                                                key={col.name}
+                                                className="flex items-center gap-2 px-2 py-0.5 text-xs text-muted-foreground"
+                                              >
+                                                <FieldTypeIcon type={col.type} />
+                                                <span className="font-mono truncate">{col.name}</span>
+                                                <span className="text-[10px]">({col.type})</span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </ScrollArea>
+        </CardContent>
+      </Card>
+    </TooltipProvider>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { X, GripVertical, ChevronDown, ChevronUp, Link2 } from "lucide-react";
+import { X, GripVertical, ChevronDown, ChevronUp, Link2, Hash } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,7 @@ interface TableCardProps {
   onColumnSelect: (tableId: string, column: string, selected: boolean) => void;
   onCreateJoin?: (tableId: string) => void;
   showLinkButton?: boolean;
+  rowCount?: number;
 }
 
 function DroppableColumn({
@@ -71,9 +72,10 @@ function DroppableColumn({
       <div
         {...attributes}
         {...listeners}
-        className="cursor-grab opacity-0 group-hover:opacity-100 transition-opacity"
+        className="cursor-grab text-muted-foreground/50 hover:text-muted-foreground transition-colors"
+        title="Drag to another column to create a join"
       >
-        <GripVertical className="h-3 w-3 text-muted-foreground" />
+        <GripVertical className="h-3 w-3" />
       </div>
       <span className="text-xs font-mono flex-1 truncate">{column}</span>
       <Badge variant="outline" className="text-[10px] px-1 py-0">
@@ -90,6 +92,7 @@ export function TableCard({
   onColumnSelect,
   onCreateJoin,
   showLinkButton = false,
+  rowCount,
 }: TableCardProps) {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -98,6 +101,7 @@ export function TableCard({
   const allSelected = table.schema.columns.every((c) =>
     selectedColumnNames.has(c.name)
   );
+  const noneSelected = selectedColumnNames.size === 0;
 
   function handleSelectAll() {
     const selectAll = !allSelected;
@@ -108,16 +112,25 @@ export function TableCard({
     }
   }
 
+  // Double-click to collapse/expand
+  function handleHeaderDoubleClick() {
+    setCollapsed(!collapsed);
+  }
+
   return (
     <Card
-      className="w-56 shadow-md border-2 border-border/50 hover:border-primary/30 transition-colors"
+      className="w-60 shadow-md border-2 border-border/50 hover:border-primary/30 transition-colors"
       style={{
         position: "absolute",
         left: table.position.x,
         top: table.position.y,
+        zIndex: 20,
       }}
     >
-      <CardHeader className="p-2 pb-1">
+      <CardHeader
+        className="p-2 pb-1 cursor-pointer select-none"
+        onDoubleClick={handleHeaderDoubleClick}
+      >
         <div className="flex items-center justify-between">
           <CardTitle className="text-xs font-semibold truncate flex-1">
             {table.schema.table}
@@ -128,7 +141,10 @@ export function TableCard({
                 variant="ghost"
                 size="icon"
                 className="h-5 w-5 text-primary"
-                onClick={() => onCreateJoin(table.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCreateJoin(table.id);
+                }}
                 title="Create join with another table"
               >
                 <Link2 className="h-3 w-3" />
@@ -138,7 +154,10 @@ export function TableCard({
               variant="ghost"
               size="icon"
               className="h-5 w-5"
-              onClick={() => setCollapsed(!collapsed)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCollapsed(!collapsed);
+              }}
             >
               {collapsed ? (
                 <ChevronDown className="h-3 w-3" />
@@ -150,7 +169,10 @@ export function TableCard({
               variant="ghost"
               size="icon"
               className="h-5 w-5 text-muted-foreground hover:text-destructive"
-              onClick={() => onRemove(table.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove(table.id);
+              }}
             >
               <X className="h-3 w-3" />
             </Button>
@@ -162,20 +184,27 @@ export function TableCard({
       </CardHeader>
       {!collapsed && (
         <CardContent className="p-2 pt-0">
-          <div className="flex items-center justify-between mb-1">
+          {/* Select all checkbox in header */}
+          <div className="flex items-center justify-between mb-1 pb-1 border-b">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id={`select-all-${table.id}`}
+                checked={allSelected}
+                onCheckedChange={handleSelectAll}
+                className="h-3.5 w-3.5"
+              />
+              <label
+                htmlFor={`select-all-${table.id}`}
+                className="text-[10px] text-muted-foreground cursor-pointer"
+              >
+                Select all
+              </label>
+            </div>
             <span className="text-[10px] text-muted-foreground">
-              {selectedForTable.length}/{table.schema.columns.length} columns
+              {selectedForTable.length}/{table.schema.columns.length}
             </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-5 text-[10px] px-1"
-              onClick={handleSelectAll}
-            >
-              {allSelected ? "Deselect all" : "Select all"}
-            </Button>
           </div>
-          <ScrollArea className="h-36">
+          <ScrollArea className="h-32">
             <div className="space-y-0.5">
               {table.schema.columns.map((col) => (
                 <DroppableColumn
@@ -191,6 +220,22 @@ export function TableCard({
               ))}
             </div>
           </ScrollArea>
+          {/* Footer with row count */}
+          <div className="flex items-center justify-between mt-2 pt-1 border-t text-[10px] text-muted-foreground">
+            <div className="flex items-center gap-1">
+              <Hash className="h-3 w-3" />
+              {rowCount !== undefined ? (
+                <span>{rowCount.toLocaleString()} rows</span>
+              ) : (
+                <span>{table.schema.columns.length} columns</span>
+              )}
+            </div>
+            {selectedForTable.length > 0 && (
+              <Badge variant="secondary" className="text-[10px] px-1 py-0">
+                {selectedForTable.length} selected
+              </Badge>
+            )}
+          </div>
         </CardContent>
       )}
     </Card>

@@ -6,20 +6,31 @@ interface JoinLineProps {
   join: JoinConfig;
   tables: CanvasTable[];
   onJoinClick?: (joinId: string) => void;
+  onJoinTypeToggle?: (joinId: string) => void;
   selected?: boolean;
+  renderMode: "lines" | "boxes";
 }
 
-const JOIN_COLORS: Record<JoinType, string> = {
-  INNER: "#3b82f6", // blue
-  LEFT: "#22c55e", // green
-  RIGHT: "#f59e0b", // amber
-  FULL: "#8b5cf6", // purple
+const JOIN_TYPE_LABELS: Record<JoinType, string> = {
+  INNER: "INNER",
+  LEFT: "LEFT",
+  RIGHT: "RIGHT",
+  FULL: "FULL",
+};
+
+const JOIN_TYPE_COLORS: Record<JoinType, { bg: string; border: string; text: string }> = {
+  INNER: { bg: "#1e3a5f", border: "#3b82f6", text: "#93c5fd" },
+  LEFT: { bg: "#14532d", border: "#22c55e", text: "#86efac" },
+  RIGHT: { bg: "#451a03", border: "#f59e0b", text: "#fcd34d" },
+  FULL: { bg: "#2e1065", border: "#8b5cf6", text: "#c4b5fd" },
 };
 
 const CARD_WIDTH = 224; // w-56 = 14rem = 224px
 const CARD_HEADER_HEIGHT = 40;
+const BOX_WIDTH = 90;
+const BOX_HEIGHT = 50;
 
-export function JoinLine({ join, tables, onJoinClick, selected }: JoinLineProps) {
+function JoinLine({ join, tables, onJoinClick, onJoinTypeToggle, selected, renderMode }: JoinLineProps) {
   const leftTable = tables.find((t) => t.id === join.leftTableId);
   const rightTable = tables.find((t) => t.id === join.rightTableId);
 
@@ -35,73 +46,142 @@ export function JoinLine({ join, tables, onJoinClick, selected }: JoinLineProps)
   // If right table is to the left of left table, swap the connection points
   const swapped = rightX < leftX - CARD_WIDTH;
   const startX = swapped ? leftTable.position.x : leftX;
+  const startY = leftY;
   const endX = swapped ? rightTable.position.x + CARD_WIDTH : rightX;
+  const endY = rightY;
 
-  // Create a curved path
-  const midX = (startX + endX) / 2;
-  const controlOffset = Math.min(80, Math.abs(endX - startX) / 3);
+  // Calculate center point for the join box
+  const centerX = (startX + endX) / 2;
+  const centerY = (startY + endY) / 2;
 
-  const path = `M ${startX} ${leftY}
-                C ${startX + controlOffset} ${leftY},
-                  ${endX - controlOffset} ${rightY},
-                  ${endX} ${rightY}`;
+  // Box position (centered on the midpoint)
+  const boxX = centerX - BOX_WIDTH / 2;
+  const boxY = centerY - BOX_HEIGHT / 2;
 
-  const color = JOIN_COLORS[join.joinType];
+  // Line endpoints at box edges
+  const boxLeftX = boxX;
+  const boxRightX = boxX + BOX_WIDTH;
+  const boxCenterY = centerY;
 
+  const colors = JOIN_TYPE_COLORS[join.joinType];
+  const strokeColor = "#ffffff";
+  const strokeWidth = selected ? 2.5 : 1.5;
+
+  // Render only lines
+  if (renderMode === "lines") {
+    return (
+      <g>
+        {/* Line from left table to box */}
+        <line
+          x1={startX}
+          y1={startY}
+          x2={boxLeftX}
+          y2={boxCenterY}
+          stroke={strokeColor}
+          strokeWidth={strokeWidth}
+          strokeOpacity={0.8}
+        />
+
+        {/* Line from box to right table */}
+        <line
+          x1={boxRightX}
+          y1={boxCenterY}
+          x2={endX}
+          y2={endY}
+          stroke={strokeColor}
+          strokeWidth={strokeWidth}
+          strokeOpacity={0.8}
+        />
+
+        {/* Connection dots at table edges */}
+        <circle
+          cx={startX}
+          cy={startY}
+          r={4}
+          fill={strokeColor}
+          fillOpacity={0.9}
+        />
+        <circle
+          cx={endX}
+          cy={endY}
+          r={4}
+          fill={strokeColor}
+          fillOpacity={0.9}
+        />
+      </g>
+    );
+  }
+
+  // Handle right-click to toggle join type
+  function handleContextMenu(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    onJoinTypeToggle?.(join.id);
+  }
+
+  // Render only boxes
   return (
     <g
       onClick={() => onJoinClick?.(join.id)}
+      onContextMenu={handleContextMenu}
       className="cursor-pointer"
-      style={{ pointerEvents: "stroke" }}
     >
-      {/* Invisible wider path for easier clicking */}
-      <path
-        d={path}
-        fill="none"
-        stroke="transparent"
-        strokeWidth={20}
+      {/* Invisible wider area for easier clicking */}
+      <rect
+        x={boxX - 5}
+        y={boxY - 5}
+        width={BOX_WIDTH + 10}
+        height={BOX_HEIGHT + 10}
+        fill="transparent"
       />
-      {/* Visible path */}
-      <path
-        d={path}
-        fill="none"
-        stroke={color}
-        strokeWidth={selected ? 3 : 2}
-        strokeDasharray={join.joinType === "FULL" ? "5,5" : undefined}
+
+      {/* Join details box */}
+      <rect
+        x={boxX}
+        y={boxY}
+        width={BOX_WIDTH}
+        height={BOX_HEIGHT}
+        rx={6}
+        ry={6}
+        fill={colors.bg}
+        stroke={selected ? "#ffffff" : colors.border}
+        strokeWidth={selected ? 2 : 1}
         className="transition-all"
       />
+
       {/* Join type label */}
       <text
-        x={midX}
-        y={(leftY + rightY) / 2 - 10}
+        x={centerX}
+        y={centerY - 8}
         textAnchor="middle"
-        className="text-[10px] fill-muted-foreground font-medium"
+        fill={colors.text}
+        className="text-[11px] font-semibold"
+        style={{ pointerEvents: "none" }}
       >
-        {join.joinType}
+        {JOIN_TYPE_LABELS[join.joinType]} JOIN
       </text>
+
       {/* Column names */}
       <text
-        x={midX}
-        y={(leftY + rightY) / 2 + 5}
+        x={centerX}
+        y={centerY + 8}
         textAnchor="middle"
-        className="text-[9px] fill-muted-foreground font-mono"
+        fill="#94a3b8"
+        className="text-[9px] font-mono"
+        style={{ pointerEvents: "none" }}
       >
-        {join.leftColumn} = {join.rightColumn}
+        {join.leftColumn}
       </text>
-      {/* Start dot */}
-      <circle
-        cx={startX}
-        cy={leftY}
-        r={4}
-        fill={color}
-      />
-      {/* End dot */}
-      <circle
-        cx={endX}
-        cy={rightY}
-        r={4}
-        fill={color}
-      />
+      <text
+        x={centerX}
+        y={centerY + 18}
+        textAnchor="middle"
+        fill="#64748b"
+        className="text-[9px] font-mono"
+        style={{ pointerEvents: "none" }}
+      >
+        = {join.rightColumn}
+      </text>
     </g>
   );
 }
@@ -111,9 +191,10 @@ interface JoinLinesProps {
   tables: CanvasTable[];
   selectedJoinId?: string;
   onJoinClick?: (joinId: string) => void;
+  onJoinTypeToggle?: (joinId: string) => void;
 }
 
-export function JoinLines({ joins, tables, selectedJoinId, onJoinClick }: JoinLinesProps) {
+export function JoinLines({ joins, tables, selectedJoinId, onJoinClick, onJoinTypeToggle }: JoinLinesProps) {
   if (joins.length === 0 || tables.length === 0) return null;
 
   // Calculate SVG bounds
@@ -129,31 +210,59 @@ export function JoinLines({ joins, tables, selectedJoinId, onJoinClick }: JoinLi
     maxY = Math.max(maxY, table.position.y + 200); // Approximate card height
   }
 
-  const padding = 50;
+  const padding = 80; // Increased padding for join boxes
   const width = maxX - minX + padding * 2;
   const height = maxY - minY + padding * 2;
 
+  const svgStyle = {
+    left: minX - padding,
+    top: minY - padding,
+    width,
+    height,
+  };
+
   return (
-    <svg
-      className="absolute inset-0 pointer-events-none"
-      style={{
-        left: minX - padding,
-        top: minY - padding,
-        width,
-        height,
-      }}
-    >
-      <g transform={`translate(${-minX + padding}, ${-minY + padding})`}>
-        {joins.map((join) => (
-          <JoinLine
-            key={join.id}
-            join={join}
-            tables={tables}
-            onJoinClick={onJoinClick}
-            selected={selectedJoinId === join.id}
-          />
-        ))}
-      </g>
-    </svg>
+    <>
+      {/* Lines layer - behind table cards (z-index: 10) */}
+      <svg
+        className="absolute inset-0 pointer-events-none"
+        style={{ ...svgStyle, zIndex: 10 }}
+      >
+        <g transform={`translate(${-minX + padding}, ${-minY + padding})`}>
+          {joins.map((join) => (
+            <JoinLine
+              key={`line-${join.id}`}
+              join={join}
+              tables={tables}
+              selected={selectedJoinId === join.id}
+              renderMode="lines"
+            />
+          ))}
+        </g>
+      </svg>
+
+      {/* Boxes layer - in front of table cards (z-index: 30) */}
+      <svg
+        className="absolute inset-0 pointer-events-none"
+        style={{ ...svgStyle, zIndex: 30 }}
+      >
+        <g
+          transform={`translate(${-minX + padding}, ${-minY + padding})`}
+          style={{ pointerEvents: "auto" }}
+        >
+          {joins.map((join) => (
+            <JoinLine
+              key={`box-${join.id}`}
+              join={join}
+              tables={tables}
+              onJoinClick={onJoinClick}
+              onJoinTypeToggle={onJoinTypeToggle}
+              selected={selectedJoinId === join.id}
+              renderMode="boxes"
+            />
+          ))}
+        </g>
+      </svg>
+    </>
   );
 }

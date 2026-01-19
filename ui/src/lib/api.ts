@@ -88,7 +88,7 @@ export async function getTableMetadata(namespace: string, table: string) {
 
 export async function getCatalogTree() {
   return fetchApi<{
-    tree: Record<string, { databases: Record<string, { tables: string[]; quality?: string }> }>;
+    tree: Record<string, { databases: Record<string, { tables: string[]; quality?: "bronze" | "silver" | "gold" }> }>;
   }>("/catalog/tree");
 }
 
@@ -149,6 +149,12 @@ export async function getDatabaseInfo(domain: string, database: string) {
 
 export async function getFullTableInfo(domain: string, database: string, table: string) {
   return fetchApi<FullTableInfo>(`/catalog/table/${domain}/${database}/${table}`);
+}
+
+export async function getTableRowCount(domain: string, database: string, table: string) {
+  return fetchApi<QueryResult & { total_count: number }>(
+    `/data/${domain}/${database}/${table}?limit=0`
+  );
 }
 
 // Query
