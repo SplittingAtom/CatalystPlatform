@@ -530,6 +530,8 @@ POST /data/baseball/bronze/batting
 
 ## Configuration
 
+> **Note**: For comprehensive configuration documentation including the database-backed configuration system, feature flags, and audit logging, see [docs/configuration.md](docs/configuration.md). All new features MUST use the configuration management system described there.
+
 ### Environment Setup
 
 The API server loads configuration from environment variables. Create a `.env` file in the project root (use `.env.example` as a template):
@@ -585,13 +587,25 @@ NEXT_PUBLIC_API_URL=http://192.168.1.18:8000
 
 ### Configuration Management
 
-S3 configuration can also be managed via the UI:
-1. Navigate to **Configurations** page (via App Menu)
-2. Update S3 settings in the **Storage (S3)** tab
-3. Click **Test Connection** to verify credentials
-4. Click **Save Configuration** to persist changes
+Configuration can be managed via the UI at **Configurations** page (via App Menu):
 
-Changes are saved to the `.env` file but require an API restart to take full effect.
+**Legacy (S3/Catalog tabs)**:
+1. Update S3 settings in the **Storage (S3)** tab
+2. Click **Test Connection** to verify credentials
+3. Click **Save Configuration** to persist to `.env` file
+
+**Database-backed Configuration (v2)**:
+1. **App Config** tab - CRUD operations with versioning and rollback
+2. **Feature Flags** tab - Toggle features on/off without deployment
+3. **Audit Log** tab - Track all configuration changes
+
+The v2 configuration system stores values in PostgreSQL with:
+- Version history and rollback support
+- Environment support (production, staging, development)
+- Secret masking for sensitive values
+- Hot-reload via cache invalidation (no API restart needed)
+
+**API Endpoints**: `/config/v2/*` - See [docs/configuration.md](docs/configuration.md) for details.
 
 ## Technology Stack
 

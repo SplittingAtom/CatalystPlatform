@@ -41,6 +41,7 @@ Welcome to the Catalyst documentation.
 - [Logs](logs.md) - Application log viewer
 
 ### Reference
+- [Configuration](configuration.md) - Database-backed configuration, feature flags, and audit logging
 - [Authentication](authentication.md) - Supabase auth and RBAC
 - [API Reference](api-reference.md) - Complete API endpoint documentation
 - [Architecture](architecture.md) - System design and technology stack
@@ -82,13 +83,24 @@ SELECT * FROM baseball_imported_batting
 
 ## Configuration
 
-### Environment Variables
+Catalyst uses a database-backed configuration system with environment variable fallback. See [Configuration](configuration.md) for complete documentation.
+
+### Quick Reference
+
 ```bash
+# S3 Storage
 S3_ENDPOINT=http://192.168.1.5:9000
 S3_ACCESS_KEY=your_access_key
 S3_SECRET_KEY=your_secret_key
 S3_BUCKET=data
-CATALOG_DB_PATH=/path/to/catalog.db
+
+# PostgreSQL Catalog
+CATALOG_DB_BACKEND=postgresql
+CATALOG_PG_HOST=localhost
+CATALOG_PG_PORT=5432
+CATALOG_PG_DATABASE=iceberg_catalog
+CATALOG_PG_USER=catalyst
+CATALOG_PG_PASSWORD=catalyst_secret
 ```
 
 ### UI Configuration
@@ -96,6 +108,15 @@ Create `ui/.env.local`:
 ```bash
 NEXT_PUBLIC_API_URL=http://192.168.1.18:8000
 ```
+
+### Configuration Management API
+
+All configuration can be managed via the `/config/v2` API:
+- View/edit configs in the UI: Configurations > App Config
+- Feature flags: Configurations > Feature Flags
+- Audit trail: Configurations > Audit Log
+
+**New features MUST use the configuration system.** See [Configuration](configuration.md) for guidelines.
 
 ## Troubleshooting
 

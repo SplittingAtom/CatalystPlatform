@@ -426,3 +426,184 @@ export async function bulkIngest(
     },
   };
 }
+
+// ============================================================================
+// Configuration V2 API
+// ============================================================================
+
+import type {
+  ConfigItem,
+  ConfigCreate,
+  ConfigUpdate,
+  ConfigRollbackRequest,
+  ConfigListResponse,
+  ConfigHistoryItem,
+  FeatureFlag,
+  FeatureFlagCreate,
+  FeatureFlagUpdate,
+  FeatureFlagListResponse,
+  AuditLogListResponse,
+  ConfigStatus,
+  ReloadResponse,
+} from "@/types/config";
+
+// Configuration CRUD
+export async function listConfigs(environment: string = "production") {
+  return fetchApi<ConfigListResponse>(
+    `/config/v2?environment=${encodeURIComponent(environment)}`
+  );
+}
+
+export async function getConfigItem(key: string, environment: string = "production") {
+  return fetchApi<ConfigItem>(
+    `/config/v2/${encodeURIComponent(key)}?environment=${encodeURIComponent(environment)}`
+  );
+}
+
+export async function createConfig(config: ConfigCreate) {
+  return fetchApi<ConfigItem>("/config/v2", {
+    method: "POST",
+    body: JSON.stringify(config),
+  });
+}
+
+export async function updateConfig(
+  key: string,
+  update: ConfigUpdate,
+  environment: string = "production"
+) {
+  return fetchApi<ConfigItem>(
+    `/config/v2/${encodeURIComponent(key)}?environment=${encodeURIComponent(environment)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(update),
+    }
+  );
+}
+
+export async function deleteConfig(key: string, environment: string = "production") {
+  const response = await fetch(
+    `${API_BASE}/config/v2/${encodeURIComponent(key)}?environment=${encodeURIComponent(environment)}`,
+    {
+      method: "DELETE",
+    }
+  );
+
+  if (!response.ok) {
+    return { error: await response.text() };
+  }
+  return { data: { success: true } };
+}
+
+// Configuration History
+export async function getConfigHistory(
+  key: string,
+  environment?: string,
+  limit: number = 50
+) {
+  const params = new URLSearchParams();
+  if (environment) params.set("environment", environment);
+  params.set("limit", String(limit));
+
+  return fetchApi<ConfigHistoryItem[]>(
+    `/config/v2/${encodeURIComponent(key)}/history?${params.toString()}`
+  );
+}
+
+export async function getConfigVersion(key: string, version: number) {
+  return fetchApi<ConfigHistoryItem>(
+    `/config/v2/${encodeURIComponent(key)}/version/${version}`
+  );
+}
+
+export async function rollbackConfig(
+  key: string,
+  rollback: ConfigRollbackRequest,
+  environment: string = "production"
+) {
+  return fetchApi<ConfigItem>(
+    `/config/v2/${encodeURIComponent(key)}/rollback?environment=${encodeURIComponent(environment)}`,
+    {
+      method: "POST",
+      body: JSON.stringify(rollback),
+    }
+  );
+}
+
+// Configuration Status & Cache
+export async function getConfigStatus() {
+  return fetchApi<ConfigStatus>("/config/v2/status");
+}
+
+export async function reloadConfig(key?: string) {
+  const params = key ? `?key=${encodeURIComponent(key)}` : "";
+  return fetchApi<ReloadResponse>(`/config/v2/reload${params}`, {
+    method: "POST",
+  });
+}
+
+// Feature Flags
+export async function listFeatureFlags() {
+  return fetchApi<FeatureFlagListResponse>("/config/v2/flags");
+}
+
+export async function getFeatureFlag(key: string) {
+  return fetchApi<FeatureFlag>(`/config/v2/flags/${encodeURIComponent(key)}`);
+}
+
+export async function createFeatureFlag(flag: FeatureFlagCreate) {
+  return fetchApi<FeatureFlag>("/config/v2/flags", {
+    method: "POST",
+    body: JSON.stringify(flag),
+  });
+}
+
+export async function updateFeatureFlag(key: string, update: FeatureFlagUpdate) {
+  return fetchApi<FeatureFlag>(
+    `/config/v2/flags/${encodeURIComponent(key)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(update),
+    }
+  );
+}
+
+export async function toggleFeatureFlag(key: string) {
+  return fetchApi<FeatureFlag>(
+    `/config/v2/flags/${encodeURIComponent(key)}/toggle`,
+    {
+      method: "POST",
+    }
+  );
+}
+
+export async function deleteFeatureFlag(key: string) {
+  const response = await fetch(
+    `${API_BASE}/config/v2/flags/${encodeURIComponent(key)}`,
+    {
+      method: "DELETE",
+    }
+  );
+
+  if (!response.ok) {
+    return { error: await response.text() };
+  }
+  return { data: { success: true } };
+}
+
+// Audit Log
+export async function getAuditLog(params?: {
+  entity_type?: string;
+  entity_key?: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const searchParams = new URLSearchParams();
+  if (params?.entity_type) searchParams.set("entity_type", params.entity_type);
+  if (params?.entity_key) searchParams.set("entity_key", params.entity_key);
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.offset) searchParams.set("offset", String(params.offset));
+
+  const query = searchParams.toString();
+  return fetchApi<AuditLogListResponse>(`/config/v2/audit${query ? `?${query}` : ""}`);
+}

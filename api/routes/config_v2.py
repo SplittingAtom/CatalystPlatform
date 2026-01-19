@@ -1,0 +1,455 @@
+"""Configuration V2 API routes with database-backed storage."""
+
+import logging
+import os
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from core.config_repository import ConfigRepository
+from models.config import (
+    AuditLogListResponse,
+    ConfigCreate,
+    ConfigHistoryItem,
+    ConfigItem,
+    ConfigListResponse,
+    ConfigRollbackRequest,
+    ConfigStatus,
+    ConfigUpdate,
+    FeatureFlag,
+    FeatureFlagCreate,
+    FeatureFlagListResponse,
+    FeatureFlagUpdate,
+    ReloadResponse,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/config/v2", tags=["Configuration V2"])
+
+# Global repository instance
+_repository: Optional[ConfigRepository] = None
+
+# Cache for settings
+_config_cache: dict[str, tuple[any, float]] = {}
+_cache_ttl: int = 300  # 5 minutes
+
+
+def _get_db_connection_string() -> str:
+    """Build PostgreSQL connection string from environment variables."""
+    host = os.getenv("CATALOG_PG_HOST", "localhost")
+    port = os.getenv("CATALOG_PG_PORT", "5432")
+    database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
+    user = os.getenv("CATALOG_PG_USER", "catalyst")
+    password = os.getenv("CATALOG_PG_PASSWORD", "")
+
+    return f"postgresql://{user}:{password}@{host}:{port}/{database}"
+
+
+def get_repository() -> ConfigRepository:
+    """Get or create the config repository instance."""
+    global _repository
+    if _repository is None:
+        connection_string = _get_db_connection_string()
+        _repository = ConfigRepository(connection_string)
+    return _repository
+
+
+def _get_client_ip(request: Request) -> Optional[str]:
+    """Extract client IP from request."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else None
+
+
+def _mask_secret_value(config: ConfigItem) -> ConfigItem:
+    """Mask the value if config is marked as secret."""
+    if config.is_secret:
+        return ConfigItem(
+            id=config.id,
+            config_key=config.config_key,
+            config_value="********",
+            environment=config.environment,
+            version=config.version,
+            description=config.description,
+            is_secret=config.is_secret,
+            created_at=config.created_at,
+            updated_at=config.updated_at,
+        )
+    return config
+
+
+# ============================================================================
+# Static Routes (must come BEFORE path parameter routes)
+# ============================================================================
+
+
+@router.get("", response_model=ConfigListResponse)
+def list_configs(environment: str = Query("production", description="Environment to list configs for")):
+    """List all configurations for an environment."""
+    try:
+        repo = get_repository()
+        configs = repo.get_all(environment)
+        masked_configs = [_mask_secret_value(c) for c in configs]
+        return ConfigListResponse(configs=masked_configs, total=len(configs), environment=environment)
+    except Exception as e:
+        logger.error(f"Error listing configs: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/status", response_model=ConfigStatus)
+def get_config_status():
+    """Get configuration system status."""
+    try:
+        repo = get_repository()
+        db_available = repo.health_check()
+        config_count, flag_count = repo.get_counts() if db_available else (0, 0)
+
+        return ConfigStatus(
+            db_available=db_available,
+            db_backend=os.getenv("CATALOG_DB_BACKEND", "postgresql"),
+            cache_entries=len(_config_cache),
+            cache_ttl=_cache_ttl,
+            environment=os.getenv("ENVIRONMENT", "production"),
+            config_count=config_count,
+            flag_count=flag_count,
+        )
+    except Exception as e:
+        logger.error(f"Error getting config status: {e}")
+        return ConfigStatus(
+            db_available=False,
+            db_backend=os.getenv("CATALOG_DB_BACKEND", "unknown"),
+            cache_entries=0,
+            cache_ttl=_cache_ttl,
+            environment=os.getenv("ENVIRONMENT", "production"),
+            config_count=0,
+            flag_count=0,
+        )
+
+
+@router.post("/reload", response_model=ReloadResponse)
+def reload_config(key: Optional[str] = Query(None, description="Specific key to reload, or all if not specified")):
+    """Reload configuration cache."""
+    global _config_cache
+
+    try:
+        if key:
+            # Invalidate specific key across all environments
+            invalidated = [k for k in _config_cache.keys() if k.startswith(f"{key}:")]
+            for k in invalidated:
+                _config_cache.pop(k, None)
+            return ReloadResponse(
+                success=True,
+                message=f"Invalidated cache for key: {key}",
+                invalidated_keys=invalidated,
+            )
+        else:
+            # Clear entire cache
+            invalidated = list(_config_cache.keys())
+            _config_cache.clear()
+            return ReloadResponse(
+                success=True,
+                message="Cleared all configuration cache",
+                invalidated_keys=invalidated,
+            )
+    except Exception as e:
+        logger.error(f"Error reloading config: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Feature Flags Endpoints (must come BEFORE /{key:path} routes)
+# ============================================================================
+
+
+@router.get("/flags", response_model=FeatureFlagListResponse)
+def list_feature_flags():
+    """List all feature flags."""
+    try:
+        repo = get_repository()
+        flags = repo.get_all_flags()
+        return FeatureFlagListResponse(flags=flags, total=len(flags))
+    except Exception as e:
+        logger.error(f"Error listing feature flags: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/flags", response_model=FeatureFlag, status_code=201)
+def create_feature_flag(flag: FeatureFlagCreate, request: Request):
+    """Create a new feature flag."""
+    try:
+        repo = get_repository()
+
+        # Check if already exists
+        existing = repo.get_flag(flag.flag_key)
+        if existing:
+            raise HTTPException(status_code=409, detail=f"Feature flag already exists: {flag.flag_key}")
+
+        result = repo.create_flag(flag, actor="api", actor_ip=_get_client_ip(request))
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating flag: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/flags/{key}", response_model=FeatureFlag)
+def get_feature_flag(key: str):
+    """Get a feature flag by key."""
+    try:
+        repo = get_repository()
+        flag = repo.get_flag(key)
+        if not flag:
+            raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+        return flag
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting flag {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/flags/{key}", response_model=FeatureFlag)
+def update_feature_flag(key: str, update: FeatureFlagUpdate, request: Request):
+    """Update a feature flag."""
+    try:
+        repo = get_repository()
+        result = repo.update_flag(key, update, actor="api", actor_ip=_get_client_ip(request))
+        if not result:
+            raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating flag {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/flags/{key}/toggle", response_model=FeatureFlag)
+def toggle_feature_flag(key: str, request: Request):
+    """Toggle a feature flag's enabled state."""
+    try:
+        repo = get_repository()
+        result = repo.toggle_flag(key, actor="api", actor_ip=_get_client_ip(request))
+        if not result:
+            raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error toggling flag {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/flags/{key}", status_code=204)
+def delete_feature_flag(key: str, request: Request):
+    """Delete a feature flag."""
+    try:
+        repo = get_repository()
+        success = repo.delete_flag(key, actor="api", actor_ip=_get_client_ip(request))
+        if not success:
+            raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting flag {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Audit Log Endpoints (must come BEFORE /{key:path} routes)
+# ============================================================================
+
+
+@router.get("/audit", response_model=AuditLogListResponse)
+def get_audit_log(
+    entity_type: Optional[str] = Query(None, description="Filter by entity type (config, feature_flag)"),
+    entity_key: Optional[str] = Query(None, description="Filter by entity key"),
+    limit: int = Query(100, ge=1, le=500, description="Maximum entries to return"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
+):
+    """Get audit log entries."""
+    try:
+        repo = get_repository()
+        logs, total = repo.get_audit_log(entity_type, entity_key, limit, offset)
+        return AuditLogListResponse(logs=logs, total=total, limit=limit, offset=offset)
+    except Exception as e:
+        logger.error(f"Error getting audit log: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Configuration CRUD Endpoints (path parameter routes come LAST)
+# ============================================================================
+
+
+@router.post("", response_model=ConfigItem, status_code=201)
+def create_config(config: ConfigCreate, request: Request):
+    """Create a new configuration."""
+    try:
+        repo = get_repository()
+
+        # Check if already exists
+        existing = repo.get(config.config_key, config.environment)
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Configuration already exists: {config.config_key}",
+            )
+
+        result = repo.create(config, actor="api", actor_ip=_get_client_ip(request))
+
+        # Invalidate cache
+        cache_key = f"{config.config_key}:{config.environment}"
+        _config_cache.pop(cache_key, None)
+
+        return _mask_secret_value(result)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating config: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{key:path}", response_model=ConfigItem)
+def get_config(
+    key: str,
+    environment: str = Query("production", description="Environment"),
+):
+    """Get a configuration by key."""
+    try:
+        repo = get_repository()
+        config = repo.get(key, environment)
+        if not config:
+            raise HTTPException(status_code=404, detail=f"Configuration not found: {key}")
+        return _mask_secret_value(config)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting config {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{key:path}", response_model=ConfigItem)
+def update_config(
+    key: str,
+    update: ConfigUpdate,
+    request: Request,
+    environment: str = Query("production", description="Environment"),
+):
+    """Update an existing configuration."""
+    try:
+        repo = get_repository()
+        result = repo.update(key, update, environment, actor="api", actor_ip=_get_client_ip(request))
+        if not result:
+            raise HTTPException(status_code=404, detail=f"Configuration not found: {key}")
+
+        # Invalidate cache
+        cache_key = f"{key}:{environment}"
+        _config_cache.pop(cache_key, None)
+
+        return _mask_secret_value(result)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating config {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{key:path}", status_code=204)
+def delete_config(
+    key: str,
+    request: Request,
+    environment: str = Query("production", description="Environment"),
+):
+    """Delete a configuration."""
+    try:
+        repo = get_repository()
+        success = repo.delete(key, environment, actor="api", actor_ip=_get_client_ip(request))
+        if not success:
+            raise HTTPException(status_code=404, detail=f"Configuration not found: {key}")
+
+        # Invalidate cache
+        cache_key = f"{key}:{environment}"
+        _config_cache.pop(cache_key, None)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting config {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# History & Versioning Endpoints
+# ============================================================================
+
+
+@router.get("/{key:path}/history", response_model=list[ConfigHistoryItem])
+def get_config_history(
+    key: str,
+    environment: Optional[str] = Query(None, description="Filter by environment"),
+    limit: int = Query(50, ge=1, le=200, description="Maximum entries to return"),
+):
+    """Get configuration change history."""
+    try:
+        repo = get_repository()
+        history = repo.get_history(key, environment, limit)
+        return history
+    except Exception as e:
+        logger.error(f"Error getting history for {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{key:path}/version/{version}", response_model=ConfigHistoryItem)
+def get_config_version(key: str, version: int):
+    """Get a specific version of a configuration."""
+    try:
+        repo = get_repository()
+        history_item = repo.get_version(key, version)
+        if not history_item:
+            raise HTTPException(status_code=404, detail=f"Version {version} not found for {key}")
+        return history_item
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting version {version} for {key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{key:path}/rollback", response_model=ConfigItem)
+def rollback_config(
+    key: str,
+    rollback: ConfigRollbackRequest,
+    request: Request,
+    environment: str = Query("production", description="Environment"),
+):
+    """Rollback a configuration to a specific version."""
+    try:
+        repo = get_repository()
+        result = repo.rollback(
+            key,
+            rollback.version,
+            environment,
+            actor="api",
+            actor_ip=_get_client_ip(request),
+            reason=rollback.reason,
+        )
+        if not result:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Configuration or version not found: {key} v{rollback.version}",
+            )
+
+        # Invalidate cache
+        cache_key = f"{key}:{environment}"
+        _config_cache.pop(cache_key, None)
+
+        return _mask_secret_value(result)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error rolling back {key} to v{rollback.version}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

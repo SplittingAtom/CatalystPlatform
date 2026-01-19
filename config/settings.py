@@ -1,9 +1,13 @@
-"""Platform configuration settings."""
+"""Platform configuration settings with hybrid DB/env loading."""
 
+import logging
+import os
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Literal
-import os
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -100,3 +104,252 @@ class Settings:
 def get_settings() -> Settings:
     """Get cached settings instance."""
     return Settings.from_env()
+
+
+# ============================================================================
+# Hybrid Configuration Loader
+# ============================================================================
+
+# Mapping of database config keys to environment variables
+CONFIG_KEY_MAPPING = {
+    "s3.endpoint": "S3_ENDPOINT",
+    "s3.access_key": "S3_ACCESS_KEY",
+    "s3.secret_key": "S3_SECRET_KEY",
+    "s3.bucket": "S3_BUCKET",
+    "s3.region": "S3_REGION",
+    "catalog.name": "CATALOG_NAME",
+    "catalog.db_backend": "CATALOG_DB_BACKEND",
+    "catalog.db_path": "CATALOG_DB_PATH",
+    "catalog.pg_host": "CATALOG_PG_HOST",
+    "catalog.pg_port": "CATALOG_PG_PORT",
+    "catalog.pg_database": "CATALOG_PG_DATABASE",
+    "catalog.pg_user": "CATALOG_PG_USER",
+    "catalog.pg_password": "CATALOG_PG_PASSWORD",
+}
+
+
+class HybridConfigLoader:
+    """
+    Configuration loader that supports database-first loading with .env fallback.
+
+    Resolution order:
+    1. Database (if available)
+    2. Environment variables
+    3. Default values
+    """
+
+    def __init__(
+        self,
+        db_connection: Optional[str] = None,
+        cache_ttl: int = 300,
+        environment: str = "production",
+    ):
+        self._cache: dict[str, tuple[Any, float]] = {}
+        self._cache_ttl = cache_ttl
+        self._environment = environment
+        self._db_available = False
+        self._repository = None
+
+        if db_connection:
+            self._init_db(db_connection)
+
+    def _init_db(self, connection_string: str) -> None:
+        """Initialize database connection."""
+        try:
+            from core.config_repository import ConfigRepository
+
+            self._repository = ConfigRepository(connection_string)
+            self._db_available = self._repository.health_check()
+            if self._db_available:
+                logger.info("Hybrid config loader connected to database")
+            else:
+                logger.warning("Database health check failed, using env-only mode")
+        except Exception as e:
+            logger.warning(f"Failed to initialize database config: {e}")
+            self._db_available = False
+
+    def _get_from_db(self, key: str) -> Optional[Any]:
+        """Get configuration value from database."""
+        if not self._db_available or not self._repository:
+            return None
+
+        try:
+            config = self._repository.get(key, self._environment)
+            if config:
+                return config.config_value
+            return None
+        except Exception as e:
+            logger.warning(f"Database config fetch failed for {key}: {e}")
+            return None
+
+    def _get_from_env(self, key: str, default: Any = None) -> Any:
+        """Get configuration value from environment variables."""
+        env_key = CONFIG_KEY_MAPPING.get(key)
+        if env_key:
+            return os.getenv(env_key, default)
+        # Fallback: convert dot notation to env var format
+        env_key = key.upper().replace(".", "_")
+        return os.getenv(env_key, default)
+
+    def get(self, key: str, default: Any = None, bypass_cache: bool = False) -> Any:
+        """
+        Get configuration value with hybrid resolution.
+
+        Args:
+            key: Configuration key in dot notation (e.g., 's3.endpoint')
+            default: Default value if not found
+            bypass_cache: Skip cache and fetch fresh value
+
+        Returns:
+            Configuration value or default
+        """
+        cache_key = f"{key}:{self._environment}"
+
+        # Check cache
+        if not bypass_cache and cache_key in self._cache:
+            value, timestamp = self._cache[cache_key]
+            if time.time() - timestamp < self._cache_ttl:
+                return value
+
+        # Try database first
+        value = self._get_from_db(key)
+        if value is not None:
+            self._cache[cache_key] = (value, time.time())
+            return value
+
+        # Fallback to environment
+        value = self._get_from_env(key, default)
+        if value is not None:
+            self._cache[cache_key] = (value, time.time())
+        return value
+
+    def invalidate_cache(self, key: Optional[str] = None) -> list[str]:
+        """
+        Invalidate cache entries.
+
+        Args:
+            key: Specific key to invalidate, or None to clear all
+
+        Returns:
+            List of invalidated cache keys
+        """
+        if key:
+            invalidated = [k for k in self._cache.keys() if k.startswith(f"{key}:")]
+            for k in invalidated:
+                self._cache.pop(k, None)
+            return invalidated
+        else:
+            invalidated = list(self._cache.keys())
+            self._cache.clear()
+            return invalidated
+
+    def is_db_available(self) -> bool:
+        """Check if database is available for configuration."""
+        return self._db_available
+
+    @property
+    def cache_entries(self) -> int:
+        """Get number of cached entries."""
+        return len(self._cache)
+
+    @property
+    def cache_ttl(self) -> int:
+        """Get cache TTL in seconds."""
+        return self._cache_ttl
+
+    def load_settings(self) -> Settings:
+        """Load complete Settings object using hybrid resolution."""
+        s3 = S3Config(
+            endpoint=self.get("s3.endpoint", "http://192.168.1.5:9000"),
+            access_key=self.get("s3.access_key", ""),
+            secret_key=self.get("s3.secret_key", ""),
+            bucket=self.get("s3.bucket", "data"),
+            region=self.get("s3.region", "us-east-1"),
+        )
+
+        catalog = CatalogConfig(
+            name=self.get("catalog.name", "catalyst"),
+            db_backend=self.get("catalog.db_backend", "sqlite"),
+            sqlite_path=self.get("catalog.db_path", os.path.join(PROJECT_ROOT, "catalog.db")),
+            pg_host=self.get("catalog.pg_host", "localhost"),
+            pg_port=int(self.get("catalog.pg_port", 5432)),
+            pg_database=self.get("catalog.pg_database", "iceberg_catalog"),
+            pg_user=self.get("catalog.pg_user", "catalyst"),
+            pg_password=self.get("catalog.pg_password", ""),
+        )
+
+        return Settings(s3=s3, catalog=catalog)
+
+
+# Global hybrid loader instance
+_hybrid_loader: Optional[HybridConfigLoader] = None
+
+
+def _build_config_db_uri() -> Optional[str]:
+    """Build database URI for config repository."""
+    db_backend = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+
+    if db_backend != "postgresql":
+        return None
+
+    host = os.getenv("CATALOG_PG_HOST", "localhost")
+    port = os.getenv("CATALOG_PG_PORT", "5432")
+    database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
+    user = os.getenv("CATALOG_PG_USER", "catalyst")
+    password = os.getenv("CATALOG_PG_PASSWORD", "")
+
+    return f"postgresql://{user}:{password}@{host}:{port}/{database}"
+
+
+def get_hybrid_loader() -> HybridConfigLoader:
+    """Get or create the hybrid configuration loader."""
+    global _hybrid_loader
+
+    if _hybrid_loader is None:
+        db_uri = _build_config_db_uri()
+        environment = os.getenv("ENVIRONMENT", "production")
+        _hybrid_loader = HybridConfigLoader(
+            db_connection=db_uri,
+            cache_ttl=300,
+            environment=environment,
+        )
+
+    return _hybrid_loader
+
+
+def get_hybrid_settings() -> Settings:
+    """Get settings using hybrid loader (DB first, env fallback)."""
+    loader = get_hybrid_loader()
+    return loader.load_settings()
+
+
+def invalidate_settings_cache() -> list[str]:
+    """Invalidate all settings cache."""
+    get_settings.cache_clear()
+
+    if _hybrid_loader:
+        return _hybrid_loader.invalidate_cache()
+    return []
+
+
+def is_feature_enabled(flag_key: str) -> bool:
+    """
+    Check if a feature flag is enabled.
+
+    Args:
+        flag_key: Feature flag key
+
+    Returns:
+        True if enabled, False otherwise
+    """
+    loader = get_hybrid_loader()
+
+    if loader.is_db_available() and loader._repository:
+        try:
+            return loader._repository.is_flag_enabled(flag_key)
+        except Exception:
+            pass
+
+    # Fallback to environment variable
+    env_key = f"FEATURE_{flag_key.upper()}"
+    return os.getenv(env_key, "false").lower() == "true"

@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Settings, Save, RefreshCw, Database, Cloud, Shield } from "lucide-react";
+import { ArrowLeft, Settings, Save, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { AppMenu } from "@/components/app-menu";
+import { ConfigList, ConfigHistory, FeatureFlags, AuditLog } from "@/components/config";
 
 interface S3Config {
   endpoint: string;
@@ -61,6 +62,9 @@ export default function ConfigurationsPage() {
   const [catalogPgUser, setCatalogPgUser] = useState("");
   const [pgStatus, setPgStatus] = useState<"checking" | "online" | "offline" | "not_configured">("checking");
   const [pgStatusError, setPgStatusError] = useState<string | null>(null);
+
+  // Config history view state
+  const [historyConfigKey, setHistoryConfigKey] = useState<string | null>(null);
 
   useEffect(() => {
     loadConfig();
@@ -251,7 +255,7 @@ export default function ConfigurationsPage() {
           )}
 
           <Tabs defaultValue="storage" className="space-y-6">
-            <TabsList>
+            <TabsList className="flex flex-wrap h-auto gap-1">
               <TabsTrigger value="storage" className="flex items-center gap-2">
                 <Cloud className="h-4 w-4" />
                 Storage (S3)
@@ -259,6 +263,18 @@ export default function ConfigurationsPage() {
               <TabsTrigger value="catalog" className="flex items-center gap-2">
                 <Database className="h-4 w-4" />
                 Catalog
+              </TabsTrigger>
+              <TabsTrigger value="configs" className="flex items-center gap-2">
+                <Cog className="h-4 w-4" />
+                App Config
+              </TabsTrigger>
+              <TabsTrigger value="flags" className="flex items-center gap-2">
+                <Flag className="h-4 w-4" />
+                Feature Flags
+              </TabsTrigger>
+              <TabsTrigger value="audit" className="flex items-center gap-2">
+                <FileText className="h-4 w-4" />
+                Audit Log
               </TabsTrigger>
               <TabsTrigger value="security" className="flex items-center gap-2">
                 <Shield className="h-4 w-4" />
@@ -541,6 +557,66 @@ export default function ConfigurationsPage() {
                       </div>
                     </>
                   )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="configs">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Cog className="h-5 w-5" />
+                    Application Configuration
+                  </CardTitle>
+                  <CardDescription>
+                    Database-backed configuration with versioning and hot-reload support.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {historyConfigKey ? (
+                    <ConfigHistory
+                      configKey={historyConfigKey}
+                      onBack={() => setHistoryConfigKey(null)}
+                    />
+                  ) : (
+                    <ConfigList
+                      onViewHistory={(key) => setHistoryConfigKey(key)}
+                    />
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="flags">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Flag className="h-5 w-5" />
+                    Feature Flags
+                  </CardTitle>
+                  <CardDescription>
+                    Toggle features on or off without deploying code changes.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <FeatureFlags />
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="audit">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <FileText className="h-5 w-5" />
+                    Configuration Audit Log
+                  </CardTitle>
+                  <CardDescription>
+                    Track all configuration changes with full audit trail.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <AuditLog />
                 </CardContent>
               </Card>
             </TabsContent>
