@@ -48,11 +48,9 @@ Database → Schema → Table → Fields
 
 **Naming Convention**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
 
-**Table Identifier Formats**:
-| Context | Format | Example |
-|---------|--------|---------|
-| Iceberg | `database.schema.table` | `baseball.bronze.batting` |
-| DuckDB SQL | `database_schema.table` | `baseball_bronze.batting` |
+**Table Identifier Format**: `database.schema.table` (e.g., `baseball.bronze.batting`)
+
+This format is used consistently across Iceberg and DuckDB SQL queries.
 
 ## Project Structure
 
@@ -709,16 +707,17 @@ The v2 configuration system stores values in PostgreSQL with:
 ### SQL Query Execution
 The `/query/sql` endpoint uses DuckDB to execute SQL against Iceberg tables:
 1. Loads all Iceberg tables from the catalog
-2. Creates DuckDB schemas matching Iceberg namespaces (e.g., `baseball.bronze` → `baseball_bronze`)
-3. Registers tables within their schemas (e.g., `batting` in schema `baseball_bronze`)
-4. Executes SQL directly using standard `schema.table` notation
+2. Creates DuckDB databases and schemas matching Iceberg hierarchy
+3. Registers tables using standard three-level notation: `database.schema.table`
+4. Executes SQL directly
 
-**Table naming convention:**
-| Iceberg Format | DuckDB Format | Example |
-|----------------|---------------|---------|
-| `domain.database.table` | `domain_database.table` | `baseball.bronze.batting` → `baseball_bronze.batting` |
+**Example:**
+```sql
+SELECT * FROM baseball.bronze.batting
+JOIN baseball.bronze.pitching ON batting.player_id = pitching.player_id
+```
 
-This allows natural SQL syntax: `SELECT * FROM baseball_bronze.batting`
+The Iceberg table identifier format (`database.schema.table`) is used directly in SQL queries.
 
 ### NaN Handling
 Float NaN/Infinity values are sanitized to `null` before JSON serialization to prevent errors.

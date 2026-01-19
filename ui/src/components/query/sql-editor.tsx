@@ -61,11 +61,11 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       const result = await getCatalogTree();
       if (result.data) {
         const names: string[] = [];
-        for (const [domain, domainData] of Object.entries(result.data.tree)) {
-          for (const [database, dbData] of Object.entries(domainData.databases)) {
-            for (const table of dbData.tables) {
-              // Use DuckDB schema.table format: domain_database.table
-              names.push(`${domain}_${database}.${table}`);
+        for (const [database, databaseData] of Object.entries(result.data.tree)) {
+          for (const [schema, schemaData] of Object.entries(databaseData.databases)) {
+            for (const table of schemaData.tables) {
+              // Use standard SQL format: database.schema.table
+              names.push(`${database}.${schema}.${table}`);
             }
           }
         }
@@ -314,7 +314,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
               extensions={extensions}
               theme={resolvedTheme === "tokyo-night" ? tokyoNight : resolvedTheme === "dark" ? oneDark : undefined}
               height="200px"
-              placeholder="Enter SQL query... (tables: schema.table, e.g., baseball_bronze.batting)"
+              placeholder="Enter SQL query... (e.g., SELECT * FROM baseball.bronze.batting)"
               basicSetup={{
                 lineNumbers: true,
                 highlightActiveLineGutter: true,
@@ -361,15 +361,10 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
 }
 
 // Export the insertTableRef method for external use
-// Converts Iceberg table name (domain.database.table) to DuckDB format (domain_database.table)
+// Table names use standard SQL format: database.schema.table
 export function createSqlWithTable(currentSql: string, tableName: string): string {
-  // Convert domain.database.table -> domain_database.table
-  const parts = tableName.split(".");
-  const sqlName = parts.length === 3
-    ? `${parts[0]}_${parts[1]}.${parts[2]}`
-    : tableName.replace(/\./g, "_");
   if (!currentSql.trim()) {
-    return `SELECT *\nFROM ${sqlName}\nLIMIT 1000`;
+    return `SELECT *\nFROM ${tableName}\nLIMIT 1000`;
   }
-  return currentSql + sqlName;
+  return currentSql + tableName;
 }

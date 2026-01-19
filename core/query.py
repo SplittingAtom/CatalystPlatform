@@ -70,29 +70,39 @@ def query_sql(
         PyArrow Table with query results
 
     Note:
-        Tables are referenced using standard SQL dotted notation:
-        schema.table (e.g., baseball_bronze.batting)
+        Tables are referenced using standard SQL three-level notation:
+        database.schema.table (e.g., baseball.bronze.batting)
 
-        The namespace hierarchy maps to DuckDB as:
-        - Iceberg namespace "domain.database" -> DuckDB schema "domain_database"
-        - Iceberg table "name" -> DuckDB table "name"
-        - Full reference: domain_database.table_name
+        The Iceberg hierarchy maps directly to DuckDB:
+        - Iceberg database -> DuckDB database (attached)
+        - Iceberg schema -> DuckDB schema
+        - Iceberg table -> DuckDB table
+        - Full reference: database.schema.table
     """
     import duckdb
 
     con = duckdb.connect()
+    created_databases: set[str] = set()
     created_schemas: set[str] = set()
 
-    # Register all tables from the catalog with DuckDB using schema hierarchy
+    # Register all tables from the catalog with DuckDB using full hierarchy
     for namespace in catalog.list_namespaces():
-        # Convert namespace (domain.database) to DuckDB schema (domain_database)
-        # We use underscore here because DuckDB schemas are single-level identifiers
-        schema_name = namespace.replace(".", "_")
+        parts = namespace.split(".")
+        if len(parts) != 2:
+            continue
 
-        # Create schema if not exists
-        if schema_name not in created_schemas:
-            con.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"')
-            created_schemas.add(schema_name)
+        db_name, schema_name = parts[0], parts[1]
+
+        # Create/attach database if not exists
+        if db_name not in created_databases:
+            con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
+            created_databases.add(db_name)
+
+        # Create schema within database if not exists
+        schema_key = f"{db_name}.{schema_name}"
+        if schema_key not in created_schemas:
+            con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
+            created_schemas.add(schema_key)
 
         # Register tables within the schema
         for table_name in catalog.list_tables(namespace):
@@ -100,11 +110,11 @@ def query_sql(
             table = catalog.get_table(full_iceberg_name)
             arrow_table = table.scan().to_arrow()
 
-            # Register as schema.table (e.g., baseball_bronze.batting)
-            con.register(f"{schema_name}.{table_name}", arrow_table)
+            # Register as database.schema.table (e.g., baseball.bronze.batting)
+            con.register(f"{db_name}.{schema_name}.{table_name}", arrow_table)
 
-    # Execute SQL directly - users reference tables as schema.table
-    # e.g., SELECT * FROM baseball_bronze.batting
+    # Execute SQL directly - users reference tables as database.schema.table
+    # e.g., SELECT * FROM baseball.bronze.batting
     result = con.execute(sql).fetch_arrow_table()
     con.close()
     return result

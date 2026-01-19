@@ -49,17 +49,12 @@ function sanitizeColumnName(name: string): string {
 }
 
 /**
- * Convert Iceberg table name to DuckDB schema.table format.
- * Iceberg: domain.database.table -> DuckDB: domain_database.table
+ * Format table name for SQL using standard three-level notation.
+ * e.g., database.schema.table
  */
 function formatTableName(table: CanvasTable): string {
-  const parts = table.schema.fullName.split(".");
-  if (parts.length === 3) {
-    // domain.database.table -> domain_database.table
-    return `${parts[0]}_${parts[1]}.${parts[2]}`;
-  }
-  // Fallback: quote the full name
-  return quoteIdentifier(table.schema.fullName);
+  // Use the fullName directly (database.schema.table)
+  return table.schema.fullName;
 }
 
 /**

@@ -189,8 +189,8 @@ function DraggableTableItem({
     );
   }, [tableMeta, table, fullName]);
 
-  // DuckDB format: schema.table where schema = domain_database
-  const tableIdentifier = `${domain}_${database}.${table}`;
+  // Standard SQL format: database.schema.table
+  const tableIdentifier = `${domain}.${database}.${table}`;
 
   return (
     <ContextMenu>
