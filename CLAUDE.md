@@ -459,146 +459,116 @@ Three themes available, cycled via toggle button in header:
 
 The SQL editor uses a custom CodeMirror theme for Tokyo Night with syntax highlighting that matches the color palette.
 
-## API Endpoints
+## REST API
 
-### Health & Info
-- `GET /health` - Health check
-- `GET /info` - Platform info (S3 endpoint, warehouse, bucket)
+**Base URL**: `http://192.168.1.18:8000`
+**Interactive Docs**: `http://192.168.1.18:8000/docs` (Swagger UI)
 
-### Logs
-- `GET /logs?lines=100&source=api|ui` - Application logs
+### Health & System
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/health` | Health check (`{"status": "healthy"}`) |
+| GET | `/info` | Platform info (S3 endpoint, warehouse, bucket) |
+| GET | `/metrics` | Prometheus metrics |
+| GET | `/logs` | Application logs (`?lines=100&source=api\|ui`) |
 
 ### Configuration
-- `GET /config` - Get current configuration (secrets are masked)
-  - Returns: `{ s3: { endpoint, access_key, secret_key, bucket, region }, catalog: { name, db_path } }`
-- `PUT /config/s3` - Update S3 configuration
-  - Body: `{ endpoint, access_key, secret_key, bucket, region }`
-  - Updates environment variables and persists to `.env` file
-  - Requires API restart to fully apply changes
-- `POST /config/s3/test` - Test S3 connection with provided credentials
-  - Body: `{ endpoint, access_key, secret_key, bucket, region }`
-  - Returns: `{ success: bool, error?: string, details?: { bucket, endpoint } }`
-- `GET /config/env` - Get all Catalyst-related environment variables (for debugging)
-  - Returns environment variables with prefixes: `S3_`, `CATALOG_`, `POLARS_`
-  - Sensitive values (containing `SECRET` or `KEY`) are masked
 
-### Namespaces
-- `GET /namespaces` - List all namespaces
-- `POST /namespaces` - Create namespace
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/config` | Get current config (secrets masked) |
+| PUT | `/config/s3` | Update S3 configuration |
+| POST | `/config/s3/test` | Test S3 connection |
+| GET | `/config/env` | Get environment variables (debugging) |
 
-### Tables
-- `GET /tables` - List all tables
-- `GET /tables/{namespace}` - List tables in namespace
-- `POST /tables` - Create table
-- `GET /tables/{namespace}/{table}/schema` - Get table schema
-- `GET /tables/{namespace}/{table}/metadata` - Get table metadata
-- `GET /tables/{namespace}/{table}/snapshots` - Get table snapshots
-- `DELETE /tables/{namespace}/{table}` - Drop table
+### Catalog (Namespaces & Tables)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/namespaces` | List all namespaces |
+| POST | `/namespaces` | Create namespace |
+| GET | `/catalog/tree` | Get full catalog hierarchy as tree |
+| GET | `/tables` | List all tables |
+| GET | `/tables/{namespace}` | List tables in namespace |
+| POST | `/tables` | Create table |
+| GET | `/tables/{namespace}/{table}/schema` | Get table schema |
+| GET | `/tables/{namespace}/{table}/metadata` | Get table metadata |
+| GET | `/tables/{namespace}/{table}/snapshots` | Get snapshot history |
+| DELETE | `/tables/{namespace}/{table}` | Drop table |
 
 ### Ingestion
-- `POST /ingest/preview` - Preview file before ingestion
-- `POST /ingest/{namespace}/{table}/csv` - Ingest CSV
-- `POST /ingest/{namespace}/{table}/json` - Ingest JSON
-- `POST /ingest/{namespace}/{table}/parquet` - Ingest Parquet
-- `POST /ingest/bulk` - Bulk import (multipart/form-data for browser uploads, JSON for server-side)
-  - Query params: `domain`, `database`, `quality` (for browser uploads)
-  - Returns: `{ imported: [...], errors: [...], total_tables, total_errors }`
-- `POST /ingest/bulk/preview` - Preview bulk import (multipart/form-data for browser uploads)
-  - Returns: `{ previews: [{ file, table_name, schema, rows, columns }] }`
-- `POST /ingest/api/preview` - Preview data from external API endpoint
-  - Body: `{ url: "...", headers?: {...}, json_path?: "data.items", limit?: 100 }`
-- `POST /ingest/{namespace}/{table}/api` - Ingest from external API endpoint
-  - Body: `{ url: "...", headers?: {...}, json_path?: "...", mode: "append|overwrite", create_table?: true }`
 
-### Query
-- `POST /query/sql` - Execute SQL query (uses DuckDB)
-- `POST /query` - Query with filters
-- `GET /query/{namespace}/{table}` - Query table
-- `GET /query/{namespace}/{table}/count` - Get row count
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/ingest/preview` | Preview file before ingestion |
+| POST | `/ingest/{namespace}/{table}/csv` | Ingest CSV file |
+| POST | `/ingest/{namespace}/{table}/json` | Ingest JSON file |
+| POST | `/ingest/{namespace}/{table}/parquet` | Ingest Parquet file |
+| POST | `/ingest/bulk` | Bulk import multiple files |
+| POST | `/ingest/bulk/preview` | Preview bulk import |
+| POST | `/ingest/api/preview` | Preview external API data |
+| POST | `/ingest/{namespace}/{table}/api` | Ingest from external API |
 
-### Data Exploration (Viewer)
-RESTful data access with filtering, sorting, and pagination.
+### Query (SQL)
 
-- `GET /data/{domain}/{database}/{table}` - Query table with URL filters
-  - Query params: `columns`, `filter`, `sort`, `limit`, `offset`
-- `POST /data/{domain}/{database}/{table}` - Query with complex filters via JSON body
-- `GET /data/{domain}/{database}/{table}/schema` - Get table schema
-- `GET /data/{domain}/{database}/{table}/stats` - Get column statistics
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/query/sql` | Execute SQL query (DuckDB) |
+| POST | `/query` | Query with programmatic filters |
+| GET | `/query/{namespace}/{table}` | Query table |
+| GET | `/query/{namespace}/{table}/count` | Get row count |
 
-#### Filter Operators
-| Operator | Aliases | Description |
-|----------|---------|-------------|
-| `eq` | `=`, `==` | Equal |
-| `ne` | `!=`, `<>` | Not equal |
-| `gt` | `>` | Greater than |
-| `gte` | `>=` | Greater than or equal |
-| `lt` | `<` | Less than |
-| `lte` | `<=` | Less than or equal |
-| `contains` | `like` | String contains |
-| `startswith` | | String starts with |
-| `endswith` | | String ends with |
-| `in` | | Value in list (comma-separated) |
-| `notin` | | Value not in list |
-| `isnull` | | Value is null |
-| `notnull` | | Value is not null |
-| `between` | | Between two values (comma-separated) |
-
-#### Examples
-```bash
-# GET with filters
-GET /data/baseball/bronze/batting?filter=year:gt:2000&filter=team:eq:NYY&limit=100
-GET /data/sales/gold/summary?columns=region,total&sort=-total&limit=10
-
-# POST with complex filters
-POST /data/baseball/bronze/batting
-{
-    "filters": [
-        {"column": "year", "operator": "gt", "value": 2000},
-        {"column": "team", "operator": "in", "value": ["NYY", "BOS", "LAD"]}
-    ],
-    "columns": ["player", "year", "team", "hits"],
-    "sort_by": ["year", "hits"],
-    "sort_desc": [true, true],
-    "limit": 100,
-    "offset": 0
-}
+**SQL Format**: Tables use `database.schema.table` notation:
+```sql
+SELECT * FROM baseball.mlb2.batting LIMIT 10
+SELECT b.player_id, p.w FROM baseball.mlb2.batting b
+  JOIN baseball.mlb2.pitching p ON b.player_id = p.player_id
 ```
 
-#### Response Format
-```json
-{
-    "table": "baseball.bronze.batting",
-    "schema": [{"name": "player", "type": "string"}, ...],
-    "data": {"player": [...], "year": [...], ...},
-    "row_count": 100,
-    "total_count": 5432,
-    "limit": 100,
-    "offset": 0
-}
+### Data Exploration
+
+RESTful access with filtering, sorting, and pagination:
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/data/{db}/{schema}/{table}` | Query with URL filters |
+| POST | `/data/{db}/{schema}/{table}` | Query with JSON filters |
+| GET | `/data/{db}/{schema}/{table}/schema` | Get schema |
+| GET | `/data/{db}/{schema}/{table}/stats` | Get column statistics |
+
+**Filter Operators**: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `contains`, `startswith`, `endswith`, `in`, `notin`, `isnull`, `notnull`, `between`
+
+**Example**:
+```bash
+GET /data/baseball/mlb2/batting?filter=year_id:gt:2000&limit=100
 ```
 
 ### Polars Wrangling
 
-#### Session Management
-- `POST /polars/session/start?source_table=...` - Start session, returns session_id
-- `GET /polars/session/{id}?limit=1000` - Get session state + preview
-- `DELETE /polars/session/{id}` - Delete session
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/polars/session/start` | Start wrangling session (`?source_table=...`) |
+| GET | `/polars/session/{id}` | Get session state + preview |
+| DELETE | `/polars/session/{id}` | Delete session |
+| POST | `/polars/session/{id}/execute` | Execute operations |
+| POST | `/polars/session/{id}/undo` | Undo last operation |
+| POST | `/polars/session/{id}/reset` | Reset to original |
+| POST | `/polars/session/{id}/save` | Save to Iceberg table |
+| POST | `/polars/session/{id}/code` | Generate Python code |
+| POST | `/polars/pipeline` | Stateless execution (no session) |
 
-#### Operations
-- `POST /polars/session/{id}/execute` - Execute operations (preview or apply)
-  - Body: `{ operations: [...], preview: true, limit: 1000 }`
-- `POST /polars/session/{id}/undo` - Undo last applied operation
-- `POST /polars/session/{id}/reset` - Reset to original data
+### Response Format
 
-#### Save & Export
-- `POST /polars/session/{id}/save` - Save to Iceberg table
-  - Body: `{ target_table: "...", mode: "overwrite|append" }`
-- `POST /polars/session/{id}/code` - Generate Polars Python code
-  - Body: `{ operations: [...] }`
-
-#### Stateless (Backward Compatible)
-- `POST /polars/pipeline` - Execute without session
-  - Body: `{ source_table: "...", operations: [...], limit: 1000 }`
+All data endpoints return JSON with columnar data:
+```json
+{
+  "schema": [{"name": "player_id", "type": "string"}, ...],
+  "data": {"player_id": ["abc", "def"], "year": [2020, 2021]},
+  "row_count": 2,
+  "total_count": 5000
+}
+```
 
 ## Configuration
 
