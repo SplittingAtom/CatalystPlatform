@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Calendar, Database, FileText, Search, Upload, Wand2 } from "lucide-react";
+import { Calendar, Database, FileText, HardDrive, Search, Upload, Wand2 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -10,7 +10,7 @@ import { IngestionTab } from "@/components/ingestion/ingestion-tab";
 import { WranglingTab } from "@/components/wrangling/wrangling-tab";
 import { QueryTab } from "@/components/query/query-tab";
 import { LogsTab } from "@/components/logs/logs-tab";
-import { getHealth } from "@/lib/api";
+import { getHealth, getStorage, StorageInfo } from "@/lib/api";
 
 const STORAGE_KEY = "catalyst-active-tab";
 const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "logs", "scheduler"];
@@ -20,6 +20,7 @@ export default function Home() {
     "checking"
   );
   const [activeTab, setActiveTab] = useState<string>("catalog");
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
 
   // Load saved tab from localStorage on mount
   useEffect(() => {
@@ -42,6 +43,19 @@ export default function Home() {
     };
     checkHealth();
     const interval = setInterval(checkHealth, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Fetch storage info periodically
+  useEffect(() => {
+    const fetchStorage = async () => {
+      const result = await getStorage();
+      if (result.data) {
+        setStorageInfo(result.data);
+      }
+    };
+    fetchStorage();
+    const interval = setInterval(fetchStorage, 60000); // Update every minute
     return () => clearInterval(interval);
   }, []);
 
@@ -85,6 +99,12 @@ export default function Home() {
                 Scheduler
               </TabsTrigger>
             </TabsList>
+            <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
+              <HardDrive className="h-4 w-4 text-muted-foreground" />
+              <span className="text-muted-foreground font-medium">
+                {storageInfo ? storageInfo.size.formatted : "..."}
+              </span>
+            </div>
             <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
               <span
                 className={`h-2 w-2 rounded-full ${

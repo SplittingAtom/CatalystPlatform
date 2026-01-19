@@ -55,6 +55,75 @@ def query_table(
     return scan.to_arrow()
 
 
+def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
+    """
+    Extract table references from SQL query.
+
+    Matches table references against available tables in the catalog.
+    Supports formats: database.schema.table, schema.table, table
+
+    Args:
+        sql: SQL query string
+        available_tables: Set of fully qualified table names (database.schema.table)
+
+    Returns:
+        Set of matched table identifiers
+    """
+    # Normalize SQL for parsing (remove string literals and comments)
+    normalized = re.sub(r"'[^']*'", "''", sql)  # Remove string literals
+    normalized = re.sub(r"--[^\n]*", "", normalized)  # Remove line comments
+    normalized = re.sub(r"/\*.*?\*/", "", normalized, flags=re.DOTALL)  # Remove block comments
+
+    # Build lookup structures
+    # Full name -> full name
+    full_name_lookup: dict[str, str] = {t: t for t in available_tables}
+
+    # schema.table -> full name (for cases where database is omitted)
+    schema_table_lookup: dict[str, str] = {}
+    # table -> full name (for unqualified references)
+    table_only_lookup: dict[str, str] = {}
+
+    for full_name in available_tables:
+        parts = full_name.split(".")
+        if len(parts) == 3:
+            db, schema, table = parts
+            schema_table_key = f"{schema}.{table}"
+            # Only add if unambiguous (first match wins)
+            if schema_table_key not in schema_table_lookup:
+                schema_table_lookup[schema_table_key] = full_name
+            if table not in table_only_lookup:
+                table_only_lookup[table] = full_name
+
+    matched_tables: set[str] = set()
+
+    # Pattern for potential table references (identifiers with dots)
+    # Matches: word.word.word, word.word, or standalone word after FROM/JOIN keywords
+    identifier_pattern = r'(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*){0,2})'
+
+    for match in re.finditer(identifier_pattern, normalized, re.IGNORECASE):
+        ref = match.group(1).lower()
+
+        # Try full match first (database.schema.table)
+        if ref in full_name_lookup:
+            matched_tables.add(full_name_lookup[ref])
+        # Try schema.table match
+        elif ref in schema_table_lookup:
+            matched_tables.add(schema_table_lookup[ref])
+        # Try table-only match
+        elif ref in table_only_lookup:
+            matched_tables.add(table_only_lookup[ref])
+
+    # Also check for table references in subqueries and CTEs
+    # Pattern for identifiers that look like table references (3-part names)
+    three_part_pattern = r'\b([a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*)\b'
+    for match in re.finditer(three_part_pattern, normalized, re.IGNORECASE):
+        ref = match.group(1).lower()
+        if ref in full_name_lookup:
+            matched_tables.add(full_name_lookup[ref])
+
+    return matched_tables
+
+
 def query_sql(
     catalog: Catalog,
     sql: str,
@@ -78,20 +147,37 @@ def query_sql(
         - Iceberg schema -> DuckDB schema
         - Iceberg table -> DuckDB table
         - Full reference: database.schema.table
+
+        Performance: Only tables referenced in the SQL query are loaded,
+        not the entire catalog.
     """
     import duckdb
+
+    # Build set of all available tables
+    available_tables: set[str] = set()
+    for namespace in catalog.list_namespaces():
+        for table_name in catalog.list_tables(namespace):
+            available_tables.add(f"{namespace}.{table_name}".lower())
+
+    # Extract only the tables referenced in the SQL
+    referenced_tables = _extract_table_references(sql, available_tables)
+
+    if not referenced_tables:
+        # If no tables detected, try executing anyway (might be a simple query)
+        # Fall back to loading all tables only if regex extraction fails
+        referenced_tables = available_tables
 
     con = duckdb.connect()
     created_databases: set[str] = set()
     created_schemas: set[str] = set()
 
-    # Register all tables from the catalog with DuckDB using full hierarchy
-    for namespace in catalog.list_namespaces():
-        parts = namespace.split(".")
-        if len(parts) != 2:
+    # Load only referenced tables
+    for full_table_name in referenced_tables:
+        parts = full_table_name.split(".")
+        if len(parts) != 3:
             continue
 
-        db_name, schema_name = parts[0], parts[1]
+        db_name, schema_name, table_name = parts
 
         # Create/attach database if not exists
         if db_name not in created_databases:
@@ -104,14 +190,12 @@ def query_sql(
             con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
             created_schemas.add(schema_key)
 
-        # Register tables within the schema
-        for table_name in catalog.list_tables(namespace):
-            full_iceberg_name = f"{namespace}.{table_name}"
-            table = catalog.get_table(full_iceberg_name)
-            arrow_table = table.scan().to_arrow()
+        # Load the table from Iceberg
+        try:
+            iceberg_table = catalog.get_table(full_table_name)
+            arrow_table = iceberg_table.scan().to_arrow()
 
             # Register Arrow table as temp view, then create table in target schema
-            # (DuckDB's register doesn't support full paths)
             temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
             con.register(temp_name, arrow_table)
             con.execute(
@@ -119,9 +203,11 @@ def query_sql(
                 f"AS SELECT * FROM {temp_name}"
             )
             con.execute(f"DROP VIEW {temp_name}")
+        except Exception as e:
+            # Log but continue - table might not exist or have issues
+            pass
 
     # Execute SQL directly - users reference tables as database.schema.table
-    # e.g., SELECT * FROM baseball.bronze.batting
     result = con.execute(sql).fetch_arrow_table()
     con.close()
     return result

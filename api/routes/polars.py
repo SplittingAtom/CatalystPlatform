@@ -74,7 +74,9 @@ def _df_to_response(df: pl.DataFrame, limit: int = 1000) -> dict[str, Any]:
     ]
 
     preview = df.head(limit) if df.height > limit else df
-    data = _sanitize_for_json(preview.to_dict())
+    # Convert to dict with as_series=False to get lists instead of Series
+    raw_data = preview.to_dict(as_series=False)
+    data = _sanitize_for_json(raw_data)
 
     return {
         "schema": schema,

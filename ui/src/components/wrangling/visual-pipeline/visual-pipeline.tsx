@@ -1,0 +1,293 @@
+"use client";
+
+/**
+ * Visual Pipeline Builder
+ * Main container component that brings together all pipeline components
+ */
+
+import {
+  forwardRef,
+  useImperativeHandle,
+  useCallback,
+  useState,
+} from "react";
+import {
+  DndContext,
+  DragEndEvent,
+  DragOverlay,
+  DragStartEvent,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  closestCenter,
+} from "@dnd-kit/core";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertCircle, Wand2 } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { getTables, saveToTable } from "@/lib/api";
+
+import { PipelineProvider, usePipeline } from "./context/pipeline-context";
+import { OperationPalette } from "./operation-palette";
+import { PipelineCanvas } from "./pipeline-canvas";
+import { PipelineToolbar } from "./pipeline-toolbar";
+import { PreviewPanel } from "./preview-panel";
+import { PropertiesPanel } from "./properties-panel";
+import { VisualPipelineRef, VisualPipelineProps, OperationType, PIPELINE_DRAG_TYPES } from "./types";
+import { getOperationMeta } from "./utils/operation-registry";
+
+// ============================================================================
+// Inner Component (uses context)
+// ============================================================================
+
+interface VisualPipelineInnerProps {
+  onSessionChange?: (sessionId: string | null) => void;
+  onPreviewUpdate?: (data: Record<string, unknown[]>, rowCount: number) => void;
+}
+
+const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerProps>(
+  function VisualPipelineInner({ onSessionChange }, ref) {
+    const {
+      state,
+      selectedNode,
+      addNode,
+      moveNode,
+      selectNode,
+      setSourceTable,
+      clearSource,
+      executePreview,
+      getOperationsForApi,
+    } = usePipeline();
+
+    const [tables, setTables] = useState<string[]>([]);
+    const [selectedTable, setSelectedTable] = useState("");
+    const [loadingTables, setLoadingTables] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [draggedOperation, setDraggedOperation] = useState<OperationType | null>(null);
+
+    // DnD sensors
+    const sensors = useSensors(
+      useSensor(PointerSensor, {
+        activationConstraint: {
+          distance: 8,
+        },
+      })
+    );
+
+    // Load tables on mount
+    const loadTables = useCallback(async () => {
+      setLoadingTables(true);
+      try {
+        const result = await getTables();
+        if (result.data) {
+          setTables(result.data.tables);
+        }
+      } finally {
+        setLoadingTables(false);
+      }
+    }, []);
+
+    // Handle table selection
+    const handleTableSelect = useCallback(async (table: string) => {
+      setSelectedTable(table);
+      if (table) {
+        await setSourceTable(table);
+        onSessionChange?.(state.sessionId);
+      } else {
+        clearSource();
+        onSessionChange?.(null);
+      }
+    }, [setSourceTable, clearSource, state.sessionId, onSessionChange]);
+
+    // Handle save
+    const handleSave = useCallback(async () => {
+      if (!state.sessionId || state.nodes.length === 0) return;
+
+      const targetTable = prompt("Enter target table name (format: database.schema.table):");
+      if (!targetTable) return;
+
+      setSaving(true);
+      try {
+        const result = await saveToTable(state.sessionId, targetTable, "overwrite");
+        if (result.error) {
+          alert(`Error saving: ${result.error}`);
+        } else if (result.data?.success) {
+          alert(`Saved ${result.data.rows_written} rows to ${targetTable}`);
+        }
+      } finally {
+        setSaving(false);
+      }
+    }, [state.sessionId, state.nodes.length]);
+
+    // Drag handlers
+    const handleDragStart = useCallback((event: DragStartEvent) => {
+      const { active } = event;
+      const data = active.data.current;
+
+      if (data?.type === PIPELINE_DRAG_TYPES.OPERATION) {
+        setDraggedOperation(data.operationType as OperationType);
+      }
+    }, []);
+
+    const handleDragEnd = useCallback((event: DragEndEvent) => {
+      const { active, over } = event;
+      setDraggedOperation(null);
+
+      if (!over) return;
+
+      const activeData = active.data.current;
+      const overId = over.id;
+
+      // Handle dropping operation from palette onto canvas
+      if (activeData?.type === PIPELINE_DRAG_TYPES.OPERATION) {
+        const operationType = activeData.operationType as OperationType;
+
+        // Check if dropped on canvas
+        if (overId === "pipeline-canvas") {
+          addNode(operationType);
+          return;
+        }
+
+        // Check if dropped on a specific node (insert after)
+        if (String(overId).startsWith("node-")) {
+          addNode(operationType, String(overId));
+          return;
+        }
+
+        // Default: add at end
+        addNode(operationType);
+        return;
+      }
+
+      // Handle reordering nodes within canvas
+      if (String(active.id).startsWith("node-") && String(overId).startsWith("node-")) {
+        const oldIndex = state.nodes.findIndex((n) => n.id === active.id);
+        const newIndex = state.nodes.findIndex((n) => n.id === overId);
+
+        if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
+          moveNode(String(active.id), newIndex);
+        }
+      }
+    }, [addNode, moveNode, state.nodes]);
+
+    // Expose methods via ref
+    useImperativeHandle(ref, () => ({
+      getOperations: getOperationsForApi,
+      setSourceTable: handleTableSelect,
+      execute: executePreview,
+      clear: clearSource,
+      getSessionId: () => state.sessionId,
+    }), [getOperationsForApi, handleTableSelect, executePreview, clearSource, state.sessionId]);
+
+    // Load tables on first render
+    if (tables.length === 0 && !loadingTables) {
+      loadTables();
+    }
+
+    return (
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+      >
+        <div className="flex flex-col h-full">
+          {/* Toolbar */}
+          <PipelineToolbar onSave={handleSave} saving={saving} />
+
+          {/* Error display */}
+          {state.error && (
+            <Alert variant="destructive" className="m-2">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>{state.error}</AlertDescription>
+            </Alert>
+          )}
+
+          {/* Main content - Three panel layout */}
+          <div className="flex-1 flex overflow-hidden">
+            {/* Left panel: Palette */}
+            <Card className="w-56 flex-shrink-0 rounded-none border-0 border-r flex flex-col">
+              <CardHeader className="py-2 px-3 flex-shrink-0">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Wand2 className="h-4 w-4" />
+                  Operations
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-0 flex-1 overflow-hidden">
+                <OperationPalette
+                  phase1Only={false}
+                  disabled={!state.sourceTable}
+                />
+              </CardContent>
+            </Card>
+
+            {/* Center panel: Canvas + Table selector */}
+            <div className="flex-1 flex flex-col p-2 min-w-0">
+              {/* Table selector */}
+              <div className="mb-2 flex-shrink-0">
+                <select
+                  className="w-full p-2 border rounded-md bg-background text-sm"
+                  value={selectedTable}
+                  onChange={(e) => handleTableSelect(e.target.value)}
+                  disabled={loadingTables}
+                >
+                  <option value="">
+                    {loadingTables ? "Loading tables..." : "Select source table..."}
+                  </option>
+                  {tables.map((table) => (
+                    <option key={table} value={table}>
+                      {table}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Canvas */}
+              <PipelineCanvas className="flex-1 min-h-0" />
+            </div>
+
+            {/* Right panel: Properties + Preview */}
+            <div className="w-96 flex-shrink-0 flex flex-col border-l">
+              {/* Properties panel (when node selected) */}
+              {selectedNode && (
+                <div className="h-64 flex-shrink-0 border-b p-2">
+                  <PropertiesPanel onClose={() => selectNode(null)} />
+                </div>
+              )}
+
+              {/* Preview panel */}
+              <div className="flex-1 p-2 min-h-0">
+                <PreviewPanel maxRows={100} />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Drag overlay */}
+        <DragOverlay>
+          {draggedOperation && (
+            <div className="px-3 py-2 bg-primary text-primary-foreground rounded-md shadow-lg text-sm font-medium">
+              {getOperationMeta(draggedOperation).label}
+            </div>
+          )}
+        </DragOverlay>
+      </DndContext>
+    );
+  }
+);
+
+// ============================================================================
+// Main Component with Provider
+// ============================================================================
+
+export const VisualPipeline = forwardRef<VisualPipelineRef, VisualPipelineProps>(
+  function VisualPipeline(props, ref) {
+    return (
+      <PipelineProvider
+        onSessionChange={props.onSessionChange}
+        onPreviewUpdate={props.onPreviewUpdate}
+      >
+        <VisualPipelineInner ref={ref} {...props} />
+      </PipelineProvider>
+    );
+  }
+);

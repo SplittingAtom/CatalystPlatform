@@ -470,6 +470,7 @@ The SQL editor uses a custom CodeMirror theme for Tokyo Night with syntax highli
 |--------|----------|-------------|
 | GET | `/health` | Health check (`{"status": "healthy"}`) |
 | GET | `/info` | Platform info (S3 endpoint, warehouse, bucket) |
+| GET | `/storage` | S3 bucket storage size and object count |
 | GET | `/metrics` | Prometheus metrics |
 | GET | `/logs` | Application logs (`?lines=100&source=api\|ui`) |
 
@@ -686,10 +687,13 @@ The v2 configuration system stores values in PostgreSQL with:
 
 ### SQL Query Execution
 The `/query/sql` endpoint uses DuckDB to execute SQL against Iceberg tables:
-1. Loads all Iceberg tables from the catalog
-2. Creates DuckDB databases and schemas matching Iceberg hierarchy
-3. Registers tables using standard three-level notation: `database.schema.table`
-4. Executes SQL directly
+1. Parses SQL to extract referenced table names (supports `database.schema.table`, `schema.table`, and `table` formats)
+2. Loads only the referenced tables from the catalog (not all tables)
+3. Creates DuckDB databases and schemas matching Iceberg hierarchy
+4. Registers tables using standard three-level notation: `database.schema.table`
+5. Executes SQL directly
+
+**Performance**: Only tables referenced in the query are loaded, making queries efficient even with large catalogs.
 
 **Example:**
 ```sql

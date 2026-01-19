@@ -48,6 +48,22 @@ export async function getInfo() {
   }>("/info");
 }
 
+export interface StorageInfo {
+  bucket: string;
+  total_bytes: number;
+  object_count: number;
+  size: {
+    value: number;
+    unit: string;
+    formatted: string;
+  };
+  error?: string;
+}
+
+export async function getStorage() {
+  return fetchApi<StorageInfo>("/storage");
+}
+
 // Namespaces
 export async function getNamespaces() {
   return fetchApi<{ namespaces: string[] }>("/namespaces");

@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Wand2, Play, Undo2, RotateCcw, Save, Code } from "lucide-react";
+import { Wand2, Play, Undo2, RotateCcw, Save, Code, LayoutGrid, List } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getTables,
   startSession,
@@ -18,8 +19,12 @@ import {
   Operation,
   logWorkload,
 } from "@/lib/api";
+import { VisualPipeline } from "./visual-pipeline";
+
+type WranglingMode = "visual" | "classic";
 
 export function WranglingTab() {
+  const [mode, setMode] = useState<WranglingMode>("visual");
   const [tables, setTables] = useState<string[]>([]);
   const [selectedTable, setSelectedTable] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -157,14 +162,146 @@ export function WranglingTab() {
     }
   }
 
+  // Handle session change from visual pipeline
+  function handleVisualSessionChange(newSessionId: string | null) {
+    setSessionId(newSessionId);
+  }
+
   return (
-    <div className="flex gap-6 h-full">
+    <div className="h-full flex flex-col">
+      {/* Mode toggle */}
+      <div className="flex items-center justify-between px-4 py-2 border-b bg-card">
+        <div className="flex items-center gap-2">
+          <Wand2 className="h-5 w-5" />
+          <span className="font-medium">Data Wrangling</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant={mode === "visual" ? "default" : "ghost"}
+            size="sm"
+            onClick={() => setMode("visual")}
+          >
+            <LayoutGrid className="h-4 w-4 mr-1" />
+            Visual
+          </Button>
+          <Button
+            variant={mode === "classic" ? "default" : "ghost"}
+            size="sm"
+            onClick={() => setMode("classic")}
+          >
+            <List className="h-4 w-4 mr-1" />
+            Classic
+          </Button>
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="flex-1 overflow-hidden">
+        {mode === "visual" ? (
+          <VisualPipeline
+            onSessionChange={handleVisualSessionChange}
+          />
+        ) : (
+          <ClassicWrangling
+            tables={tables}
+            selectedTable={selectedTable}
+            setSelectedTable={setSelectedTable}
+            sessionId={sessionId}
+            schema={schema}
+            data={data}
+            rowCount={rowCount}
+            operations={operations}
+            canUndo={canUndo}
+            loading={loading}
+            error={error}
+            code={code}
+            showCode={showCode}
+            setShowCode={setShowCode}
+            filterColumn={filterColumn}
+            setFilterColumn={setFilterColumn}
+            filterOperator={filterOperator}
+            setFilterOperator={setFilterOperator}
+            filterValue={filterValue}
+            setFilterValue={setFilterValue}
+            onStartSession={handleStartSession}
+            onAddFilter={handleAddFilter}
+            onUndo={handleUndo}
+            onReset={handleReset}
+            onShowCode={handleShowCode}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Classic Wrangling Component (original form-based interface)
+// ============================================================================
+
+interface ClassicWranglingProps {
+  tables: string[];
+  selectedTable: string;
+  setSelectedTable: (table: string) => void;
+  sessionId: string | null;
+  schema: Array<{ name: string; dtype: string }>;
+  data: Record<string, unknown[]>;
+  rowCount: number;
+  operations: Operation[];
+  canUndo: boolean;
+  loading: boolean;
+  error: string | null;
+  code: string;
+  showCode: boolean;
+  setShowCode: (show: boolean) => void;
+  filterColumn: string;
+  setFilterColumn: (column: string) => void;
+  filterOperator: string;
+  setFilterOperator: (operator: string) => void;
+  filterValue: string;
+  setFilterValue: (value: string) => void;
+  onStartSession: () => void;
+  onAddFilter: () => void;
+  onUndo: () => void;
+  onReset: () => void;
+  onShowCode: () => void;
+}
+
+function ClassicWrangling({
+  tables,
+  selectedTable,
+  setSelectedTable,
+  sessionId,
+  schema,
+  data,
+  rowCount,
+  operations,
+  canUndo,
+  loading,
+  error,
+  code,
+  showCode,
+  setShowCode,
+  filterColumn,
+  setFilterColumn,
+  filterOperator,
+  setFilterOperator,
+  filterValue,
+  setFilterValue,
+  onStartSession,
+  onAddFilter,
+  onUndo,
+  onReset,
+  onShowCode,
+}: ClassicWranglingProps) {
+  return (
+    <div className="flex gap-6 h-full p-4">
       {/* Controls */}
       <Card className="w-80 flex-shrink-0 flex flex-col">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2">
             <Wand2 className="h-5 w-5" />
-            Wrangling
+            Classic Mode
           </CardTitle>
           <CardDescription>Transform your data with Polars operations</CardDescription>
         </CardHeader>
@@ -186,7 +323,7 @@ export function WranglingTab() {
             </select>
           </div>
 
-          <Button onClick={handleStartSession} disabled={!selectedTable || loading} className="w-full">
+          <Button onClick={onStartSession} disabled={!selectedTable || loading} className="w-full">
             <Play className="h-4 w-4 mr-2" />
             Start Session
           </Button>
@@ -226,7 +363,7 @@ export function WranglingTab() {
                     value={filterValue}
                     onChange={(e) => setFilterValue(e.target.value)}
                   />
-                  <Button onClick={handleAddFilter} disabled={!filterColumn} className="w-full" size="sm">
+                  <Button onClick={onAddFilter} disabled={!filterColumn} className="w-full" size="sm">
                     Add Filter
                   </Button>
                 </div>
@@ -252,15 +389,15 @@ export function WranglingTab() {
 
               {/* Actions */}
               <div className="flex gap-2 flex-wrap">
-                <Button variant="outline" size="sm" onClick={handleUndo} disabled={!canUndo}>
+                <Button variant="outline" size="sm" onClick={onUndo} disabled={!canUndo}>
                   <Undo2 className="h-4 w-4 mr-1" />
                   Undo
                 </Button>
-                <Button variant="outline" size="sm" onClick={handleReset}>
+                <Button variant="outline" size="sm" onClick={onReset}>
                   <RotateCcw className="h-4 w-4 mr-1" />
                   Reset
                 </Button>
-                <Button variant="outline" size="sm" onClick={handleShowCode}>
+                <Button variant="outline" size="sm" onClick={onShowCode}>
                   <Code className="h-4 w-4 mr-1" />
                   Code
                 </Button>

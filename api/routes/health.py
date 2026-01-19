@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from typing import Optional
 
+import boto3
+from botocore.config import Config as BotoConfig
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -90,3 +92,65 @@ def log_workload(entry: WorkloadLogEntry):
         return {"success": True, "logged": log_entry}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def _format_bytes(size_bytes: int) -> dict:
+    """Format bytes into human-readable format with appropriate unit."""
+    if size_bytes < 1024:
+        return {"value": size_bytes, "unit": "B", "formatted": f"{size_bytes} B"}
+    elif size_bytes < 1024 ** 2:
+        value = size_bytes / 1024
+        return {"value": round(value, 2), "unit": "KB", "formatted": f"{value:.2f} KB"}
+    elif size_bytes < 1024 ** 3:
+        value = size_bytes / (1024 ** 2)
+        return {"value": round(value, 2), "unit": "MB", "formatted": f"{value:.2f} MB"}
+    elif size_bytes < 1024 ** 4:
+        value = size_bytes / (1024 ** 3)
+        return {"value": round(value, 2), "unit": "GB", "formatted": f"{value:.2f} GB"}
+    else:
+        value = size_bytes / (1024 ** 4)
+        return {"value": round(value, 2), "unit": "TB", "formatted": f"{value:.2f} TB"}
+
+
+@router.get("/storage")
+def get_storage_size():
+    """Get S3 bucket storage size and object count."""
+    settings = get_settings()
+
+    try:
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=settings.s3.endpoint,
+            aws_access_key_id=settings.s3.access_key,
+            aws_secret_access_key=settings.s3.secret_key,
+            region_name=settings.s3.region,
+            config=BotoConfig(signature_version="s3v4"),
+        )
+
+        # List all objects in the bucket to calculate total size
+        total_size = 0
+        object_count = 0
+        paginator = s3_client.get_paginator("list_objects_v2")
+
+        for page in paginator.paginate(Bucket=settings.s3.bucket):
+            if "Contents" in page:
+                for obj in page["Contents"]:
+                    total_size += obj.get("Size", 0)
+                    object_count += 1
+
+        size_info = _format_bytes(total_size)
+
+        return {
+            "bucket": settings.s3.bucket,
+            "total_bytes": total_size,
+            "object_count": object_count,
+            "size": size_info,
+        }
+    except Exception as e:
+        return {
+            "bucket": settings.s3.bucket,
+            "error": str(e),
+            "total_bytes": 0,
+            "object_count": 0,
+            "size": {"value": 0, "unit": "B", "formatted": "0 B"},
+        }
