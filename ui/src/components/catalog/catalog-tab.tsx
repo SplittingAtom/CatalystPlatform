@@ -1,11 +1,21 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder } from "lucide-react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
-import { getCatalogTree, getTableSchema, getTableMetadata, logWorkload } from "@/lib/api";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  getCatalogTree,
+  getDomainInfo,
+  getDatabaseInfo,
+  getFullTableInfo,
+  logWorkload,
+  DomainInfo,
+  DatabaseInfo,
+  FullTableInfo,
+} from "@/lib/api";
 
 interface CatalogTree {
   [domain: string]: {
@@ -17,15 +27,32 @@ interface CatalogTree {
   };
 }
 
-interface TableSchema {
-  name: string;
-  type: string;
+type SelectionType = "none" | "domain" | "database" | "table";
+
+interface Selection {
+  type: SelectionType;
+  domain?: string;
+  database?: string;
+  table?: string;
 }
 
-interface TableMetadata {
-  identifier: string;
-  location: string;
-  properties: Record<string, string>;
+function formatTimestamp(ms: number | null | undefined): string {
+  if (!ms) return "N/A";
+  return new Date(ms).toLocaleString();
+}
+
+function formatBytes(bytes: string | undefined): string {
+  if (!bytes) return "N/A";
+  const num = parseInt(bytes, 10);
+  if (isNaN(num)) return bytes;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let unitIndex = 0;
+  let size = num;
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024;
+    unitIndex++;
+  }
+  return `${size.toFixed(1)} ${units[unitIndex]}`;
 }
 
 export function CatalogTab() {
@@ -33,9 +60,13 @@ export function CatalogTab() {
   const [loading, setLoading] = useState(true);
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
   const [expandedDatabases, setExpandedDatabases] = useState<Set<string>>(new Set());
-  const [selectedTable, setSelectedTable] = useState<string | null>(null);
-  const [tableSchema, setTableSchema] = useState<TableSchema[]>([]);
-  const [tableMetadata, setTableMetadata] = useState<TableMetadata | null>(null);
+
+  // Selection state
+  const [selection, setSelection] = useState<Selection>({ type: "none" });
+  const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
+  const [databaseInfo, setDatabaseInfo] = useState<DatabaseInfo | null>(null);
+  const [tableInfo, setTableInfo] = useState<FullTableInfo | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
 
   useEffect(() => {
     loadCatalog();
@@ -50,26 +81,54 @@ export function CatalogTab() {
     setLoading(false);
   }
 
-  async function selectTable(domain: string, database: string, table: string) {
-    const tableId = `${domain}.${database}.${table}`;
-    setSelectedTable(tableId);
+  async function selectDomain(domain: string) {
+    setSelection({ type: "domain", domain });
+    setDetailLoading(true);
+    setDomainInfo(null);
+    setDatabaseInfo(null);
+    setTableInfo(null);
 
-    logWorkload("catalog", "table_selected", { table: tableId });
-
-    const [schemaResult, metadataResult] = await Promise.all([
-      getTableSchema(`${domain}.${database}`, table),
-      getTableMetadata(`${domain}.${database}`, table),
-    ]);
-
-    if (schemaResult.data) {
-      setTableSchema(schemaResult.data.schema);
+    const result = await getDomainInfo(domain);
+    if (result.data) {
+      setDomainInfo(result.data);
     }
-    if (metadataResult.data) {
-      setTableMetadata(metadataResult.data as TableMetadata);
-    }
+    setDetailLoading(false);
   }
 
-  function toggleDomain(domain: string) {
+  async function selectDatabase(domain: string, database: string) {
+    setSelection({ type: "database", domain, database });
+    setDetailLoading(true);
+    setDomainInfo(null);
+    setDatabaseInfo(null);
+    setTableInfo(null);
+
+    logWorkload("catalog", "database_selected", { domain, database });
+
+    const result = await getDatabaseInfo(domain, database);
+    if (result.data) {
+      setDatabaseInfo(result.data);
+    }
+    setDetailLoading(false);
+  }
+
+  async function selectTable(domain: string, database: string, table: string) {
+    setSelection({ type: "table", domain, database, table });
+    setDetailLoading(true);
+    setDomainInfo(null);
+    setDatabaseInfo(null);
+    setTableInfo(null);
+
+    logWorkload("catalog", "table_selected", { table: `${domain}.${database}.${table}` });
+
+    const result = await getFullTableInfo(domain, database, table);
+    if (result.data) {
+      setTableInfo(result.data);
+    }
+    setDetailLoading(false);
+  }
+
+  function toggleDomain(domain: string, e: React.MouseEvent) {
+    e.stopPropagation();
     const newExpanded = new Set(expandedDomains);
     if (newExpanded.has(domain)) {
       newExpanded.delete(domain);
@@ -79,7 +138,8 @@ export function CatalogTab() {
     setExpandedDomains(newExpanded);
   }
 
-  function toggleDatabase(key: string) {
+  function toggleDatabase(key: string, e: React.MouseEvent) {
+    e.stopPropagation();
     const newExpanded = new Set(expandedDatabases);
     if (newExpanded.has(key)) {
       newExpanded.delete(key);
@@ -87,6 +147,18 @@ export function CatalogTab() {
       newExpanded.add(key);
     }
     setExpandedDatabases(newExpanded);
+  }
+
+  function getSelectionKey(): string {
+    if (selection.type === "domain") return `domain:${selection.domain}`;
+    if (selection.type === "database") return `database:${selection.domain}.${selection.database}`;
+    if (selection.type === "table") return `table:${selection.domain}.${selection.database}.${selection.table}`;
+    return "";
+  }
+
+  function isSelected(type: string, ...parts: string[]): boolean {
+    const key = `${type}:${parts.join(".")}`;
+    return getSelectionKey() === key;
   }
 
   return (
@@ -113,14 +185,23 @@ export function CatalogTab() {
                 {Object.entries(tree).map(([domain, data]) => (
                   <div key={domain}>
                     <button
-                      onClick={() => toggleDomain(domain)}
-                      className="flex items-center gap-2 w-full px-2 py-1.5 hover:bg-accent rounded text-left"
+                      onClick={() => selectDomain(domain)}
+                      className={`flex items-center gap-2 w-full px-2 py-1.5 rounded text-left ${
+                        isSelected("domain", domain)
+                          ? "bg-primary text-primary-foreground"
+                          : "hover:bg-accent"
+                      }`}
                     >
-                      {expandedDomains.has(domain) ? (
-                        <ChevronDown className="h-4 w-4" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
+                      <span
+                        onClick={(e) => toggleDomain(domain, e)}
+                        className="hover:bg-accent/50 rounded p-0.5"
+                      >
+                        {expandedDomains.has(domain) ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                      </span>
                       <Folder className="h-4 w-4 text-blue-500" />
                       <span className="font-medium">{domain}</span>
                     </button>
@@ -132,37 +213,43 @@ export function CatalogTab() {
                           return (
                             <div key={dbKey}>
                               <button
-                                onClick={() => toggleDatabase(dbKey)}
-                                className="flex items-center gap-2 w-full px-2 py-1.5 hover:bg-accent rounded text-left"
+                                onClick={() => selectDatabase(domain, database)}
+                                className={`flex items-center gap-2 w-full px-2 py-1.5 rounded text-left ${
+                                  isSelected("database", domain, database)
+                                    ? "bg-primary text-primary-foreground"
+                                    : "hover:bg-accent"
+                                }`}
                               >
-                                {expandedDatabases.has(dbKey) ? (
-                                  <ChevronDown className="h-4 w-4" />
-                                ) : (
-                                  <ChevronRight className="h-4 w-4" />
-                                )}
+                                <span
+                                  onClick={(e) => toggleDatabase(dbKey, e)}
+                                  className="hover:bg-accent/50 rounded p-0.5"
+                                >
+                                  {expandedDatabases.has(dbKey) ? (
+                                    <ChevronDown className="h-4 w-4" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4" />
+                                  )}
+                                </span>
                                 <Database className="h-4 w-4 text-yellow-500" />
                                 <span>{database}</span>
                               </button>
 
                               {expandedDatabases.has(dbKey) && (
                                 <div className="ml-8 space-y-0.5">
-                                  {dbData.tables.map((table) => {
-                                    const tableId = `${domain}.${database}.${table}`;
-                                    return (
-                                      <button
-                                        key={tableId}
-                                        onClick={() => selectTable(domain, database, table)}
-                                        className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm ${
-                                          selectedTable === tableId
-                                            ? "bg-primary text-primary-foreground"
-                                            : "hover:bg-accent"
-                                        }`}
-                                      >
-                                        <Table2 className="h-3.5 w-3.5" />
-                                        <span>{table}</span>
-                                      </button>
-                                    );
-                                  })}
+                                  {dbData.tables.map((table) => (
+                                    <button
+                                      key={`${dbKey}.${table}`}
+                                      onClick={() => selectTable(domain, database, table)}
+                                      className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm ${
+                                        isSelected("table", domain, database, table)
+                                          ? "bg-primary text-primary-foreground"
+                                          : "hover:bg-accent"
+                                      }`}
+                                    >
+                                      <Table2 className="h-3.5 w-3.5" />
+                                      <span>{table}</span>
+                                    </button>
+                                  ))}
                                 </div>
                               )}
                             </div>
@@ -178,71 +265,312 @@ export function CatalogTab() {
         </CardContent>
       </Card>
 
-      {/* Table Details */}
+      {/* Details Panel */}
       <Card className="flex-1 flex flex-col">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2">
-            <Table2 className="h-5 w-5" />
-            {selectedTable || "Select a table"}
+            {selection.type === "domain" && <Folder className="h-5 w-5 text-blue-500" />}
+            {selection.type === "database" && <Database className="h-5 w-5 text-yellow-500" />}
+            {selection.type === "table" && <Table2 className="h-5 w-5" />}
+            {selection.type === "none" && <Layers className="h-5 w-5" />}
+            {selection.type === "domain" && selection.domain}
+            {selection.type === "database" && `${selection.domain}.${selection.database}`}
+            {selection.type === "table" && `${selection.domain}.${selection.database}.${selection.table}`}
+            {selection.type === "none" && "Select an item"}
           </CardTitle>
           <CardDescription>
-            {selectedTable ? "Schema and metadata" : "Click on a table to view details"}
+            {selection.type === "domain" && "Domain overview and databases"}
+            {selection.type === "database" && "Database namespace and tables"}
+            {selection.type === "table" && "Iceberg table metadata"}
+            {selection.type === "none" && "Click on a domain, database, or table to view details"}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex-1 overflow-auto">
-          {selectedTable ? (
-            <div className="space-y-6">
-              {/* Schema */}
-              <div>
-                <h4 className="font-medium mb-3">Schema</h4>
-                <div className="border rounded-md overflow-hidden">
-                  <table className="w-full text-sm">
-                    <thead className="bg-muted">
-                      <tr>
-                        <th className="px-4 py-2 text-left font-medium">Column</th>
-                        <th className="px-4 py-2 text-left font-medium">Type</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tableSchema.map((field, i) => (
-                        <tr key={i} className="border-t">
-                          <td className="px-4 py-2 font-mono">{field.name}</td>
-                          <td className="px-4 py-2">
-                            <Badge variant="secondary">{field.type}</Badge>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Metadata */}
-              {tableMetadata && (
-                <div>
-                  <h4 className="font-medium mb-3">Metadata</h4>
-                  <div className="space-y-2 text-sm">
-                    <div className="flex gap-2">
-                      <span className="text-muted-foreground w-24">Location:</span>
-                      <span className="font-mono text-xs truncate">{tableMetadata.location}</span>
-                    </div>
-                    {Object.entries(tableMetadata.properties).slice(0, 5).map(([key, value]) => (
-                      <div key={key} className="flex gap-2">
-                        <span className="text-muted-foreground w-24">{key}:</span>
-                        <span>{value}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+          {detailLoading ? (
+            <div className="text-center py-12 text-muted-foreground">Loading...</div>
+          ) : selection.type === "none" ? (
+            <div className="text-center py-12 text-muted-foreground">
+              Select a domain, database, or table from the catalog to view its metadata.
             </div>
+          ) : selection.type === "domain" && domainInfo ? (
+            <DomainPanel info={domainInfo} />
+          ) : selection.type === "database" && databaseInfo ? (
+            <DatabasePanel info={databaseInfo} />
+          ) : selection.type === "table" && tableInfo ? (
+            <TablePanel info={tableInfo} />
           ) : (
             <div className="text-center py-12 text-muted-foreground">
-              Select a table from the catalog to view its schema and metadata.
+              Failed to load metadata.
             </div>
           )}
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+function DomainPanel({ info }: { info: DomainInfo }) {
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-4">
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-2xl font-bold">{info.database_count}</div>
+            <div className="text-sm text-muted-foreground">Databases</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-2xl font-bold">{info.table_count}</div>
+            <div className="text-sm text-muted-foreground">Total Tables</div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <div>
+        <h4 className="font-medium mb-3">Databases</h4>
+        <div className="border rounded-md overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-muted">
+              <tr>
+                <th className="px-4 py-2 text-left font-medium">Name</th>
+                <th className="px-4 py-2 text-left font-medium">Tables</th>
+              </tr>
+            </thead>
+            <tbody>
+              {info.databases.map((db) => (
+                <tr key={db.name} className="border-t">
+                  <td className="px-4 py-2 font-mono">{db.name}</td>
+                  <td className="px-4 py-2">
+                    <Badge variant="secondary">{db.table_count}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DatabasePanel({ info }: { info: DatabaseInfo }) {
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-3 gap-4">
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-2xl font-bold">{info.table_count}</div>
+            <div className="text-sm text-muted-foreground">Tables</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-lg font-bold">
+              <Badge>{info.properties.quality || "N/A"}</Badge>
+            </div>
+            <div className="text-sm text-muted-foreground">Quality Tier</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-lg font-bold truncate">{info.namespace}</div>
+            <div className="text-sm text-muted-foreground">Namespace</div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {Object.keys(info.properties).length > 0 && (
+        <div>
+          <h4 className="font-medium mb-3">Namespace Properties</h4>
+          <div className="space-y-2 text-sm">
+            {Object.entries(info.properties).map(([key, value]) => (
+              <div key={key} className="flex gap-2">
+                <span className="text-muted-foreground w-32">{key}:</span>
+                <span className="font-mono">{value || "(empty)"}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <h4 className="font-medium mb-3">Tables</h4>
+        <div className="border rounded-md overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-muted">
+              <tr>
+                <th className="px-4 py-2 text-left font-medium">Name</th>
+                <th className="px-4 py-2 text-left font-medium">Last Updated</th>
+                <th className="px-4 py-2 text-left font-medium">Snapshot</th>
+              </tr>
+            </thead>
+            <tbody>
+              {info.tables.map((table) => (
+                <tr key={table.name} className="border-t">
+                  <td className="px-4 py-2 font-mono">{table.name}</td>
+                  <td className="px-4 py-2 text-xs">
+                    {table.error ? (
+                      <Badge variant="destructive">Error</Badge>
+                    ) : (
+                      formatTimestamp(table.last_updated_ms)
+                    )}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs">
+                    {table.current_snapshot_id ? `#${table.current_snapshot_id}` : "N/A"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TablePanel({ info }: { info: FullTableInfo }) {
+  return (
+    <Tabs defaultValue="schema" className="space-y-4">
+      <TabsList>
+        <TabsTrigger value="schema" className="flex items-center gap-2">
+          <FileText className="h-4 w-4" />
+          Schema
+        </TabsTrigger>
+        <TabsTrigger value="metadata" className="flex items-center gap-2">
+          <Database className="h-4 w-4" />
+          Metadata
+        </TabsTrigger>
+        <TabsTrigger value="snapshots" className="flex items-center gap-2">
+          <Clock className="h-4 w-4" />
+          Snapshots ({info.snapshot_count})
+        </TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="schema">
+        <div className="border rounded-md overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-muted">
+              <tr>
+                <th className="px-4 py-2 text-left font-medium">ID</th>
+                <th className="px-4 py-2 text-left font-medium">Column</th>
+                <th className="px-4 py-2 text-left font-medium">Type</th>
+                <th className="px-4 py-2 text-left font-medium">Nullable</th>
+              </tr>
+            </thead>
+            <tbody>
+              {info.schema.map((field) => (
+                <tr key={field.field_id} className="border-t">
+                  <td className="px-4 py-2 text-muted-foreground">{field.field_id}</td>
+                  <td className="px-4 py-2 font-mono">{field.name}</td>
+                  <td className="px-4 py-2">
+                    <Badge variant="secondary">{field.type}</Badge>
+                  </td>
+                  <td className="px-4 py-2">
+                    {field.nullable ? (
+                      <Badge variant="outline">Yes</Badge>
+                    ) : (
+                      <Badge variant="default">No</Badge>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </TabsContent>
+
+      <TabsContent value="metadata">
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-4">
+            <Card>
+              <CardContent className="pt-6">
+                <div className="text-sm font-mono truncate">{info.current_snapshot_id || "N/A"}</div>
+                <div className="text-sm text-muted-foreground">Current Snapshot</div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="text-sm">{formatTimestamp(info.last_updated_ms)}</div>
+                <div className="text-sm text-muted-foreground">Last Updated</div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div>
+            <h4 className="font-medium mb-3">Location</h4>
+            <div className="p-3 bg-muted rounded-md font-mono text-xs break-all">
+              {info.location}
+            </div>
+          </div>
+
+          <div>
+            <h4 className="font-medium mb-3">Properties</h4>
+            <div className="space-y-2 text-sm">
+              {Object.entries(info.properties).length > 0 ? (
+                Object.entries(info.properties).map(([key, value]) => (
+                  <div key={key} className="flex gap-2">
+                    <span className="text-muted-foreground min-w-32">{key}:</span>
+                    <span className="font-mono break-all">{value}</span>
+                  </div>
+                ))
+              ) : (
+                <div className="text-muted-foreground">No properties</div>
+              )}
+            </div>
+          </div>
+        </div>
+      </TabsContent>
+
+      <TabsContent value="snapshots">
+        <div className="border rounded-md overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-muted">
+              <tr>
+                <th className="px-4 py-2 text-left font-medium">Snapshot ID</th>
+                <th className="px-4 py-2 text-left font-medium">Timestamp</th>
+                <th className="px-4 py-2 text-left font-medium">Operation</th>
+                <th className="px-4 py-2 text-left font-medium">Records</th>
+                <th className="px-4 py-2 text-left font-medium">Size</th>
+              </tr>
+            </thead>
+            <tbody>
+              {info.snapshots.map((snapshot) => (
+                <tr
+                  key={snapshot.snapshot_id}
+                  className={`border-t ${
+                    snapshot.snapshot_id === info.current_snapshot_id ? "bg-primary/5" : ""
+                  }`}
+                >
+                  <td className="px-4 py-2 font-mono text-xs">
+                    {snapshot.snapshot_id}
+                    {snapshot.snapshot_id === info.current_snapshot_id && (
+                      <Badge variant="default" className="ml-2">Current</Badge>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-xs">{formatTimestamp(snapshot.timestamp_ms)}</td>
+                  <td className="px-4 py-2">
+                    <Badge variant="outline">{snapshot.operation || "unknown"}</Badge>
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs">
+                    {snapshot.summary["total-records"] || "N/A"}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs">
+                    {formatBytes(snapshot.summary["total-files-size"])}
+                  </td>
+                </tr>
+              ))}
+              {info.snapshots.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
+                    No snapshots available
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </TabsContent>
+    </Tabs>
   );
 }

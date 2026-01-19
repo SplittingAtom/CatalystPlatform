@@ -92,6 +92,65 @@ export async function getCatalogTree() {
   }>("/catalog/tree");
 }
 
+export interface DomainInfo {
+  domain: string;
+  database_count: number;
+  table_count: number;
+  databases: Array<{ name: string; table_count: number }>;
+}
+
+export interface DatabaseInfo {
+  namespace: string;
+  domain: string;
+  database: string;
+  properties: Record<string, string>;
+  table_count: number;
+  tables: Array<{
+    name: string;
+    location?: string;
+    current_snapshot_id?: number;
+    last_updated_ms?: number;
+    error?: string;
+  }>;
+}
+
+export interface FullTableInfo {
+  identifier: string;
+  domain: string;
+  database: string;
+  table: string;
+  location: string;
+  properties: Record<string, string>;
+  schema: Array<{
+    field_id: number;
+    name: string;
+    type: string;
+    nullable: boolean;
+  }>;
+  current_snapshot_id: number | null;
+  last_updated_ms: number | null;
+  snapshot_count: number;
+  snapshots: Array<{
+    snapshot_id: number;
+    parent_snapshot_id: number | null;
+    timestamp_ms: number;
+    operation: string | null;
+    summary: Record<string, string>;
+  }>;
+}
+
+export async function getDomainInfo(domain: string) {
+  return fetchApi<DomainInfo>(`/catalog/domain/${domain}`);
+}
+
+export async function getDatabaseInfo(domain: string, database: string) {
+  return fetchApi<DatabaseInfo>(`/catalog/database/${domain}/${database}`);
+}
+
+export async function getFullTableInfo(domain: string, database: string, table: string) {
+  return fetchApi<FullTableInfo>(`/catalog/table/${domain}/${database}/${table}`);
+}
+
 // Query
 export interface QueryResult {
   schema: Array<{ name: string; type: string }>;

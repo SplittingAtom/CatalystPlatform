@@ -70,15 +70,48 @@ def list_all_tables():
     return {"tables": catalog.list_all_tables()}
 
 
-@router.get("/{namespace:path}")
-def list_tables_in_namespace(namespace: str):
-    """List tables in a specific namespace."""
+@router.get("/catalog/tree")
+def get_catalog_tree():
+    """Get full catalog hierarchy as a tree."""
+    catalog = get_catalog()
+    return {"tree": catalog.get_catalog_tree()}
+
+
+@router.get("/catalog/domain/{domain}")
+def get_domain_info(domain: str):
+    """Get information about a domain."""
     catalog = get_catalog()
     try:
-        tables = catalog.list_tables(namespace)
-        return {"tables": tables, "namespace": namespace}
+        info = catalog.get_domain_info(domain)
+        if info["database_count"] == 0:
+            raise HTTPException(status_code=404, detail=f"Domain not found: {domain}")
+        return info
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Namespace not found: {namespace}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/catalog/database/{domain}/{database}")
+def get_database_info(domain: str, database: str):
+    """Get information about a database namespace."""
+    catalog = get_catalog()
+    try:
+        info = catalog.get_database_info(domain, database)
+        return info
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
+
+
+@router.get("/catalog/table/{domain}/{database}/{table_name}")
+def get_full_table_info(domain: str, database: str, table_name: str):
+    """Get comprehensive table metadata."""
+    catalog = get_catalog()
+    table_identifier = f"{domain}.{database}.{table_name}"
+    try:
+        return catalog.get_full_table_metadata(table_identifier)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
 @router.post("")
@@ -162,8 +195,13 @@ def drop_table(namespace: str, table_name: str):
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
-@router.get("/catalog/tree")
-def get_catalog_tree():
-    """Get full catalog hierarchy as a tree."""
+# NOTE: This catch-all route MUST be last as it matches any path
+@router.get("/{namespace:path}")
+def list_tables_in_namespace(namespace: str):
+    """List tables in a specific namespace."""
     catalog = get_catalog()
-    return {"tree": catalog.get_catalog_tree()}
+    try:
+        tables = catalog.list_tables(namespace)
+        return {"tables": tables, "namespace": namespace}
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Namespace not found: {namespace}")

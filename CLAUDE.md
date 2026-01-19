@@ -111,7 +111,18 @@ Domain → Database → Table → Fields
 │   │   │   ├── wrangling/          # Data transformation components
 │   │   │   │   └── wrangling-tab.tsx
 │   │   │   ├── query/              # Query builder components
-│   │   │   │   └── query-tab.tsx
+│   │   │   │   ├── query-tab.tsx        # Main query tab with SQL/Visual modes
+│   │   │   │   ├── types.ts             # TypeScript interfaces for query builder
+│   │   │   │   ├── table-tree.tsx       # Hierarchical table browser (draggable)
+│   │   │   │   ├── sql-editor.tsx       # SQL editor component
+│   │   │   │   └── visual-builder/      # Visual query builder module
+│   │   │   │       ├── index.ts         # Module exports
+│   │   │   │       ├── visual-builder.tsx   # Main visual builder container
+│   │   │   │       ├── table-card.tsx       # Draggable table card with columns
+│   │   │   │       ├── join-line.tsx        # SVG join visualization
+│   │   │   │       ├── join-dialog.tsx      # Join configuration dialog
+│   │   │   │       ├── join-detection.ts    # Auto-join suggestion algorithm
+│   │   │   │       └── sql-generator.ts     # Generates SQL from visual state
 │   │   │   ├── logs/               # Log viewer components
 │   │   │   │   └── logs-tab.tsx
 │   │   │   ├── theme-provider.tsx
@@ -320,10 +331,21 @@ Contains tabs/modules for data operations:
    - Code generation panel showing executable Polars Python code
    - Save transformed data back to Iceberg tables
 
-4. **Query** - SQL query interface
+4. **Query** - SQL and Visual query interface (tabbed: SQL | Visual)
    - Left panel: Hierarchical table browser (Domain → Database → Table)
-   - SQL editor for custom queries
-   - Results viewer with export to CSV
+   - **SQL Mode**:
+     - SQL editor for custom queries
+     - Click tables in tree to insert table reference
+     - Ctrl+Enter to execute
+   - **Visual Mode** (Visual Query Builder):
+     - Drag tables from tree onto visual canvas
+     - Auto-detect join suggestions when adding tables (based on column names like `player_id`)
+     - Create joins by dragging columns between tables or clicking link button
+     - Configure join type (INNER, LEFT, RIGHT, FULL) via dialog
+     - Select columns to include in query via checkboxes
+     - View generated SQL and copy to clipboard
+     - Switch to SQL mode with generated query
+   - Results viewer with sticky headers and export to CSV
 
 5. **Logs** - Application log viewer
    - API logs tab (`/tmp/api.log`)
@@ -590,6 +612,7 @@ Changes are saved to the `.env` file but require an API restart to take full eff
 - **Radix UI** - Headless components
 - **Lucide React** - Icons
 - **next-themes** - Dark mode
+- **@dnd-kit/core** - Drag-and-drop for Visual Query Builder
 
 ### Storage
 - **MinIO** - S3-compatible object storage
@@ -648,6 +671,37 @@ The Polars-based wrangling system provides stateful data transformation:
        schema_: list[dict[str, Any]] = Field(serialization_alias="schema")
        row_count: int
    ```
+
+### Visual Query Builder
+The visual query builder provides a drag-and-drop interface for constructing SQL queries:
+
+1. **Architecture**: Uses `@dnd-kit/core` for drag-and-drop functionality with a canvas-based approach
+   - Tables are draggable from the tree panel onto the visual canvas
+   - Columns within table cards are both draggable and droppable for creating joins
+
+2. **Join Detection Algorithm** (`join-detection.ts`):
+   - Automatically suggests joins based on column name patterns
+   - **High confidence**: Matching ID columns (`id`, `_id`, `_key`, `_pk`) or FK patterns (`table_id` to `id`)
+   - **Medium confidence**: Matching column names ending in `_id`, `_key`, or exact name matches
+   - Considers type compatibility (integers, strings, UUIDs, timestamps)
+
+3. **SQL Generation** (`sql-generator.ts`):
+   - Builds SELECT clause from selected columns (or `*` if none selected)
+   - Constructs JOIN graph using BFS traversal
+   - Handles connected components (warns about unjoined tables)
+   - Sanitizes identifiers to prevent SQL injection
+   - Auto-adds `LIMIT 1000` for safety
+
+4. **State Management**: Uses React state with immutable updates
+   ```typescript
+   interface VisualQueryState {
+     tables: CanvasTable[];      // Tables on canvas with positions
+     joins: JoinConfig[];         // Join configurations
+     selectedColumns: SelectedColumn[];  // Columns to SELECT
+   }
+   ```
+
+5. **Join Types**: INNER (blue), LEFT (green), RIGHT (amber), FULL (purple dashed)
 
 ### API-Based Ingestion
 The API import feature allows ingesting data from external REST APIs:

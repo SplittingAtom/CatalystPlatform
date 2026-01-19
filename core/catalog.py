@@ -244,7 +244,7 @@ class Catalog:
                     "parent_snapshot_id": snapshot.parent_snapshot_id,
                     "timestamp_ms": snapshot.timestamp_ms,
                     "operation": snapshot.summary.operation if snapshot.summary else None,
-                    "summary": dict(snapshot.summary) if snapshot.summary else {},
+                    "summary": snapshot.summary.model_dump() if snapshot.summary else {},
                 }
             )
         return snapshots
@@ -301,3 +301,112 @@ class Catalog:
                 tree[domain]["databases"][database]["tables"] = tables
 
         return tree
+
+    def get_namespace_properties(self, namespace: str) -> dict[str, str]:
+        """Get properties of a namespace."""
+        try:
+            props = self.catalog.load_namespace_properties(namespace)
+            return dict(props) if props else {}
+        except Exception:
+            return {}
+
+    def get_domain_info(self, domain: str) -> dict[str, Any]:
+        """Get information about a domain (top-level namespace)."""
+        databases = []
+        table_count = 0
+
+        # Find all databases in this domain
+        for namespace in self.list_namespaces():
+            parts = namespace.split(".")
+            if len(parts) >= 2 and parts[0] == domain:
+                db_name = parts[1]
+                db_tables = self.list_tables(namespace)
+                databases.append({
+                    "name": db_name,
+                    "table_count": len(db_tables),
+                })
+                table_count += len(db_tables)
+
+        return {
+            "domain": domain,
+            "database_count": len(databases),
+            "table_count": table_count,
+            "databases": databases,
+        }
+
+    def get_database_info(self, domain: str, database: str) -> dict[str, Any]:
+        """Get information about a database namespace."""
+        namespace = f"{domain}.{database}"
+        props = self.get_namespace_properties(namespace)
+        tables = self.list_tables(namespace)
+
+        # Get summary info for each table
+        table_info = []
+        for table_name in tables:
+            try:
+                table = self.get_table(f"{namespace}.{table_name}")
+                snapshot = table.current_snapshot()
+                table_info.append({
+                    "name": table_name,
+                    "location": table.location(),
+                    "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+                    "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
+                })
+            except Exception:
+                table_info.append({"name": table_name, "error": "Failed to load"})
+
+        return {
+            "namespace": namespace,
+            "domain": domain,
+            "database": database,
+            "properties": props,
+            "table_count": len(tables),
+            "tables": table_info,
+        }
+
+    def get_full_table_metadata(self, table_identifier: str) -> dict[str, Any]:
+        """Get comprehensive table metadata including snapshots and statistics."""
+        table = self.get_table(table_identifier)
+        snapshot = table.current_snapshot()
+
+        # Get schema info
+        schema_fields = [
+            {
+                "field_id": field.field_id,
+                "name": field.name,
+                "type": str(field.field_type),
+                "nullable": not field.required,
+            }
+            for field in table.schema().fields
+        ]
+
+        # Get snapshot history
+        snapshots = []
+        for snap in table.snapshots():
+            snapshots.append({
+                "snapshot_id": snap.snapshot_id,
+                "parent_snapshot_id": snap.parent_snapshot_id,
+                "timestamp_ms": snap.timestamp_ms,
+                "operation": snap.summary.operation if snap.summary else None,
+                "summary": snap.summary.model_dump() if snap.summary else {},
+            })
+
+        # Parse table identifier
+        parts = table_identifier.split(".")
+        domain = parts[0] if len(parts) > 0 else ""
+        database = parts[1] if len(parts) > 1 else ""
+        table_name = parts[2] if len(parts) > 2 else ""
+
+        return {
+            "identifier": table_identifier,
+            "domain": domain,
+            "database": database,
+            "table": table_name,
+            "location": table.location(),
+            "properties": dict(table.properties),
+            "schema": schema_fields,
+            "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+            "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
+            "snapshot_count": len(snapshots),
+            "snapshots": snapshots,
+        }

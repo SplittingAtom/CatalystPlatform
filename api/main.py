@@ -92,12 +92,52 @@ app.include_router(data.router)
 app.include_router(polars.router)
 
 
-# Catalog tree endpoint at root level
+# Catalog endpoints at root level (for UI compatibility)
 @app.get("/catalog/tree", tags=["Catalog"])
 def get_catalog_tree():
     """Get full catalog hierarchy as a tree."""
     catalog = get_catalog()
     return {"tree": catalog.get_catalog_tree()}
+
+
+@app.get("/catalog/domain/{domain}", tags=["Catalog"])
+def get_domain_info(domain: str):
+    """Get information about a domain."""
+    from fastapi import HTTPException
+    catalog = get_catalog()
+    try:
+        info = catalog.get_domain_info(domain)
+        if info["database_count"] == 0:
+            raise HTTPException(status_code=404, detail=f"Domain not found: {domain}")
+        return info
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/catalog/database/{domain}/{database}", tags=["Catalog"])
+def get_database_info(domain: str, database: str):
+    """Get information about a database namespace."""
+    from fastapi import HTTPException
+    catalog = get_catalog()
+    try:
+        info = catalog.get_database_info(domain, database)
+        return info
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
+
+
+@app.get("/catalog/table/{domain}/{database}/{table_name}", tags=["Catalog"])
+def get_full_table_info(domain: str, database: str, table_name: str):
+    """Get comprehensive table metadata."""
+    from fastapi import HTTPException
+    catalog = get_catalog()
+    table_identifier = f"{domain}.{database}.{table_name}"
+    try:
+        return catalog.get_full_table_metadata(table_identifier)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
 @app.on_event("startup")
