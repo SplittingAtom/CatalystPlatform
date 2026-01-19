@@ -46,14 +46,45 @@ export default function Home() {
   }, []);
 
   return (
-    <div className="h-screen flex flex-col bg-background">
+    <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
       {/* Header */}
       <header className="border-b flex-shrink-0">
-        <div className="px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <AppMenu />
-          </div>
+        <div className="px-4 py-2 flex items-center justify-between">
+          {/* Left: App Menu + Workload Tabs */}
           <div className="flex items-center gap-4">
+            <AppMenu />
+            <TabsList className="grid w-fit grid-cols-4">
+              <TabsTrigger value="catalog" className="flex items-center gap-2">
+                <Database className="h-4 w-4" />
+                Catalog
+              </TabsTrigger>
+              <TabsTrigger value="ingestion" className="flex items-center gap-2">
+                <Upload className="h-4 w-4" />
+                Ingestion
+              </TabsTrigger>
+              <TabsTrigger value="wrangling" className="flex items-center gap-2">
+                <Wand2 className="h-4 w-4" />
+                Wrangling
+              </TabsTrigger>
+              <TabsTrigger value="query" className="flex items-center gap-2">
+                <Search className="h-4 w-4" />
+                Query
+              </TabsTrigger>
+            </TabsList>
+          </div>
+
+          {/* Right: System Tabs + API Status + Theme Toggle */}
+          <div className="flex items-center gap-4">
+            <TabsList className="grid w-fit grid-cols-2">
+              <TabsTrigger value="logs" className="flex items-center gap-2">
+                <FileText className="h-4 w-4" />
+                Logs
+              </TabsTrigger>
+              <TabsTrigger value="scheduler" disabled className="flex items-center gap-2">
+                <Calendar className="h-4 w-4" />
+                Scheduler
+              </TabsTrigger>
+            </TabsList>
             <div className="flex items-center gap-2 text-sm">
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -75,75 +106,39 @@ export default function Home() {
 
       {/* Main Content */}
       <main className="px-4 py-4 flex-1 overflow-hidden">
-        <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
-          <div className="flex items-center justify-between flex-shrink-0">
-            {/* Persona Workload Modules - Left */}
-            <TabsList className="grid w-fit grid-cols-4">
-              <TabsTrigger value="catalog" className="flex items-center gap-2">
-                <Database className="h-4 w-4" />
-                Catalog
-              </TabsTrigger>
-              <TabsTrigger value="ingestion" className="flex items-center gap-2">
-                <Upload className="h-4 w-4" />
-                Ingestion
-              </TabsTrigger>
-              <TabsTrigger value="wrangling" className="flex items-center gap-2">
-                <Wand2 className="h-4 w-4" />
-                Wrangling
-              </TabsTrigger>
-              <TabsTrigger value="query" className="flex items-center gap-2">
-                <Search className="h-4 w-4" />
-                Query
-              </TabsTrigger>
-            </TabsList>
+        <TabsContent value="catalog" className="h-full overflow-hidden mt-0">
+          <CatalogTab />
+        </TabsContent>
 
-            {/* System Bar - Right */}
-            <TabsList className="grid w-fit grid-cols-2">
-              <TabsTrigger value="logs" className="flex items-center gap-2">
-                <FileText className="h-4 w-4" />
-                Logs
-              </TabsTrigger>
-              <TabsTrigger value="scheduler" disabled className="flex items-center gap-2">
-                <Calendar className="h-4 w-4" />
-                Scheduler
-              </TabsTrigger>
-            </TabsList>
-          </div>
+        <TabsContent value="ingestion" className="h-full overflow-hidden mt-0">
+          <IngestionTab />
+        </TabsContent>
 
-          <TabsContent value="catalog" className="flex-1 overflow-hidden mt-4">
-            <CatalogTab />
-          </TabsContent>
+        <TabsContent value="wrangling" className="h-full overflow-hidden mt-0">
+          <WranglingTab />
+        </TabsContent>
 
-          <TabsContent value="ingestion" className="flex-1 overflow-hidden mt-4">
-            <IngestionTab />
-          </TabsContent>
+        <TabsContent value="query" className="h-full overflow-hidden mt-0">
+          <QueryTab />
+        </TabsContent>
 
-          <TabsContent value="wrangling" className="flex-1 overflow-hidden mt-4">
-            <WranglingTab />
-          </TabsContent>
+        <TabsContent value="logs" className="h-full overflow-hidden mt-0">
+          <LogsTab />
+        </TabsContent>
 
-          <TabsContent value="query" className="flex-1 overflow-hidden mt-4">
-            <QueryTab />
-          </TabsContent>
-
-          <TabsContent value="logs" className="flex-1 overflow-hidden mt-4">
-            <LogsTab />
-          </TabsContent>
-
-          <TabsContent value="scheduler" className="flex-1 overflow-hidden mt-4">
-            <div className="h-full flex items-center justify-center">
-              <div className="text-center space-y-4">
-                <Calendar className="h-16 w-16 mx-auto text-muted-foreground" />
-                <h2 className="text-2xl font-semibold">Scheduler</h2>
-                <p className="text-muted-foreground">Coming Soon</p>
-                <p className="text-sm text-muted-foreground max-w-md">
-                  Schedule and automate data pipelines, ingestion jobs, and query executions.
-                </p>
-              </div>
+        <TabsContent value="scheduler" className="h-full overflow-hidden mt-0">
+          <div className="h-full flex items-center justify-center">
+            <div className="text-center space-y-4">
+              <Calendar className="h-16 w-16 mx-auto text-muted-foreground" />
+              <h2 className="text-2xl font-semibold">Scheduler</h2>
+              <p className="text-muted-foreground">Coming Soon</p>
+              <p className="text-sm text-muted-foreground max-w-md">
+                Schedule and automate data pipelines, ingestion jobs, and query executions.
+              </p>
             </div>
-          </TabsContent>
-        </Tabs>
+          </div>
+        </TabsContent>
       </main>
-    </div>
+    </Tabs>
   );
 }
