@@ -22,7 +22,12 @@ interface S3Config {
 
 interface CatalogConfig {
   name: string;
-  db_path: string;
+  db_backend: string;
+  db_path: string | null;
+  pg_host: string | null;
+  pg_port: number | null;
+  pg_database: string | null;
+  pg_user: string | null;
 }
 
 interface ConfigResponse {
@@ -47,7 +52,12 @@ export default function ConfigurationsPage() {
   const [s3Bucket, setS3Bucket] = useState("");
   const [s3Region, setS3Region] = useState("");
   const [catalogName, setCatalogName] = useState("");
+  const [catalogDbBackend, setCatalogDbBackend] = useState("");
   const [catalogDbPath, setCatalogDbPath] = useState("");
+  const [catalogPgHost, setCatalogPgHost] = useState("");
+  const [catalogPgPort, setCatalogPgPort] = useState("");
+  const [catalogPgDatabase, setCatalogPgDatabase] = useState("");
+  const [catalogPgUser, setCatalogPgUser] = useState("");
 
   useEffect(() => {
     loadConfig();
@@ -70,7 +80,12 @@ export default function ConfigurationsPage() {
         setS3Bucket(data.s3?.bucket || "");
         setS3Region(data.s3?.region || "");
         setCatalogName(data.catalog?.name || "");
+        setCatalogDbBackend(data.catalog?.db_backend || "sqlite");
         setCatalogDbPath(data.catalog?.db_path || "");
+        setCatalogPgHost(data.catalog?.pg_host || "");
+        setCatalogPgPort(data.catalog?.pg_port?.toString() || "5432");
+        setCatalogPgDatabase(data.catalog?.pg_database || "");
+        setCatalogPgUser(data.catalog?.pg_user || "");
       } else {
         setApiStatus("offline");
         setError("Failed to load configuration");
@@ -349,26 +364,78 @@ export default function ConfigurationsPage() {
                     </div>
                   ) : (
                     <>
+                      <div className="flex items-center gap-2 mb-4">
+                        <span className="text-sm font-medium">Database Backend:</span>
+                        <Badge variant={catalogDbBackend === "postgresql" ? "default" : "secondary"}>
+                          {catalogDbBackend === "postgresql" ? "PostgreSQL" : "SQLite"}
+                        </Badge>
+                      </div>
+
                       <div className="space-y-4">
                         <div>
                           <label className="text-sm font-medium">Catalog Name</label>
                           <Input
                             placeholder="catalyst"
                             value={catalogName}
-                            onChange={(e) => setCatalogName(e.target.value)}
+                            readOnly
+                            className="bg-muted"
                           />
                         </div>
-                        <div>
-                          <label className="text-sm font-medium">Database Path</label>
-                          <Input
-                            placeholder="/path/to/catalog.db"
-                            value={catalogDbPath}
-                            onChange={(e) => setCatalogDbPath(e.target.value)}
-                          />
-                          <p className="text-xs text-muted-foreground mt-1">
-                            Path to the SQLite database file for catalog metadata
-                          </p>
-                        </div>
+
+                        {catalogDbBackend === "postgresql" ? (
+                          <>
+                            <div className="grid grid-cols-2 gap-4">
+                              <div>
+                                <label className="text-sm font-medium">PostgreSQL Host</label>
+                                <Input
+                                  value={catalogPgHost}
+                                  readOnly
+                                  className="bg-muted"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-sm font-medium">Port</label>
+                                <Input
+                                  value={catalogPgPort}
+                                  readOnly
+                                  className="bg-muted"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-sm font-medium">Database</label>
+                                <Input
+                                  value={catalogPgDatabase}
+                                  readOnly
+                                  className="bg-muted"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-sm font-medium">User</label>
+                                <Input
+                                  value={catalogPgUser}
+                                  readOnly
+                                  className="bg-muted"
+                                />
+                              </div>
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              PostgreSQL is the production database backend. To modify settings, update the .env file and restart the API server.
+                            </p>
+                          </>
+                        ) : (
+                          <div>
+                            <label className="text-sm font-medium">Database Path</label>
+                            <Input
+                              placeholder="/path/to/catalog.db"
+                              value={catalogDbPath}
+                              readOnly
+                              className="bg-muted"
+                            />
+                            <p className="text-xs text-muted-foreground mt-1">
+                              Path to the SQLite database file for catalog metadata
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-4 p-4 bg-muted rounded-lg">
@@ -379,9 +446,34 @@ export default function ConfigurationsPage() {
                             {catalogName || "(not set)"}
                           </div>
                           <div>
-                            <Badge variant="outline" className="mr-2">CATALOG_DB_PATH</Badge>
-                            {catalogDbPath || "(not set)"}
+                            <Badge variant="outline" className="mr-2">CATALOG_DB_BACKEND</Badge>
+                            {catalogDbBackend || "sqlite"}
                           </div>
+                          {catalogDbBackend === "postgresql" ? (
+                            <>
+                              <div>
+                                <Badge variant="outline" className="mr-2">CATALOG_PG_HOST</Badge>
+                                {catalogPgHost || "(not set)"}
+                              </div>
+                              <div>
+                                <Badge variant="outline" className="mr-2">CATALOG_PG_PORT</Badge>
+                                {catalogPgPort || "5432"}
+                              </div>
+                              <div>
+                                <Badge variant="outline" className="mr-2">CATALOG_PG_DATABASE</Badge>
+                                {catalogPgDatabase || "(not set)"}
+                              </div>
+                              <div>
+                                <Badge variant="outline" className="mr-2">CATALOG_PG_USER</Badge>
+                                {catalogPgUser || "(not set)"}
+                              </div>
+                            </>
+                          ) : (
+                            <div>
+                              <Badge variant="outline" className="mr-2">CATALOG_DB_PATH</Badge>
+                              {catalogDbPath || "(not set)"}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </>

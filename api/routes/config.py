@@ -29,7 +29,14 @@ class S3ConfigResponse(BaseModel):
 class CatalogConfigResponse(BaseModel):
     """Catalog configuration response model."""
     name: str
-    db_path: str
+    db_backend: str  # 'sqlite' or 'postgresql'
+    # SQLite settings
+    db_path: Optional[str] = None
+    # PostgreSQL settings
+    pg_host: Optional[str] = None
+    pg_port: Optional[int] = None
+    pg_database: Optional[str] = None
+    pg_user: Optional[str] = None
 
 
 class ConfigResponse(BaseModel):
@@ -66,9 +73,18 @@ def get_config():
         region=os.getenv("S3_REGION", "us-east-1"),
     )
 
+    db_backend = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+
     catalog_config = CatalogConfigResponse(
         name=os.getenv("CATALOG_NAME", "catalyst"),
-        db_path=os.getenv("CATALOG_DB_PATH", "/home/ansible/projects/catalyst/catalog.db"),
+        db_backend=db_backend,
+        # SQLite settings
+        db_path=os.getenv("CATALOG_DB_PATH") if db_backend == "sqlite" else None,
+        # PostgreSQL settings
+        pg_host=os.getenv("CATALOG_PG_HOST") if db_backend == "postgresql" else None,
+        pg_port=int(os.getenv("CATALOG_PG_PORT", "5432")) if db_backend == "postgresql" else None,
+        pg_database=os.getenv("CATALOG_PG_DATABASE") if db_backend == "postgresql" else None,
+        pg_user=os.getenv("CATALOG_PG_USER") if db_backend == "postgresql" else None,
     )
 
     return ConfigResponse(s3=s3_config, catalog=catalog_config)

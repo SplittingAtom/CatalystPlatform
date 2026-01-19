@@ -94,7 +94,7 @@ class Catalog:
                 self.settings.catalog.name,
                 **{
                     "type": "sql",
-                    "uri": f"sqlite:///{self.settings.catalog.database_path}",
+                    "uri": self.settings.catalog.database_uri,
                     "warehouse": self.settings.s3.warehouse_path,
                     "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
                     "s3.endpoint": self.settings.s3.endpoint,

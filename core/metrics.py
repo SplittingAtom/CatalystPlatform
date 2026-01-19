@@ -1,0 +1,77 @@
+"""Application metrics for Prometheus."""
+
+from prometheus_client import Counter, Histogram, Gauge, Info
+
+# Application info
+APP_INFO = Info('catalyst_app', 'Catalyst Data Platform information')
+
+# HTTP request metrics
+HTTP_REQUEST_TOTAL = Counter(
+    'catalyst_http_requests_total',
+    'Total HTTP requests',
+    ['method', 'endpoint', 'status']
+)
+
+HTTP_REQUEST_DURATION = Histogram(
+    'catalyst_http_request_duration_seconds',
+    'HTTP request duration in seconds',
+    ['method', 'endpoint'],
+    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+)
+
+# Catalog metrics
+CATALOG_TABLES_TOTAL = Gauge(
+    'catalyst_catalog_tables_total',
+    'Total number of tables in the catalog'
+)
+
+CATALOG_NAMESPACES_TOTAL = Gauge(
+    'catalyst_catalog_namespaces_total',
+    'Total number of namespaces in the catalog'
+)
+
+# Query metrics
+QUERY_EXECUTION_TOTAL = Counter(
+    'catalyst_query_executions_total',
+    'Total SQL query executions',
+    ['status']
+)
+
+QUERY_EXECUTION_DURATION = Histogram(
+    'catalyst_query_duration_seconds',
+    'Query execution duration in seconds',
+    buckets=[0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0]
+)
+
+# Ingestion metrics
+INGESTION_TOTAL = Counter(
+    'catalyst_ingestions_total',
+    'Total data ingestion operations',
+    ['source_type', 'status']
+)
+
+INGESTION_ROWS = Counter(
+    'catalyst_ingestion_rows_total',
+    'Total rows ingested',
+    ['namespace', 'table']
+)
+
+# Wrangling session metrics
+WRANGLING_SESSIONS_ACTIVE = Gauge(
+    'catalyst_wrangling_sessions_active',
+    'Number of active wrangling sessions'
+)
+
+WRANGLING_OPERATIONS_TOTAL = Counter(
+    'catalyst_wrangling_operations_total',
+    'Total wrangling operations executed',
+    ['operation_type']
+)
+
+
+def init_app_info(version: str = "0.1.0", catalog_type: str = "sqlite"):
+    """Initialize application info metric."""
+    APP_INFO.info({
+        'version': version,
+        'catalog_type': catalog_type
+    })

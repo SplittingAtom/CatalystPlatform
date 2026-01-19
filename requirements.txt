@@ -1,5 +1,5 @@
 # Core data processing
-pyiceberg[s3fs,sql-sqlite,pyarrow]>=0.6.0
+pyiceberg[s3fs,sql-sqlite,sql-postgres,pyarrow]>=0.6.0
 pyarrow>=14.0.0
 duckdb>=0.9.0
 polars>=1.0.0
@@ -9,6 +9,12 @@ fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
 python-multipart>=0.0.9
 httpx>=0.24.0
+
+# Metrics
+prometheus-client>=0.19.0
+
+# PostgreSQL
+psycopg2-binary>=2.9.9
 
 # Testing
 pytest>=8.0.0

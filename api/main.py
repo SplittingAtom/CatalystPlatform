@@ -24,8 +24,10 @@ def load_env_file():
 
 load_env_file()
 
-from api.routes import config, data, health, ingestion, namespaces, polars, query, tables
+from api.routes import config, data, health, ingestion, metrics, namespaces, polars, query, tables
+from api.middleware.metrics import PrometheusMiddleware
 from core.catalog import Catalog
+from core.metrics import init_app_info
 
 app = FastAPI(
     title="Catalyst Data Platform API",
@@ -41,6 +43,9 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["*"],
 )
+
+# Add Prometheus metrics middleware
+app.add_middleware(PrometheusMiddleware)
 
 # Global catalog instance
 _catalog: Optional[Catalog] = None
@@ -77,6 +82,7 @@ def sanitize_for_json(data: dict[str, Any]) -> dict[str, Any]:
 
 # Include routers
 app.include_router(health.router)
+app.include_router(metrics.router)
 app.include_router(config.router)
 app.include_router(namespaces.router)
 app.include_router(tables.router)
@@ -96,8 +102,11 @@ def get_catalog_tree():
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize catalog on startup."""
-    get_catalog()
+    """Initialize catalog and metrics on startup."""
+    import os
+    catalog = get_catalog()
+    catalog_type = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+    init_app_info(version="0.1.0", catalog_type=catalog_type)
 
 
 if __name__ == "__main__":

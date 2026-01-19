@@ -16,14 +16,16 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 │                        Backend (API)                            │
 │            FastAPI + PyIceberg + DuckDB + Polars               │
 │                    http://192.168.1.18:8000                     │
+│                      /metrics (Prometheus)                      │
 └─────────────────────────────────────────────────────────────────┘
                               │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-      ┌───────────────┐               ┌───────────────┐
-      │ SQLite Catalog│               │ MinIO S3      │
-      │ (catalog.db)  │               │ 192.168.1.5   │
-      └───────────────┘               └───────────────┘
+        ┌─────────────────────┼─────────────────────┐
+        ▼                     ▼                     ▼
+┌───────────────┐     ┌───────────────┐     ┌───────────────┐
+│ Catalog DB    │     │ MinIO S3      │     │ Monitoring    │
+│ SQLite or     │     │ 192.168.1.5   │     │ Prometheus    │
+│ PostgreSQL    │     │               │     │ Grafana       │
+└───────────────┘     └───────────────┘     └───────────────┘
 ```
 
 **Note**: Authentication is not implemented initially. All endpoints are public.
@@ -122,14 +124,122 @@ Domain → Database → Table → Fields
 │   │       └── index.ts     # TypeScript types
 │   ├── .env.local           # UI environment variables
 │   └── package.json
+├── docker/                  # Docker infrastructure
+│   ├── docker-compose.yml   # Container orchestration
+│   ├── prometheus/
+│   │   └── prometheus.yml   # Prometheus scrape config
+│   ├── grafana/
+│   │   └── provisioning/    # Grafana datasources and dashboards
+│   ├── postgres/
+│   │   └── init/            # PostgreSQL init scripts
+│   ├── scripts/
+│   │   ├── migrate-sqlite-to-postgres.py
+│   │   └── verify-migration.py
+│   └── README.md            # Infrastructure documentation
 ├── .env                     # API environment variables (secrets - not in git)
 ├── .env.example             # Template for .env file
 ├── .gitignore               # Git ignore rules
 ├── requirements.txt
 ├── pyproject.toml
-├── catalog.db               # SQLite Iceberg catalog
+├── catalog.db               # SQLite Iceberg catalog (when using sqlite backend)
 └── CLAUDE.md                # This file
 ```
+
+## Infrastructure (Docker)
+
+The platform includes containerized infrastructure for monitoring and an optional PostgreSQL catalog backend.
+
+### Quick Start
+
+```bash
+cd /home/ansible/projects/catalyst
+docker compose up -d
+```
+
+### Services
+
+| Service | Container | Port | Purpose |
+|---------|-----------|------|---------|
+| PostgreSQL | catalyst-postgres | 5432 | Iceberg catalog database |
+| Prometheus | catalyst-prometheus | 9090 | Metrics collection |
+| Node Exporter | catalyst-node-exporter | 9100 | Hardware/OS metrics |
+| Grafana | catalyst-grafana | 3001 | Metrics visualization |
+
+### Access Points
+
+- **Prometheus**: http://192.168.1.18:9090
+- **Grafana**: http://192.168.1.18:3001 (admin/admin)
+- **PostgreSQL**: localhost:5432 (catalyst/catalyst_secret)
+
+### Application Metrics
+
+The API server exposes Prometheus metrics at `/metrics`:
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `catalyst_http_requests_total` | Counter | HTTP request counts by method, endpoint, status |
+| `catalyst_http_request_duration_seconds` | Histogram | Request latency by method, endpoint |
+| `catalyst_catalog_tables_total` | Gauge | Number of tables in catalog |
+| `catalyst_query_executions_total` | Counter | SQL query executions by status |
+| `catalyst_ingestions_total` | Counter | Ingestion operations by source type, status |
+
+### Node Exporter Metrics
+
+Hardware and OS metrics available:
+- CPU usage: `node_cpu_seconds_total`
+- Memory: `node_memory_MemAvailable_bytes`
+- Disk: `node_filesystem_avail_bytes`
+- Network: `node_network_receive_bytes_total`
+
+### PostgreSQL Catalog Backend
+
+The Iceberg catalog can use either SQLite (default) or PostgreSQL:
+
+**SQLite (default)**:
+```bash
+CATALOG_DB_BACKEND=sqlite
+CATALOG_DB_PATH=/home/ansible/projects/catalyst/catalog.db
+```
+
+**PostgreSQL**:
+```bash
+CATALOG_DB_BACKEND=postgresql
+CATALOG_PG_HOST=localhost
+CATALOG_PG_PORT=5432
+CATALOG_PG_DATABASE=iceberg_catalog
+CATALOG_PG_USER=catalyst
+CATALOG_PG_PASSWORD=catalyst_secret
+```
+
+### Migrating from SQLite to PostgreSQL
+
+1. Start PostgreSQL container:
+   ```bash
+   docker compose up -d postgres
+   ```
+
+2. Run migration script:
+   ```bash
+   python docker/scripts/migrate-sqlite-to-postgres.py \
+       --sqlite-path ./catalog.db \
+       --pg-host localhost \
+       --pg-password catalyst_secret
+   ```
+
+3. Verify migration:
+   ```bash
+   python docker/scripts/verify-migration.py \
+       --sqlite-path ./catalog.db \
+       --pg-host localhost \
+       --pg-password catalyst_secret
+   ```
+
+4. Update `.env` to use PostgreSQL:
+   ```bash
+   CATALOG_DB_BACKEND=postgresql
+   ```
+
+5. Restart API server
 
 ## Running the Platform
 
@@ -414,7 +524,7 @@ nano .env
 
 ```bash
 # S3 Storage Configuration
-S3_ENDPOINT=http://localhost:9000
+S3_ENDPOINT=http://192.168.1.5:9000
 S3_ACCESS_KEY=your_access_key
 S3_SECRET_KEY=your_secret_key
 S3_BUCKET=data
@@ -422,10 +532,26 @@ S3_REGION=us-east-1
 
 # Catalog Configuration
 CATALOG_NAME=catalyst
+
+# Database Backend: 'sqlite' or 'postgresql'
+CATALOG_DB_BACKEND=sqlite
+
+# SQLite settings (when CATALOG_DB_BACKEND=sqlite)
 CATALOG_DB_PATH=/home/ansible/projects/catalyst/catalog.db
+
+# PostgreSQL settings (when CATALOG_DB_BACKEND=postgresql)
+CATALOG_PG_HOST=localhost
+CATALOG_PG_PORT=5432
+CATALOG_PG_DATABASE=iceberg_catalog
+CATALOG_PG_USER=catalyst
+CATALOG_PG_PASSWORD=catalyst_secret
 
 # Polars Configuration (for CPU compatibility on some systems)
 POLARS_RTCOMPAT=1
+
+# Container passwords (used by docker-compose)
+POSTGRES_PASSWORD=catalyst_secret
+GRAFANA_PASSWORD=admin
 ```
 
 **Security Note**: The `.env` file contains secrets and is excluded from git via `.gitignore`. Never commit credentials to version control.
@@ -467,7 +593,14 @@ Changes are saved to the `.env` file but require an API restart to take full eff
 
 ### Storage
 - **MinIO** - S3-compatible object storage
-- **SQLite** - Iceberg catalog metadata
+- **SQLite** - Iceberg catalog metadata (default)
+- **PostgreSQL** - Iceberg catalog metadata (optional, for production)
+
+### Monitoring
+- **Prometheus** - Metrics collection and alerting
+- **Grafana** - Metrics visualization and dashboards
+- **Node Exporter** - Hardware and OS metrics
+- **prometheus-client** - Python metrics library
 
 ## Key Implementation Details
 

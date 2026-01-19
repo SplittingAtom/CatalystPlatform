@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import Literal
 import os
 
 
@@ -28,11 +29,41 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 @dataclass
 class CatalogConfig:
-    """Iceberg catalog configuration."""
+    """Iceberg catalog configuration with PostgreSQL support."""
 
     name: str = "catalyst"
     catalog_type: str = "sql"
-    database_path: str = os.path.join(PROJECT_ROOT, "catalog.db")
+
+    # Database backend: 'sqlite' or 'postgresql'
+    db_backend: str = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+
+    # SQLite settings (legacy)
+    sqlite_path: str = os.getenv(
+        "CATALOG_DB_PATH",
+        os.path.join(PROJECT_ROOT, "catalog.db")
+    )
+
+    # PostgreSQL settings
+    pg_host: str = os.getenv("CATALOG_PG_HOST", "localhost")
+    pg_port: int = int(os.getenv("CATALOG_PG_PORT", "5432"))
+    pg_database: str = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
+    pg_user: str = os.getenv("CATALOG_PG_USER", "catalyst")
+    pg_password: str = os.getenv("CATALOG_PG_PASSWORD", "")
+
+    @property
+    def database_uri(self) -> str:
+        """Get the database URI based on backend type."""
+        if self.db_backend == "postgresql":
+            return (
+                f"postgresql+psycopg2://{self.pg_user}:{self.pg_password}"
+                f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
+            )
+        return f"sqlite:///{self.sqlite_path}"
+
+    # Legacy property for backwards compatibility
+    @property
+    def database_path(self) -> str:
+        return self.sqlite_path
 
 
 @dataclass
@@ -54,7 +85,13 @@ class Settings:
         )
         catalog = CatalogConfig(
             name=os.getenv("CATALOG_NAME", CatalogConfig.name),
-            database_path=os.getenv("CATALOG_DB_PATH", CatalogConfig.database_path),
+            db_backend=os.getenv("CATALOG_DB_BACKEND", "sqlite"),
+            sqlite_path=os.getenv("CATALOG_DB_PATH", CatalogConfig.sqlite_path),
+            pg_host=os.getenv("CATALOG_PG_HOST", CatalogConfig.pg_host),
+            pg_port=int(os.getenv("CATALOG_PG_PORT", str(CatalogConfig.pg_port))),
+            pg_database=os.getenv("CATALOG_PG_DATABASE", CatalogConfig.pg_database),
+            pg_user=os.getenv("CATALOG_PG_USER", CatalogConfig.pg_user),
+            pg_password=os.getenv("CATALOG_PG_PASSWORD", CatalogConfig.pg_password),
         )
         return cls(s3=s3, catalog=catalog)
 
