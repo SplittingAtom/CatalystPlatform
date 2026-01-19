@@ -28,17 +28,18 @@ interface CatalogTree {
   };
 }
 
-// Quality tier colors: bronze (orange), silver (gray), gold (yellow)
+// Quality tier colors: bronze (orange/amber), silver (gray), gold (yellow)
+// These classes must be listed explicitly for Tailwind to include them:
+// text-amber-500 text-slate-400 text-yellow-500
+const QUALITY_COLORS = {
+  gold: "text-yellow-500",
+  silver: "text-slate-400",
+  bronze: "text-amber-500",
+} as const;
+
 function getQualityColor(quality?: string): string {
-  switch (quality?.toLowerCase()) {
-    case "gold":
-      return "text-yellow-500";
-    case "silver":
-      return "text-slate-400";
-    case "bronze":
-    default:
-      return "text-orange-500";
-  }
+  const tier = quality?.toLowerCase() as keyof typeof QUALITY_COLORS;
+  return QUALITY_COLORS[tier] || QUALITY_COLORS.bronze;
 }
 
 type SelectionType = "none" | "domain" | "database" | "table";
