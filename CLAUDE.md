@@ -1,0 +1,565 @@
+# Catalyst Data Platform
+
+A self-service data platform for managing Apache Iceberg tables on S3-compatible storage.
+
+## Architecture Overview
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                         Frontend (UI)                           │
+│         Next.js 15 + React 19 + shadcn/ui + Tailwind           │
+│                    http://192.168.1.18:3000                     │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                        Backend (API)                            │
+│            FastAPI + PyIceberg + DuckDB + Polars               │
+│                    http://192.168.1.18:8000                     │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+              ┌───────────────┴───────────────┐
+              ▼                               ▼
+      ┌───────────────┐               ┌───────────────┐
+      │ SQLite Catalog│               │ MinIO S3      │
+      │ (catalog.db)  │               │ 192.168.1.5   │
+      └───────────────┘               └───────────────┘
+```
+
+**Note**: Authentication is not implemented initially. All endpoints are public.
+
+## Domain Model
+
+The platform uses a hierarchical namespace structure:
+
+```
+Domain → Database → Table → Fields
+```
+
+- **Domain**: Top-level business domain (e.g., `sales`, `baseball`, `mlb`)
+- **Database**: Quality tier within a domain with quality levels:
+  - `bronze` - Raw, unprocessed data
+  - `silver` - Cleaned, validated data
+  - `gold` - Aggregated, business-ready data
+- **Table**: Iceberg table containing data
+- **Fields**: Columns with types (string, long, double, boolean, timestamp, date)
+
+**Naming Convention**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
+
+**Table Identifier Format**: `domain.database.table` (e.g., `baseball.imported.batting`)
+
+## Project Structure
+
+```
+/home/ansible/projects/catalyst/
+├── api/
+│   ├── __init__.py
+│   ├── main.py              # FastAPI application entry point
+│   └── routes/
+│       ├── __init__.py
+│       ├── health.py        # Health/info endpoints
+│       ├── namespaces.py    # Namespace endpoints
+│       ├── tables.py        # Table endpoints
+│       ├── ingestion.py     # Ingestion endpoints
+│       ├── query.py         # Query endpoints
+│       ├── data.py          # Data exploration endpoints
+│       ├── polars.py        # Polars wrangling endpoints
+│       └── config.py        # Configuration management endpoints
+├── config/
+│   ├── __init__.py
+│   └── settings.py          # S3 and catalog configuration (loads from .env)
+├── core/
+│   ├── __init__.py
+│   ├── catalog.py           # Iceberg catalog management
+│   ├── ingestion.py         # Data ingestion utilities
+│   ├── query.py             # Query execution (DuckDB)
+│   └── polars_wrangling/    # Polars-based wrangling module
+│       ├── __init__.py      # Module exports
+│       ├── session.py       # Session manager with undo/redo, TTL cleanup
+│       ├── executor.py      # Polars operation executor (50+ operations)
+│       └── codegen.py       # Python code generator
+├── models/
+│   ├── __init__.py
+│   ├── domain.py            # Domain, Database, Table, Field models
+│   └── wrangling.py         # Pydantic models for wrangling operations
+├── tests/
+│   ├── __init__.py
+│   ├── conftest.py          # Pytest fixtures
+│   ├── unit/
+│   └── integration/
+├── ui/                      # Next.js frontend
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── layout.tsx          # Root layout with providers
+│   │   │   ├── page.tsx            # Main dashboard with tabs
+│   │   │   ├── globals.css         # Global styles
+│   │   │   ├── configurations/
+│   │   │   │   └── page.tsx        # System configuration page
+│   │   │   ├── user-management/
+│   │   │   │   └── page.tsx        # User management page (placeholder)
+│   │   │   └── settings/
+│   │   │       └── page.tsx        # Personal settings page
+│   │   ├── components/
+│   │   │   ├── app-menu.tsx        # Application navigation dropdown
+│   │   │   ├── catalog/            # Catalog browser components
+│   │   │   │   └── catalog-tab.tsx
+│   │   │   ├── ingestion/          # Data ingestion components
+│   │   │   │   ├── ingestion-tab.tsx
+│   │   │   │   └── bulk-upload.tsx
+│   │   │   ├── wrangling/          # Data transformation components
+│   │   │   │   └── wrangling-tab.tsx
+│   │   │   ├── query/              # Query builder components
+│   │   │   │   └── query-tab.tsx
+│   │   │   ├── logs/               # Log viewer components
+│   │   │   │   └── logs-tab.tsx
+│   │   │   ├── theme-provider.tsx
+│   │   │   ├── theme-toggle.tsx
+│   │   │   └── ui/                 # shadcn/ui components
+│   │   ├── lib/
+│   │   │   ├── api.ts       # Typed API client
+│   │   │   └── utils.ts     # Utility functions
+│   │   └── types/
+│   │       └── index.ts     # TypeScript types
+│   ├── .env.local           # UI environment variables
+│   └── package.json
+├── .env                     # API environment variables (secrets - not in git)
+├── .env.example             # Template for .env file
+├── .gitignore               # Git ignore rules
+├── requirements.txt
+├── pyproject.toml
+├── catalog.db               # SQLite Iceberg catalog
+└── CLAUDE.md                # This file
+```
+
+## Running the Platform
+
+### 1. Start the API Server
+```bash
+cd /home/ansible/projects/catalyst
+POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 > /tmp/api.log 2>&1 &
+```
+
+**Note**: `POLARS_RTCOMPAT=1` is required for CPU compatibility on some systems.
+
+### 2. Start the UI Development Server
+```bash
+cd /home/ansible/projects/catalyst/ui
+npm run dev > /tmp/ui.log 2>&1 &
+```
+
+### Access Points
+- **UI**: http://192.168.1.18:3000
+- **API**: http://192.168.1.18:8000
+- **API Docs**: http://192.168.1.18:8000/docs
+
+## UI Features
+
+### Navigation
+
+The application header includes an **App Menu** dropdown (click the Atom icon) with navigation to:
+- **Dashboard** (`/`) - Main application dashboard with data management tabs
+- **Configurations** (`/configurations`) - System configuration settings
+- **User Management** (`/user-management`) - User and role management (placeholder)
+- **Personal Settings** (`/settings`) - Personal preferences and theme settings
+
+### Pages
+
+#### Dashboard (`/`) - Main Data Management
+
+Contains tabs/modules for data operations:
+
+1. **Catalog** - Browse data catalog hierarchy
+   - Hierarchical tree view (Domain → Database → Table)
+   - Table detail panel with schema and metadata
+   - Snapshot history viewer
+
+2. **Ingestion** - Upload and ingest data files (tabbed interface: Single File | Bulk Upload)
+   - **Single File**: Upload CSV, JSON, or Parquet files via drag-and-drop
+     - File preview before ingestion
+     - Auto-generated table name from filename
+     - Domain and database configuration
+   - **Bulk Upload**: Upload multiple files at once via drag-and-drop
+     - Multi-file drag-and-drop support
+     - Auto-preview with table names and schemas
+     - Domain, database, and quality tier selection (bronze/silver/gold)
+     - Each file becomes a separate table (table name derived from filename)
+     - Import results tracking with success/failure summary
+     - Supports CSV, JSON, and Parquet files
+   - **API Import**: Fetch JSON data from external API endpoints
+     - Support for custom HTTP headers (API keys, Bearer tokens)
+     - JSON path extraction for nested data (e.g., `data.items`, `results`)
+     - Automatic field name conversion (camelCase → snake_case)
+     - Nested arrays/objects flattened to JSON strings
+   - File/data preview before ingestion
+   - Create new tables or append to existing
+
+3. **Wrangling** - Polars-based data transformation pipeline
+   - Stateful sessions with undo/redo support and 30-minute TTL
+   - 50+ Polars operations organized by category:
+     - **Selection & Filtering**: filter, select, head, tail, slice, sample, unique
+     - **Column Operations**: rename, drop, cast, with_columns, reorder
+     - **Sorting**: sort, top_k
+     - **Aggregations**: group_by + agg, pivot, unpivot
+     - **Joins**: join, join_asof, concat
+     - **String Operations**: lower, upper, strip, replace, extract, split, contains
+     - **DateTime Operations**: extract, truncate, offset
+     - **Null Handling**: fill_null, drop_nulls
+     - **Expressions**: when_then, window, rolling, arithmetic
+   - Operation configuration forms
+   - Auto-preview with debounce
+   - Code generation panel showing executable Polars Python code
+   - Save transformed data back to Iceberg tables
+
+4. **Query** - SQL query interface
+   - Left panel: Hierarchical table browser (Domain → Database → Table)
+   - SQL editor for custom queries
+   - Results viewer with export to CSV
+
+5. **Logs** - Application log viewer
+   - API logs tab (`/tmp/api.log`)
+   - UI logs tab (`/tmp/ui.log`)
+   - Auto-refresh, line count selection, download
+
+#### Configurations (`/configurations`) - System Settings
+
+Manage platform configuration with three tabs:
+
+1. **Storage (S3)** - S3-compatible storage configuration
+   - Endpoint URL, access key, secret key, bucket, region
+   - Test connection functionality
+   - Save configuration (persists to `.env` file)
+   - Shows corresponding environment variables
+
+2. **Catalog** - Iceberg catalog settings
+   - Catalog name and database path
+   - Read-only display (requires API restart to change)
+
+3. **Security** - Authentication settings (placeholder)
+   - Future: API key management, OAuth, RBAC
+
+#### User Management (`/user-management`) - Users & Roles
+
+Placeholder page for future authentication features:
+- User account management
+- Role-based access control (RBAC)
+- Permission assignments
+
+#### Personal Settings (`/settings`) - User Preferences
+
+Personal customization options:
+
+1. **Appearance** - Theme selection (Light/Dark/System)
+2. **Notifications** - Notification preferences (placeholder)
+3. **API Keys** - Personal API key management (placeholder)
+
+### Theme
+- Dark/light mode toggle available in header and settings page (uses next-themes)
+
+## API Endpoints
+
+### Health & Info
+- `GET /health` - Health check
+- `GET /info` - Platform info (S3 endpoint, warehouse, bucket)
+
+### Logs
+- `GET /logs?lines=100&source=api|ui` - Application logs
+
+### Configuration
+- `GET /config` - Get current configuration (secrets are masked)
+  - Returns: `{ s3: { endpoint, access_key, secret_key, bucket, region }, catalog: { name, db_path } }`
+- `PUT /config/s3` - Update S3 configuration
+  - Body: `{ endpoint, access_key, secret_key, bucket, region }`
+  - Updates environment variables and persists to `.env` file
+  - Requires API restart to fully apply changes
+- `POST /config/s3/test` - Test S3 connection with provided credentials
+  - Body: `{ endpoint, access_key, secret_key, bucket, region }`
+  - Returns: `{ success: bool, error?: string, details?: { bucket, endpoint } }`
+- `GET /config/env` - Get all Catalyst-related environment variables (for debugging)
+  - Returns environment variables with prefixes: `S3_`, `CATALOG_`, `POLARS_`
+  - Sensitive values (containing `SECRET` or `KEY`) are masked
+
+### Namespaces
+- `GET /namespaces` - List all namespaces
+- `POST /namespaces` - Create namespace
+
+### Tables
+- `GET /tables` - List all tables
+- `GET /tables/{namespace}` - List tables in namespace
+- `POST /tables` - Create table
+- `GET /tables/{namespace}/{table}/schema` - Get table schema
+- `GET /tables/{namespace}/{table}/metadata` - Get table metadata
+- `GET /tables/{namespace}/{table}/snapshots` - Get table snapshots
+- `DELETE /tables/{namespace}/{table}` - Drop table
+
+### Ingestion
+- `POST /ingest/preview` - Preview file before ingestion
+- `POST /ingest/{namespace}/{table}/csv` - Ingest CSV
+- `POST /ingest/{namespace}/{table}/json` - Ingest JSON
+- `POST /ingest/{namespace}/{table}/parquet` - Ingest Parquet
+- `POST /ingest/bulk` - Bulk import (multipart/form-data for browser uploads, JSON for server-side)
+  - Query params: `domain`, `database`, `quality` (for browser uploads)
+  - Returns: `{ imported: [...], errors: [...], total_tables, total_errors }`
+- `POST /ingest/bulk/preview` - Preview bulk import (multipart/form-data for browser uploads)
+  - Returns: `{ previews: [{ file, table_name, schema, rows, columns }] }`
+- `POST /ingest/api/preview` - Preview data from external API endpoint
+  - Body: `{ url: "...", headers?: {...}, json_path?: "data.items", limit?: 100 }`
+- `POST /ingest/{namespace}/{table}/api` - Ingest from external API endpoint
+  - Body: `{ url: "...", headers?: {...}, json_path?: "...", mode: "append|overwrite", create_table?: true }`
+
+### Query
+- `POST /query/sql` - Execute SQL query (uses DuckDB)
+- `POST /query` - Query with filters
+- `GET /query/{namespace}/{table}` - Query table
+- `GET /query/{namespace}/{table}/count` - Get row count
+
+### Data Exploration (Viewer)
+RESTful data access with filtering, sorting, and pagination.
+
+- `GET /data/{domain}/{database}/{table}` - Query table with URL filters
+  - Query params: `columns`, `filter`, `sort`, `limit`, `offset`
+- `POST /data/{domain}/{database}/{table}` - Query with complex filters via JSON body
+- `GET /data/{domain}/{database}/{table}/schema` - Get table schema
+- `GET /data/{domain}/{database}/{table}/stats` - Get column statistics
+
+#### Filter Operators
+| Operator | Aliases | Description |
+|----------|---------|-------------|
+| `eq` | `=`, `==` | Equal |
+| `ne` | `!=`, `<>` | Not equal |
+| `gt` | `>` | Greater than |
+| `gte` | `>=` | Greater than or equal |
+| `lt` | `<` | Less than |
+| `lte` | `<=` | Less than or equal |
+| `contains` | `like` | String contains |
+| `startswith` | | String starts with |
+| `endswith` | | String ends with |
+| `in` | | Value in list (comma-separated) |
+| `notin` | | Value not in list |
+| `isnull` | | Value is null |
+| `notnull` | | Value is not null |
+| `between` | | Between two values (comma-separated) |
+
+#### Examples
+```bash
+# GET with filters
+GET /data/baseball/bronze/batting?filter=year:gt:2000&filter=team:eq:NYY&limit=100
+GET /data/sales/gold/summary?columns=region,total&sort=-total&limit=10
+
+# POST with complex filters
+POST /data/baseball/bronze/batting
+{
+    "filters": [
+        {"column": "year", "operator": "gt", "value": 2000},
+        {"column": "team", "operator": "in", "value": ["NYY", "BOS", "LAD"]}
+    ],
+    "columns": ["player", "year", "team", "hits"],
+    "sort_by": ["year", "hits"],
+    "sort_desc": [true, true],
+    "limit": 100,
+    "offset": 0
+}
+```
+
+#### Response Format
+```json
+{
+    "table": "baseball.bronze.batting",
+    "schema": [{"name": "player", "type": "string"}, ...],
+    "data": {"player": [...], "year": [...], ...},
+    "row_count": 100,
+    "total_count": 5432,
+    "limit": 100,
+    "offset": 0
+}
+```
+
+### Polars Wrangling
+
+#### Session Management
+- `POST /polars/session/start?source_table=...` - Start session, returns session_id
+- `GET /polars/session/{id}?limit=1000` - Get session state + preview
+- `DELETE /polars/session/{id}` - Delete session
+
+#### Operations
+- `POST /polars/session/{id}/execute` - Execute operations (preview or apply)
+  - Body: `{ operations: [...], preview: true, limit: 1000 }`
+- `POST /polars/session/{id}/undo` - Undo last applied operation
+- `POST /polars/session/{id}/reset` - Reset to original data
+
+#### Save & Export
+- `POST /polars/session/{id}/save` - Save to Iceberg table
+  - Body: `{ target_table: "...", mode: "overwrite|append" }`
+- `POST /polars/session/{id}/code` - Generate Polars Python code
+  - Body: `{ operations: [...] }`
+
+#### Stateless (Backward Compatible)
+- `POST /polars/pipeline` - Execute without session
+  - Body: `{ source_table: "...", operations: [...], limit: 1000 }`
+
+## Configuration
+
+### Environment Setup
+
+The API server loads configuration from environment variables. Create a `.env` file in the project root (use `.env.example` as a template):
+
+```bash
+# Copy the template
+cp .env.example .env
+
+# Edit with your credentials
+nano .env
+```
+
+### API Environment Variables (`.env`)
+
+```bash
+# S3 Storage Configuration
+S3_ENDPOINT=http://localhost:9000
+S3_ACCESS_KEY=your_access_key
+S3_SECRET_KEY=your_secret_key
+S3_BUCKET=data
+S3_REGION=us-east-1
+
+# Catalog Configuration
+CATALOG_NAME=catalyst
+CATALOG_DB_PATH=/home/ansible/projects/catalyst/catalog.db
+
+# Polars Configuration (for CPU compatibility on some systems)
+POLARS_RTCOMPAT=1
+```
+
+**Security Note**: The `.env` file contains secrets and is excluded from git via `.gitignore`. Never commit credentials to version control.
+
+### UI Environment (`ui/.env.local`)
+```bash
+NEXT_PUBLIC_API_URL=http://192.168.1.18:8000
+```
+
+### Configuration Management
+
+S3 configuration can also be managed via the UI:
+1. Navigate to **Configurations** page (via App Menu)
+2. Update S3 settings in the **Storage (S3)** tab
+3. Click **Test Connection** to verify credentials
+4. Click **Save Configuration** to persist changes
+
+Changes are saved to the `.env` file but require an API restart to take full effect.
+
+## Technology Stack
+
+### Backend
+- **FastAPI** - Web framework
+- **PyIceberg** - Apache Iceberg Python library
+- **DuckDB** - SQL query engine for Arrow tables
+- **PyArrow** - Arrow data format
+- **Polars** - High-performance DataFrame library for wrangling
+- **httpx** - Async HTTP client for API ingestion
+- **Uvicorn** - ASGI server
+
+### Frontend
+- **Next.js 15** - React framework
+- **React 19** - UI library
+- **shadcn/ui** - Component library
+- **Tailwind CSS** - Styling
+- **Radix UI** - Headless components
+- **Lucide React** - Icons
+- **next-themes** - Dark mode
+
+### Storage
+- **MinIO** - S3-compatible object storage
+- **SQLite** - Iceberg catalog metadata
+
+## Key Implementation Details
+
+### SQL Query Execution
+The `/query/sql` endpoint uses DuckDB to execute SQL against Iceberg tables:
+1. Loads all Iceberg tables from the catalog
+2. Converts them to Arrow tables
+3. Registers them as DuckDB views with underscored names (e.g., `baseball.imported.batting` → `baseball_imported_batting`)
+4. Preprocesses SQL to replace dotted table names
+5. Executes query and returns results
+
+### NaN Handling
+Float NaN/Infinity values are sanitized to `null` before JSON serialization to prevent errors.
+
+### Polars Wrangling System
+The Polars-based wrangling system provides stateful data transformation:
+
+1. **Sessions**: Each wrangling session maintains:
+   - Current DataFrame state
+   - Operation history for undo/redo
+   - Source table reference
+   - 30-minute TTL with automatic cleanup
+
+2. **Operations**: 50+ transformation operations including:
+   - Filter (eq, ne, gt, lt, in, contains, regex, etc.)
+   - Group by with aggregations (sum, mean, min, max, count, etc.)
+   - Join operations (inner, left, right, outer, semi, anti)
+   - Window functions (sum, mean, rank over partition)
+   - String manipulations (lower, upper, replace, extract, etc.)
+   - DateTime extractions (year, month, day, hour, etc.)
+
+3. **Code Generation**: Generates executable Python code that reproduces transformations:
+   ```python
+   import polars as pl
+   df = load_table("baseball.imported.batting")
+   df = df.filter(pl.col("year") > 2000)
+   df = df.sort("year", descending=True)
+   df = df.group_by("team").agg(pl.col("runs").sum())
+   ```
+
+4. **Pydantic Models**: Uses `serialization_alias` for fields that shadow BaseModel attributes:
+   ```python
+   class SessionStartResponse(BaseModel):
+       session_id: str
+       schema_: list[dict[str, Any]] = Field(serialization_alias="schema")
+       row_count: int
+   ```
+
+### API-Based Ingestion
+The API import feature allows ingesting data from external REST APIs:
+
+1. **Data Fetching**: Uses `httpx` async client with configurable timeout
+2. **Authentication**: Supports custom HTTP headers for API keys, Bearer tokens, etc.
+3. **JSON Path Extraction**: Navigate nested responses using dot notation (e.g., `data.items.records`)
+   - Auto-detects common array keys (`data`, `results`, `items`, `records`, `rows`) if no path specified
+4. **Data Normalization**:
+   - Nested arrays/objects are serialized to JSON strings
+   - All records normalized to have the same keys (handles sparse data)
+   - Field names converted from camelCase to snake_case
+5. **Table Creation**: When `create_table: true`, the table is created from the actual API response schema (not the preview schema) to ensure all fields are captured
+
+Example usage:
+```python
+# Preview API data
+POST /ingest/api/preview
+{
+    "url": "https://api.example.com/users",
+    "headers": {"Authorization": "Bearer token123"},
+    "json_path": "data.users",
+    "limit": 100
+}
+
+# Ingest into new table
+POST /ingest/myapp.bronze/users/api
+{
+    "url": "https://api.example.com/users",
+    "headers": {"Authorization": "Bearer token123"},
+    "json_path": "data.users",
+    "mode": "overwrite",
+    "create_table": true
+}
+```
+
+## Logs
+
+- **API Logs**: `/tmp/api.log`
+- **UI Logs**: `/tmp/ui.log`
+
+View with:
+```bash
+tail -f /tmp/api.log
+tail -f /tmp/ui.log
+```
+
+Or use the Logs tab in the UI.

@@ -1,0 +1,421 @@
+"use client";
+
+import { useState, useEffect } from "react";
+import Link from "next/link";
+import { ArrowLeft, Settings, Save, RefreshCw, Database, Cloud, Shield } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { AppMenu } from "@/components/app-menu";
+
+interface S3Config {
+  endpoint: string;
+  access_key: string;
+  secret_key: string;
+  bucket: string;
+  region: string;
+}
+
+interface CatalogConfig {
+  name: string;
+  db_path: string;
+}
+
+interface ConfigResponse {
+  s3: S3Config;
+  catalog: CatalogConfig;
+}
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export default function ConfigurationsPage() {
+  const [config, setConfig] = useState<ConfigResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
+
+  // Form state
+  const [s3Endpoint, setS3Endpoint] = useState("");
+  const [s3AccessKey, setS3AccessKey] = useState("");
+  const [s3SecretKey, setS3SecretKey] = useState("");
+  const [s3Bucket, setS3Bucket] = useState("");
+  const [s3Region, setS3Region] = useState("");
+  const [catalogName, setCatalogName] = useState("");
+  const [catalogDbPath, setCatalogDbPath] = useState("");
+
+  useEffect(() => {
+    loadConfig();
+  }, []);
+
+  async function loadConfig() {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE}/config`);
+      if (response.ok) {
+        const data = await response.json();
+        setConfig(data);
+        setApiStatus("online");
+
+        // Populate form
+        setS3Endpoint(data.s3?.endpoint || "");
+        setS3AccessKey(data.s3?.access_key || "");
+        setS3SecretKey(data.s3?.secret_key || "");
+        setS3Bucket(data.s3?.bucket || "");
+        setS3Region(data.s3?.region || "");
+        setCatalogName(data.catalog?.name || "");
+        setCatalogDbPath(data.catalog?.db_path || "");
+      } else {
+        setApiStatus("offline");
+        setError("Failed to load configuration");
+      }
+    } catch {
+      setApiStatus("offline");
+      setError("Cannot connect to API server");
+    }
+    setLoading(false);
+  }
+
+  async function handleSaveS3() {
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const response = await fetch(`${API_BASE}/config/s3`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: s3Endpoint,
+          access_key: s3AccessKey,
+          secret_key: s3SecretKey,
+          bucket: s3Bucket,
+          region: s3Region,
+        }),
+      });
+
+      if (response.ok) {
+        setSuccess("S3 configuration saved successfully");
+        loadConfig();
+      } else {
+        const data = await response.json();
+        setError(data.detail || "Failed to save configuration");
+      }
+    } catch {
+      setError("Failed to save configuration");
+    }
+
+    setSaving(false);
+  }
+
+  async function handleTestConnection() {
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const response = await fetch(`${API_BASE}/config/s3/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: s3Endpoint,
+          access_key: s3AccessKey,
+          secret_key: s3SecretKey,
+          bucket: s3Bucket,
+          region: s3Region,
+        }),
+      });
+
+      const data = await response.json();
+      if (data.success) {
+        setSuccess("Connection test successful!");
+      } else {
+        setError(data.error || "Connection test failed");
+      }
+    } catch {
+      setError("Connection test failed");
+    }
+  }
+
+  return (
+    <div className="h-screen flex flex-col bg-background">
+      {/* Header */}
+      <header className="border-b flex-shrink-0">
+        <div className="px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <AppMenu />
+          </div>
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2 text-sm">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  apiStatus === "online"
+                    ? "bg-green-500"
+                    : apiStatus === "offline"
+                    ? "bg-red-500"
+                    : "bg-yellow-500"
+                }`}
+              />
+              <span className="text-muted-foreground">
+                API {apiStatus === "checking" ? "Checking..." : apiStatus}
+              </span>
+            </div>
+            <ThemeToggle />
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-auto p-6">
+        <div className="max-w-4xl mx-auto">
+          {/* Back link */}
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-6"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Dashboard
+          </Link>
+
+          <div className="flex items-center gap-3 mb-6">
+            <Settings className="h-8 w-8 text-primary" />
+            <div>
+              <h1 className="text-2xl font-bold">System Configurations</h1>
+              <p className="text-muted-foreground">
+                Manage platform settings and integrations
+              </p>
+            </div>
+          </div>
+
+          {error && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          {success && (
+            <Alert className="mb-4 border-green-500">
+              <AlertDescription className="text-green-600">{success}</AlertDescription>
+            </Alert>
+          )}
+
+          <Tabs defaultValue="storage" className="space-y-6">
+            <TabsList>
+              <TabsTrigger value="storage" className="flex items-center gap-2">
+                <Cloud className="h-4 w-4" />
+                Storage (S3)
+              </TabsTrigger>
+              <TabsTrigger value="catalog" className="flex items-center gap-2">
+                <Database className="h-4 w-4" />
+                Catalog
+              </TabsTrigger>
+              <TabsTrigger value="security" className="flex items-center gap-2">
+                <Shield className="h-4 w-4" />
+                Security
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="storage">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Cloud className="h-5 w-5" />
+                    S3 Storage Configuration
+                  </CardTitle>
+                  <CardDescription>
+                    Configure the S3-compatible storage backend for data files.
+                    Changes require an API restart to take effect.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {loading ? (
+                    <div className="text-center py-8 text-muted-foreground">
+                      Loading configuration...
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="col-span-2">
+                          <label className="text-sm font-medium">S3 Endpoint URL</label>
+                          <Input
+                            placeholder="http://localhost:9000"
+                            value={s3Endpoint}
+                            onChange={(e) => setS3Endpoint(e.target.value)}
+                          />
+                          <p className="text-xs text-muted-foreground mt-1">
+                            The URL of your S3-compatible storage (MinIO, AWS S3, etc.)
+                          </p>
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium">Access Key</label>
+                          <Input
+                            placeholder="Access key"
+                            value={s3AccessKey}
+                            onChange={(e) => setS3AccessKey(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium">Secret Key</label>
+                          <Input
+                            type="password"
+                            placeholder="Secret key"
+                            value={s3SecretKey}
+                            onChange={(e) => setS3SecretKey(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium">Bucket Name</label>
+                          <Input
+                            placeholder="data"
+                            value={s3Bucket}
+                            onChange={(e) => setS3Bucket(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium">Region</label>
+                          <Input
+                            placeholder="us-east-1"
+                            value={s3Region}
+                            onChange={(e) => setS3Region(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-4 border-t">
+                        <Button onClick={handleSaveS3} disabled={saving}>
+                          <Save className="h-4 w-4 mr-2" />
+                          {saving ? "Saving..." : "Save Configuration"}
+                        </Button>
+                        <Button variant="outline" onClick={handleTestConnection}>
+                          <RefreshCw className="h-4 w-4 mr-2" />
+                          Test Connection
+                        </Button>
+                      </div>
+
+                      <div className="mt-4 p-4 bg-muted rounded-lg">
+                        <h4 className="text-sm font-medium mb-2">Environment Variables</h4>
+                        <p className="text-xs text-muted-foreground mb-2">
+                          You can also set these values via environment variables on the API server:
+                        </p>
+                        <div className="font-mono text-xs space-y-1">
+                          <div>
+                            <Badge variant="outline" className="mr-2">S3_ENDPOINT</Badge>
+                            {s3Endpoint || "(not set)"}
+                          </div>
+                          <div>
+                            <Badge variant="outline" className="mr-2">S3_ACCESS_KEY</Badge>
+                            {s3AccessKey ? "****" + s3AccessKey.slice(-4) : "(not set)"}
+                          </div>
+                          <div>
+                            <Badge variant="outline" className="mr-2">S3_SECRET_KEY</Badge>
+                            {s3SecretKey ? "********" : "(not set)"}
+                          </div>
+                          <div>
+                            <Badge variant="outline" className="mr-2">S3_BUCKET</Badge>
+                            {s3Bucket || "(not set)"}
+                          </div>
+                          <div>
+                            <Badge variant="outline" className="mr-2">S3_REGION</Badge>
+                            {s3Region || "(not set)"}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="catalog">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Database className="h-5 w-5" />
+                    Iceberg Catalog Configuration
+                  </CardTitle>
+                  <CardDescription>
+                    Configure the Apache Iceberg catalog for metadata management.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {loading ? (
+                    <div className="text-center py-8 text-muted-foreground">
+                      Loading configuration...
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-4">
+                        <div>
+                          <label className="text-sm font-medium">Catalog Name</label>
+                          <Input
+                            placeholder="catalyst"
+                            value={catalogName}
+                            onChange={(e) => setCatalogName(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium">Database Path</label>
+                          <Input
+                            placeholder="/path/to/catalog.db"
+                            value={catalogDbPath}
+                            onChange={(e) => setCatalogDbPath(e.target.value)}
+                          />
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Path to the SQLite database file for catalog metadata
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 p-4 bg-muted rounded-lg">
+                        <h4 className="text-sm font-medium mb-2">Environment Variables</h4>
+                        <div className="font-mono text-xs space-y-1">
+                          <div>
+                            <Badge variant="outline" className="mr-2">CATALOG_NAME</Badge>
+                            {catalogName || "(not set)"}
+                          </div>
+                          <div>
+                            <Badge variant="outline" className="mr-2">CATALOG_DB_PATH</Badge>
+                            {catalogDbPath || "(not set)"}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="security">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Shield className="h-5 w-5" />
+                    Security Settings
+                  </CardTitle>
+                  <CardDescription>
+                    Authentication and authorization settings (coming soon).
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-center py-12 text-muted-foreground">
+                    <Shield className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                    <p>Authentication features are not yet implemented.</p>
+                    <p className="text-sm mt-2">
+                      This section will include API key management, OAuth configuration,
+                      and role-based access control settings.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </div>
+      </main>
+    </div>
+  );
+}

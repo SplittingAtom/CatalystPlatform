@@ -1,0 +1,719 @@
+# API Reference
+
+Complete reference for all Catalyst API endpoints.
+
+Base URL: `http://192.168.1.18:8000`
+
+## Health & Info
+
+### GET /health
+Health check endpoint.
+
+**Response:**
+```json
+{"status": "healthy"}
+```
+
+### GET /info
+Platform configuration info.
+
+**Response:**
+```json
+{
+  "s3_endpoint": "http://192.168.1.5:9000",
+  "warehouse": "s3://data/warehouse",
+  "bucket": "data"
+}
+```
+
+### GET /logs
+Get application logs.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| lines | int | 100 | Number of lines (max 1000) |
+| source | string | "api" | Log source: "api" or "ui" |
+
+**Response:**
+```json
+{
+  "lines": ["log line 1", "log line 2"],
+  "count": 2,
+  "source": "api"
+}
+```
+
+### GET /logs/workload
+Get workload audit logs (admin only).
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| lines | int | 100 | Number of entries (max 1000) |
+
+**Response:**
+```json
+{
+  "lines": [
+    {
+      "timestamp": "2026-01-17T06:05:02Z",
+      "user_email": "admin@example.com",
+      "module": "Query",
+      "action": "executed SQL query"
+    }
+  ],
+  "count": 1,
+  "source": "workload"
+}
+```
+
+## Authentication
+
+### GET /auth/me
+Get current user info.
+
+**Response:**
+```json
+{
+  "id": "uuid",
+  "email": "user@example.com",
+  "role": "admin",
+  "is_active": true
+}
+```
+
+### GET /auth/users
+List all users (admin only).
+
+### POST /auth/users
+Create a new user (admin only).
+
+**Request:**
+```json
+{
+  "email": "newuser@example.com",
+  "password": "securepassword"
+}
+```
+
+### PUT /auth/users/{id}/role
+Update user role (admin only).
+
+**Request:**
+```json
+{
+  "role": "editor"
+}
+```
+
+### PUT /auth/users/{id}/status
+Enable/disable user (admin only).
+
+**Request:**
+```json
+{
+  "is_active": false
+}
+```
+
+## Namespaces
+
+### GET /namespaces
+List all namespaces.
+
+**Response:**
+```json
+{
+  "namespaces": ["baseball.imported", "sales.raw", "mlb.lahman"]
+}
+```
+
+### POST /namespaces
+Create a new namespace.
+
+**Request:**
+```json
+{
+  "namespace": "domain.database"
+}
+```
+
+## Tables
+
+### GET /tables
+List all tables across all namespaces.
+
+**Response:**
+```json
+{
+  "tables": [
+    "baseball.imported.batting",
+    "baseball.imported.people"
+  ]
+}
+```
+
+### GET /tables/{namespace}
+List tables in a specific namespace.
+
+**Response:**
+```json
+{
+  "tables": ["batting", "people", "pitching"]
+}
+```
+
+### POST /tables
+Create a new table.
+
+**Request:**
+```json
+{
+  "namespace": "domain.database",
+  "name": "table_name",
+  "schema": [
+    {"name": "id", "type": "long", "nullable": false},
+    {"name": "name", "type": "string", "nullable": true}
+  ]
+}
+```
+
+### GET /tables/{namespace}/{table}/schema
+Get table schema.
+
+**Response:**
+```json
+{
+  "fields": [
+    {"name": "id", "type": "long", "nullable": false},
+    {"name": "name", "type": "string", "nullable": true}
+  ]
+}
+```
+
+### GET /tables/{namespace}/{table}/metadata
+Get table metadata.
+
+**Response:**
+```json
+{
+  "table_uuid": "abc-123",
+  "location": "s3://data/warehouse/domain/database/table",
+  "current_snapshot_id": 123456789,
+  "properties": {}
+}
+```
+
+### GET /tables/{namespace}/{table}/snapshots
+Get table snapshot history.
+
+**Response:**
+```json
+{
+  "snapshots": [
+    {
+      "snapshot_id": 123456789,
+      "timestamp_ms": 1705425600000,
+      "manifest_list": "s3://..."
+    }
+  ]
+}
+```
+
+### DELETE /tables/{namespace}/{table}
+Drop a table (admin only).
+
+**Response:**
+```json
+{"status": "dropped"}
+```
+
+## Ingestion
+
+### POST /ingest/preview
+Preview a file before ingestion.
+
+**Request:** `multipart/form-data` with `file`
+
+**Response:**
+```json
+{
+  "schema": [
+    {"name": "col1", "type": "string"},
+    {"name": "col2", "type": "int64"}
+  ],
+  "preview": [
+    {"col1": "value1", "col2": 123}
+  ],
+  "row_count": 1000
+}
+```
+
+### POST /ingest/{namespace}/{table}/csv
+Ingest CSV file.
+
+**Request:** `multipart/form-data` with `file`
+
+### POST /ingest/{namespace}/{table}/json
+Ingest JSON file.
+
+**Request:** `multipart/form-data` with `file`
+
+### POST /ingest/{namespace}/{table}/parquet
+Ingest Parquet file.
+
+**Request:** `multipart/form-data` with `file`
+
+### POST /ingest/bulk
+Bulk import from directory.
+
+**Request:**
+```json
+{
+  "directory": "/path/to/files",
+  "namespace": "domain.database",
+  "file_pattern": "*.csv"
+}
+```
+
+### POST /ingest/bulk/preview
+Preview bulk import.
+
+**Request:**
+```json
+{
+  "directory": "/path/to/files",
+  "file_pattern": "*.csv"
+}
+```
+
+### POST /ingest/api/preview
+Preview data from an external API endpoint.
+
+**Request:**
+```json
+{
+  "url": "https://api.example.com/data",
+  "headers": {
+    "Authorization": "Bearer your-token",
+    "X-API-Key": "your-api-key"
+  },
+  "json_path": "data.items",
+  "limit": 100
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| url | string | Yes | The API endpoint URL |
+| headers | object | No | HTTP headers for authentication |
+| json_path | string | No | Dot-notation path to data array (e.g., `data`, `results.items`) |
+| limit | int | No | Max rows to preview (default: 100) |
+
+**Response:**
+```json
+{
+  "schema": [
+    {"name": "id", "type": "string"},
+    {"name": "name", "type": "string"},
+    {"name": "ingredients", "type": "string"}
+  ],
+  "data": {
+    "id": ["abc-123", "def-456"],
+    "name": ["Item 1", "Item 2"],
+    "ingredients": ["[{...}]", "[{...}]"]
+  },
+  "total_rows": 150,
+  "preview_rows": 100
+}
+```
+
+**Notes:**
+- Nested arrays/objects are serialized to JSON strings
+- Field names are preserved as-is in preview
+
+### POST /ingest/{namespace}/{table}/api
+Ingest data from an external API endpoint.
+
+**Request:**
+```json
+{
+  "url": "https://api.example.com/data",
+  "headers": {
+    "Authorization": "Bearer your-token"
+  },
+  "json_path": "data.items",
+  "mode": "append",
+  "create_table": true
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| url | string | Yes | The API endpoint URL |
+| headers | object | No | HTTP headers for authentication |
+| json_path | string | No | Dot-notation path to data array |
+| mode | string | No | `append` (default) or `overwrite` |
+| create_table | boolean | No | If `true`, creates table from data schema if it doesn't exist |
+
+**Response:**
+```json
+{
+  "rows_ingested": 150,
+  "table": "domain.database.table_name"
+}
+```
+
+**Notes:**
+- Field names are converted from camelCase to snake_case (e.g., `sideEffects` → `side_effects`)
+- Nested arrays/objects are serialized to JSON strings
+- When `create_table: true`, the table schema is derived from the actual API response (not the preview)
+- All records are normalized to have the same keys to handle sparse data
+
+## Query
+
+### POST /query/sql
+Execute SQL query using DuckDB.
+
+**Request:**
+```json
+{
+  "sql": "SELECT * FROM baseball_imported_batting LIMIT 10"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [
+    {"name": "player_id", "type": "object"},
+    {"name": "year_id", "type": "int64"}
+  ],
+  "data": {
+    "player_id": ["player1", "player2"],
+    "year_id": [2020, 2021]
+  },
+  "row_count": 2
+}
+```
+
+### POST /query
+Query with filters.
+
+**Request:**
+```json
+{
+  "table": "domain.database.table",
+  "columns": ["col1", "col2"],
+  "filters": [
+    {"column": "status", "operator": "=", "value": "active"}
+  ],
+  "limit": 100
+}
+```
+
+### GET /query/{namespace}/{table}
+Query table data.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| limit | int | 100 | Max rows to return |
+
+### GET /query/{namespace}/{table}/count
+Get row count.
+
+**Response:**
+```json
+{"count": 12345}
+```
+
+## Data Exploration
+
+RESTful data access with filtering, sorting, and pagination.
+
+### GET /data/{domain}/{database}/{table}
+Query table data with URL-based filters.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| columns | string | all | Comma-separated column names |
+| filter | string[] | none | Filters in format `column:operator:value` |
+| sort | string | none | Comma-separated columns (prefix `-` for descending) |
+| limit | int | 1000 | Max rows (1-10000) |
+| offset | int | 0 | Rows to skip |
+
+**Filter Operators:**
+
+| Operator | Aliases | Description |
+|----------|---------|-------------|
+| eq | =, == | Equal |
+| ne | !=, <> | Not equal |
+| gt | > | Greater than |
+| gte | >= | Greater than or equal |
+| lt | < | Less than |
+| lte | <= | Less than or equal |
+| contains | like | String contains |
+| startswith | | String starts with |
+| endswith | | String ends with |
+| in | | Value in list (comma-separated) |
+| notin | | Value not in list |
+| isnull | | Value is null |
+| notnull | | Value is not null |
+| between | | Between two values (comma-separated) |
+
+**Examples:**
+```bash
+# Basic query
+GET /data/test/imported/batting?limit=10
+
+# Select columns
+GET /data/test/imported/batting?columns=playerid,yearid,teamid&limit=10
+
+# Filter: year > 2000
+GET /data/test/imported/batting?filter=yearid:gt:2000&limit=10
+
+# Multiple filters
+GET /data/test/imported/batting?filter=yearid:gte:2010&filter=yearid:lte:2015
+
+# Sort descending
+GET /data/test/imported/batting?sort=-yearid&limit=10
+
+# Combined
+GET /data/baseball/bronze/batting?columns=player,year,hits&filter=year:gt:2000&sort=-hits&limit=100
+```
+
+**Response:**
+```json
+{
+  "table": "test.imported.batting",
+  "schema": [
+    {"name": "playerid", "type": "string"},
+    {"name": "yearid", "type": "int64"}
+  ],
+  "data": {
+    "playerid": ["player1", "player2"],
+    "yearid": [2020, 2021]
+  },
+  "row_count": 2,
+  "total_count": 5432,
+  "limit": 1000,
+  "offset": 0
+}
+```
+
+### POST /data/{domain}/{database}/{table}
+Query with complex filters via JSON body.
+
+**Request:**
+```json
+{
+  "filters": [
+    {"column": "yearid", "operator": "gte", "value": 2000},
+    {"column": "teamid", "operator": "in", "value": ["NYY", "BOS", "LAD"]}
+  ],
+  "columns": ["playerid", "yearid", "teamid", "h"],
+  "sort_by": ["yearid", "h"],
+  "sort_desc": [true, true],
+  "limit": 100,
+  "offset": 0
+}
+```
+
+**Response:** Same as GET endpoint.
+
+### GET /data/{domain}/{database}/{table}/schema
+Get table schema.
+
+**Response:**
+```json
+{
+  "table": "test.imported.batting",
+  "schema": [
+    {"name": "playerid", "type": "string", "nullable": true},
+    {"name": "yearid", "type": "int64", "nullable": true}
+  ],
+  "column_count": 22
+}
+```
+
+### GET /data/{domain}/{database}/{table}/stats
+Get column statistics.
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| columns | string | all | Comma-separated column names |
+
+**Response:**
+```json
+{
+  "table": "test.imported.batting",
+  "row_count": 5432,
+  "column_stats": {
+    "yearid": {
+      "type": "int64",
+      "count": 5432,
+      "null_count": 0,
+      "min": 1871,
+      "max": 2023,
+      "mean": 1975.5,
+      "sum": 10723456
+    },
+    "teamid": {
+      "type": "string",
+      "count": 5432,
+      "null_count": 12,
+      "unique_count": 149,
+      "sample_values": ["NYY", "BOS", "LAD", "CHC", "ATL"]
+    }
+  }
+}
+```
+
+## Polars Wrangling
+
+### POST /polars/session/start
+Start a new wrangling session.
+
+**Parameters:**
+| Name | Type | Description |
+|------|------|-------------|
+| source_table | string | Table identifier (domain.database.table) |
+| limit | int | Preview row limit (default: 1000) |
+
+**Response:**
+```json
+{
+  "session_id": "uuid",
+  "schema": [...],
+  "row_count": 1000,
+  "data": {...}
+}
+```
+
+### GET /polars/session/{id}
+Get session state and preview.
+
+### DELETE /polars/session/{id}
+Delete a session.
+
+### POST /polars/session/{id}/execute
+Execute operations on session.
+
+**Request:**
+```json
+{
+  "operations": [...],
+  "preview": true,
+  "limit": 1000
+}
+```
+
+### POST /polars/session/{id}/undo
+Undo last operation.
+
+### POST /polars/session/{id}/reset
+Reset to original data.
+
+### POST /polars/session/{id}/save
+Save to Iceberg table.
+
+**Request:**
+```json
+{
+  "target_table": "domain.database.table",
+  "mode": "overwrite"
+}
+```
+
+### POST /polars/session/{id}/code
+Generate Python code.
+
+### POST /polars/pipeline
+Execute pipeline without session (stateless).
+
+**Request:**
+```json
+{
+  "source_table": "domain.database.table",
+  "operations": [...],
+  "limit": 1000
+}
+```
+
+## Legacy Wrangling
+
+### POST /wrangle/filter
+Filter rows.
+
+**Request:**
+```json
+{
+  "table": "domain.database.table",
+  "column": "status",
+  "operator": "=",
+  "value": "active"
+}
+```
+
+### POST /wrangle/select
+Select columns.
+
+### POST /wrangle/sort
+Sort data.
+
+### POST /wrangle/rename
+Rename columns.
+
+### POST /wrangle/drop
+Drop columns.
+
+### POST /wrangle/deduplicate
+Remove duplicates.
+
+### POST /wrangle/pipeline
+Execute transformation pipeline.
+
+## Notebook
+
+### POST /notebook/execute
+Execute Python code.
+
+**Request:**
+```json
+{
+  "code": "print('Hello, World!')"
+}
+```
+
+### POST /notebook/reset
+Reset notebook kernel.
+
+### GET /notebook/variables
+List notebook variables.
+
+## JupyterLab
+
+### GET /jupyter/status
+Get JupyterLab server status.
+
+**Response:**
+```json
+{
+  "running": true,
+  "url": "http://192.168.1.18:8888"
+}
+```
+
+### POST /jupyter/start
+Start JupyterLab server.
+
+### POST /jupyter/stop
+Stop JupyterLab server.

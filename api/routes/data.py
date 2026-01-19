@@ -1,0 +1,347 @@
+"""Data exploration endpoints with filtering, sorting, and pagination."""
+
+from typing import Any, Optional, Union
+
+import pyarrow as pa
+import pyarrow.compute as pc
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from core.catalog import Catalog
+from core.query import get_column_statistics, sanitize_for_json
+
+router = APIRouter(prefix="/data", tags=["Data Exploration"])
+
+_catalog: Optional[Catalog] = None
+
+
+def get_catalog() -> Catalog:
+    """Get or create the catalog instance."""
+    global _catalog
+    if _catalog is None:
+        _catalog = Catalog()
+    return _catalog
+
+
+def set_catalog(catalog: Catalog) -> None:
+    """Set the catalog instance."""
+    global _catalog
+    _catalog = catalog
+
+
+class DataFilterParam(BaseModel):
+    """A single filter condition."""
+    column: str
+    operator: str
+    value: Optional[Union[str, int, float, bool, list]] = None
+
+
+class DataExploreRequest(BaseModel):
+    """Request body for POST /data endpoint with complex filters."""
+    filters: Optional[list[DataFilterParam]] = None
+    columns: Optional[list[str]] = None
+    sort_by: Optional[list[str]] = None
+    sort_desc: Optional[list[bool]] = None
+    limit: int = 1000
+    offset: int = 0
+
+
+def _parse_filter_value(value_str: str) -> Any:
+    """Parse a filter value string into the appropriate Python type."""
+    if value_str.lower() in ("null", "none"):
+        return None
+    if value_str.lower() == "true":
+        return True
+    if value_str.lower() == "false":
+        return False
+
+    try:
+        if "." in value_str:
+            return float(value_str)
+        return int(value_str)
+    except ValueError:
+        pass
+
+    return value_str
+
+
+def _apply_filters_to_arrow(table: pa.Table, filters: list[DataFilterParam]) -> pa.Table:
+    """Apply filters to a PyArrow table using compute functions."""
+    mask = None
+
+    for f in filters:
+        col_name = f.column
+        op = f.operator.lower()
+        val = f.value
+
+        if col_name not in table.column_names:
+            raise ValueError(f"Column '{col_name}' not found in table")
+
+        col = table.column(col_name)
+
+        if op in ("eq", "==", "="):
+            condition = pc.equal(col, val)
+        elif op in ("ne", "!=", "<>"):
+            condition = pc.not_equal(col, val)
+        elif op in ("gt", ">"):
+            condition = pc.greater(col, val)
+        elif op in ("gte", ">="):
+            condition = pc.greater_equal(col, val)
+        elif op in ("lt", "<"):
+            condition = pc.less(col, val)
+        elif op in ("lte", "<="):
+            condition = pc.less_equal(col, val)
+        elif op in ("contains", "like"):
+            condition = pc.match_substring(col, val)
+        elif op == "startswith":
+            condition = pc.starts_with(col, val)
+        elif op == "endswith":
+            condition = pc.ends_with(col, val)
+        elif op == "in":
+            if isinstance(val, str):
+                val = [v.strip() for v in val.split(",")]
+            condition = pc.is_in(col, value_set=pa.array(val))
+        elif op == "notin":
+            if isinstance(val, str):
+                val = [v.strip() for v in val.split(",")]
+            condition = pc.invert(pc.is_in(col, value_set=pa.array(val)))
+        elif op in ("isnull", "is_null"):
+            condition = pc.is_null(col)
+        elif op in ("notnull", "is_not_null", "not_null"):
+            condition = pc.is_valid(col)
+        elif op == "between":
+            if isinstance(val, str):
+                parts = val.split(",")
+                low, high = _parse_filter_value(parts[0]), _parse_filter_value(parts[1])
+            else:
+                low, high = val[0], val[1]
+            condition = pc.and_(pc.greater_equal(col, low), pc.less_equal(col, high))
+        else:
+            raise ValueError(f"Unknown operator: {op}")
+
+        if mask is None:
+            mask = condition
+        else:
+            mask = pc.and_(mask, condition)
+
+    if mask is not None:
+        table = table.filter(mask)
+
+    return table
+
+
+@router.get("/{domain}/{database}/{table_name}")
+def explore_data_get(
+    domain: str,
+    database: str,
+    table_name: str,
+    columns: Optional[str] = Query(None, description="Comma-separated column names to select"),
+    filter: Optional[list[str]] = Query(None, description="Filters in format column:operator:value"),
+    sort: Optional[str] = Query(None, description="Comma-separated columns (prefix with - for desc)"),
+    limit: int = Query(1000, ge=1, le=10000),
+    offset: int = Query(0, ge=0),
+):
+    """
+    Explore table data with filtering, sorting, and pagination.
+
+    Filter syntax: column:operator:value
+
+    Operators: eq, ne, gt, gte, lt, lte, contains, startswith, endswith, in, isnull, notnull, between
+    """
+    catalog = get_catalog()
+    namespace = f"{domain}.{database}"
+    table_identifier = f"{namespace}.{table_name}"
+
+    try:
+        iceberg_table = catalog.get_table(table_identifier)
+        arrow_table = iceberg_table.scan().to_arrow()
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+    # Parse and apply filters
+    if filter:
+        filter_params = []
+        for f in filter:
+            parts = f.split(":", 2)
+            if len(parts) < 2:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid filter format: {f}. Expected column:operator:value",
+                )
+
+            col = parts[0]
+            op = parts[1]
+            val = parts[2] if len(parts) > 2 else None
+
+            if val is not None and op not in ("isnull", "notnull", "is_null", "is_not_null"):
+                val = _parse_filter_value(val)
+
+            filter_params.append(DataFilterParam(column=col, operator=op, value=val))
+
+        try:
+            arrow_table = _apply_filters_to_arrow(arrow_table, filter_params)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    # Select columns
+    if columns:
+        col_list = [c.strip() for c in columns.split(",")]
+        missing = [c for c in col_list if c not in arrow_table.column_names]
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Columns not found: {missing}")
+        arrow_table = arrow_table.select(col_list)
+
+    # Sort
+    if sort:
+        sort_keys = []
+        for s in sort.split(","):
+            s = s.strip()
+            if s.startswith("-"):
+                sort_keys.append((s[1:], "descending"))
+            else:
+                sort_keys.append((s, "ascending"))
+
+        for col, _ in sort_keys:
+            if col not in arrow_table.column_names:
+                raise HTTPException(status_code=400, detail=f"Sort column not found: {col}")
+
+        indices = pc.sort_indices(arrow_table, sort_keys=sort_keys)
+        arrow_table = arrow_table.take(indices)
+
+    total_count = arrow_table.num_rows
+
+    # Apply pagination
+    if offset > 0:
+        arrow_table = arrow_table.slice(offset)
+    if arrow_table.num_rows > limit:
+        arrow_table = arrow_table.slice(0, limit)
+
+    schema = [{"name": f.name, "type": str(f.type)} for f in arrow_table.schema]
+    data = sanitize_for_json(arrow_table.to_pydict())
+
+    return {
+        "table": table_identifier,
+        "schema": schema,
+        "data": data,
+        "row_count": arrow_table.num_rows,
+        "total_count": total_count,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.post("/{domain}/{database}/{table_name}")
+def explore_data_post(
+    domain: str,
+    database: str,
+    table_name: str,
+    request: DataExploreRequest,
+):
+    """Explore table data with complex filters via POST body."""
+    catalog = get_catalog()
+    namespace = f"{domain}.{database}"
+    table_identifier = f"{namespace}.{table_name}"
+
+    try:
+        iceberg_table = catalog.get_table(table_identifier)
+        arrow_table = iceberg_table.scan().to_arrow()
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+    # Apply filters
+    if request.filters:
+        try:
+            arrow_table = _apply_filters_to_arrow(arrow_table, request.filters)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    # Select columns
+    if request.columns:
+        missing = [c for c in request.columns if c not in arrow_table.column_names]
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Columns not found: {missing}")
+        arrow_table = arrow_table.select(request.columns)
+
+    # Sort
+    if request.sort_by:
+        sort_desc = request.sort_desc or [False] * len(request.sort_by)
+        sort_keys = [
+            (col, "descending" if desc else "ascending")
+            for col, desc in zip(request.sort_by, sort_desc)
+        ]
+
+        for col, _ in sort_keys:
+            if col not in arrow_table.column_names:
+                raise HTTPException(status_code=400, detail=f"Sort column not found: {col}")
+
+        indices = pc.sort_indices(arrow_table, sort_keys=sort_keys)
+        arrow_table = arrow_table.take(indices)
+
+    total_count = arrow_table.num_rows
+
+    # Apply pagination
+    if request.offset > 0:
+        arrow_table = arrow_table.slice(request.offset)
+    if arrow_table.num_rows > request.limit:
+        arrow_table = arrow_table.slice(0, request.limit)
+
+    schema = [{"name": f.name, "type": str(f.type)} for f in arrow_table.schema]
+    data = sanitize_for_json(arrow_table.to_pydict())
+
+    return {
+        "table": table_identifier,
+        "schema": schema,
+        "data": data,
+        "row_count": arrow_table.num_rows,
+        "total_count": total_count,
+        "limit": request.limit,
+        "offset": request.offset,
+    }
+
+
+@router.get("/{domain}/{database}/{table_name}/schema")
+def get_data_schema(domain: str, database: str, table_name: str):
+    """Get the schema for a table."""
+    catalog = get_catalog()
+    namespace = f"{domain}.{database}"
+    table_identifier = f"{namespace}.{table_name}"
+
+    try:
+        iceberg_table = catalog.get_table(table_identifier)
+        arrow_table = iceberg_table.scan().to_arrow()
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+    schema = []
+    for field in arrow_table.schema:
+        schema.append({
+            "name": field.name,
+            "type": str(field.type),
+            "nullable": field.nullable,
+        })
+
+    return {
+        "table": table_identifier,
+        "schema": schema,
+        "column_count": len(schema),
+    }
+
+
+@router.get("/{domain}/{database}/{table_name}/stats")
+def get_data_stats(
+    domain: str,
+    database: str,
+    table_name: str,
+    columns: Optional[str] = Query(None, description="Comma-separated column names (default: all)"),
+):
+    """Get basic statistics for table columns."""
+    catalog = get_catalog()
+    namespace = f"{domain}.{database}"
+    table_identifier = f"{namespace}.{table_name}"
+
+    try:
+        col_list = columns.split(",") if columns else None
+        stats = get_column_statistics(catalog, table_identifier, col_list)
+        return stats
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
