@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Database, Upload, Wand2, Search, FileText } from "lucide-react";
+import { Calendar, Database, FileText, Search, Upload, Wand2 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -13,7 +13,7 @@ import { LogsTab } from "@/components/logs/logs-tab";
 import { getHealth } from "@/lib/api";
 
 const STORAGE_KEY = "catalyst-active-tab";
-const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "logs"];
+const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "logs", "scheduler"];
 
 export default function Home() {
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">(
@@ -76,28 +76,39 @@ export default function Home() {
       {/* Main Content */}
       <main className="px-4 py-4 flex-1 overflow-hidden">
         <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
-          <TabsList className="grid w-fit grid-cols-5 flex-shrink-0">
-            <TabsTrigger value="catalog" className="flex items-center gap-2">
-              <Database className="h-4 w-4" />
-              Catalog
-            </TabsTrigger>
-            <TabsTrigger value="ingestion" className="flex items-center gap-2">
-              <Upload className="h-4 w-4" />
-              Ingestion
-            </TabsTrigger>
-            <TabsTrigger value="wrangling" className="flex items-center gap-2">
-              <Wand2 className="h-4 w-4" />
-              Wrangling
-            </TabsTrigger>
-            <TabsTrigger value="query" className="flex items-center gap-2">
-              <Search className="h-4 w-4" />
-              Query
-            </TabsTrigger>
-            <TabsTrigger value="logs" className="flex items-center gap-2">
-              <FileText className="h-4 w-4" />
-              Logs
-            </TabsTrigger>
-          </TabsList>
+          <div className="flex items-center justify-between flex-shrink-0">
+            {/* Persona Workload Modules - Left */}
+            <TabsList className="grid w-fit grid-cols-4">
+              <TabsTrigger value="catalog" className="flex items-center gap-2">
+                <Database className="h-4 w-4" />
+                Catalog
+              </TabsTrigger>
+              <TabsTrigger value="ingestion" className="flex items-center gap-2">
+                <Upload className="h-4 w-4" />
+                Ingestion
+              </TabsTrigger>
+              <TabsTrigger value="wrangling" className="flex items-center gap-2">
+                <Wand2 className="h-4 w-4" />
+                Wrangling
+              </TabsTrigger>
+              <TabsTrigger value="query" className="flex items-center gap-2">
+                <Search className="h-4 w-4" />
+                Query
+              </TabsTrigger>
+            </TabsList>
+
+            {/* System Bar - Right */}
+            <TabsList className="grid w-fit grid-cols-2">
+              <TabsTrigger value="logs" className="flex items-center gap-2">
+                <FileText className="h-4 w-4" />
+                Logs
+              </TabsTrigger>
+              <TabsTrigger value="scheduler" disabled className="flex items-center gap-2">
+                <Calendar className="h-4 w-4" />
+                Scheduler
+              </TabsTrigger>
+            </TabsList>
+          </div>
 
           <TabsContent value="catalog" className="flex-1 overflow-hidden mt-4">
             <CatalogTab />
@@ -117,6 +128,19 @@ export default function Home() {
 
           <TabsContent value="logs" className="flex-1 overflow-hidden mt-4">
             <LogsTab />
+          </TabsContent>
+
+          <TabsContent value="scheduler" className="flex-1 overflow-hidden mt-4">
+            <div className="h-full flex items-center justify-center">
+              <div className="text-center space-y-4">
+                <Calendar className="h-16 w-16 mx-auto text-muted-foreground" />
+                <h2 className="text-2xl font-semibold">Scheduler</h2>
+                <p className="text-muted-foreground">Coming Soon</p>
+                <p className="text-sm text-muted-foreground max-w-md">
+                  Schedule and automate data pipelines, ingestion jobs, and query executions.
+                </p>
+              </div>
+            </div>
           </TabsContent>
         </Tabs>
       </main>

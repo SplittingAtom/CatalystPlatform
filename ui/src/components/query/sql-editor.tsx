@@ -13,6 +13,7 @@ import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import { autocompletion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { oneDark } from "@codemirror/theme-one-dark";
+import { tokyoNight } from "./tokyo-night-theme";
 import { useTheme } from "next-themes";
 
 type RightPanel = "history" | "saved" | null;
@@ -312,7 +313,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
               value={sqlValue}
               onChange={handleSqlChange}
               extensions={extensions}
-              theme={resolvedTheme === "dark" ? oneDark : undefined}
+              theme={resolvedTheme === "tokyo-night" ? tokyoNight : resolvedTheme === "dark" ? oneDark : undefined}
               height="200px"
               placeholder="Enter SQL query... (table names use underscores, e.g., domain_database_table)"
               basicSetup={{

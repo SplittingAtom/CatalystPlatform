@@ -115,6 +115,7 @@ Domain → Database → Table → Fields
 │   │   │   │   ├── types.ts             # TypeScript interfaces for query builder
 │   │   │   │   ├── table-tree.tsx       # Hierarchical table browser (draggable)
 │   │   │   │   ├── sql-editor.tsx       # SQL editor component
+│   │   │   │   ├── tokyo-night-theme.ts # CodeMirror Tokyo Night theme
 │   │   │   │   ├── results-panel.tsx    # Query results display with export
 │   │   │   │   ├── query-history.tsx    # Query history panel (localStorage)
 │   │   │   │   ├── saved-queries.tsx    # Saved queries panel
@@ -296,7 +297,19 @@ The application header includes an **App Menu** dropdown (click the Atom icon) w
 
 #### Dashboard (`/`) - Main Data Management
 
-Contains tabs/modules for data operations:
+The dashboard tab bar is organized into two groups:
+
+**Persona Workload Modules** (left-justified):
+1. **Catalog** - Browse data catalog hierarchy
+2. **Ingestion** - Upload and ingest data files
+3. **Wrangling** - Transform data with Polars
+4. **Query** - SQL and visual query interface
+
+**System Bar** (right-justified):
+5. **Logs** - Application log viewer
+6. **Scheduler** - Job scheduling (coming soon, disabled)
+
+---
 
 1. **Catalog** - Browse data catalog hierarchy
    - Hierarchical tree view (Domain → Database → Table)
@@ -380,6 +393,10 @@ Contains tabs/modules for data operations:
    - UI logs tab (`/tmp/ui.log`)
    - Auto-refresh, line count selection, download
 
+6. **Scheduler** - Job scheduling (placeholder)
+   - Currently disabled with "Coming Soon" message
+   - Future: Schedule data pipelines, ingestion jobs, and query executions
+
 #### Configurations (`/configurations`) - System Settings
 
 Manage platform configuration with three tabs:
@@ -408,12 +425,27 @@ Placeholder page for future authentication features:
 
 Personal customization options:
 
-1. **Appearance** - Theme selection (Light/Dark/System)
+1. **Appearance** - Theme selection (Light/Dark/Tokyo Night)
 2. **Notifications** - Notification preferences (placeholder)
 3. **API Keys** - Personal API key management (placeholder)
 
 ### Theme
-- Dark/light mode toggle available in header and settings page (uses next-themes)
+
+Three themes available, cycled via toggle button in header:
+
+| Theme | Icon | Description |
+|-------|------|-------------|
+| **Light** | Sun | Clean light theme with white backgrounds |
+| **Dark** | Moon | Standard dark theme with gray backgrounds |
+| **Tokyo Night** | Sparkles | Dark blue theme inspired by [Tokyo Night VS Code theme](https://github.com/tokyo-night/tokyo-night-vscode-theme) |
+
+**Tokyo Night Color Palette**:
+- Background: `#1a1b26` (dark navy)
+- Foreground: `#a9b1d6` (light lavender)
+- Primary: `#7aa2f7` (blue)
+- Accent colors: cyan (`#7dcfff`), green (`#9ece6a`), purple (`#bb9af7`), orange (`#ff9e64`)
+
+The SQL editor uses a custom CodeMirror theme for Tokyo Night with syntax highlighting that matches the color palette.
 
 ## API Endpoints
 
@@ -653,7 +685,8 @@ The v2 configuration system stores values in PostgreSQL with:
 - **Tailwind CSS** - Styling
 - **Radix UI** - Headless components
 - **Lucide React** - Icons
-- **next-themes** - Dark mode
+- **next-themes** - Theme management (Light/Dark/Tokyo Night)
+- **CodeMirror 6** - SQL editor with custom Tokyo Night theme
 - **@dnd-kit/core** - Drag-and-drop for Visual Query Builder
 
 ### Storage
