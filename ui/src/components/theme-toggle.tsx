@@ -36,7 +36,6 @@ export function ThemeToggle() {
   };
 
   const nextTheme = THEME_ORDER[(THEME_ORDER.indexOf(theme as typeof THEME_ORDER[number]) + 1) % THEME_ORDER.length];
-  const currentLabel = THEME_LABELS[theme as string] || "Theme";
 
   return (
     <TooltipProvider>
@@ -44,12 +43,12 @@ export function ThemeToggle() {
         <TooltipTrigger asChild>
           <button
             onClick={cycleTheme}
-            className="inline-flex h-[calc(100%-1px)] items-center justify-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+            className="inline-flex h-[calc(100%-1px)] items-center justify-center rounded-md px-2 py-1 text-muted-foreground hover:text-foreground transition-colors"
           >
             {theme === "light" && <Sun className="h-4 w-4" />}
             {theme === "dark" && <Moon className="h-4 w-4" />}
             {theme === "tokyo-night" && <Sparkles className="h-4 w-4 text-[#7aa2f7]" />}
-            <span>{currentLabel}</span>
+            <span className="sr-only">Toggle theme</span>
           </button>
         </TooltipTrigger>
         <TooltipContent>
