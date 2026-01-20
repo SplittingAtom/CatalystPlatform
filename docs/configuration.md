@@ -481,10 +481,13 @@ await toggleFeatureFlag("maintenance_mode");
 
 | Flag Key | Default | Description |
 |----------|---------|-------------|
+| `auth_enabled` | `false` | Enable authentication (requires Supabase configuration) |
 | `dark_mode` | `true` | Enable dark mode UI theme |
 | `experimental_features` | `false` | Enable experimental features |
 | `maintenance_mode` | `false` | Put application in maintenance mode |
 | `api_rate_limiting` | `true` | Enable API rate limiting |
+
+**Important**: The `auth_enabled` flag controls platform-wide authentication. When disabled (default), all endpoints are accessible anonymously with full permissions. When enabled, users must authenticate via Supabase and permissions are enforced based on their role and group memberships.
 
 ### 6.2 Usage Patterns
 
@@ -628,7 +631,106 @@ python scripts/migrate_config_to_db.py --env-file /path/to/.env
 
 ---
 
-## 9. File Reference
+## 9. Authentication Configuration
+
+Authentication is controlled by the `auth_enabled` feature flag. When enabled, the platform requires Supabase GoTrue configuration.
+
+### 9.1 Required Environment Variables
+
+```bash
+# Supabase GoTrue URL
+SUPABASE_URL=http://192.168.1.18:9999
+
+# Supabase anonymous key for client-side auth
+SUPABASE_ANON_KEY=your-anon-key
+
+# Supabase service role key for server-side operations
+SUPABASE_SERVICE_KEY=your-service-key
+
+# JWT secret for token validation (must be at least 32 characters)
+# Must match the JWT secret configured in Supabase
+SUPABASE_JWT_SECRET=your-super-secret-jwt-token-with-at-least-32-characters
+```
+
+### 9.2 Enabling Authentication
+
+**Via API:**
+```bash
+curl -X POST http://localhost:8000/config/v2/flags/auth_enabled/toggle
+```
+
+**Via SQL:**
+```sql
+UPDATE feature_flags SET enabled = true WHERE flag_key = 'auth_enabled';
+```
+
+**Via Environment Variable (fallback when database unavailable):**
+```bash
+FEATURE_AUTH_ENABLED=true
+```
+
+### 9.3 First User Becomes Super Admin
+
+The first user to log in after enabling authentication becomes a super admin with full access to all modules. This user can then:
+- Manage other users
+- Assign roles and groups
+- Create service accounts
+
+### 9.4 Auth Configuration Hierarchy
+
+```
+1. Feature flag in database (auth_enabled)
+   ↓ (if unavailable)
+2. Environment variable (FEATURE_AUTH_ENABLED)
+   ↓ (if not set)
+3. Default: false (auth disabled)
+```
+
+### 9.5 JWT Validation Details
+
+The API validates JWT tokens using the Supabase JWT secret. It handles both standard Supabase tokens and tokens without the `aud` claim:
+
+```python
+# First try with audience validation
+jwt.decode(token, secret, algorithms=["HS256"], audience="authenticated")
+
+# If that fails, try without audience validation
+jwt.decode(token, secret, algorithms=["HS256"], options={"verify_aud": False})
+```
+
+### 9.6 Troubleshooting Authentication
+
+**Symptom:** Login returns 401 "Invalid or expired token"
+
+```bash
+# Check if auth is enabled
+curl http://localhost:8000/auth/status
+
+# Check Supabase health
+curl http://localhost:8000/auth/supabase/health
+
+# Verify JWT secret matches between API and Supabase
+# (the secret must be exactly the same)
+```
+
+**Symptom:** CORS errors when logging in
+
+The UI should use the API proxy endpoints (`/auth/login`, `/auth/refresh`) instead of calling Supabase directly. The proxy handles CORS headers automatically.
+
+**Symptom:** User not syncing to database
+
+```bash
+# Check PostgreSQL connectivity
+psql -h localhost -U catalyst -d iceberg_catalog -c "SELECT * FROM users;"
+
+# Verify the auth tables exist
+psql -h localhost -U catalyst -d iceberg_catalog -c "\dt"
+# Should show: users, roles, groups, role_permissions, etc.
+```
+
+---
+
+## 10. File Reference (Configuration)
 
 ### Backend Files
 
@@ -641,6 +743,18 @@ python scripts/migrate_config_to_db.py --env-file /path/to/.env
 | `docker/postgres/init/02-config-schema.sql` | Database schema |
 | `scripts/migrate_config_to_db.py` | Migration script |
 
+### Authentication Files
+
+| File | Purpose |
+|------|---------|
+| `api/routes/auth.py` | Authentication proxy endpoints |
+| `api/middleware/auth.py` | JWT/API key validation middleware |
+| `core/auth_repository.py` | User/role/group database operations |
+| `core/supabase_client.py` | Supabase GoTrue client |
+| `core/permissions.py` | Permission constants and helpers |
+| `models/auth.py` | Auth-related Pydantic models |
+| `docker/postgres/init/04-auth-schema.sql` | Auth database schema |
+
 ### Frontend Files
 
 | File | Purpose |
@@ -652,9 +766,19 @@ python scripts/migrate_config_to_db.py --env-file /path/to/.env
 | `ui/src/components/config/config-history.tsx` | Version history UI |
 | `ui/src/components/config/audit-log.tsx` | Audit log viewer |
 
+### Frontend Authentication Files
+
+| File | Purpose |
+|------|---------|
+| `ui/src/components/auth/auth-provider.tsx` | AuthContext and useAuth hook |
+| `ui/src/components/auth/permission-gate.tsx` | Conditional rendering by permission |
+| `ui/src/lib/supabase/client.ts` | Supabase client singleton |
+| `ui/src/types/auth.ts` | Auth TypeScript interfaces |
+| `ui/src/app/login/page.tsx` | Login page |
+
 ---
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 ### Database Connection Issues
 

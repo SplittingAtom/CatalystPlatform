@@ -17,6 +17,7 @@ import type {
   WsClientMessage,
   WsServerMessage,
 } from "@/types/notebook";
+import { getAuthToken } from "./api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WS_BASE = API_BASE.replace(/^http/, "ws");
@@ -29,10 +30,20 @@ async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
 ): Promise<T> {
+  // Build headers with auth token if available
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+
+  const authToken = getAuthToken();
+  if (authToken && !options?.headers?.hasOwnProperty("Authorization")) {
+    headers["Authorization"] = `Bearer ${authToken}`;
+  }
+
   const response = await fetch(`${API_BASE}${endpoint}`, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
+      ...headers,
       ...options?.headers,
     },
   });

@@ -52,14 +52,24 @@ class SupabaseClient:
             Decoded token payload with user info, or None if invalid
         """
         try:
-            # Decode and validate the JWT
-            payload = jwt.decode(
-                token,
-                self.jwt_secret,
-                algorithms=["HS256"],
-                audience="authenticated",
-            )
-            return payload
+            # First try with audience validation (standard Supabase)
+            try:
+                payload = jwt.decode(
+                    token,
+                    self.jwt_secret,
+                    algorithms=["HS256"],
+                    audience="authenticated",
+                )
+                return payload
+            except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+                # GoTrue might not include 'aud' claim, try without audience validation
+                payload = jwt.decode(
+                    token,
+                    self.jwt_secret,
+                    algorithms=["HS256"],
+                    options={"verify_aud": False},
+                )
+                return payload
         except PyJWTError as e:
             logger.warning(f"JWT validation failed: {e}")
             return None
@@ -70,13 +80,24 @@ class SupabaseClient:
     def validate_token_sync(self, token: str) -> Optional[dict[str, Any]]:
         """Synchronous version of validate_token."""
         try:
-            payload = jwt.decode(
-                token,
-                self.jwt_secret,
-                algorithms=["HS256"],
-                audience="authenticated",
-            )
-            return payload
+            # First try with audience validation (standard Supabase)
+            try:
+                payload = jwt.decode(
+                    token,
+                    self.jwt_secret,
+                    algorithms=["HS256"],
+                    audience="authenticated",
+                )
+                return payload
+            except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+                # GoTrue might not include 'aud' claim, try without audience validation
+                payload = jwt.decode(
+                    token,
+                    self.jwt_secret,
+                    algorithms=["HS256"],
+                    options={"verify_aud": False},
+                )
+                return payload
         except PyJWTError as e:
             logger.warning(f"JWT validation failed: {e}")
             return None

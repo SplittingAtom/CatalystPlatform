@@ -14,6 +14,21 @@ from models.auth import CurrentUser
 
 logger = logging.getLogger(__name__)
 
+
+def cors_error_response(status_code: int, detail: str, request: Request) -> JSONResponse:
+    """Create a JSONResponse with CORS headers for error responses."""
+    origin = request.headers.get("origin", "*")
+    response = JSONResponse(
+        status_code=status_code,
+        content={"detail": detail},
+    )
+    # Add CORS headers
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Access-Control-Allow-Credentials"] = "true"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS, PATCH"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key, X-Session-ID"
+    return response
+
 # Endpoints that don't require authentication
 PUBLIC_ENDPOINTS = {
     "/health",
@@ -21,6 +36,8 @@ PUBLIC_ENDPOINTS = {
     "/openapi.json",
     "/redoc",
     "/auth/status",
+    "/auth/login",
+    "/auth/refresh",
     "/metrics",
 }
 
@@ -113,6 +130,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return self._auth_repository
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        # Always allow OPTIONS requests to pass through for CORS preflight
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         # Check if auth is enabled
         if not is_auth_enabled():
             # Auth disabled - grant full access
@@ -135,10 +156,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 request.state.user = user
                 return await call_next(request)
             else:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid API key"},
-                )
+                return cors_error_response(401, "Invalid API key", request)
 
         # Try JWT authentication
         token = extract_token(request)
@@ -148,16 +166,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 request.state.user = user
                 return await call_next(request)
             else:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid or expired token"},
-                )
+                return cors_error_response(401, "Invalid or expired token", request)
 
         # No authentication provided
-        return JSONResponse(
-            status_code=401,
-            content={"detail": "Not authenticated"},
-        )
+        return cors_error_response(401, "Not authenticated", request)
 
     async def _validate_api_key(self, api_key: str, request: Request) -> Optional[CurrentUser]:
         """Validate API key and return user context."""

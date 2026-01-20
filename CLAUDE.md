@@ -28,7 +28,7 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 └───────────────┘     └───────────────┘     └───────────────┘
 ```
 
-**Note**: Authentication is controlled by the `auth_enabled` feature flag in the database. When disabled (default), all endpoints are public with anonymous access. Enable via `/config/v2/flags/auth_enabled/toggle` API or directly in PostgreSQL.
+**Note**: Authentication is controlled by the `auth_enabled` feature flag in the database. When disabled (default), all endpoints are public with anonymous access. Enable via `/config/v2/flags/auth_enabled/toggle` API or directly in PostgreSQL. See [Authentication](#authentication) section for details.
 
 ## Data Model
 
@@ -59,6 +59,8 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 ├── api/
 │   ├── __init__.py
 │   ├── main.py              # FastAPI application entry point
+│   ├── middleware/
+│   │   └── auth.py          # JWT/API key authentication middleware
 │   └── routes/
 │       ├── __init__.py
 │       ├── health.py        # Health/info endpoints
@@ -69,6 +71,7 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │       ├── data.py          # Data exploration endpoints
 │       ├── polars.py        # Polars wrangling endpoints
 │       ├── config.py        # Configuration management endpoints
+│       ├── auth.py          # Authentication proxy endpoints
 │       └── bi.py            # BI dashboard and chart endpoints
 ├── config/
 │   ├── __init__.py
@@ -79,6 +82,9 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── ingestion.py         # Data ingestion utilities
 │   ├── query.py             # Query execution (DuckDB)
 │   ├── bi_repository.py     # BI dashboard/chart data access
+│   ├── auth_repository.py   # User/role/group data access
+│   ├── supabase_client.py   # Supabase GoTrue client
+│   ├── permissions.py       # Permission constants and helpers
 │   └── polars_wrangling/    # Polars-based wrangling module
 │       ├── __init__.py      # Module exports
 │       ├── session.py       # Session manager with undo/redo, TTL cleanup
@@ -88,6 +94,7 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── __init__.py
 │   ├── domain.py            # Domain, Database, Table, Field models
 │   ├── wrangling.py         # Pydantic models for wrangling operations
+│   ├── auth.py              # User, Role, Group, Permission models
 │   └── bi.py                # BI dashboard, chart, template models
 ├── tests/
 │   ├── __init__.py
@@ -108,6 +115,9 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │       └── page.tsx        # Personal settings page
 │   │   ├── components/
 │   │   │   ├── app-menu.tsx        # Application navigation dropdown
+│   │   │   ├── auth/               # Authentication components
+│   │   │   │   ├── auth-provider.tsx   # AuthContext and useAuth hook
+│   │   │   │   └── permission-gate.tsx # Conditional rendering by permission
 │   │   │   ├── catalog/            # Catalog browser components
 │   │   │   │   └── catalog-tab.tsx
 │   │   │   ├── ingestion/          # Data ingestion components
@@ -159,15 +169,18 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │   ├── theme-toggle.tsx
 │   │   │   └── ui/                 # shadcn/ui components
 │   │   ├── lib/
-│   │   │   ├── api.ts       # Typed API client
+│   │   │   ├── api.ts       # Typed API client with auth token support
 │   │   │   ├── utils.ts     # Utility functions
 │   │   │   ├── bi-api.ts    # BI module API client
 │   │   │   ├── bi-session.ts # Anonymous session management
+│   │   │   ├── supabase/
+│   │   │   │   └── client.ts # Supabase client singleton
 │   │   │   └── echarts/     # ECharts configuration
 │   │   │       ├── index.ts # Tree-shaken ECharts setup
 │   │   │       └── themes.ts # Light/Dark/Tokyo Night themes
 │   │   └── types/
 │   │       ├── index.ts     # TypeScript types
+│   │       ├── auth.ts      # Auth and permission types
 │   │       └── bi.ts        # BI module types
 │   ├── .env.local           # UI environment variables
 │   └── package.json
@@ -181,7 +194,11 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   └── init/            # PostgreSQL init scripts
 │   │       ├── 01-extensions.sql
 │   │       ├── 02-config-schema.sql
-│   │       └── 03-bi-schema.sql   # BI dashboards, charts, templates
+│   │       ├── 03-bi-schema.sql   # BI dashboards, charts, templates
+│   │       └── 04-auth-schema.sql # Users, roles, groups, permissions
+│   ├── supabase/
+│   │   └── init/            # Supabase GoTrue init scripts
+│   │       └── 00-create-auth-schema.sql
 │   ├── scripts/
 │   │   ├── migrate-sqlite-to-postgres.py
 │   │   └── verify-migration.py
@@ -470,7 +487,7 @@ The main dashboard with data management modules:
 
 #### Configurations (`/configurations`) - System Settings
 
-Manage platform configuration with three tabs:
+Manage platform configuration with multiple tabs:
 
 1. **Storage (S3)** - S3-compatible storage configuration
    - Endpoint URL, access key, secret key, bucket, region
@@ -482,15 +499,22 @@ Manage platform configuration with three tabs:
    - Catalog name and database path
    - Read-only display (requires API restart to change)
 
-3. **Security** - Authentication settings (placeholder)
-   - Future: API key management, OAuth, RBAC
+3. **Feature Flags** - Toggle features on/off
+   - `auth_enabled` - Enable/disable authentication
+   - Other feature flags for controlled rollouts
+
+4. **Security** - Authentication settings
+   - View authentication status (enabled/disabled)
+   - Supabase connection status
+   - Auth configuration display
 
 #### User Management (`/user-management`) - Users & Roles
 
-Placeholder page for future authentication features:
-- User account management
-- Role-based access control (RBAC)
-- Permission assignments
+Admin interface for user and role management (requires `user_management` permission):
+- User account management (view, edit, deactivate users)
+- Role assignment to users
+- Group membership management
+- Service account management for API key access
 
 #### Personal Settings (`/settings`) - User Preferences
 
@@ -532,6 +556,23 @@ The SQL editor uses a custom CodeMirror theme for Tokyo Night with syntax highli
 | GET | `/storage` | S3 bucket storage size and object count |
 | GET | `/metrics` | Prometheus metrics |
 | GET | `/logs` | Application logs (`?lines=100&source=api\|ui`) |
+
+### Authentication
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/auth/status` | Check if auth is enabled, get Supabase URL |
+| POST | `/auth/login` | Proxy login to Supabase GoTrue |
+| POST | `/auth/refresh` | Refresh access token via GoTrue |
+| GET | `/auth/user` | Get user from GoTrue (validate token) |
+| GET | `/auth/me` | Get current user with permissions |
+| GET | `/auth/permissions` | Get current user's permission matrix |
+| POST | `/auth/sync` | Sync user from Supabase to app database |
+| POST | `/auth/logout` | Log logout event |
+| GET | `/auth/supabase/health` | Check Supabase GoTrue health |
+
+**Authentication Header**: `Authorization: Bearer <jwt_token>`
+**API Key Header**: `X-API-Key: sk_live_...` (for service accounts)
 
 ### Configuration
 
@@ -765,6 +806,201 @@ The v2 configuration system stores values in PostgreSQL with:
 - **Grafana** - Metrics visualization and dashboards
 - **Node Exporter** - Hardware and OS metrics
 - **prometheus-client** - Python metrics library
+
+### Authentication
+- **Supabase GoTrue** - Identity provider and JWT issuer
+- **PyJWT** - JWT validation in Python
+- **@supabase/supabase-js** - Supabase client for frontend
+
+## Authentication
+
+### Overview
+
+Catalyst uses Supabase GoTrue for authentication, with a feature flag to enable/disable auth platform-wide. When disabled, all endpoints are accessible anonymously with full permissions.
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                         Frontend (UI)                           │
+│                  AuthProvider + Supabase Client                 │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │ JWT Token in Authorization header
+                               ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      API (FastAPI)                              │
+│                    AuthMiddleware                               │
+│         Validates JWT with Supabase JWT Secret                  │
+│         Syncs users to PostgreSQL on first login                │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │
+        ┌──────────────────────┼──────────────────────┐
+        ▼                      ▼                      ▼
+┌───────────────┐      ┌───────────────┐      ┌───────────────┐
+│ Supabase      │      │ PostgreSQL    │      │ Feature Flag  │
+│ GoTrue        │      │ Users Table   │      │ auth_enabled  │
+│ (JWT issuer)  │      │ Roles/Groups  │      │               │
+└───────────────┘      └───────────────┘      └───────────────┘
+```
+
+### Enabling Authentication
+
+Authentication is controlled by the `auth_enabled` feature flag. To enable:
+
+**Via API:**
+```bash
+POST /config/v2/flags/auth_enabled/toggle
+```
+
+**Via SQL:**
+```sql
+UPDATE feature_flags SET enabled = true WHERE flag_key = 'auth_enabled';
+```
+
+**Via Environment Variable (fallback):**
+```bash
+FEATURE_AUTH_ENABLED=true
+```
+
+### Auth Flow
+
+1. **Login Request**: UI sends credentials to `/auth/login` (API proxy to GoTrue)
+2. **Token Issued**: GoTrue validates credentials, returns JWT access and refresh tokens
+3. **API Requests**: UI includes JWT in `Authorization: Bearer <token>` header
+4. **Token Validation**: AuthMiddleware validates JWT using the Supabase JWT secret
+5. **User Sync**: On first login, user is synced from Supabase to PostgreSQL `users` table
+6. **First User**: The first user to login becomes a super admin with full access
+
+### API Proxy for GoTrue
+
+Direct browser access to GoTrue causes CORS issues. The API provides proxy endpoints:
+
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /auth/login` | Proxy to GoTrue `/token?grant_type=password` |
+| `POST /auth/refresh` | Proxy to GoTrue `/token?grant_type=refresh_token` |
+| `GET /auth/user` | Proxy to GoTrue `/user` |
+| `GET /auth/status` | Check if auth is enabled and get Supabase URL |
+| `GET /auth/me` | Get current user with permissions |
+| `POST /auth/sync` | Sync user from Supabase to app database |
+| `POST /auth/logout` | Log logout event (token clearing is client-side) |
+
+### JWT Validation
+
+The API validates JWTs using the Supabase JWT secret:
+
+```python
+# Token validation handles tokens without 'aud' claim
+try:
+    payload = jwt.decode(token, jwt_secret, algorithms=["HS256"], audience="authenticated")
+except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+    # GoTrue might not include 'aud' claim
+    payload = jwt.decode(token, jwt_secret, algorithms=["HS256"], options={"verify_aud": False})
+```
+
+### Database Schema
+
+Auth tables in PostgreSQL (`04-auth-schema.sql`):
+
+| Table | Purpose |
+|-------|---------|
+| `users` | Application users linked to Supabase via `supabase_id` |
+| `roles` | Personas (Data Engineer, Business Analyst, Data Scientist, Viewer) |
+| `role_permissions` | Module access levels per role |
+| `groups` | Team groupings for additional permissions |
+| `group_permissions` | Module access levels per group |
+| `user_groups` | Many-to-many user-group membership |
+| `service_accounts` | API key-based access for programmatic use |
+| `auth_audit_log` | Security audit trail |
+
+### Permission Model
+
+**Access Levels:**
+- `none` - No access
+- `reader` - Read-only access
+- `contributor` - Full read/write access
+
+**Modules:**
+- `catalog`, `ingestion`, `wrangling`, `query`, `bi`, `notebook`
+- `logs`, `scheduler`, `configurations`, `user_management`
+
+**Effective Permissions:** Max of role permissions + group permissions
+
+**Super Admin:** Bypasses all permission checks (first user to login)
+
+### Default Roles
+
+| Role | Description |
+|------|-------------|
+| Data Engineer | Full access to all data platform features |
+| Business Analyst | Read catalog/query, full BI access |
+| Data Scientist | Read/write wrangling/notebook, read catalog |
+| Viewer (default) | Read-only catalog and query access |
+
+### Environment Configuration
+
+```bash
+# Supabase Configuration (required when auth_enabled is true)
+SUPABASE_URL=http://192.168.1.18:9999
+SUPABASE_ANON_KEY=your-anon-key
+SUPABASE_SERVICE_KEY=your-service-key
+SUPABASE_JWT_SECRET=your-super-secret-jwt-token-with-at-least-32-characters
+```
+
+### Frontend Integration
+
+The UI automatically includes the auth token in API requests:
+
+```typescript
+// api.ts - Global auth token management
+let globalAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  globalAuthToken = token;
+}
+
+// Called by AuthProvider when session changes
+// All API requests automatically include Authorization header
+```
+
+**AuthProvider** (`ui/src/components/auth/auth-provider.tsx`):
+- Checks `/auth/status` on mount to determine if auth is enabled
+- Manages Supabase session and listens for auth state changes
+- Syncs user to backend database on login
+- Provides `useAuth()` hook with user info and permission helpers
+
+**PermissionGate** (`ui/src/components/auth/permission-gate.tsx`):
+- Conditional rendering based on user permissions
+- Hides UI elements user cannot access
+
+### Public Endpoints
+
+These endpoints are always accessible without authentication:
+
+```python
+PUBLIC_ENDPOINTS = {
+    "/health",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+    "/auth/status",
+    "/auth/login",
+    "/auth/refresh",
+    "/metrics",
+}
+```
+
+### Service Accounts (API Keys)
+
+For programmatic access without user authentication:
+
+1. Create a service account with a role
+2. Generate an API key (stored as bcrypt hash)
+3. Use `X-API-Key` header instead of Bearer token
+
+```bash
+curl -H "X-API-Key: sk_live_..." http://localhost:8000/tables
+```
 
 ## Key Implementation Details
 

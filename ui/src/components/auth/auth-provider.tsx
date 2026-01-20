@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { Session, AuthChangeEvent } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import { getAuthStatus, getCurrentUser, syncUser, logout as apiLogout } from "@/lib/api";
+import { getAuthStatus, getCurrentUser, syncUser, logout as apiLogout, setAuthToken } from "@/lib/api";
 import type {
   AuthContextType,
   CurrentUser,
@@ -69,6 +69,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const { data: { session: initialSession } } = await supabase.auth.getSession();
       if (initialSession) {
         setSession(initialSession);
+        setAuthToken(initialSession.access_token);
         await fetchUserFromApi(initialSession.access_token);
       }
       setIsLoading(false);
@@ -78,6 +79,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         async (event: AuthChangeEvent, newSession: Session | null) => {
           console.log("Auth state changed:", event);
           setSession(newSession);
+          setAuthToken(newSession?.access_token || null);
 
           if (event === "SIGNED_IN" && newSession) {
             await fetchUserFromApi(newSession.access_token);
@@ -114,26 +116,39 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const login = useCallback(
     async (email: string, password: string): Promise<{ error?: string }> => {
+      console.log("[Auth] Login attempt for:", email);
       const supabase = getSupabaseClient();
       if (!supabase) {
-        return { error: "Authentication not configured" };
+        console.error("[Auth] Supabase client not available");
+        return { error: "Authentication not configured. Check browser console for details." };
       }
 
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
+      console.log("[Auth] Calling signInWithPassword...");
+      try {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
 
-      if (error) {
-        return { error: error.message };
+        console.log("[Auth] Sign in result:", { hasData: !!data, hasError: !!error });
+
+        if (error) {
+          console.error("[Auth] Sign in error:", error);
+          return { error: error.message };
+        }
+
+        if (data.session) {
+          console.log("[Auth] Session received, syncing user...");
+          setSession(data.session);
+          setAuthToken(data.session.access_token);
+          await fetchUserFromApi(data.session.access_token);
+        }
+
+        return {};
+      } catch (err) {
+        console.error("[Auth] Unexpected error during login:", err);
+        return { error: `Login failed: ${err instanceof Error ? err.message : "Unknown error"}` };
       }
-
-      if (data.session) {
-        setSession(data.session);
-        await fetchUserFromApi(data.session.access_token);
-      }
-
-      return {};
     },
     []
   );
@@ -157,6 +172,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     setUser(null);
     setSession(null);
+    setAuthToken(null);
   }, [session]);
 
   const hasAccessFn = useCallback(

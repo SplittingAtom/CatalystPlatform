@@ -4,7 +4,9 @@ import logging
 from typing import Optional
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 
 from api.middleware.auth import get_current_user, get_optional_user
@@ -34,6 +36,19 @@ class SyncUserResponse(BaseModel):
     is_super_admin: bool
 
 
+class LoginRequest(BaseModel):
+    """Login request with email and password."""
+
+    email: EmailStr
+    password: str
+
+
+class RefreshRequest(BaseModel):
+    """Refresh token request."""
+
+    refresh_token: str
+
+
 @router.get("/status", response_model=AuthStatus)
 async def get_auth_status():
     """
@@ -51,6 +66,125 @@ async def get_auth_status():
         enabled=True,
         supabase_url=settings.auth.supabase_url,
     )
+
+
+@router.post("/login")
+async def login(request: LoginRequest):
+    """
+    Proxy login request to Supabase GoTrue.
+
+    This endpoint handles the authentication with GoTrue server-side,
+    avoiding CORS issues when GoTrue is accessed directly from the browser.
+    """
+    if not is_auth_enabled():
+        raise HTTPException(status_code=400, detail="Authentication is not enabled")
+
+    settings = get_settings()
+    gotrue_url = settings.auth.supabase_url
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                f"{gotrue_url}/token?grant_type=password",
+                json={
+                    "email": request.email,
+                    "password": request.password,
+                },
+                headers={
+                    "Content-Type": "application/json",
+                    "apikey": settings.auth.supabase_anon_key,
+                },
+            )
+
+            # Return the response from GoTrue
+            return JSONResponse(
+                status_code=response.status_code,
+                content=response.json(),
+            )
+    except httpx.RequestError as e:
+        logger.error(f"Failed to connect to GoTrue: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service unavailable",
+        )
+
+
+@router.post("/refresh")
+async def refresh_token(request: RefreshRequest):
+    """
+    Proxy refresh token request to Supabase GoTrue.
+
+    This endpoint refreshes an access token using a refresh token.
+    """
+    if not is_auth_enabled():
+        raise HTTPException(status_code=400, detail="Authentication is not enabled")
+
+    settings = get_settings()
+    gotrue_url = settings.auth.supabase_url
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                f"{gotrue_url}/token?grant_type=refresh_token",
+                json={
+                    "refresh_token": request.refresh_token,
+                },
+                headers={
+                    "Content-Type": "application/json",
+                    "apikey": settings.auth.supabase_anon_key,
+                },
+            )
+
+            return JSONResponse(
+                status_code=response.status_code,
+                content=response.json(),
+            )
+    except httpx.RequestError as e:
+        logger.error(f"Failed to connect to GoTrue: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service unavailable",
+        )
+
+
+@router.get("/user")
+async def get_user_from_token(request: Request):
+    """
+    Get user info from access token via GoTrue.
+
+    Validates the token with GoTrue and returns user info.
+    """
+    if not is_auth_enabled():
+        raise HTTPException(status_code=400, detail="Authentication is not enabled")
+
+    auth_header = request.headers.get("Authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid authorization header")
+
+    token = auth_header.replace("Bearer ", "")
+    settings = get_settings()
+    gotrue_url = settings.auth.supabase_url
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                f"{gotrue_url}/user",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "apikey": settings.auth.supabase_anon_key,
+                },
+            )
+
+            return JSONResponse(
+                status_code=response.status_code,
+                content=response.json(),
+            )
+    except httpx.RequestError as e:
+        logger.error(f"Failed to connect to GoTrue: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service unavailable",
+        )
 
 
 @router.get("/me", response_model=CurrentUser)

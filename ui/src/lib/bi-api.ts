@@ -3,6 +3,7 @@
  */
 
 import { getSessionId } from "./bi-session";
+import { getAuthToken } from "./api";
 import type {
   Chart,
   ChartCreate,
@@ -31,13 +32,20 @@ export interface ApiResponse<T> {
 }
 
 /**
- * Get headers for API requests including session ID
+ * Get headers for API requests including session ID and auth token
  */
 function getHeaders(): HeadersInit {
-  return {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "X-Session-ID": getSessionId(),
   };
+
+  const authToken = getAuthToken();
+  if (authToken) {
+    headers["Authorization"] = `Bearer ${authToken}`;
+  }
+
+  return headers;
 }
 
 /**

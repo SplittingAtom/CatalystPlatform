@@ -4,6 +4,24 @@
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+// Global auth token - set by AuthProvider when session changes
+let globalAuthToken: string | null = null;
+
+/**
+ * Set the global auth token for API requests.
+ * Called by AuthProvider when the session changes.
+ */
+export function setAuthToken(token: string | null) {
+  globalAuthToken = token;
+}
+
+/**
+ * Get the current auth token.
+ */
+export function getAuthToken(): string | null {
+  return globalAuthToken;
+}
+
 export interface ApiResponse<T> {
   data?: T;
   error?: string;
@@ -14,10 +32,20 @@ async function fetchApi<T>(
   options?: RequestInit
 ): Promise<ApiResponse<T>> {
   try {
+    // Build headers with auth token if available
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+
+    // Add auth token if set and not already provided
+    if (globalAuthToken && !options?.headers?.hasOwnProperty("Authorization")) {
+      headers["Authorization"] = `Bearer ${globalAuthToken}`;
+    }
+
     const response = await fetch(`${API_BASE}${endpoint}`, {
       ...options,
       headers: {
-        "Content-Type": "application/json",
+        ...headers,
         ...options?.headers,
       },
     });
