@@ -346,66 +346,66 @@ $$ LANGUAGE plpgsql;
 
 -- Insert default roles
 INSERT INTO roles (id, name, description, is_default) VALUES
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'Data Engineer', 'Full access to all data platform features', FALSE),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'Business Analyst', 'Read access to catalog and query, full access to BI', FALSE),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to wrangling and notebook, read access to catalog', FALSE),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'Viewer', 'Read-only access to catalog and query results', TRUE)
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'Data Engineer', 'Full access to all data platform features', FALSE),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'Business Analyst', 'Read access to catalog and query, full access to BI', FALSE),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to wrangling and notebook, read access to catalog', FALSE),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'Viewer', 'Read-only access to catalog and query results', TRUE)
 ON CONFLICT (id) DO NOTHING;
 
 -- Data Engineer permissions (full access)
 INSERT INTO role_permissions (role_id, module, access) VALUES
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'catalog', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'ingestion', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'wrangling', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'query', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'bi', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'notebook', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'logs', 'reader'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'scheduler', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'configurations', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000001'::UUID, 'user_management', 'none')
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'catalog', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'ingestion', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'wrangling', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'query', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'bi', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'notebook', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'logs', 'reader'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'scheduler', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'configurations', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'user_management', 'none')
 ON CONFLICT DO NOTHING;
 
 -- Business Analyst permissions
 INSERT INTO role_permissions (role_id, module, access) VALUES
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'catalog', 'reader'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'ingestion', 'none'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'wrangling', 'none'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'query', 'reader'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'bi', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'notebook', 'none'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'logs', 'none'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'scheduler', 'none'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'configurations', 'none'),
-    ('r0000001-0000-0000-0000-000000000002'::UUID, 'user_management', 'none')
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'catalog', 'reader'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'ingestion', 'none'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'wrangling', 'none'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'query', 'reader'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'bi', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'notebook', 'none'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'logs', 'none'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'scheduler', 'none'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'configurations', 'none'),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'user_management', 'none')
 ON CONFLICT DO NOTHING;
 
 -- Data Scientist permissions
 INSERT INTO role_permissions (role_id, module, access) VALUES
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'catalog', 'reader'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'ingestion', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'wrangling', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'query', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'bi', 'reader'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'notebook', 'contributor'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'logs', 'none'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'scheduler', 'none'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'configurations', 'none'),
-    ('r0000001-0000-0000-0000-000000000003'::UUID, 'user_management', 'none')
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'catalog', 'reader'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'ingestion', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'wrangling', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'query', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'bi', 'reader'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'notebook', 'contributor'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'logs', 'none'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'scheduler', 'none'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'configurations', 'none'),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'user_management', 'none')
 ON CONFLICT DO NOTHING;
 
 -- Viewer permissions (read-only)
 INSERT INTO role_permissions (role_id, module, access) VALUES
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'catalog', 'reader'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'ingestion', 'none'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'wrangling', 'none'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'query', 'reader'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'bi', 'reader'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'notebook', 'none'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'logs', 'none'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'scheduler', 'none'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'configurations', 'none'),
-    ('r0000001-0000-0000-0000-000000000004'::UUID, 'user_management', 'none')
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'catalog', 'reader'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'ingestion', 'none'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'wrangling', 'none'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'query', 'reader'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'bi', 'reader'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'notebook', 'none'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'logs', 'none'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'scheduler', 'none'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'configurations', 'none'),
+    ('a0000001-0000-0000-0000-000000000004'::UUID, 'user_management', 'none')
 ON CONFLICT DO NOTHING;
 
 -- ============================================================================
