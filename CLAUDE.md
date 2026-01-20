@@ -60,19 +60,34 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── __init__.py
 │   ├── main.py              # FastAPI application entry point
 │   ├── middleware/
-│   │   └── auth.py          # JWT/API key authentication middleware
+│   │   ├── __init__.py
+│   │   ├── auth.py          # JWT/API key authentication middleware
+│   │   ├── metrics.py       # Prometheus metrics middleware
+│   │   └── permissions.py   # Permission checking middleware
+│   ├── notebook/            # Jupyter notebook kernel management
+│   │   ├── __init__.py
+│   │   ├── kernel_manager.py  # Jupyter kernel lifecycle
+│   │   └── file_manager.py    # Notebook file operations
 │   └── routes/
 │       ├── __init__.py
 │       ├── health.py        # Health/info endpoints
+│       ├── metrics.py       # Prometheus metrics endpoints
 │       ├── namespaces.py    # Namespace endpoints
 │       ├── tables.py        # Table endpoints
 │       ├── ingestion.py     # Ingestion endpoints
 │       ├── query.py         # Query endpoints
 │       ├── data.py          # Data exploration endpoints
 │       ├── polars.py        # Polars wrangling endpoints
-│       ├── config.py        # Configuration management endpoints
+│       ├── config.py        # Configuration management endpoints (legacy)
+│       ├── config_v2.py     # Configuration v2 with feature flags
 │       ├── auth.py          # Authentication proxy endpoints
-│       └── bi.py            # BI dashboard and chart endpoints
+│       ├── users.py         # User management endpoints
+│       ├── roles.py         # Role management endpoints
+│       ├── groups.py        # Group management endpoints
+│       ├── service_accounts.py  # Service account/API key endpoints
+│       ├── bi.py            # BI dashboard and chart endpoints
+│       ├── notebook.py      # Jupyter notebook endpoints
+│       └── gists.py         # Code snippets endpoints
 ├── config/
 │   ├── __init__.py
 │   └── settings.py          # S3 and catalog configuration (loads from .env)
@@ -81,10 +96,14 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── catalog.py           # Iceberg catalog management
 │   ├── ingestion.py         # Data ingestion utilities
 │   ├── query.py             # Query execution (DuckDB)
+│   ├── metrics.py           # Prometheus metrics registry
 │   ├── bi_repository.py     # BI dashboard/chart data access
 │   ├── auth_repository.py   # User/role/group data access
 │   ├── supabase_client.py   # Supabase GoTrue client
 │   ├── permissions.py       # Permission constants and helpers
+│   ├── api_keys.py          # API key generation and validation
+│   ├── config_repository.py # Configuration v2 database access
+│   ├── gists_repository.py  # Code snippets data access
 │   └── polars_wrangling/    # Polars-based wrangling module
 │       ├── __init__.py      # Module exports
 │       ├── session.py       # Session manager with undo/redo, TTL cleanup
@@ -94,8 +113,11 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── __init__.py
 │   ├── domain.py            # Domain, Database, Table, Field models
 │   ├── wrangling.py         # Pydantic models for wrangling operations
+│   ├── config.py            # Configuration v2 models
 │   ├── auth.py              # User, Role, Group, Permission models
-│   └── bi.py                # BI dashboard, chart, template models
+│   ├── bi.py                # BI dashboard, chart, template models
+│   ├── notebook.py          # Notebook, cell, kernel models
+│   └── gists.py             # Code snippet models
 ├── tests/
 │   ├── __init__.py
 │   ├── conftest.py          # Pytest fixtures
@@ -107,10 +129,14 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │   ├── layout.tsx          # Root layout with providers
 │   │   │   ├── page.tsx            # Main dashboard with tabs
 │   │   │   ├── globals.css         # Global styles
+│   │   │   ├── login/
+│   │   │   │   └── page.tsx        # Authentication login page
 │   │   │   ├── configurations/
 │   │   │   │   └── page.tsx        # System configuration page
 │   │   │   ├── user-management/
-│   │   │   │   └── page.tsx        # User management page (placeholder)
+│   │   │   │   └── page.tsx        # User management page
+│   │   │   ├── gists/
+│   │   │   │   └── page.tsx        # Code snippets page
 │   │   │   └── settings/
 │   │   │       └── page.tsx        # Personal settings page
 │   │   ├── components/
@@ -163,6 +189,18 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │   │   │   └── option-builders/      # Chart option builders
 │   │   │   │   └── filters/             # Global filter components
 │   │   │   │       └── global-filters-panel.tsx
+│   │   │   ├── notebook/           # Jupyter notebook components
+│   │   │   │   ├── notebook-tab.tsx     # Main notebook interface
+│   │   │   │   ├── notebook-editor.tsx  # Notebook cell editor
+│   │   │   │   ├── notebook-sidebar.tsx # File browser sidebar
+│   │   │   │   ├── code-cell.tsx        # Code cell component
+│   │   │   │   ├── markdown-cell.tsx    # Markdown cell component
+│   │   │   │   ├── cell-output.tsx      # Cell execution output
+│   │   │   │   └── kernel-status.tsx    # Kernel connection status
+│   │   │   ├── gists/              # Code snippet components
+│   │   │   │   ├── gist-sidebar.tsx     # Snippet list sidebar
+│   │   │   │   ├── gist-code-editor.tsx # Code editor with syntax highlighting
+│   │   │   │   └── gist-tags-input.tsx  # Tag management input
 │   │   │   ├── logs/               # Log viewer components
 │   │   │   │   └── logs-tab.tsx
 │   │   │   ├── theme-provider.tsx
@@ -173,6 +211,8 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │   ├── utils.ts     # Utility functions
 │   │   │   ├── bi-api.ts    # BI module API client
 │   │   │   ├── bi-session.ts # Anonymous session management
+│   │   │   ├── notebook-api.ts # Notebook API client
+│   │   │   ├── gists-api.ts # Gists API client
 │   │   │   ├── supabase/
 │   │   │   │   └── client.ts # Supabase client singleton
 │   │   │   └── echarts/     # ECharts configuration
@@ -185,24 +225,29 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── .env.local           # UI environment variables
 │   └── package.json
 ├── docker/                  # Docker infrastructure
-│   ├── docker-compose.yml   # Container orchestration
 │   ├── prometheus/
 │   │   └── prometheus.yml   # Prometheus scrape config
 │   ├── grafana/
 │   │   └── provisioning/    # Grafana datasources and dashboards
 │   ├── postgres/
 │   │   └── init/            # PostgreSQL init scripts
-│   │       ├── 01-extensions.sql
+│   │       ├── 01-init-catalog.sql  # Iceberg catalog tables
 │   │       ├── 02-config-schema.sql
-│   │       ├── 03-bi-schema.sql   # BI dashboards, charts, templates
-│   │       └── 04-auth-schema.sql # Users, roles, groups, permissions
+│   │       ├── 03-bi-schema.sql     # BI dashboards, charts, templates
+│   │       ├── 04-auth-schema.sql   # Users, roles, groups, permissions
+│   │       └── 05-gists-schema.sql  # Code snippets module
 │   ├── supabase/
 │   │   └── init/            # Supabase GoTrue init scripts
 │   │       └── 00-create-auth-schema.sql
+│   ├── notebook/
+│   │   ├── Dockerfile       # Jupyter kernel container
+│   │   └── requirements.txt # Python dependencies
 │   ├── scripts/
 │   │   ├── migrate-sqlite-to-postgres.py
-│   │   └── verify-migration.py
+│   │   ├── verify-migration.py
+│   │   └── create-admin-user.sh  # Create initial admin user
 │   └── README.md            # Infrastructure documentation
+├── docker-compose.yml       # Container orchestration (project root)
 ├── .env                     # API environment variables (secrets - not in git)
 ├── .env.example             # Template for .env file
 ├── .gitignore               # Git ignore rules
@@ -228,6 +273,8 @@ docker compose up -d
 | Service | Container | Port | Purpose |
 |---------|-----------|------|---------|
 | PostgreSQL | catalyst-postgres | 5432 | Iceberg catalog database |
+| Supabase DB | catalyst-supabase-db | 5433 | Auth database (GoTrue) |
+| Supabase Auth | catalyst-supabase-auth | 9999 | Authentication server (GoTrue) |
 | Prometheus | catalyst-prometheus | 9090 | Metrics collection |
 | Node Exporter | catalyst-node-exporter | 9100 | Hardware/OS metrics |
 | Grafana | catalyst-grafana | 3001 | Metrics visualization |
@@ -236,7 +283,9 @@ docker compose up -d
 
 - **Prometheus**: http://192.168.1.18:9090
 - **Grafana**: http://192.168.1.18:3001 (admin/admin)
+- **Supabase Auth**: http://192.168.1.18:9999
 - **PostgreSQL**: localhost:5432 (catalyst/catalyst_secret)
+- **Supabase DB**: localhost:5433 (supabase/supabase_secret)
 
 ### Application Metrics
 
@@ -338,15 +387,15 @@ npm run dev > /tmp/ui.log 2>&1 &
 The application header contains all navigation and status elements in a single line:
 
 ```
-┌───────────────────────────────────────────────────────────────────────────────────────────┐
-│ [Menu] │ Catalog │ Ingestion │ Wrangling │ Query │ BI │    │ Logs │ Scheduler │ ● API │ ☀ │
-│        └───────────────────────────────────────────┘    └───────────────────┘ └─────┘└───┘
-│                    Workload Bar                              System Bar       Status Theme
-└───────────────────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ [Menu] │ Catalog │ Ingestion │ Wrangling │ Query │ BI │ Notebook │    │ Logs │ Scheduler │ ● API │ ☀ │
+│        └────────────────────────────────────────────────────────┘    └───────────────────┘ └─────┘└───┘
+│                          Workload Bar                                     System Bar       Status Theme
+└───────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **App Menu** (Atom icon): Navigation dropdown to Dashboard, Configurations, User Management, Settings
-- **Workload Bar**: Catalog, Ingestion, Wrangling, Query, BI tabs
+- **App Menu** (Atom icon): Navigation dropdown to Dashboard, Configurations, User Management, Gists, Settings
+- **Workload Bar**: Catalog, Ingestion, Wrangling, Query, BI, Notebook tabs
 - **System Bar**: Logs, Scheduler (coming soon) tabs
 - **Status Bar**: API connection status (green=online, red=offline, yellow=checking)
 - **Theme Toggle**: Cycles through Light (☀), Dark (☽), Tokyo Night (✦)
@@ -355,20 +404,7 @@ The application header contains all navigation and status elements in a single l
 
 #### Dashboard (`/`) - Main Data Management
 
-The main dashboard with data management modules:
-
-**Workload Modules** (left side of header):
-1. **Catalog** - Browse data catalog hierarchy
-2. **Ingestion** - Upload and ingest data files
-3. **Wrangling** - Transform data with Polars
-4. **Query** - SQL and visual query interface
-5. **BI** - Self-service dashboards with ECharts visualizations
-
-**System Modules** (right side of header):
-6. **Logs** - Application log viewer
-7. **Scheduler** - Job scheduling (coming soon, disabled)
-
----
+The main dashboard with data management modules organized into workload and system tabs.
 
 1. **Catalog** - Browse data catalog hierarchy
    - Hierarchical tree view (Database → Schema → Table)
@@ -476,12 +512,21 @@ The main dashboard with data management modules:
      - Session ID stored in browser
      - Dashboards owned by session
 
-6. **Logs** - Application log viewer
+6. **Notebook** - Jupyter-compatible notebook environment
+   - Python code execution with Jupyter kernel
+   - Markdown cells for documentation
+   - Cell-based execution with output display
+   - Helper functions for Iceberg table access (`load_table`, `query_sql`)
+   - File browser sidebar for notebook management
+   - Kernel status indicator (connected/disconnected/busy)
+   - Export notebooks to `.ipynb` format
+
+7. **Logs** - Application log viewer
    - API logs tab (`/tmp/api.log`)
    - UI logs tab (`/tmp/ui.log`)
    - Auto-refresh, line count selection, download
 
-7. **Scheduler** - Job scheduling (placeholder)
+8. **Scheduler** - Job scheduling (placeholder)
    - Currently disabled with "Coming Soon" message
    - Future: Schedule data pipelines, ingestion jobs, and query executions
 
@@ -515,6 +560,23 @@ Admin interface for user and role management (requires `user_management` permiss
 - Role assignment to users
 - Group membership management
 - Service account management for API key access
+
+#### Gists (`/gists`) - Code Snippets
+
+Code snippet management for sharing SQL queries and Python scripts:
+- Create, edit, and delete code snippets
+- Support for SQL and Python languages
+- Tag-based organization and search
+- Syntax highlighting with CodeMirror
+- Copy to clipboard functionality
+- Public/private visibility settings
+
+#### Login (`/login`) - Authentication
+
+Login page for authenticated access (when `auth_enabled` is true):
+- Email and password authentication
+- Redirects to dashboard after successful login
+- "Forgot password" link (when configured)
 
 #### Personal Settings (`/settings`) - User Preferences
 
@@ -680,6 +742,78 @@ GET /data/baseball/mlb2/batting?filter=year_id:gt:2000&limit=100
 | GET | `/bi/templates` | List available templates |
 
 **Session Header**: All BI endpoints use `X-Session-ID` header for ownership. If not provided, uses `anon:default`.
+
+### Notebook
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/notebook/files` | List notebook files |
+| GET | `/notebook/files/{path}` | Read notebook file |
+| POST | `/notebook/files/{path}` | Create notebook file |
+| PUT | `/notebook/files/{path}` | Update notebook file |
+| DELETE | `/notebook/files/{path}` | Delete notebook file |
+| POST | `/notebook/kernel/start` | Start Jupyter kernel |
+| POST | `/notebook/kernel/stop` | Stop Jupyter kernel |
+| GET | `/notebook/kernel/status` | Get kernel status |
+| POST | `/notebook/execute` | Execute code in kernel |
+| POST | `/notebook/interrupt` | Interrupt running execution |
+
+### Gists (Code Snippets)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/gists` | List all gists |
+| POST | `/gists` | Create new gist |
+| GET | `/gists/{id}` | Get gist by ID |
+| PUT | `/gists/{id}` | Update gist |
+| DELETE | `/gists/{id}` | Delete gist |
+| GET | `/gists/tags` | List all tags |
+| GET | `/gists/search` | Search gists by query |
+
+### User Management
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/users` | List all users |
+| GET | `/users/{id}` | Get user by ID |
+| PUT | `/users/{id}` | Update user |
+| DELETE | `/users/{id}` | Deactivate user |
+| GET | `/roles` | List all roles |
+| GET | `/roles/{id}` | Get role with permissions |
+| PUT | `/roles/{id}` | Update role permissions |
+| GET | `/groups` | List all groups |
+| POST | `/groups` | Create group |
+| GET | `/groups/{id}` | Get group with members |
+| PUT | `/groups/{id}` | Update group |
+| DELETE | `/groups/{id}` | Delete group |
+| POST | `/groups/{id}/members` | Add user to group |
+| DELETE | `/groups/{id}/members/{user_id}` | Remove user from group |
+
+### Service Accounts
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/service-accounts` | List service accounts |
+| POST | `/service-accounts` | Create service account |
+| GET | `/service-accounts/{id}` | Get service account |
+| PUT | `/service-accounts/{id}` | Update service account |
+| DELETE | `/service-accounts/{id}` | Delete service account |
+| POST | `/service-accounts/{id}/rotate-key` | Rotate API key |
+
+### Configuration v2
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/config/v2` | List all config items |
+| POST | `/config/v2` | Create config item |
+| GET | `/config/v2/{key}` | Get config item by key |
+| PUT | `/config/v2/{key}` | Update config item |
+| DELETE | `/config/v2/{key}` | Delete config item |
+| GET | `/config/v2/{key}/history` | Get config version history |
+| POST | `/config/v2/{key}/rollback/{version}` | Rollback to version |
+| GET | `/config/v2/flags` | List feature flags |
+| POST | `/config/v2/flags/{key}/toggle` | Toggle feature flag |
+| GET | `/config/v2/audit` | Get audit log |
 
 ### Response Format
 
