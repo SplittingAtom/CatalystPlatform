@@ -30,6 +30,7 @@ from api.routes import (
     config,
     config_v2,
     data,
+    gists,
     groups,
     health,
     ingestion,
@@ -136,6 +137,7 @@ app.include_router(data.router)
 app.include_router(polars.router)
 app.include_router(bi.router)
 app.include_router(notebook.router)
+app.include_router(gists.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)

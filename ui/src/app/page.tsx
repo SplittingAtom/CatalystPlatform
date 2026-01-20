@@ -6,6 +6,7 @@ import {
   BarChart3,
   BookOpen,
   Calendar,
+  Code,
   Database,
   FileText,
   HardDrive,
@@ -63,6 +64,18 @@ export default function Home() {
   );
   const [activeTab, setActiveTab] = useState<string>("catalog");
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+
+  const openGistsWindow = () => {
+    const width = 1200;
+    const height = 800;
+    const left = (window.screen.width - width) / 2;
+    const top = (window.screen.height - height) / 2;
+    window.open(
+      "/gists",
+      "gists",
+      `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
+    );
+  };
 
   // Determine which tabs the user can access
   const accessibleTabs = useMemo(() => {
@@ -273,6 +286,11 @@ export default function Home() {
                       )}
                     </div>
                   </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={openGistsWindow}>
+                    <Code className="mr-2 h-4 w-4" />
+                    My Gists
+                  </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={handleLogout} className="text-red-600 focus:text-red-600">
                     <LogOut className="mr-2 h-4 w-4" />
