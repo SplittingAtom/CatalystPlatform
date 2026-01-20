@@ -1,0 +1,1256 @@
+"""Authentication repository for database-backed user, role, and group management."""
+
+import json
+import logging
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any, Generator, Optional
+from uuid import UUID
+
+import psycopg2
+from psycopg2.extras import RealDictCursor
+
+from core.api_keys import generate_api_key, verify_api_key
+from core.permissions import calculate_effective_permissions
+from models.auth import (
+    AccessLevel,
+    AuditEventType,
+    AuthAuditLogItem,
+    CurrentUser,
+    Group,
+    GroupCreate,
+    GroupSummary,
+    GroupUpdate,
+    Module,
+    Permission,
+    PermissionMatrix,
+    Role,
+    RoleCreate,
+    RoleUpdate,
+    ServiceAccount,
+    ServiceAccountCreate,
+    ServiceAccountUpdate,
+    ServiceAccountWithKey,
+    User,
+    UserCreate,
+    UserSummary,
+    UserUpdate,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class AuthRepository:
+    """Repository for authentication CRUD operations."""
+
+    def __init__(self, connection_string: str):
+        """Initialize the repository with a PostgreSQL connection string."""
+        self._connection_string = connection_string
+
+    @contextmanager
+    def _get_cursor(self) -> Generator[RealDictCursor, None, None]:
+        """Get a database cursor with automatic connection management."""
+        conn = None
+        try:
+            conn = psycopg2.connect(self._connection_string)
+            cursor = conn.cursor(cursor_factory=RealDictCursor)
+            yield cursor
+            conn.commit()
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            logger.error(f"Database error: {e}")
+            raise
+        finally:
+            if conn:
+                conn.close()
+
+    def _log_audit(
+        self,
+        cursor: RealDictCursor,
+        event_type: AuditEventType,
+        user_id: Optional[UUID] = None,
+        service_account_id: Optional[UUID] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        details: Optional[dict] = None,
+    ) -> None:
+        """Log an authentication audit event."""
+        cursor.execute(
+            """
+            INSERT INTO auth_audit_log (event_type, user_id, service_account_id, ip_address, user_agent, details)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                event_type.value,
+                str(user_id) if user_id else None,
+                str(service_account_id) if service_account_id else None,
+                ip_address,
+                user_agent,
+                json.dumps(details) if details else None,
+            ),
+        )
+
+    def _row_to_permission(self, row: dict) -> Permission:
+        """Convert a database row to a Permission model."""
+        return Permission(
+            module=Module(row["module"]),
+            access=AccessLevel(row["access"]),
+        )
+
+    def _get_role_permissions(self, cursor: RealDictCursor, role_id: UUID) -> list[Permission]:
+        """Get permissions for a role."""
+        cursor.execute(
+            "SELECT module, access FROM role_permissions WHERE role_id = %s",
+            (str(role_id),),
+        )
+        return [self._row_to_permission(row) for row in cursor.fetchall()]
+
+    def _get_group_permissions(self, cursor: RealDictCursor, group_id: UUID) -> list[Permission]:
+        """Get permissions for a group."""
+        cursor.execute(
+            "SELECT module, access FROM group_permissions WHERE group_id = %s",
+            (str(group_id),),
+        )
+        return [self._row_to_permission(row) for row in cursor.fetchall()]
+
+    # =========================================================================
+    # Role CRUD
+    # =========================================================================
+
+    def get_role(self, role_id: UUID) -> Optional[Role]:
+        """Get a role by ID."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, is_default, created_at, updated_at
+                FROM roles WHERE id = %s
+                """,
+                (str(role_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            permissions = self._get_role_permissions(cursor, role_id)
+            return Role(
+                id=row["id"],
+                name=row["name"],
+                description=row["description"],
+                is_default=row["is_default"],
+                permissions=permissions,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+
+    def get_all_roles(self) -> list[Role]:
+        """Get all roles."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, is_default, created_at, updated_at
+                FROM roles ORDER BY name
+                """
+            )
+            roles = []
+            for row in cursor.fetchall():
+                permissions = self._get_role_permissions(cursor, row["id"])
+                roles.append(Role(
+                    id=row["id"],
+                    name=row["name"],
+                    description=row["description"],
+                    is_default=row["is_default"],
+                    permissions=permissions,
+                    created_at=row["created_at"],
+                    updated_at=row["updated_at"],
+                ))
+            return roles
+
+    def get_default_role(self) -> Optional[Role]:
+        """Get the default role for new users."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, is_default, created_at, updated_at
+                FROM roles WHERE is_default = TRUE LIMIT 1
+                """
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            permissions = self._get_role_permissions(cursor, row["id"])
+            return Role(
+                id=row["id"],
+                name=row["name"],
+                description=row["description"],
+                is_default=row["is_default"],
+                permissions=permissions,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+
+    def create_role(self, role: RoleCreate, actor_id: Optional[UUID] = None) -> Role:
+        """Create a new role."""
+        with self._get_cursor() as cursor:
+            # If this is a default role, unset other defaults
+            if role.is_default:
+                cursor.execute("UPDATE roles SET is_default = FALSE WHERE is_default = TRUE")
+
+            cursor.execute(
+                """
+                INSERT INTO roles (name, description, is_default)
+                VALUES (%s, %s, %s)
+                RETURNING id, name, description, is_default, created_at, updated_at
+                """,
+                (role.name, role.description, role.is_default),
+            )
+            row = cursor.fetchone()
+
+            # Insert permissions
+            for perm in role.permissions:
+                cursor.execute(
+                    """
+                    INSERT INTO role_permissions (role_id, module, access)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (str(row["id"]), perm.module.value, perm.access.value),
+                )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.ROLE_CREATED,
+                user_id=actor_id,
+                details={"role_name": role.name},
+            )
+
+            return Role(
+                id=row["id"],
+                name=row["name"],
+                description=row["description"],
+                is_default=row["is_default"],
+                permissions=role.permissions,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+
+    def update_role(
+        self,
+        role_id: UUID,
+        update: RoleUpdate,
+        actor_id: Optional[UUID] = None,
+    ) -> Optional[Role]:
+        """Update a role."""
+        with self._get_cursor() as cursor:
+            # Build update query
+            updates = []
+            params = []
+
+            if update.name is not None:
+                updates.append("name = %s")
+                params.append(update.name)
+            if update.description is not None:
+                updates.append("description = %s")
+                params.append(update.description)
+            if update.is_default is not None:
+                if update.is_default:
+                    cursor.execute("UPDATE roles SET is_default = FALSE WHERE is_default = TRUE")
+                updates.append("is_default = %s")
+                params.append(update.is_default)
+
+            if updates:
+                params.append(str(role_id))
+                cursor.execute(
+                    f"UPDATE roles SET {', '.join(updates)} WHERE id = %s",
+                    params,
+                )
+
+            # Update permissions if provided
+            if update.permissions is not None:
+                cursor.execute(
+                    "DELETE FROM role_permissions WHERE role_id = %s",
+                    (str(role_id),),
+                )
+                for perm in update.permissions:
+                    cursor.execute(
+                        """
+                        INSERT INTO role_permissions (role_id, module, access)
+                        VALUES (%s, %s, %s)
+                        """,
+                        (str(role_id), perm.module.value, perm.access.value),
+                    )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.ROLE_UPDATED,
+                user_id=actor_id,
+                details={"role_id": str(role_id)},
+            )
+
+        return self.get_role(role_id)
+
+    def delete_role(self, role_id: UUID, actor_id: Optional[UUID] = None) -> bool:
+        """Delete a role."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT name FROM roles WHERE id = %s",
+                (str(role_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+
+            cursor.execute("DELETE FROM roles WHERE id = %s", (str(role_id),))
+
+            self._log_audit(
+                cursor,
+                AuditEventType.ROLE_DELETED,
+                user_id=actor_id,
+                details={"role_name": row["name"]},
+            )
+
+            return True
+
+    # =========================================================================
+    # User CRUD
+    # =========================================================================
+
+    def get_user(self, user_id: UUID) -> Optional[User]:
+        """Get a user by ID with full details."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
+                       u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
+                       r.name as role_name
+                FROM users u
+                LEFT JOIN roles r ON r.id = u.role_id
+                WHERE u.id = %s
+                """,
+                (str(user_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            return self._build_user(cursor, row)
+
+    def get_user_by_supabase_id(self, supabase_id: UUID) -> Optional[User]:
+        """Get a user by their Supabase ID."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
+                       u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
+                       r.name as role_name
+                FROM users u
+                LEFT JOIN roles r ON r.id = u.role_id
+                WHERE u.supabase_id = %s
+                """,
+                (str(supabase_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            return self._build_user(cursor, row)
+
+    def get_user_by_email(self, email: str) -> Optional[User]:
+        """Get a user by email."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
+                       u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
+                       r.name as role_name
+                FROM users u
+                LEFT JOIN roles r ON r.id = u.role_id
+                WHERE u.email = %s
+                """,
+                (email,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            return self._build_user(cursor, row)
+
+    def _build_user(self, cursor: RealDictCursor, row: dict) -> User:
+        """Build a User model from a database row."""
+        # Get role
+        role = None
+        role_permissions: list[Permission] = []
+        if row["role_id"]:
+            role = self.get_role(row["role_id"])
+            if role:
+                role_permissions = role.permissions
+
+        # Get groups
+        cursor.execute(
+            """
+            SELECT g.id, g.name, g.description, g.created_at
+            FROM groups g
+            JOIN user_groups ug ON ug.group_id = g.id
+            WHERE ug.user_id = %s
+            """,
+            (str(row["id"]),),
+        )
+        groups = [
+            GroupSummary(
+                id=g["id"],
+                name=g["name"],
+                description=g["description"],
+                created_at=g["created_at"],
+            )
+            for g in cursor.fetchall()
+        ]
+
+        # Get group permissions
+        group_permissions: list[list[Permission]] = []
+        for group in groups:
+            group_permissions.append(self._get_group_permissions(cursor, group.id))
+
+        # Calculate effective permissions
+        effective_permissions = calculate_effective_permissions(
+            role_permissions,
+            group_permissions,
+            row["is_super_admin"],
+        )
+
+        return User(
+            id=row["id"],
+            supabase_id=row["supabase_id"],
+            email=row["email"],
+            display_name=row["display_name"],
+            role_id=row["role_id"],
+            role=role,
+            is_active=row["is_active"],
+            is_super_admin=row["is_super_admin"],
+            last_login_at=row["last_login_at"],
+            groups=groups,
+            effective_permissions=effective_permissions,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def get_all_users(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        include_inactive: bool = False,
+    ) -> tuple[list[UserSummary], int]:
+        """Get all users with pagination."""
+        with self._get_cursor() as cursor:
+            where_clause = "" if include_inactive else "WHERE u.is_active = TRUE"
+
+            cursor.execute(f"SELECT COUNT(*) FROM users u {where_clause}")
+            total = cursor.fetchone()["count"]
+
+            cursor.execute(
+                f"""
+                SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
+                       u.created_at, r.name as role_name
+                FROM users u
+                LEFT JOIN roles r ON r.id = u.role_id
+                {where_clause}
+                ORDER BY u.email
+                LIMIT %s OFFSET %s
+                """,
+                (limit, offset),
+            )
+
+            users = [
+                UserSummary(
+                    id=row["id"],
+                    email=row["email"],
+                    display_name=row["display_name"],
+                    is_active=row["is_active"],
+                    is_super_admin=row["is_super_admin"],
+                    role_name=row["role_name"],
+                    created_at=row["created_at"],
+                )
+                for row in cursor.fetchall()
+            ]
+
+            return users, total
+
+    def create_user(
+        self,
+        user: UserCreate,
+        supabase_id: Optional[UUID] = None,
+        actor_id: Optional[UUID] = None,
+    ) -> User:
+        """Create a new user."""
+        with self._get_cursor() as cursor:
+            # Use default role if not specified
+            role_id = user.role_id
+            if role_id is None:
+                default_role = self.get_default_role()
+                if default_role:
+                    role_id = default_role.id
+
+            cursor.execute(
+                """
+                INSERT INTO users (supabase_id, email, display_name, role_id, is_super_admin)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    str(supabase_id) if supabase_id else None,
+                    user.email,
+                    user.display_name,
+                    str(role_id) if role_id else None,
+                    user.is_super_admin,
+                ),
+            )
+            user_id = cursor.fetchone()["id"]
+
+            # Add to groups
+            for group_id in user.group_ids:
+                cursor.execute(
+                    "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                    (str(user_id), str(group_id)),
+                )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.USER_CREATED,
+                user_id=actor_id,
+                details={"created_user_email": user.email},
+            )
+
+        return self.get_user(user_id)  # type: ignore
+
+    def update_user(
+        self,
+        user_id: UUID,
+        update: UserUpdate,
+        actor_id: Optional[UUID] = None,
+    ) -> Optional[User]:
+        """Update a user."""
+        with self._get_cursor() as cursor:
+            updates = []
+            params = []
+
+            if update.email is not None:
+                updates.append("email = %s")
+                params.append(update.email)
+            if update.display_name is not None:
+                updates.append("display_name = %s")
+                params.append(update.display_name)
+            if update.role_id is not None:
+                updates.append("role_id = %s")
+                params.append(str(update.role_id))
+            if update.is_active is not None:
+                updates.append("is_active = %s")
+                params.append(update.is_active)
+            if update.is_super_admin is not None:
+                updates.append("is_super_admin = %s")
+                params.append(update.is_super_admin)
+
+            if updates:
+                params.append(str(user_id))
+                cursor.execute(
+                    f"UPDATE users SET {', '.join(updates)} WHERE id = %s",
+                    params,
+                )
+
+            # Update group memberships
+            if update.group_ids is not None:
+                cursor.execute(
+                    "DELETE FROM user_groups WHERE user_id = %s",
+                    (str(user_id),),
+                )
+                for group_id in update.group_ids:
+                    cursor.execute(
+                        "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                        (str(user_id), str(group_id)),
+                    )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.USER_UPDATED,
+                user_id=actor_id,
+                details={"updated_user_id": str(user_id)},
+            )
+
+        return self.get_user(user_id)
+
+    def delete_user(self, user_id: UUID, actor_id: Optional[UUID] = None) -> bool:
+        """Deactivate a user (soft delete)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE users SET is_active = FALSE WHERE id = %s",
+                (str(user_id),),
+            )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.USER_DELETED,
+                user_id=actor_id,
+                details={"deleted_user_id": str(user_id)},
+            )
+
+            return cursor.rowcount > 0
+
+    def update_last_login(self, user_id: UUID) -> None:
+        """Update user's last login timestamp."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE users SET last_login_at = NOW() WHERE id = %s",
+                (str(user_id),),
+            )
+
+    def link_supabase_id(self, user_id: UUID, supabase_id: UUID) -> None:
+        """Link a Supabase ID to an existing user."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE users SET supabase_id = %s WHERE id = %s",
+                (str(supabase_id), str(user_id)),
+            )
+
+    def sync_from_supabase(
+        self,
+        supabase_id: UUID,
+        email: str,
+        display_name: Optional[str] = None,
+    ) -> User:
+        """Sync a user from Supabase, creating if necessary."""
+        user = self.get_user_by_supabase_id(supabase_id)
+        if user:
+            return user
+
+        # Check if user exists by email
+        user = self.get_user_by_email(email)
+        if user:
+            self.link_supabase_id(user.id, supabase_id)
+            return self.get_user(user.id)  # type: ignore
+
+        # Check if this is the first user (becomes super admin)
+        with self._get_cursor() as cursor:
+            cursor.execute("SELECT COUNT(*) FROM users")
+            count = cursor.fetchone()["count"]
+
+        is_first_user = count == 0
+
+        # Create new user
+        user_create = UserCreate(
+            email=email,
+            display_name=display_name or email.split("@")[0],
+            is_super_admin=is_first_user,
+        )
+        return self.create_user(user_create, supabase_id=supabase_id)
+
+    # =========================================================================
+    # Group CRUD
+    # =========================================================================
+
+    def get_group(self, group_id: UUID) -> Optional[Group]:
+        """Get a group by ID."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, created_at, updated_at
+                FROM groups WHERE id = %s
+                """,
+                (str(group_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            permissions = self._get_group_permissions(cursor, group_id)
+
+            # Get members
+            cursor.execute(
+                """
+                SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
+                       u.created_at, r.name as role_name
+                FROM users u
+                JOIN user_groups ug ON ug.user_id = u.id
+                LEFT JOIN roles r ON r.id = u.role_id
+                WHERE ug.group_id = %s
+                """,
+                (str(group_id),),
+            )
+            members = [
+                UserSummary(
+                    id=m["id"],
+                    email=m["email"],
+                    display_name=m["display_name"],
+                    is_active=m["is_active"],
+                    is_super_admin=m["is_super_admin"],
+                    role_name=m["role_name"],
+                    created_at=m["created_at"],
+                )
+                for m in cursor.fetchall()
+            ]
+
+            return Group(
+                id=row["id"],
+                name=row["name"],
+                description=row["description"],
+                permissions=permissions,
+                members=members,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+
+    def get_all_groups(self) -> list[GroupSummary]:
+        """Get all groups."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, created_at
+                FROM groups ORDER BY name
+                """
+            )
+            return [
+                GroupSummary(
+                    id=row["id"],
+                    name=row["name"],
+                    description=row["description"],
+                    created_at=row["created_at"],
+                )
+                for row in cursor.fetchall()
+            ]
+
+    def create_group(self, group: GroupCreate, actor_id: Optional[UUID] = None) -> Group:
+        """Create a new group."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO groups (name, description)
+                VALUES (%s, %s)
+                RETURNING id
+                """,
+                (group.name, group.description),
+            )
+            group_id = cursor.fetchone()["id"]
+
+            # Insert permissions
+            for perm in group.permissions:
+                cursor.execute(
+                    """
+                    INSERT INTO group_permissions (group_id, module, access)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (str(group_id), perm.module.value, perm.access.value),
+                )
+
+            # Add members
+            for user_id in group.user_ids:
+                cursor.execute(
+                    "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                    (str(user_id), str(group_id)),
+                )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.GROUP_CREATED,
+                user_id=actor_id,
+                details={"group_name": group.name},
+            )
+
+        return self.get_group(group_id)  # type: ignore
+
+    def update_group(
+        self,
+        group_id: UUID,
+        update: GroupUpdate,
+        actor_id: Optional[UUID] = None,
+    ) -> Optional[Group]:
+        """Update a group."""
+        with self._get_cursor() as cursor:
+            updates = []
+            params = []
+
+            if update.name is not None:
+                updates.append("name = %s")
+                params.append(update.name)
+            if update.description is not None:
+                updates.append("description = %s")
+                params.append(update.description)
+
+            if updates:
+                params.append(str(group_id))
+                cursor.execute(
+                    f"UPDATE groups SET {', '.join(updates)} WHERE id = %s",
+                    params,
+                )
+
+            # Update permissions
+            if update.permissions is not None:
+                cursor.execute(
+                    "DELETE FROM group_permissions WHERE group_id = %s",
+                    (str(group_id),),
+                )
+                for perm in update.permissions:
+                    cursor.execute(
+                        """
+                        INSERT INTO group_permissions (group_id, module, access)
+                        VALUES (%s, %s, %s)
+                        """,
+                        (str(group_id), perm.module.value, perm.access.value),
+                    )
+
+            # Update members
+            if update.user_ids is not None:
+                cursor.execute(
+                    "DELETE FROM user_groups WHERE group_id = %s",
+                    (str(group_id),),
+                )
+                for user_id in update.user_ids:
+                    cursor.execute(
+                        "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                        (str(user_id), str(group_id)),
+                    )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.GROUP_UPDATED,
+                user_id=actor_id,
+                details={"group_id": str(group_id)},
+            )
+
+        return self.get_group(group_id)
+
+    def delete_group(self, group_id: UUID, actor_id: Optional[UUID] = None) -> bool:
+        """Delete a group."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT name FROM groups WHERE id = %s",
+                (str(group_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+
+            cursor.execute("DELETE FROM groups WHERE id = %s", (str(group_id),))
+
+            self._log_audit(
+                cursor,
+                AuditEventType.GROUP_DELETED,
+                user_id=actor_id,
+                details={"group_name": row["name"]},
+            )
+
+            return True
+
+    # =========================================================================
+    # Service Account CRUD
+    # =========================================================================
+
+    def get_service_account(self, account_id: UUID) -> Optional[ServiceAccount]:
+        """Get a service account by ID."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, key_prefix, role_id, is_active,
+                       last_used_at, expires_at, created_by, created_at, updated_at
+                FROM service_accounts WHERE id = %s
+                """,
+                (str(account_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            # Get permissions
+            cursor.execute(
+                "SELECT module, access FROM service_account_permissions WHERE service_account_id = %s",
+                (str(account_id),),
+            )
+            permissions = [self._row_to_permission(r) for r in cursor.fetchall()]
+
+            return ServiceAccount(
+                id=row["id"],
+                name=row["name"],
+                description=row["description"],
+                key_prefix=row["key_prefix"],
+                role_id=row["role_id"],
+                permissions=permissions,
+                is_active=row["is_active"],
+                last_used_at=row["last_used_at"],
+                expires_at=row["expires_at"],
+                created_by=row["created_by"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+
+    def get_service_account_by_prefix(self, prefix: str) -> Optional[tuple[ServiceAccount, str]]:
+        """Get a service account by key prefix, returns account and key_hash."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, key_prefix, key_hash, role_id, is_active,
+                       last_used_at, expires_at, created_by, created_at, updated_at
+                FROM service_accounts WHERE key_prefix = %s
+                """,
+                (prefix,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            # Get permissions
+            cursor.execute(
+                "SELECT module, access FROM service_account_permissions WHERE service_account_id = %s",
+                (str(row["id"]),),
+            )
+            permissions = [self._row_to_permission(r) for r in cursor.fetchall()]
+
+            account = ServiceAccount(
+                id=row["id"],
+                name=row["name"],
+                description=row["description"],
+                key_prefix=row["key_prefix"],
+                role_id=row["role_id"],
+                permissions=permissions,
+                is_active=row["is_active"],
+                last_used_at=row["last_used_at"],
+                expires_at=row["expires_at"],
+                created_by=row["created_by"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+
+            return account, row["key_hash"]
+
+    def get_all_service_accounts(self) -> list[ServiceAccount]:
+        """Get all service accounts."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, description, key_prefix, role_id, is_active,
+                       last_used_at, expires_at, created_by, created_at, updated_at
+                FROM service_accounts ORDER BY name
+                """
+            )
+            accounts = []
+            for row in cursor.fetchall():
+                cursor.execute(
+                    "SELECT module, access FROM service_account_permissions WHERE service_account_id = %s",
+                    (str(row["id"]),),
+                )
+                permissions = [self._row_to_permission(r) for r in cursor.fetchall()]
+                accounts.append(ServiceAccount(
+                    id=row["id"],
+                    name=row["name"],
+                    description=row["description"],
+                    key_prefix=row["key_prefix"],
+                    role_id=row["role_id"],
+                    permissions=permissions,
+                    is_active=row["is_active"],
+                    last_used_at=row["last_used_at"],
+                    expires_at=row["expires_at"],
+                    created_by=row["created_by"],
+                    created_at=row["created_at"],
+                    updated_at=row["updated_at"],
+                ))
+            return accounts
+
+    def create_service_account(
+        self,
+        account: ServiceAccountCreate,
+        created_by: Optional[UUID] = None,
+    ) -> ServiceAccountWithKey:
+        """Create a new service account. Returns the account with the API key (shown once)."""
+        full_key, key_prefix, key_hash = generate_api_key()
+
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO service_accounts (name, description, key_prefix, key_hash, role_id, expires_at, created_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, created_at, updated_at
+                """,
+                (
+                    account.name,
+                    account.description,
+                    key_prefix,
+                    key_hash,
+                    str(account.role_id) if account.role_id else None,
+                    account.expires_at,
+                    str(created_by) if created_by else None,
+                ),
+            )
+            row = cursor.fetchone()
+            account_id = row["id"]
+
+            # Insert permissions
+            for perm in account.permissions:
+                cursor.execute(
+                    """
+                    INSERT INTO service_account_permissions (service_account_id, module, access)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (str(account_id), perm.module.value, perm.access.value),
+                )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.API_KEY_CREATED,
+                user_id=created_by,
+                details={"account_name": account.name},
+            )
+
+            return ServiceAccountWithKey(
+                id=account_id,
+                name=account.name,
+                description=account.description,
+                key_prefix=key_prefix,
+                role_id=account.role_id,
+                permissions=account.permissions,
+                is_active=True,
+                last_used_at=None,
+                expires_at=account.expires_at,
+                created_by=created_by,
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                api_key=full_key,
+            )
+
+    def rotate_service_account_key(
+        self,
+        account_id: UUID,
+        actor_id: Optional[UUID] = None,
+    ) -> Optional[ServiceAccountWithKey]:
+        """Rotate a service account's API key."""
+        full_key, key_prefix, key_hash = generate_api_key()
+
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE service_accounts
+                SET key_prefix = %s, key_hash = %s
+                WHERE id = %s
+                RETURNING name
+                """,
+                (key_prefix, key_hash, str(account_id)),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            self._log_audit(
+                cursor,
+                AuditEventType.API_KEY_ROTATED,
+                user_id=actor_id,
+                details={"account_name": row["name"]},
+            )
+
+        account = self.get_service_account(account_id)
+        if account:
+            return ServiceAccountWithKey(
+                **account.model_dump(),
+                api_key=full_key,
+            )
+        return None
+
+    def delete_service_account(
+        self,
+        account_id: UUID,
+        actor_id: Optional[UUID] = None,
+    ) -> bool:
+        """Delete (revoke) a service account."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT name FROM service_accounts WHERE id = %s",
+                (str(account_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+
+            cursor.execute(
+                "DELETE FROM service_accounts WHERE id = %s",
+                (str(account_id),),
+            )
+
+            self._log_audit(
+                cursor,
+                AuditEventType.API_KEY_REVOKED,
+                user_id=actor_id,
+                details={"account_name": row["name"]},
+            )
+
+            return True
+
+    def update_service_account_last_used(self, account_id: UUID) -> None:
+        """Update last used timestamp for a service account."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE service_accounts SET last_used_at = NOW() WHERE id = %s",
+                (str(account_id),),
+            )
+
+    def validate_api_key(self, api_key: str) -> Optional[CurrentUser]:
+        """Validate an API key and return the associated user context."""
+        from core.api_keys import extract_key_prefix, is_valid_key_format
+
+        if not is_valid_key_format(api_key):
+            return None
+
+        prefix = extract_key_prefix(api_key)
+        result = self.get_service_account_by_prefix(prefix)
+        if not result:
+            return None
+
+        account, key_hash = result
+
+        if not verify_api_key(api_key, key_hash):
+            return None
+
+        if not account.is_active:
+            return None
+
+        if account.expires_at and account.expires_at < datetime.utcnow():
+            return None
+
+        # Update last used
+        self.update_service_account_last_used(account.id)
+
+        # Build effective permissions from role + direct permissions
+        role_permissions: list[Permission] = []
+        if account.role_id:
+            role = self.get_role(account.role_id)
+            if role:
+                role_permissions = role.permissions
+
+        effective_permissions = calculate_effective_permissions(
+            role_permissions + account.permissions,
+            [],
+            False,
+        )
+
+        return CurrentUser(
+            id=account.id,
+            supabase_id=None,
+            email=f"{account.name}@service-account.local",
+            display_name=account.name,
+            role=None,
+            groups=[],
+            is_super_admin=False,
+            effective_permissions=effective_permissions,
+            is_service_account=True,
+        )
+
+    # =========================================================================
+    # Audit Log
+    # =========================================================================
+
+    def get_audit_log(
+        self,
+        event_type: Optional[AuditEventType] = None,
+        user_id: Optional[UUID] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[AuthAuditLogItem], int]:
+        """Get auth audit log entries."""
+        with self._get_cursor() as cursor:
+            where_clauses = []
+            params: list[Any] = []
+
+            if event_type:
+                where_clauses.append("event_type = %s")
+                params.append(event_type.value)
+            if user_id:
+                where_clauses.append("user_id = %s")
+                params.append(str(user_id))
+
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+            cursor.execute(f"SELECT COUNT(*) FROM auth_audit_log {where_sql}", params)
+            total = cursor.fetchone()["count"]
+
+            params.extend([limit, offset])
+            cursor.execute(
+                f"""
+                SELECT id, event_type, user_id, service_account_id, ip_address, user_agent, details, created_at
+                FROM auth_audit_log
+                {where_sql}
+                ORDER BY created_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                params,
+            )
+
+            items = [
+                AuthAuditLogItem(
+                    id=row["id"],
+                    event_type=AuditEventType(row["event_type"]),
+                    user_id=row["user_id"],
+                    service_account_id=row["service_account_id"],
+                    ip_address=str(row["ip_address"]) if row["ip_address"] else None,
+                    user_agent=row["user_agent"],
+                    details=row["details"],
+                    created_at=row["created_at"],
+                )
+                for row in cursor.fetchall()
+            ]
+
+            return items, total
+
+    def log_login_success(
+        self,
+        user_id: UUID,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> None:
+        """Log a successful login."""
+        with self._get_cursor() as cursor:
+            self._log_audit(
+                cursor,
+                AuditEventType.LOGIN_SUCCESS,
+                user_id=user_id,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
+
+    def log_login_failure(
+        self,
+        email: str,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Log a failed login attempt."""
+        with self._get_cursor() as cursor:
+            self._log_audit(
+                cursor,
+                AuditEventType.LOGIN_FAILURE,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"email": email, "reason": reason},
+            )
+
+    def log_permission_denied(
+        self,
+        user_id: UUID,
+        module: Module,
+        required_access: AccessLevel,
+        ip_address: Optional[str] = None,
+    ) -> None:
+        """Log a permission denied event."""
+        with self._get_cursor() as cursor:
+            self._log_audit(
+                cursor,
+                AuditEventType.PERMISSION_DENIED,
+                user_id=user_id,
+                ip_address=ip_address,
+                details={"module": module.value, "required_access": required_access.value},
+            )
+
+    # =========================================================================
+    # Health Check
+    # =========================================================================
+
+    def health_check(self) -> bool:
+        """Check if database is accessible."""
+        try:
+            with self._get_cursor() as cursor:
+                cursor.execute("SELECT 1")
+                return True
+        except Exception:
+            return False

@@ -28,7 +28,7 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 └───────────────┘     └───────────────┘     └───────────────┘
 ```
 
-**Note**: Authentication is not implemented initially. All endpoints are public.
+**Note**: Authentication is controlled by the `auth_enabled` feature flag in the database. When disabled (default), all endpoints are public with anonymous access. Enable via `/config/v2/flags/auth_enabled/toggle` API or directly in PostgreSQL.
 
 ## Data Model
 
@@ -296,10 +296,12 @@ CATALOG_PG_PASSWORD=catalyst_secret
 ### 1. Start the API Server
 ```bash
 cd /home/ansible/projects/catalyst
-POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 > /tmp/api.log 2>&1 &
+POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2 > /tmp/api.log 2>&1 &
 ```
 
-**Note**: `POLARS_RTCOMPAT=1` is required for CPU compatibility on some systems.
+**Notes**:
+- `POLARS_RTCOMPAT=1` is required for CPU compatibility on some systems.
+- `--workers 2` is required for notebook functionality. The Jupyter kernel's helper functions (`query_sql`, `load_table`, etc.) make HTTP calls back to the API, which requires multiple workers to avoid deadlock.
 
 ### 2. Start the UI Development Server
 ```bash

@@ -24,8 +24,27 @@ def load_env_file():
 
 load_env_file()
 
-from api.routes import bi, config, config_v2, data, health, ingestion, metrics, namespaces, notebook, polars, query, tables
+from api.routes import (
+    auth,
+    bi,
+    config,
+    config_v2,
+    data,
+    groups,
+    health,
+    ingestion,
+    metrics,
+    namespaces,
+    notebook,
+    polars,
+    query,
+    roles,
+    service_accounts,
+    tables,
+    users,
+)
 from api.middleware.metrics import PrometheusMiddleware
+from api.middleware.auth import AuthMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
 
@@ -46,6 +65,9 @@ app.add_middleware(
 
 # Add Prometheus metrics middleware
 app.add_middleware(PrometheusMiddleware)
+
+# Add authentication middleware
+app.add_middleware(AuthMiddleware)
 
 # Global catalog instance
 _catalog: Optional[Catalog] = None
@@ -85,6 +107,11 @@ def sanitize_for_json(data: dict[str, Any]) -> dict[str, Any]:
 # Include routers
 app.include_router(health.router)
 app.include_router(metrics.router)
+app.include_router(auth.router)
+app.include_router(users.router)
+app.include_router(roles.router)
+app.include_router(groups.router)
+app.include_router(service_accounts.router)
 app.include_router(config.router)
 app.include_router(config_v2.router)
 app.include_router(namespaces.router)

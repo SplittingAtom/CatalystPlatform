@@ -102,23 +102,25 @@ import pyarrow as pa
 import numpy as np
 import pandas as pd
 
-# Visualization
-import matplotlib
-matplotlib.use('agg')
-import matplotlib.pyplot as plt
-plt.style.use('dark_background')
+# Try to import optional packages (visualization)
+try:
+    import matplotlib
+    matplotlib.use('agg')
+    import matplotlib.pyplot as plt
+    plt.style.use('dark_background')
+except ImportError:
+    plt = None
 
-# Try to import optional packages
 try:
     import seaborn as sns
     sns.set_theme(style="darkgrid")
 except ImportError:
-    pass
+    sns = None
 
 try:
     import duckdb
 except ImportError:
-    pass
+    duckdb = None
 
 # =============================================================================
 # Catalyst Data Access Helpers
@@ -255,7 +257,7 @@ print("  query_sql(sql)        - Execute SQL and return DataFrame")
 print("  save_table(df, id)    - Save DataFrame to Iceberg table")
 print("  list_tables()         - List all available tables")
 print("\\nLibraries loaded:")
-print("  polars (pl), pandas (pd), numpy (np), matplotlib (plt)")
+print("  polars (pl), pandas (pd), numpy (np)" + (", matplotlib (plt)" if plt else ""))
 print("="*60 + "\\n")
 '''
         # Execute setup silently

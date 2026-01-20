@@ -256,24 +256,16 @@ class NotebookFileManager:
 # This notebook has access to the Catalyst data platform.
 
 # Available helper functions:
-# - load_table("database.schema.table") -> Returns a Polars DataFrame
-# - query_sql("SELECT * FROM ...") -> Execute SQL and return DataFrame
+# - list_tables()                           -> List all tables in catalog
+# - load_table("database.schema.table")     -> Load table as Polars DataFrame
+# - query_sql("SELECT * FROM ...")          -> Execute SQL and return DataFrame
 # - save_table(df, "database.schema.table") -> Save DataFrame to catalog
 
+# Pre-loaded libraries: polars (pl), pandas (pd), numpy (np)
+
 # Example: List available tables
-import duckdb
-
-# Connect to the catalog and list tables
-con = duckdb.connect()
-
-# Query data from a table (replace with your table name)
-# df = query_sql("SELECT * FROM database.schema.table LIMIT 10")
-# df
-
-# Or load directly as a Polars DataFrame
-# import polars as pl
-# df = load_table("database.schema.table")
-# df.head()
+tables = list_tables()
+tables.head(10)
 '''
 
         starter_cell = {

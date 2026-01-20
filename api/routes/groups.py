@@ -1,0 +1,241 @@
+"""Group management routes for Catalyst Data Platform."""
+
+import logging
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from api.middleware.permissions import require_user_management
+from config.settings import get_settings
+from models.auth import (
+    CurrentUser,
+    Group,
+    GroupCreate,
+    GroupListResponse,
+    GroupSummary,
+    GroupUpdate,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/groups", tags=["Group Management"])
+
+
+def _get_auth_repository():
+    """Get the auth repository instance."""
+    settings = get_settings()
+    if settings.catalog.db_backend != "postgresql":
+        raise HTTPException(
+            status_code=500,
+            detail="Group management requires PostgreSQL backend",
+        )
+
+    from core.auth_repository import AuthRepository
+
+    conn_string = (
+        f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
+        f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
+    )
+    return AuthRepository(conn_string)
+
+
+@router.get("", response_model=GroupListResponse)
+async def list_groups(
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    List all groups.
+
+    Requires user_management:contributor access.
+    """
+    auth_repo = _get_auth_repository()
+    groups = auth_repo.get_all_groups()
+
+    return GroupListResponse(
+        groups=groups,
+        total=len(groups),
+    )
+
+
+@router.get("/{group_id}", response_model=Group)
+async def get_group(
+    group_id: UUID,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    Get a group by ID with members and permissions.
+
+    Requires user_management:contributor access.
+    """
+    auth_repo = _get_auth_repository()
+    group = auth_repo.get_group(group_id)
+
+    if not group:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    return group
+
+
+@router.post("", response_model=Group)
+async def create_group(
+    group_data: GroupCreate,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    Create a new group.
+
+    Requires user_management:contributor access.
+    """
+    auth_repo = _get_auth_repository()
+
+    # Check if name already exists
+    existing_groups = auth_repo.get_all_groups()
+    for existing in existing_groups:
+        if existing.name.lower() == group_data.name.lower():
+            raise HTTPException(
+                status_code=400,
+                detail="Group with this name already exists",
+            )
+
+    # Validate user IDs
+    for user_id in group_data.user_ids:
+        user = auth_repo.get_user(user_id)
+        if not user:
+            raise HTTPException(
+                status_code=400,
+                detail=f"User not found: {user_id}",
+            )
+
+    group = auth_repo.create_group(group_data, actor_id=current_user.id)
+    return group
+
+
+@router.put("/{group_id}", response_model=Group)
+async def update_group(
+    group_id: UUID,
+    update: GroupUpdate,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    Update a group.
+
+    Requires user_management:contributor access.
+    """
+    auth_repo = _get_auth_repository()
+
+    # Check group exists
+    existing = auth_repo.get_group(group_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    # Check name uniqueness if changing
+    if update.name and update.name.lower() != existing.name.lower():
+        all_groups = auth_repo.get_all_groups()
+        for group in all_groups:
+            if group.id != group_id and group.name.lower() == update.name.lower():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Group with this name already exists",
+                )
+
+    # Validate user IDs
+    if update.user_ids:
+        for user_id in update.user_ids:
+            user = auth_repo.get_user(user_id)
+            if not user:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"User not found: {user_id}",
+                )
+
+    group = auth_repo.update_group(group_id, update, actor_id=current_user.id)
+    return group
+
+
+@router.delete("/{group_id}")
+async def delete_group(
+    group_id: UUID,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    Delete a group.
+
+    Requires user_management:contributor access.
+
+    Note: Users in this group will be removed from it.
+    """
+    auth_repo = _get_auth_repository()
+
+    success = auth_repo.delete_group(group_id, actor_id=current_user.id)
+
+    if not success:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    return {"success": True, "message": "Group deleted"}
+
+
+@router.post("/{group_id}/members/{user_id}")
+async def add_member(
+    group_id: UUID,
+    user_id: UUID,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    Add a user to a group.
+
+    Requires user_management:contributor access.
+    """
+    auth_repo = _get_auth_repository()
+
+    # Check group exists
+    group = auth_repo.get_group(group_id)
+    if not group:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    # Check user exists
+    user = auth_repo.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Check if already a member
+    member_ids = [m.id for m in group.members]
+    if user_id in member_ids:
+        raise HTTPException(status_code=400, detail="User is already a member")
+
+    # Add to group
+    member_ids.append(user_id)
+    update = GroupUpdate(user_ids=member_ids)
+    auth_repo.update_group(group_id, update, actor_id=current_user.id)
+
+    return {"success": True, "message": f"User added to group '{group.name}'"}
+
+
+@router.delete("/{group_id}/members/{user_id}")
+async def remove_member(
+    group_id: UUID,
+    user_id: UUID,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """
+    Remove a user from a group.
+
+    Requires user_management:contributor access.
+    """
+    auth_repo = _get_auth_repository()
+
+    # Check group exists
+    group = auth_repo.get_group(group_id)
+    if not group:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    # Check if member
+    member_ids = [m.id for m in group.members]
+    if user_id not in member_ids:
+        raise HTTPException(status_code=400, detail="User is not a member")
+
+    # Remove from group
+    member_ids.remove(user_id)
+    update = GroupUpdate(user_ids=member_ids)
+    auth_repo.update_group(group_id, update, actor_id=current_user.id)
+
+    return {"success": True, "message": f"User removed from group '{group.name}'"}

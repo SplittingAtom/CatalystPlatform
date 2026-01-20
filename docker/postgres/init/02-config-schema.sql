@@ -161,7 +161,8 @@ VALUES
     ('dark_mode', TRUE, 'Enable dark mode UI theme'),
     ('experimental_features', FALSE, 'Enable experimental features'),
     ('maintenance_mode', FALSE, 'Put the application in maintenance mode'),
-    ('api_rate_limiting', TRUE, 'Enable API rate limiting')
+    ('api_rate_limiting', TRUE, 'Enable API rate limiting'),
+    ('auth_enabled', FALSE, 'Enable authentication and RBAC. When disabled, all users have anonymous access with full permissions.')
 ON CONFLICT (flag_key) DO NOTHING;
 
 -- ============================================================================

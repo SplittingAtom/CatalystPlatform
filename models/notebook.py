@@ -157,7 +157,7 @@ class ExecuteRequest(BaseModel):
 class ExecuteResponse(BaseModel):
     """Response from code execution."""
     cell_id: str
-    status: Literal["ok", "error"]
+    status: Literal["ok", "error", "aborted"]
     execution_count: int
     outputs: list[dict[str, Any]]
 

@@ -1,0 +1,425 @@
+"""Authentication and RBAC models for Catalyst Data Platform."""
+
+from datetime import datetime
+from enum import Enum
+from typing import Any, Optional
+from uuid import UUID
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+# ============================================================================
+# Enums
+# ============================================================================
+
+
+class Module(str, Enum):
+    """Protected modules in the application."""
+
+    CATALOG = "catalog"
+    INGESTION = "ingestion"
+    WRANGLING = "wrangling"
+    QUERY = "query"
+    BI = "bi"
+    NOTEBOOK = "notebook"
+    LOGS = "logs"
+    SCHEDULER = "scheduler"
+    CONFIGURATIONS = "configurations"
+    USER_MANAGEMENT = "user_management"
+
+
+class AccessLevel(str, Enum):
+    """Access levels for permissions."""
+
+    NONE = "none"
+    READER = "reader"
+    CONTRIBUTOR = "contributor"
+
+    def __ge__(self, other: "AccessLevel") -> bool:
+        """Compare access levels: contributor >= reader >= none."""
+        order = {AccessLevel.NONE: 0, AccessLevel.READER: 1, AccessLevel.CONTRIBUTOR: 2}
+        return order[self] >= order[other]
+
+    def __gt__(self, other: "AccessLevel") -> bool:
+        order = {AccessLevel.NONE: 0, AccessLevel.READER: 1, AccessLevel.CONTRIBUTOR: 2}
+        return order[self] > order[other]
+
+    def __le__(self, other: "AccessLevel") -> bool:
+        return other >= self
+
+    def __lt__(self, other: "AccessLevel") -> bool:
+        return other > self
+
+
+class AuditEventType(str, Enum):
+    """Types of authentication-related events for audit logging."""
+
+    LOGIN_SUCCESS = "login_success"
+    LOGIN_FAILURE = "login_failure"
+    LOGOUT = "logout"
+    TOKEN_REFRESH = "token_refresh"
+    PERMISSION_DENIED = "permission_denied"
+    PASSWORD_CHANGE = "password_change"
+    USER_CREATED = "user_created"
+    USER_UPDATED = "user_updated"
+    USER_DELETED = "user_deleted"
+    ROLE_CREATED = "role_created"
+    ROLE_UPDATED = "role_updated"
+    ROLE_DELETED = "role_deleted"
+    GROUP_CREATED = "group_created"
+    GROUP_UPDATED = "group_updated"
+    GROUP_DELETED = "group_deleted"
+    API_KEY_CREATED = "api_key_created"
+    API_KEY_ROTATED = "api_key_rotated"
+    API_KEY_REVOKED = "api_key_revoked"
+    PERMISSION_CHANGED = "permission_changed"
+
+
+# ============================================================================
+# Permission Models
+# ============================================================================
+
+
+class Permission(BaseModel):
+    """A single module permission."""
+
+    module: Module
+    access: AccessLevel
+
+
+class PermissionMatrix(BaseModel):
+    """Complete permission matrix for all modules."""
+
+    catalog: AccessLevel = AccessLevel.NONE
+    ingestion: AccessLevel = AccessLevel.NONE
+    wrangling: AccessLevel = AccessLevel.NONE
+    query: AccessLevel = AccessLevel.NONE
+    bi: AccessLevel = AccessLevel.NONE
+    notebook: AccessLevel = AccessLevel.NONE
+    logs: AccessLevel = AccessLevel.NONE
+    scheduler: AccessLevel = AccessLevel.NONE
+    configurations: AccessLevel = AccessLevel.NONE
+    user_management: AccessLevel = AccessLevel.NONE
+
+    def get(self, module: Module) -> AccessLevel:
+        """Get access level for a module."""
+        return getattr(self, module.value)
+
+    def has_access(self, module: Module, required: AccessLevel) -> bool:
+        """Check if permission matrix grants required access to module."""
+        return self.get(module) >= required
+
+
+# ============================================================================
+# Role Models
+# ============================================================================
+
+
+class RoleBase(BaseModel):
+    """Base role model with common fields."""
+
+    name: str = Field(..., min_length=2, max_length=100)
+    description: Optional[str] = None
+
+
+class RoleCreate(RoleBase):
+    """Request model for creating a role."""
+
+    is_default: bool = False
+    permissions: list[Permission] = []
+
+
+class RoleUpdate(BaseModel):
+    """Request model for updating a role."""
+
+    name: Optional[str] = Field(None, min_length=2, max_length=100)
+    description: Optional[str] = None
+    is_default: Optional[bool] = None
+    permissions: Optional[list[Permission]] = None
+
+
+class Role(RoleBase):
+    """Role response model."""
+
+    id: UUID
+    is_default: bool
+    permissions: list[Permission] = []
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# User Models
+# ============================================================================
+
+
+class UserBase(BaseModel):
+    """Base user model with common fields."""
+
+    email: EmailStr
+    display_name: Optional[str] = None
+
+
+class UserCreate(UserBase):
+    """Request model for creating a user."""
+
+    role_id: Optional[UUID] = None
+    is_super_admin: bool = False
+    group_ids: list[UUID] = []
+
+
+class UserUpdate(BaseModel):
+    """Request model for updating a user."""
+
+    email: Optional[EmailStr] = None
+    display_name: Optional[str] = None
+    role_id: Optional[UUID] = None
+    is_active: Optional[bool] = None
+    is_super_admin: Optional[bool] = None
+    group_ids: Optional[list[UUID]] = None
+
+
+class UserSummary(UserBase):
+    """Minimal user representation for listings."""
+
+    id: UUID
+    is_active: bool
+    is_super_admin: bool
+    role_name: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class User(UserBase):
+    """Full user response model."""
+
+    id: UUID
+    supabase_id: Optional[UUID] = None
+    role_id: Optional[UUID] = None
+    role: Optional[Role] = None
+    is_active: bool
+    is_super_admin: bool
+    last_login_at: Optional[datetime] = None
+    groups: list["GroupSummary"] = []
+    effective_permissions: PermissionMatrix = Field(default_factory=PermissionMatrix)
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# Group Models
+# ============================================================================
+
+
+class GroupBase(BaseModel):
+    """Base group model with common fields."""
+
+    name: str = Field(..., min_length=2, max_length=100)
+    description: Optional[str] = None
+
+
+class GroupCreate(GroupBase):
+    """Request model for creating a group."""
+
+    permissions: list[Permission] = []
+    user_ids: list[UUID] = []
+
+
+class GroupUpdate(BaseModel):
+    """Request model for updating a group."""
+
+    name: Optional[str] = Field(None, min_length=2, max_length=100)
+    description: Optional[str] = None
+    permissions: Optional[list[Permission]] = None
+    user_ids: Optional[list[UUID]] = None
+
+
+class GroupSummary(GroupBase):
+    """Minimal group representation."""
+
+    id: UUID
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class Group(GroupBase):
+    """Full group response model."""
+
+    id: UUID
+    permissions: list[Permission] = []
+    members: list[UserSummary] = []
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# Service Account Models
+# ============================================================================
+
+
+class ServiceAccountBase(BaseModel):
+    """Base service account model with common fields."""
+
+    name: str = Field(..., min_length=2, max_length=100)
+    description: Optional[str] = None
+
+
+class ServiceAccountCreate(ServiceAccountBase):
+    """Request model for creating a service account."""
+
+    role_id: Optional[UUID] = None
+    permissions: list[Permission] = []
+    expires_at: Optional[datetime] = None
+
+
+class ServiceAccountUpdate(BaseModel):
+    """Request model for updating a service account."""
+
+    name: Optional[str] = Field(None, min_length=2, max_length=100)
+    description: Optional[str] = None
+    role_id: Optional[UUID] = None
+    permissions: Optional[list[Permission]] = None
+    is_active: Optional[bool] = None
+    expires_at: Optional[datetime] = None
+
+
+class ServiceAccount(ServiceAccountBase):
+    """Service account response model (without key)."""
+
+    id: UUID
+    key_prefix: str
+    role_id: Optional[UUID] = None
+    permissions: list[Permission] = []
+    is_active: bool
+    last_used_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    created_by: Optional[UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ServiceAccountWithKey(ServiceAccount):
+    """Service account with the API key (only returned on creation)."""
+
+    api_key: str  # Full API key, only shown once
+
+
+# ============================================================================
+# Auth Response Models
+# ============================================================================
+
+
+class AuthStatus(BaseModel):
+    """Auth status response."""
+
+    enabled: bool
+    supabase_url: Optional[str] = None
+
+
+class TokenResponse(BaseModel):
+    """Token response from Supabase (for reference)."""
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    refresh_token: str
+    user: dict[str, Any]
+
+
+class CurrentUser(BaseModel):
+    """Current authenticated user with permissions."""
+
+    id: UUID
+    supabase_id: Optional[UUID] = None
+    email: str
+    display_name: Optional[str] = None
+    role: Optional[Role] = None
+    groups: list[GroupSummary] = []
+    is_super_admin: bool
+    effective_permissions: PermissionMatrix
+    is_service_account: bool = False
+
+
+# ============================================================================
+# Audit Log Models
+# ============================================================================
+
+
+class AuthAuditLogItem(BaseModel):
+    """Auth audit log entry."""
+
+    id: int
+    event_type: AuditEventType
+    user_id: Optional[UUID] = None
+    service_account_id: Optional[UUID] = None
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    details: Optional[dict[str, Any]] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AuthAuditLogResponse(BaseModel):
+    """Paginated auth audit log response."""
+
+    items: list[AuthAuditLogItem]
+    total: int
+    limit: int
+    offset: int
+
+
+# ============================================================================
+# List Response Models
+# ============================================================================
+
+
+class UserListResponse(BaseModel):
+    """Paginated user list response."""
+
+    users: list[UserSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class RoleListResponse(BaseModel):
+    """Role list response."""
+
+    roles: list[Role]
+    total: int
+
+
+class GroupListResponse(BaseModel):
+    """Group list response."""
+
+    groups: list[GroupSummary]
+    total: int
+
+
+class ServiceAccountListResponse(BaseModel):
+    """Service account list response."""
+
+    accounts: list[ServiceAccount]
+    total: int
+
+
+# Forward reference update
+User.model_rebuild()

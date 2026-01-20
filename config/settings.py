@@ -32,6 +32,41 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @dataclass
+class AuthConfig:
+    """Authentication configuration with Supabase support.
+
+    Note: The 'enabled' state is controlled by the 'auth_enabled' feature flag
+    in the database. Use is_auth_enabled() to check if auth is enabled.
+    """
+
+    # Supabase configuration
+    supabase_url: str = os.getenv("SUPABASE_URL", "http://192.168.1.18:9999")
+    supabase_anon_key: str = os.getenv("SUPABASE_ANON_KEY", "")
+    supabase_service_key: str = os.getenv("SUPABASE_SERVICE_KEY", "")
+    supabase_jwt_secret: str = os.getenv(
+        "SUPABASE_JWT_SECRET", "your-super-secret-jwt-key-at-least-32-chars"
+    )
+
+    # Session configuration
+    session_lifetime_seconds: int = int(os.getenv("AUTH_SESSION_LIFETIME", "3600"))
+    refresh_token_lifetime_seconds: int = int(os.getenv("AUTH_REFRESH_LIFETIME", "604800"))
+
+    # API key configuration
+    api_key_prefix: str = os.getenv("AUTH_API_KEY_PREFIX", "sk_live_")
+
+    @property
+    def enabled(self) -> bool:
+        """Check if auth is enabled via feature flag.
+
+        This is a computed property that checks the database feature flag.
+        For performance, use is_auth_enabled() directly instead.
+        """
+        # Import here to avoid circular dependency
+        # This property is for backward compatibility
+        return is_auth_enabled()
+
+
+@dataclass
 class CatalogConfig:
     """Iceberg catalog configuration with PostgreSQL support."""
 
@@ -76,6 +111,7 @@ class Settings:
 
     s3: S3Config = field(default_factory=S3Config)
     catalog: CatalogConfig = field(default_factory=CatalogConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -97,7 +133,16 @@ class Settings:
             pg_user=os.getenv("CATALOG_PG_USER", CatalogConfig.pg_user),
             pg_password=os.getenv("CATALOG_PG_PASSWORD", CatalogConfig.pg_password),
         )
-        return cls(s3=s3, catalog=catalog)
+        auth = AuthConfig(
+            supabase_url=os.getenv("SUPABASE_URL", AuthConfig.supabase_url),
+            supabase_anon_key=os.getenv("SUPABASE_ANON_KEY", AuthConfig.supabase_anon_key),
+            supabase_service_key=os.getenv("SUPABASE_SERVICE_KEY", AuthConfig.supabase_service_key),
+            supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", AuthConfig.supabase_jwt_secret),
+            session_lifetime_seconds=int(os.getenv("AUTH_SESSION_LIFETIME", "3600")),
+            refresh_token_lifetime_seconds=int(os.getenv("AUTH_REFRESH_LIFETIME", "604800")),
+            api_key_prefix=os.getenv("AUTH_API_KEY_PREFIX", "sk_live_"),
+        )
+        return cls(s3=s3, catalog=catalog, auth=auth)
 
 
 @lru_cache
@@ -353,3 +398,24 @@ def is_feature_enabled(flag_key: str) -> bool:
     # Fallback to environment variable
     env_key = f"FEATURE_{flag_key.upper()}"
     return os.getenv(env_key, "false").lower() == "true"
+
+
+def is_auth_enabled() -> bool:
+    """
+    Check if authentication is enabled.
+
+    Returns:
+        True if FEATURE_AUTH_ENABLED is true, False otherwise
+    """
+    return is_feature_enabled("auth_enabled")
+
+
+def get_auth_config() -> AuthConfig:
+    """
+    Get the authentication configuration.
+
+    Returns:
+        AuthConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.auth

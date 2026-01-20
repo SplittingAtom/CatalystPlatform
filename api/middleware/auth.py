@@ -1,0 +1,271 @@
+"""Authentication middleware for FastAPI."""
+
+import logging
+from typing import Optional
+
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from config.settings import is_auth_enabled, get_settings
+from core.permissions import ANONYMOUS_USER
+from core.supabase_client import get_supabase_client, extract_user_id_from_token
+from models.auth import CurrentUser
+
+logger = logging.getLogger(__name__)
+
+# Endpoints that don't require authentication
+PUBLIC_ENDPOINTS = {
+    "/health",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+    "/auth/status",
+    "/metrics",
+}
+
+# Prefixes that are public
+PUBLIC_PREFIXES = [
+    "/docs/",
+    "/openapi",
+]
+
+
+def is_public_endpoint(path: str) -> bool:
+    """Check if an endpoint is public (no auth required)."""
+    if path in PUBLIC_ENDPOINTS:
+        return True
+    for prefix in PUBLIC_PREFIXES:
+        if path.startswith(prefix):
+            return True
+    return False
+
+
+def extract_token(request: Request) -> Optional[str]:
+    """
+    Extract JWT token from request.
+
+    Checks:
+    1. Authorization header (Bearer token)
+    2. Cookie (sb-access-token)
+
+    Args:
+        request: Starlette request object
+
+    Returns:
+        JWT token string or None
+    """
+    # Try Authorization header first
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        return auth_header[7:]
+
+    # Try cookie
+    token = request.cookies.get("sb-access-token")
+    if token:
+        return token
+
+    return None
+
+
+def extract_api_key(request: Request) -> Optional[str]:
+    """
+    Extract API key from request headers.
+
+    Args:
+        request: Starlette request object
+
+    Returns:
+        API key string or None
+    """
+    return request.headers.get("X-API-Key")
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    """
+    Authentication middleware that validates JWT tokens and API keys.
+
+    When auth is disabled (FEATURE_AUTH_ENABLED=false):
+    - All requests get ANONYMOUS_USER with full access
+
+    When auth is enabled:
+    - Public endpoints pass through without auth
+    - API key requests are validated against service accounts
+    - JWT requests are validated via Supabase
+    - Unauthenticated requests to protected endpoints get 401
+    """
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._auth_repository = None
+
+    def _get_auth_repository(self):
+        """Lazy load auth repository to avoid import issues."""
+        if self._auth_repository is None:
+            from core.auth_repository import AuthRepository
+            settings = get_settings()
+            if settings.catalog.db_backend == "postgresql":
+                conn_string = (
+                    f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
+                    f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
+                )
+                self._auth_repository = AuthRepository(conn_string)
+        return self._auth_repository
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        # Check if auth is enabled
+        if not is_auth_enabled():
+            # Auth disabled - grant full access
+            request.state.user = ANONYMOUS_USER
+            request.state.auth_enabled = False
+            return await call_next(request)
+
+        request.state.auth_enabled = True
+
+        # Public endpoints don't require auth
+        if is_public_endpoint(request.url.path):
+            request.state.user = None
+            return await call_next(request)
+
+        # Try API key authentication first
+        api_key = extract_api_key(request)
+        if api_key:
+            user = await self._validate_api_key(api_key, request)
+            if user:
+                request.state.user = user
+                return await call_next(request)
+            else:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid API key"},
+                )
+
+        # Try JWT authentication
+        token = extract_token(request)
+        if token:
+            user = await self._validate_jwt(token, request)
+            if user:
+                request.state.user = user
+                return await call_next(request)
+            else:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or expired token"},
+                )
+
+        # No authentication provided
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Not authenticated"},
+        )
+
+    async def _validate_api_key(self, api_key: str, request: Request) -> Optional[CurrentUser]:
+        """Validate API key and return user context."""
+        auth_repo = self._get_auth_repository()
+        if not auth_repo:
+            logger.warning("Auth repository not available for API key validation")
+            return None
+
+        try:
+            return auth_repo.validate_api_key(api_key)
+        except Exception as e:
+            logger.error(f"Error validating API key: {e}")
+            return None
+
+    async def _validate_jwt(self, token: str, request: Request) -> Optional[CurrentUser]:
+        """Validate JWT token and return user context."""
+        supabase = get_supabase_client()
+
+        # Validate token
+        payload = supabase.validate_token_sync(token)
+        if not payload:
+            return None
+
+        # Extract user ID
+        sub = payload.get("sub")
+        if not sub:
+            logger.warning("JWT missing 'sub' claim")
+            return None
+
+        try:
+            from uuid import UUID
+            supabase_id = UUID(sub)
+        except ValueError:
+            logger.warning(f"Invalid UUID in 'sub' claim: {sub}")
+            return None
+
+        # Get user from our database
+        auth_repo = self._get_auth_repository()
+        if not auth_repo:
+            logger.warning("Auth repository not available for JWT validation")
+            return None
+
+        try:
+            user = auth_repo.get_user_by_supabase_id(supabase_id)
+            if not user:
+                # User exists in Supabase but not in our DB - sync them
+                email = payload.get("email", "")
+                user_metadata = payload.get("user_metadata", {})
+                display_name = user_metadata.get("display_name") or user_metadata.get("name")
+
+                user = auth_repo.sync_from_supabase(
+                    supabase_id=supabase_id,
+                    email=email,
+                    display_name=display_name,
+                )
+
+            if not user.is_active:
+                logger.warning(f"User {user.id} is inactive")
+                return None
+
+            # Update last login
+            auth_repo.update_last_login(user.id)
+
+            # Build CurrentUser
+            return CurrentUser(
+                id=user.id,
+                supabase_id=user.supabase_id,
+                email=user.email,
+                display_name=user.display_name,
+                role=user.role,
+                groups=user.groups,
+                is_super_admin=user.is_super_admin,
+                effective_permissions=user.effective_permissions,
+                is_service_account=False,
+            )
+
+        except Exception as e:
+            logger.error(f"Error getting user from database: {e}")
+            return None
+
+
+def get_current_user(request: Request) -> CurrentUser:
+    """
+    Get the current authenticated user from request state.
+
+    Use this as a FastAPI dependency:
+        @app.get("/protected")
+        def protected_endpoint(user: CurrentUser = Depends(get_current_user)):
+            ...
+
+    Raises:
+        HTTPException: 401 if no user in request state
+    """
+    from fastapi import HTTPException
+
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Not authenticated",
+        )
+    return user
+
+
+def get_optional_user(request: Request) -> Optional[CurrentUser]:
+    """
+    Get the current user if authenticated, None otherwise.
+
+    Use for endpoints that work differently when authenticated.
+    """
+    return getattr(request.state, "user", None)

@@ -1,7 +1,21 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { BarChart3, BookOpen, Calendar, Database, FileText, HardDrive, Search, Upload, Wand2 } from "lucide-react";
+import { useState, useEffect, useMemo } from "react";
+import { useRouter } from "next/navigation";
+import {
+  BarChart3,
+  BookOpen,
+  Calendar,
+  Database,
+  FileText,
+  HardDrive,
+  LogOut,
+  Search,
+  ShieldAlert,
+  Upload,
+  User,
+  Wand2,
+} from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -13,24 +27,68 @@ import { LogsTab } from "@/components/logs/logs-tab";
 import { BiTab } from "@/components/bi/bi-tab";
 import { NotebookTab } from "@/components/notebook/notebook-tab";
 import { getHealth, getStorage, StorageInfo } from "@/lib/api";
+import { useAuth } from "@/components/auth/auth-provider";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
+import type { Module } from "@/types/auth";
 
 const STORAGE_KEY = "catalyst-active-tab";
 const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "bi", "notebook", "logs", "scheduler"];
 
+// Map of tab names to required modules
+const TAB_MODULES: Record<string, Module> = {
+  catalog: "catalog",
+  ingestion: "ingestion",
+  wrangling: "wrangling",
+  query: "query",
+  bi: "bi",
+  notebook: "notebook",
+  logs: "logs",
+  scheduler: "scheduler",
+};
+
 export default function Home() {
+  const router = useRouter();
+  const { user, isLoading, authEnabled, canRead, logout } = useAuth();
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">(
     "checking"
   );
   const [activeTab, setActiveTab] = useState<string>("catalog");
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
 
-  // Load saved tab from localStorage on mount
+  // Determine which tabs the user can access
+  const accessibleTabs = useMemo(() => {
+    return VALID_TABS.filter((tab) => {
+      const module = TAB_MODULES[tab];
+      return module ? canRead(module) : true;
+    });
+  }, [canRead]);
+
+  // Redirect to login if auth is enabled and user is not logged in
+  useEffect(() => {
+    if (!isLoading && authEnabled && !user) {
+      router.push("/login");
+    }
+  }, [isLoading, authEnabled, user, router]);
+
+  // Load saved tab from localStorage on mount (only if accessible)
   useEffect(() => {
     const savedTab = localStorage.getItem(STORAGE_KEY);
-    if (savedTab && VALID_TABS.includes(savedTab)) {
+    if (savedTab && accessibleTabs.includes(savedTab)) {
       setActiveTab(savedTab);
+    } else if (accessibleTabs.length > 0 && !accessibleTabs.includes(activeTab)) {
+      // If current tab is not accessible, switch to first accessible tab
+      setActiveTab(accessibleTabs[0]);
     }
-  }, []);
+  }, [accessibleTabs, activeTab]);
 
   // Save tab to localStorage when it changes
   const handleTabChange = (value: string) => {
@@ -61,54 +119,113 @@ export default function Home() {
     return () => clearInterval(interval);
   }, []);
 
+  // Count workload tabs that are accessible
+  const workloadTabCount = ["catalog", "ingestion", "wrangling", "query", "bi", "notebook"].filter(
+    (tab) => accessibleTabs.includes(tab)
+  ).length;
+
+  // Count system tabs that are accessible
+  const systemTabCount = ["logs", "scheduler"].filter(
+    (tab) => accessibleTabs.includes(tab)
+  ).length;
+
+  const handleLogout = async () => {
+    await logout();
+    router.push("/login");
+  };
+
+  // Show loading while checking auth
+  if (isLoading) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-background">
+        <div className="animate-pulse text-muted-foreground">Loading...</div>
+      </div>
+    );
+  }
+
+  // Don't render if auth is required and user is not logged in
+  if (authEnabled && !user) {
+    return null;
+  }
+
   return (
     <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
+      {/* Auth Disabled Banner */}
+      {!authEnabled && (
+        <Alert className="rounded-none border-x-0 border-t-0 bg-yellow-500/10 border-yellow-500/50">
+          <ShieldAlert className="h-4 w-4 text-yellow-600" />
+          <AlertDescription className="text-yellow-700 dark:text-yellow-400">
+            Authentication is disabled. All users have full access to all features.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Header */}
       <header className="border-b flex-shrink-0">
         <div className="px-4 py-2 flex items-center justify-between">
           {/* Left: App Menu + Workload Tabs */}
           <div className="flex items-center gap-4">
             <AppMenu />
-            <TabsList className="grid w-fit grid-cols-6">
-              <TabsTrigger value="catalog" className="flex items-center gap-2">
-                <Database className="h-4 w-4" />
-                Catalog
-              </TabsTrigger>
-              <TabsTrigger value="ingestion" className="flex items-center gap-2">
-                <Upload className="h-4 w-4" />
-                Ingestion
-              </TabsTrigger>
-              <TabsTrigger value="wrangling" className="flex items-center gap-2">
-                <Wand2 className="h-4 w-4" />
-                Wrangling
-              </TabsTrigger>
-              <TabsTrigger value="query" className="flex items-center gap-2">
-                <Search className="h-4 w-4" />
-                Query
-              </TabsTrigger>
-              <TabsTrigger value="bi" className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4" />
-                BI
-              </TabsTrigger>
-              <TabsTrigger value="notebook" className="flex items-center gap-2">
-                <BookOpen className="h-4 w-4" />
-                Notebook
-              </TabsTrigger>
-            </TabsList>
+            {workloadTabCount > 0 && (
+              <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${workloadTabCount}, minmax(0, 1fr))` }}>
+                {canRead("catalog") && (
+                  <TabsTrigger value="catalog" className="flex items-center gap-2">
+                    <Database className="h-4 w-4" />
+                    Catalog
+                  </TabsTrigger>
+                )}
+                {canRead("ingestion") && (
+                  <TabsTrigger value="ingestion" className="flex items-center gap-2">
+                    <Upload className="h-4 w-4" />
+                    Ingestion
+                  </TabsTrigger>
+                )}
+                {canRead("wrangling") && (
+                  <TabsTrigger value="wrangling" className="flex items-center gap-2">
+                    <Wand2 className="h-4 w-4" />
+                    Wrangling
+                  </TabsTrigger>
+                )}
+                {canRead("query") && (
+                  <TabsTrigger value="query" className="flex items-center gap-2">
+                    <Search className="h-4 w-4" />
+                    Query
+                  </TabsTrigger>
+                )}
+                {canRead("bi") && (
+                  <TabsTrigger value="bi" className="flex items-center gap-2">
+                    <BarChart3 className="h-4 w-4" />
+                    BI
+                  </TabsTrigger>
+                )}
+                {canRead("notebook") && (
+                  <TabsTrigger value="notebook" className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4" />
+                    Notebook
+                  </TabsTrigger>
+                )}
+              </TabsList>
+            )}
           </div>
 
-          {/* Right: System Tabs + API Status + Theme Toggle */}
+          {/* Right: System Tabs + API Status + User Menu + Theme Toggle */}
           <div className="flex items-center gap-2">
-            <TabsList className="grid w-fit grid-cols-2">
-              <TabsTrigger value="logs" className="flex items-center gap-2">
-                <FileText className="h-4 w-4" />
-                Logs
-              </TabsTrigger>
-              <TabsTrigger value="scheduler" disabled className="flex items-center gap-2">
-                <Calendar className="h-4 w-4" />
-                Scheduler
-              </TabsTrigger>
-            </TabsList>
+            {systemTabCount > 0 && (
+              <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${systemTabCount}, minmax(0, 1fr))` }}>
+                {canRead("logs") && (
+                  <TabsTrigger value="logs" className="flex items-center gap-2">
+                    <FileText className="h-4 w-4" />
+                    Logs
+                  </TabsTrigger>
+                )}
+                {canRead("scheduler") && (
+                  <TabsTrigger value="scheduler" disabled className="flex items-center gap-2">
+                    <Calendar className="h-4 w-4" />
+                    Scheduler
+                  </TabsTrigger>
+                )}
+              </TabsList>
+            )}
             <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
               <HardDrive className="h-4 w-4 text-muted-foreground" />
               <span className="text-muted-foreground font-medium">
@@ -129,6 +246,41 @@ export default function Home() {
                 {apiStatus === "checking" ? "Checking..." : apiStatus === "online" ? "API Online" : "API Offline"}
               </span>
             </div>
+            {/* User Menu */}
+            {authEnabled && user && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" className="h-9 gap-2">
+                    <User className="h-4 w-4" />
+                    <span className="max-w-[100px] truncate">
+                      {user.display_name || user.email}
+                    </span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <DropdownMenuLabel className="font-normal">
+                    <div className="flex flex-col space-y-1">
+                      <p className="text-sm font-medium leading-none">
+                        {user.display_name || "User"}
+                      </p>
+                      <p className="text-xs leading-none text-muted-foreground">
+                        {user.email}
+                      </p>
+                      {user.role && (
+                        <p className="text-xs leading-none text-muted-foreground">
+                          Role: {user.role.name}
+                        </p>
+                      )}
+                    </div>
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={handleLogout} className="text-red-600 focus:text-red-600">
+                    <LogOut className="mr-2 h-4 w-4" />
+                    Sign out
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg p-[3px]">
               <ThemeToggle />
             </div>
@@ -138,46 +290,62 @@ export default function Home() {
 
       {/* Main Content */}
       <main className="px-4 py-4 flex-1 overflow-hidden">
-        <TabsContent value="catalog" className="h-full overflow-hidden mt-0">
-          <CatalogTab />
-        </TabsContent>
+        {canRead("catalog") && (
+          <TabsContent value="catalog" className="h-full overflow-hidden mt-0">
+            <CatalogTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="ingestion" className="h-full overflow-hidden mt-0">
-          <IngestionTab />
-        </TabsContent>
+        {canRead("ingestion") && (
+          <TabsContent value="ingestion" className="h-full overflow-hidden mt-0">
+            <IngestionTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="wrangling" className="h-full overflow-hidden mt-0">
-          <WranglingTab />
-        </TabsContent>
+        {canRead("wrangling") && (
+          <TabsContent value="wrangling" className="h-full overflow-hidden mt-0">
+            <WranglingTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="query" className="h-full overflow-hidden mt-0">
-          <QueryTab />
-        </TabsContent>
+        {canRead("query") && (
+          <TabsContent value="query" className="h-full overflow-hidden mt-0">
+            <QueryTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="bi" className="h-full overflow-hidden mt-0">
-          <BiTab />
-        </TabsContent>
+        {canRead("bi") && (
+          <TabsContent value="bi" className="h-full overflow-hidden mt-0">
+            <BiTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="notebook" className="h-full overflow-hidden mt-0">
-          <NotebookTab />
-        </TabsContent>
+        {canRead("notebook") && (
+          <TabsContent value="notebook" className="h-full overflow-hidden mt-0">
+            <NotebookTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="logs" className="h-full overflow-hidden mt-0">
-          <LogsTab />
-        </TabsContent>
+        {canRead("logs") && (
+          <TabsContent value="logs" className="h-full overflow-hidden mt-0">
+            <LogsTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="scheduler" className="h-full overflow-hidden mt-0">
-          <div className="h-full flex items-center justify-center">
-            <div className="text-center space-y-4">
-              <Calendar className="h-16 w-16 mx-auto text-muted-foreground" />
-              <h2 className="text-2xl font-semibold">Scheduler</h2>
-              <p className="text-muted-foreground">Coming Soon</p>
-              <p className="text-sm text-muted-foreground max-w-md">
-                Schedule and automate data pipelines, ingestion jobs, and query executions.
-              </p>
+        {canRead("scheduler") && (
+          <TabsContent value="scheduler" className="h-full overflow-hidden mt-0">
+            <div className="h-full flex items-center justify-center">
+              <div className="text-center space-y-4">
+                <Calendar className="h-16 w-16 mx-auto text-muted-foreground" />
+                <h2 className="text-2xl font-semibold">Scheduler</h2>
+                <p className="text-muted-foreground">Coming Soon</p>
+                <p className="text-sm text-muted-foreground max-w-md">
+                  Schedule and automate data pipelines, ingestion jobs, and query executions.
+                </p>
+              </div>
             </div>
-          </div>
-        </TabsContent>
+          </TabsContent>
+        )}
       </main>
     </Tabs>
   );

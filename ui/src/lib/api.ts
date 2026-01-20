@@ -629,3 +629,252 @@ export async function getAuditLog(params?: {
   const query = searchParams.toString();
   return fetchApi<AuditLogListResponse>(`/config/v2/audit${query ? `?${query}` : ""}`);
 }
+
+// ============================================================================
+// Authentication API
+// ============================================================================
+
+import type {
+  AuthStatus,
+  CurrentUser,
+  PermissionMatrix,
+  UserListResponse,
+  RoleListResponse,
+  GroupListResponse,
+  ServiceAccountListResponse,
+  User,
+  Role,
+  Group,
+  ServiceAccount,
+  ServiceAccountWithKey,
+  UserCreate,
+  UserUpdate,
+  RoleCreate,
+  RoleUpdate,
+  GroupCreate,
+  GroupUpdate,
+  ServiceAccountCreate,
+} from "@/types/auth";
+
+// Auth Status
+export async function getAuthStatus() {
+  return fetchApi<AuthStatus>("/auth/status");
+}
+
+// Current User
+export async function getCurrentUser(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  return fetchApi<CurrentUser>("/auth/me", { headers });
+}
+
+export async function getMyPermissions(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  return fetchApi<PermissionMatrix>("/auth/permissions", { headers });
+}
+
+export async function syncUser(token: string) {
+  return fetchApi<{ id: string; email: string; is_new_user: boolean; is_super_admin: boolean }>(
+    "/auth/sync",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+}
+
+export async function logout(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  return fetchApi<{ success: boolean }>("/auth/logout", {
+    method: "POST",
+    headers,
+  });
+}
+
+// User Management
+export async function listUsers(params?: {
+  limit?: number;
+  offset?: number;
+  include_inactive?: boolean;
+}, token?: string) {
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.offset) searchParams.set("offset", String(params.offset));
+  if (params?.include_inactive) searchParams.set("include_inactive", "true");
+
+  const query = searchParams.toString();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  return fetchApi<UserListResponse>(`/users${query ? `?${query}` : ""}`, { headers });
+}
+
+export async function getUser(userId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<User>(`/users/${userId}`, { headers });
+}
+
+export async function createUser(user: UserCreate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<User>("/users", {
+    method: "POST",
+    body: JSON.stringify(user),
+    headers,
+  });
+}
+
+export async function updateUser(userId: string, update: UserUpdate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<User>(`/users/${userId}`, {
+    method: "PUT",
+    body: JSON.stringify(update),
+    headers,
+  });
+}
+
+export async function deleteUser(userId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<{ success: boolean }>(`/users/${userId}`, {
+    method: "DELETE",
+    headers,
+  });
+}
+
+// Role Management
+export async function listRoles(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<RoleListResponse>("/roles", { headers });
+}
+
+export async function getRole(roleId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<Role>(`/roles/${roleId}`, { headers });
+}
+
+export async function createRole(role: RoleCreate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<Role>("/roles", {
+    method: "POST",
+    body: JSON.stringify(role),
+    headers,
+  });
+}
+
+export async function updateRole(roleId: string, update: RoleUpdate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<Role>(`/roles/${roleId}`, {
+    method: "PUT",
+    body: JSON.stringify(update),
+    headers,
+  });
+}
+
+export async function deleteRole(roleId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<{ success: boolean }>(`/roles/${roleId}`, {
+    method: "DELETE",
+    headers,
+  });
+}
+
+// Group Management
+export async function listGroups(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<GroupListResponse>("/groups", { headers });
+}
+
+export async function getGroup(groupId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<Group>(`/groups/${groupId}`, { headers });
+}
+
+export async function createGroup(group: GroupCreate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<Group>("/groups", {
+    method: "POST",
+    body: JSON.stringify(group),
+    headers,
+  });
+}
+
+export async function updateGroup(groupId: string, update: GroupUpdate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<Group>(`/groups/${groupId}`, {
+    method: "PUT",
+    body: JSON.stringify(update),
+    headers,
+  });
+}
+
+export async function deleteGroup(groupId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<{ success: boolean }>(`/groups/${groupId}`, {
+    method: "DELETE",
+    headers,
+  });
+}
+
+// Service Account Management
+export async function listServiceAccounts(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<ServiceAccountListResponse>("/service-accounts", { headers });
+}
+
+export async function getServiceAccount(accountId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<ServiceAccount>(`/service-accounts/${accountId}`, { headers });
+}
+
+export async function createServiceAccount(account: ServiceAccountCreate, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<ServiceAccountWithKey>("/service-accounts", {
+    method: "POST",
+    body: JSON.stringify(account),
+    headers,
+  });
+}
+
+export async function rotateServiceAccountKey(accountId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<ServiceAccountWithKey>(`/service-accounts/${accountId}/rotate`, {
+    method: "POST",
+    headers,
+  });
+}
+
+export async function deleteServiceAccount(accountId: string, token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<{ success: boolean }>(`/service-accounts/${accountId}`, {
+    method: "DELETE",
+    headers,
+  });
+}
