@@ -650,7 +650,34 @@ SUPABASE_SERVICE_KEY=your-service-key
 # JWT secret for token validation (must be at least 32 characters)
 # Must match the JWT secret configured in Supabase
 SUPABASE_JWT_SECRET=your-super-secret-jwt-token-with-at-least-32-characters
+
+# CORS Configuration (comma-separated list of allowed origins)
+CORS_ALLOWED_ORIGINS=http://192.168.1.18:3000,http://localhost:3000
+CORS_ALLOW_CREDENTIALS=true
 ```
+
+### 9.1.1 CORS Configuration
+
+CORS controls which browser origins can access the API. The configuration is loaded from environment variables at startup.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CORS_ALLOWED_ORIGINS` | `localhost:3000,127.0.0.1:3000` | Comma-separated list of allowed origins |
+| `CORS_ALLOW_CREDENTIALS` | `true` | Allow credentials (cookies, auth headers) |
+
+**Production Example:**
+```bash
+CORS_ALLOWED_ORIGINS=https://catalyst.example.com
+```
+
+**Why API Proxy for Auth:**
+
+The UI proxies all authentication requests through the API (`/auth/login`, `/auth/refresh`, `/auth/user`) instead of calling Supabase GoTrue directly. This:
+- Avoids CORS issues (API handles CORS, server-to-server calls to GoTrue don't need CORS)
+- Centralizes authentication flow
+- Allows request logging and rate limiting
+
+This is implemented in `ui/src/lib/supabase/client.ts` using a custom fetch wrapper.
 
 ### 9.2 Enabling Authentication
 
@@ -669,12 +696,41 @@ UPDATE feature_flags SET enabled = true WHERE flag_key = 'auth_enabled';
 FEATURE_AUTH_ENABLED=true
 ```
 
-### 9.3 First User Becomes Super Admin
+### 9.3 Creating the Initial Admin User
 
-The first user to log in after enabling authentication becomes a super admin with full access to all modules. This user can then:
+**Self-service signup is disabled by default** for security. Use the setup script to create the initial Super Admin during deployment:
+
+```bash
+# Interactive
+./docker/scripts/create-admin-user.sh
+
+# Non-interactive (for automation)
+./docker/scripts/create-admin-user.sh admin@example.com "SecurePassword123!"
+
+# Using environment variables
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD="SecurePassword123!" ./docker/scripts/create-admin-user.sh
+```
+
+The script will:
+1. Create the user in Supabase GoTrue (via admin API)
+2. Sync the user to the Catalyst database
+3. Grant Super Admin privileges
+
+**First User Logic:** If the Catalyst `users` table is empty when a user first logs in, that user automatically becomes a Super Admin.
+
+**Super Admin Capabilities:**
 - Manage other users
 - Assign roles and groups
 - Create service accounts
+- Access all platform features
+
+**To Enable Self-Service Signup (not recommended for production):**
+```bash
+# In .env
+SUPABASE_DISABLE_SIGNUP=false
+# Then restart Supabase
+docker compose restart supabase-auth
+```
 
 ### 9.4 Auth Configuration Hierarchy
 

@@ -748,7 +748,49 @@ GRAFANA_PASSWORD=admin
 ### UI Environment (`ui/.env.local`)
 ```bash
 NEXT_PUBLIC_API_URL=http://192.168.1.18:8000
+NEXT_PUBLIC_SUPABASE_URL=http://192.168.1.18:9999
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
 ```
+
+### CORS Configuration
+
+CORS (Cross-Origin Resource Sharing) is configured via environment variables to control which origins can access the API.
+
+```bash
+# Comma-separated list of allowed origins
+CORS_ALLOWED_ORIGINS=http://192.168.1.18:3000,http://localhost:3000
+
+# Whether to allow credentials (cookies, auth headers)
+CORS_ALLOW_CREDENTIALS=true
+```
+
+**Configuration Options:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CORS_ALLOWED_ORIGINS` | `localhost:3000,127.0.0.1:3000` | Comma-separated allowed origins |
+| `CORS_ALLOW_CREDENTIALS` | `true` | Allow cookies and auth headers |
+
+**Production Setup:**
+```bash
+# Single origin
+CORS_ALLOWED_ORIGINS=https://catalyst.example.com
+
+# Multiple origins
+CORS_ALLOWED_ORIGINS=https://catalyst.example.com,https://app.catalyst.example.com
+```
+
+**How CORS Works with Authentication:**
+
+The UI proxies all authentication requests through the API to avoid CORS issues with direct GoTrue access:
+
+```
+Browser → API /auth/login → Supabase GoTrue
+Browser → API /auth/refresh → Supabase GoTrue
+Browser → API /auth/user → Supabase GoTrue
+```
+
+This proxy pattern is implemented in `ui/src/lib/supabase/client.ts` and eliminates the need to configure CORS on the GoTrue server.
 
 ### Configuration Management
 
@@ -860,6 +902,38 @@ UPDATE feature_flags SET enabled = true WHERE flag_key = 'auth_enabled';
 **Via Environment Variable (fallback):**
 ```bash
 FEATURE_AUTH_ENABLED=true
+```
+
+### User Registration
+
+**Self-service signup is disabled by default** (`SUPABASE_DISABLE_SIGNUP=true`). This is intentional for production security - only administrators can create user accounts.
+
+**Creating the Initial Admin User:**
+
+Use the setup script during deployment:
+```bash
+./docker/scripts/create-admin-user.sh admin@example.com "SecurePassword123!"
+```
+
+Or interactively:
+```bash
+./docker/scripts/create-admin-user.sh
+# Follow prompts for email and password
+```
+
+**Creating Additional Users (Admin API):**
+```bash
+curl -X POST http://localhost:9999/admin/users \
+  -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com", "password": "password", "email_confirm": true}'
+```
+
+**Temporarily Enable Self-Service Signup:**
+```bash
+# In .env
+SUPABASE_DISABLE_SIGNUP=false
+# Then restart: docker compose restart supabase-auth
 ```
 
 ### Auth Flow

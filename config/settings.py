@@ -32,6 +32,31 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @dataclass
+class CorsConfig:
+    """CORS configuration for the API server."""
+
+    # Allowed origins - comma-separated list or "*" for development only
+    # Example: "http://localhost:3000,http://192.168.1.18:3000"
+    allowed_origins: str = os.getenv("CORS_ALLOWED_ORIGINS", "")
+
+    # Whether to allow credentials (cookies, authorization headers)
+    allow_credentials: bool = os.getenv("CORS_ALLOW_CREDENTIALS", "true").lower() == "true"
+
+    @property
+    def origins_list(self) -> list[str]:
+        """Get list of allowed origins."""
+        if not self.allowed_origins:
+            # Default to common development origins
+            return [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+            ]
+        if self.allowed_origins == "*":
+            return ["*"]
+        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+
+
+@dataclass
 class AuthConfig:
     """Authentication configuration with Supabase support.
 
@@ -112,6 +137,7 @@ class Settings:
     s3: S3Config = field(default_factory=S3Config)
     catalog: CatalogConfig = field(default_factory=CatalogConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
+    cors: CorsConfig = field(default_factory=CorsConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":

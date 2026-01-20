@@ -47,6 +47,7 @@ from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
+from config.settings import get_settings
 
 app = FastAPI(
     title="Catalyst Data Platform API",
@@ -54,13 +55,26 @@ app = FastAPI(
     version="0.1.0",
 )
 
+# Configure CORS from settings
+_settings = get_settings()
+_cors_origins = _settings.cors.origins_list
+
+# Note: When allow_credentials=True, origins cannot be ["*"] per CORS spec
+# If wildcard is needed without credentials, set CORS_ALLOW_CREDENTIALS=false
+if _cors_origins == ["*"] and _settings.cors.allow_credentials:
+    import logging
+    logging.warning(
+        "CORS: Wildcard origins with credentials is insecure. "
+        "Set CORS_ALLOWED_ORIGINS to specific origins for production."
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=_settings.cors.allow_credentials,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Session-ID"],
+    expose_headers=["X-Request-ID"],
 )
 
 # Add Prometheus metrics middleware

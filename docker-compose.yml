@@ -72,8 +72,8 @@ services:
       GOTRUE_JWT_EXP: 3600
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
 
-      # Disable signups for admin-controlled user creation (optional)
-      GOTRUE_DISABLE_SIGNUP: ${SUPABASE_DISABLE_SIGNUP:-false}
+      # Disable self-service signups (admin creates users via API or setup script)
+      GOTRUE_DISABLE_SIGNUP: ${SUPABASE_DISABLE_SIGNUP:-true}
 
       # Email Settings (disabled for local dev)
       GOTRUE_MAILER_AUTOCONFIRM: true
