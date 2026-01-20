@@ -21,6 +21,7 @@ services:
     restart: unless-stopped
 
   # Supabase PostgreSQL (separate from Catalyst PostgreSQL)
+  # Note: Only creates auth schema; GoTrue manages all tables via migrations
   supabase-db:
     image: postgres:15-alpine
     container_name: catalyst-supabase-db
