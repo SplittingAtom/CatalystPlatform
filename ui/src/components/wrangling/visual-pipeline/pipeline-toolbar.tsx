@@ -16,6 +16,7 @@ import {
   Loader2,
   Copy,
   Check,
+  BookOpen,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +36,7 @@ import {
 } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePipeline } from "./context/pipeline-context";
+import { SendToNotebookDialog } from "@/components/notebook/send-to-notebook-dialog";
 
 interface PipelineToolbarProps {
   onSave?: () => void;
@@ -57,6 +59,7 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
   const [code, setCode] = useState("");
   const [loadingCode, setLoadingCode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [notebookDialogOpen, setNotebookDialogOpen] = useState(false);
 
   const hasNodes = state.nodes.length > 0;
   const hasSession = !!state.sessionId;
@@ -198,23 +201,45 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
                 </pre>
               )}
             </ScrollArea>
-            <Button
-              variant="outline"
-              size="sm"
-              className="absolute top-2 right-2"
-              onClick={handleCopyCode}
-              disabled={loadingCode || !code}
-            >
-              {copied ? (
-                <Check className="h-4 w-4 mr-1" />
-              ) : (
-                <Copy className="h-4 w-4 mr-1" />
-              )}
-              {copied ? "Copied" : "Copy"}
-            </Button>
+            <div className="absolute top-2 right-2 flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleCopyCode}
+                disabled={loadingCode || !code}
+              >
+                {copied ? (
+                  <Check className="h-4 w-4 mr-1" />
+                ) : (
+                  <Copy className="h-4 w-4 mr-1" />
+                )}
+                {copied ? "Copied" : "Copy"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setCodeDialogOpen(false);
+                  setNotebookDialogOpen(true);
+                }}
+                disabled={loadingCode || !code}
+              >
+                <BookOpen className="h-4 w-4 mr-1" />
+                Send to Notebook
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Send to Notebook Dialog */}
+      <SendToNotebookDialog
+        open={notebookDialogOpen}
+        onOpenChange={setNotebookDialogOpen}
+        code={code}
+        sourceModule="wrangling"
+        sourceTable={state.sourceTable || undefined}
+      />
 
       {/* Save */}
       {onSave && (

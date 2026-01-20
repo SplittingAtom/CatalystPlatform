@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { BarChart3, Calendar, Database, FileText, HardDrive, Search, Upload, Wand2 } from "lucide-react";
+import { BarChart3, BookOpen, Calendar, Database, FileText, HardDrive, Search, Upload, Wand2 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -11,10 +11,11 @@ import { WranglingTab } from "@/components/wrangling/wrangling-tab";
 import { QueryTab } from "@/components/query/query-tab";
 import { LogsTab } from "@/components/logs/logs-tab";
 import { BiTab } from "@/components/bi/bi-tab";
+import { NotebookTab } from "@/components/notebook/notebook-tab";
 import { getHealth, getStorage, StorageInfo } from "@/lib/api";
 
 const STORAGE_KEY = "catalyst-active-tab";
-const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "bi", "logs", "scheduler"];
+const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "bi", "notebook", "logs", "scheduler"];
 
 export default function Home() {
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">(
@@ -68,7 +69,7 @@ export default function Home() {
           {/* Left: App Menu + Workload Tabs */}
           <div className="flex items-center gap-4">
             <AppMenu />
-            <TabsList className="grid w-fit grid-cols-5">
+            <TabsList className="grid w-fit grid-cols-6">
               <TabsTrigger value="catalog" className="flex items-center gap-2">
                 <Database className="h-4 w-4" />
                 Catalog
@@ -88,6 +89,10 @@ export default function Home() {
               <TabsTrigger value="bi" className="flex items-center gap-2">
                 <BarChart3 className="h-4 w-4" />
                 BI
+              </TabsTrigger>
+              <TabsTrigger value="notebook" className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4" />
+                Notebook
               </TabsTrigger>
             </TabsList>
           </div>
@@ -151,6 +156,10 @@ export default function Home() {
 
         <TabsContent value="bi" className="h-full overflow-hidden mt-0">
           <BiTab />
+        </TabsContent>
+
+        <TabsContent value="notebook" className="h-full overflow-hidden mt-0">
+          <NotebookTab />
         </TabsContent>
 
         <TabsContent value="logs" className="h-full overflow-hidden mt-0">

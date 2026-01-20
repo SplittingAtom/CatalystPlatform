@@ -74,6 +74,7 @@ volumes:
   postgres_data:
   prometheus_data:
   grafana_data:
+  notebook_data:
 
 networks:
   catalyst-network:
