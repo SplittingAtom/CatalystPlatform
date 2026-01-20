@@ -68,7 +68,8 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │       ├── query.py         # Query endpoints
 │       ├── data.py          # Data exploration endpoints
 │       ├── polars.py        # Polars wrangling endpoints
-│       └── config.py        # Configuration management endpoints
+│       ├── config.py        # Configuration management endpoints
+│       └── bi.py            # BI dashboard and chart endpoints
 ├── config/
 │   ├── __init__.py
 │   └── settings.py          # S3 and catalog configuration (loads from .env)
@@ -77,6 +78,7 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   ├── catalog.py           # Iceberg catalog management
 │   ├── ingestion.py         # Data ingestion utilities
 │   ├── query.py             # Query execution (DuckDB)
+│   ├── bi_repository.py     # BI dashboard/chart data access
 │   └── polars_wrangling/    # Polars-based wrangling module
 │       ├── __init__.py      # Module exports
 │       ├── session.py       # Session manager with undo/redo, TTL cleanup
@@ -85,7 +87,8 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 ├── models/
 │   ├── __init__.py
 │   ├── domain.py            # Domain, Database, Table, Field models
-│   └── wrangling.py         # Pydantic models for wrangling operations
+│   ├── wrangling.py         # Pydantic models for wrangling operations
+│   └── bi.py                # BI dashboard, chart, template models
 ├── tests/
 │   ├── __init__.py
 │   ├── conftest.py          # Pytest fixtures
@@ -135,6 +138,21 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │   │       ├── filter-builder.tsx   # WHERE clause builder
 │   │   │   │       ├── sort-builder.tsx     # ORDER BY builder
 │   │   │   │       └── aggregation-builder.tsx # GROUP BY and aggregates
+│   │   │   ├── bi/                 # BI dashboard components
+│   │   │   │   ├── bi-tab.tsx           # Main BI tab with list/edit views
+│   │   │   │   ├── dashboard-list.tsx   # Dashboard gallery grid
+│   │   │   │   ├── dashboard-card.tsx   # Dashboard card with actions
+│   │   │   │   ├── dashboard-editor.tsx # Dashboard editor view
+│   │   │   │   ├── dashboard-grid.tsx   # CSS grid layout for charts
+│   │   │   │   ├── create-dashboard-dialog.tsx
+│   │   │   │   ├── chart-builder/       # Chart creation components
+│   │   │   │   │   └── chart-builder-dialog.tsx
+│   │   │   │   ├── charts/              # Chart rendering components
+│   │   │   │   │   ├── chart-renderer.tsx    # ECharts wrapper
+│   │   │   │   │   ├── chart-widget.tsx      # Chart container with actions
+│   │   │   │   │   └── option-builders/      # Chart option builders
+│   │   │   │   └── filters/             # Global filter components
+│   │   │   │       └── global-filters-panel.tsx
 │   │   │   ├── logs/               # Log viewer components
 │   │   │   │   └── logs-tab.tsx
 │   │   │   ├── theme-provider.tsx
@@ -142,9 +160,15 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   │   └── ui/                 # shadcn/ui components
 │   │   ├── lib/
 │   │   │   ├── api.ts       # Typed API client
-│   │   │   └── utils.ts     # Utility functions
+│   │   │   ├── utils.ts     # Utility functions
+│   │   │   ├── bi-api.ts    # BI module API client
+│   │   │   ├── bi-session.ts # Anonymous session management
+│   │   │   └── echarts/     # ECharts configuration
+│   │   │       ├── index.ts # Tree-shaken ECharts setup
+│   │   │       └── themes.ts # Light/Dark/Tokyo Night themes
 │   │   └── types/
-│   │       └── index.ts     # TypeScript types
+│   │       ├── index.ts     # TypeScript types
+│   │       └── bi.ts        # BI module types
 │   ├── .env.local           # UI environment variables
 │   └── package.json
 ├── docker/                  # Docker infrastructure
@@ -155,6 +179,9 @@ This format is used consistently across Iceberg and DuckDB SQL queries.
 │   │   └── provisioning/    # Grafana datasources and dashboards
 │   ├── postgres/
 │   │   └── init/            # PostgreSQL init scripts
+│   │       ├── 01-extensions.sql
+│   │       ├── 02-config-schema.sql
+│   │       └── 03-bi-schema.sql   # BI dashboards, charts, templates
 │   ├── scripts/
 │   │   ├── migrate-sqlite-to-postgres.py
 │   │   └── verify-migration.py
@@ -292,15 +319,15 @@ npm run dev > /tmp/ui.log 2>&1 &
 The application header contains all navigation and status elements in a single line:
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│ [Menu] │ Catalog │ Ingestion │ Wrangling │ Query │    │ Logs │ Scheduler │ ● API │ ☀ │
-│        └─────────────────────────────────────────┘    └───────────────────┘ └─────┘└───┘
-│                  Workload Bar                              System Bar       Status Theme
-└─────────────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────────┐
+│ [Menu] │ Catalog │ Ingestion │ Wrangling │ Query │ BI │    │ Logs │ Scheduler │ ● API │ ☀ │
+│        └───────────────────────────────────────────┘    └───────────────────┘ └─────┘└───┘
+│                    Workload Bar                              System Bar       Status Theme
+└───────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **App Menu** (Atom icon): Navigation dropdown to Dashboard, Configurations, User Management, Settings
-- **Workload Bar**: Catalog, Ingestion, Wrangling, Query tabs
+- **Workload Bar**: Catalog, Ingestion, Wrangling, Query, BI tabs
 - **System Bar**: Logs, Scheduler (coming soon) tabs
 - **Status Bar**: API connection status (green=online, red=offline, yellow=checking)
 - **Theme Toggle**: Cycles through Light (☀), Dark (☽), Tokyo Night (✦)
@@ -316,10 +343,11 @@ The main dashboard with data management modules:
 2. **Ingestion** - Upload and ingest data files
 3. **Wrangling** - Transform data with Polars
 4. **Query** - SQL and visual query interface
+5. **BI** - Self-service dashboards with ECharts visualizations
 
 **System Modules** (right side of header):
-5. **Logs** - Application log viewer
-6. **Scheduler** - Job scheduling (coming soon, disabled)
+6. **Logs** - Application log viewer
+7. **Scheduler** - Job scheduling (coming soon, disabled)
 
 ---
 
@@ -400,12 +428,41 @@ The main dashboard with data management modules:
    - **Right Panel**: Toggle Query History or Saved Queries from editor headers
    - Results viewer with sticky headers and export to CSV
 
-5. **Logs** - Application log viewer
+5. **BI** - Self-service dashboards with ECharts visualizations
+   - **Dashboard Gallery**: Browse, search, and manage dashboards
+     - Create new dashboards from scratch or templates
+     - Duplicate existing dashboards
+     - Delete dashboards with confirmation
+   - **Dashboard Editor**: Design and configure dashboards
+     - CSS Grid-based layout (12-column, auto-rows)
+     - Add, edit, resize, and delete charts
+     - Global filters panel for dashboard-wide filtering
+     - Version history with rollback support
+     - Dashboard settings (title, description, theme, refresh interval)
+   - **Chart Builder**: Create visualizations with SQL queries
+     - SQL query input with syntax highlighting
+     - Live preview of chart data
+     - 8 chart types: Bar, Line, Area, Pie, Donut, Scatter, Gauge, Treemap
+     - Chart configuration (title, colors, labels, axes)
+   - **Chart Features**:
+     - Refresh individual charts
+     - Export chart data to CSV
+     - Edit or delete charts from dashboard
+   - **Templates**: Pre-built dashboard templates
+     - Blank Dashboard (starter)
+     - Sales Overview (KPIs, trends, breakdowns)
+     - Data Quality Monitor (quality metrics)
+   - **Session Management**: Anonymous localStorage-based sessions
+     - No authentication required
+     - Session ID stored in browser
+     - Dashboards owned by session
+
+6. **Logs** - Application log viewer
    - API logs tab (`/tmp/api.log`)
    - UI logs tab (`/tmp/ui.log`)
    - Auto-refresh, line count selection, download
 
-6. **Scheduler** - Job scheduling (placeholder)
+7. **Scheduler** - Job scheduling (placeholder)
    - Currently disabled with "Coming Soon" message
    - Future: Schedule data pipelines, ingestion jobs, and query executions
 
@@ -559,6 +616,28 @@ GET /data/baseball/mlb2/batting?filter=year_id:gt:2000&limit=100
 | POST | `/polars/session/{id}/code` | Generate Python code |
 | POST | `/polars/pipeline` | Stateless execution (no session) |
 
+### BI (Business Intelligence)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/bi/dashboards` | List dashboards for current session |
+| POST | `/bi/dashboards` | Create new dashboard |
+| GET | `/bi/dashboards/{id}` | Get dashboard with charts |
+| PUT | `/bi/dashboards/{id}` | Update dashboard |
+| DELETE | `/bi/dashboards/{id}` | Delete dashboard |
+| POST | `/bi/dashboards/{id}/duplicate` | Duplicate dashboard |
+| POST | `/bi/dashboards/{id}/charts` | Add chart to dashboard |
+| PUT | `/bi/charts/{id}` | Update chart |
+| DELETE | `/bi/charts/{id}` | Delete chart |
+| POST | `/bi/charts/{id}/execute` | Execute chart query |
+| POST | `/bi/charts/preview` | Preview chart data |
+| POST | `/bi/dashboards/{id}/execute-all` | Execute all charts |
+| GET | `/bi/dashboards/{id}/versions` | Get version history |
+| POST | `/bi/dashboards/{id}/versions/{v}/restore` | Restore version |
+| GET | `/bi/templates` | List available templates |
+
+**Session Header**: All BI endpoints use `X-Session-ID` header for ownership. If not provided, uses `anon:default`.
+
 ### Response Format
 
 All data endpoints return JSON with columnar data:
@@ -671,6 +750,8 @@ The v2 configuration system stores values in PostgreSQL with:
 - **next-themes** - Theme management (Light/Dark/Tokyo Night)
 - **CodeMirror 6** - SQL editor with custom Tokyo Night theme
 - **@dnd-kit/core** - Drag-and-drop for Visual Query Builder
+- **ECharts** - Interactive charting library for BI visualizations
+- **SWR** - React hooks for data fetching with caching
 
 ### Storage
 - **MinIO** - S3-compatible object storage

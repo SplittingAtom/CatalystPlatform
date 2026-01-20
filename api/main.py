@@ -24,7 +24,7 @@ def load_env_file():
 
 load_env_file()
 
-from api.routes import config, config_v2, data, health, ingestion, metrics, namespaces, polars, query, tables
+from api.routes import bi, config, config_v2, data, health, ingestion, metrics, namespaces, polars, query, tables
 from api.middleware.metrics import PrometheusMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
@@ -63,6 +63,7 @@ def get_catalog() -> Catalog:
         query.set_catalog(_catalog)
         data.set_catalog(_catalog)
         polars.set_catalog(_catalog)
+        bi.set_catalog(_catalog)
     return _catalog
 
 
@@ -91,6 +92,7 @@ app.include_router(ingestion.router)
 app.include_router(query.router)
 app.include_router(data.router)
 app.include_router(polars.router)
+app.include_router(bi.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
