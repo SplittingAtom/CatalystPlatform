@@ -39,6 +39,13 @@ class NotebookFileManager:
         """Ensure the notebooks root directory exists."""
         self.root.mkdir(parents=True, exist_ok=True)
 
+    def _generate_cell_id(self) -> str:
+        """Generate a short random cell ID."""
+        import random
+        import string
+        chars = string.ascii_lowercase + string.digits
+        return ''.join(random.choice(chars) for _ in range(8))
+
     def _validate_path(self, path: str) -> Path:
         """
         Validate and normalize a path to prevent directory traversal.
@@ -244,7 +251,40 @@ class NotebookFileManager:
             source_table=request.source_table
         )
 
-        notebook = Notebook(metadata=metadata, cells=[])
+        # Create starter cell with sample code
+        starter_code = '''# Welcome to Catalyst Notebook
+# This notebook has access to the Catalyst data platform.
+
+# Available helper functions:
+# - load_table("database.schema.table") -> Returns a Polars DataFrame
+# - query_sql("SELECT * FROM ...") -> Execute SQL and return DataFrame
+# - save_table(df, "database.schema.table") -> Save DataFrame to catalog
+
+# Example: List available tables
+import duckdb
+
+# Connect to the catalog and list tables
+con = duckdb.connect()
+
+# Query data from a table (replace with your table name)
+# df = query_sql("SELECT * FROM database.schema.table LIMIT 10")
+# df
+
+# Or load directly as a Polars DataFrame
+# import polars as pl
+# df = load_table("database.schema.table")
+# df.head()
+'''
+
+        starter_cell = {
+            "id": self._generate_cell_id(),
+            "cell_type": "code",
+            "source": starter_code,
+            "execution_count": None,
+            "outputs": []
+        }
+
+        notebook = Notebook(metadata=metadata, cells=[starter_cell])
 
         # Save it
         self.save_notebook(path, notebook)

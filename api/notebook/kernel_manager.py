@@ -371,11 +371,23 @@ print("="*60 + "\\n")
                             await self._call_callback(output_callback, output)
 
                 # Get execute reply for status
+                status = "ok"
                 try:
-                    reply = self.kc.get_shell_msg(timeout=30)
-                    status = reply["content"]["status"]
+                    # Wait for the execute_reply that matches our msg_id
+                    while True:
+                        reply = self.kc.get_shell_msg(timeout=30)
+                        parent_msg_id = reply.get("parent_header", {}).get("msg_id")
+                        if parent_msg_id == msg_id:
+                            status = reply["content"]["status"]
+                            if not silent and "execution_count" in reply["content"]:
+                                self.execution_count = reply["content"]["execution_count"]
+                            break
                 except queue.Empty:
-                    status = "error"
+                    # Timeout - check if we got any error outputs
+                    if any(o.get("output_type") == "error" for o in outputs):
+                        status = "error"
+                    else:
+                        status = "ok"
 
                 return {
                     "status": status,
