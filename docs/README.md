@@ -42,6 +42,7 @@ Welcome to the Catalyst documentation.
 
 ### Reference
 - [Configuration](configuration.md) - Database-backed configuration, feature flags, and audit logging
+- [Datalake Storage](datalake-storage.md) - Multi-bucket S3 storage management and tier-based routing
 - [Authentication](authentication.md) - Supabase auth and RBAC
 - [API Reference](api-reference.md) - Complete API endpoint documentation
 - [Architecture](architecture.md) - System design and technology stack

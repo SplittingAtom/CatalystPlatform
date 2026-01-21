@@ -289,15 +289,19 @@ export interface SessionState {
   history_length: number;
   can_undo: boolean;
   applied_operations: Operation[];
+  engine: WranglingEngine;
 }
 
-export async function startSession(sourceTable: string) {
+export type WranglingEngine = "polars" | "pandas";
+
+export async function startSession(sourceTable: string, engine: WranglingEngine = "polars") {
   return fetchApi<{
     session_id: string;
     schema: Array<{ name: string; dtype: string }>;
     row_count: number;
     data: Record<string, unknown[]>;
-  }>(`/polars/session/start?source_table=${encodeURIComponent(sourceTable)}`, {
+    engine: WranglingEngine;
+  }>(`/polars/session/start?source_table=${encodeURIComponent(sourceTable)}&engine=${engine}`, {
     method: "POST",
   });
 }
@@ -905,4 +909,102 @@ export async function deleteServiceAccount(accountId: string, token?: string) {
     method: "DELETE",
     headers,
   });
+}
+
+// ============================================================================
+// Storage Bucket API
+// ============================================================================
+
+import type {
+  StorageBucket,
+  StorageBucketCreate,
+  StorageBucketUpdate,
+  StorageBucketListResponse,
+  StorageBucketHistoryItem,
+  NamespaceBucketOverride,
+  NamespaceBucketOverrideCreate,
+  NamespaceOverrideListResponse,
+  BucketConnectivityTestResult,
+  StorageStatusResponse,
+} from "@/types/storage";
+
+// Storage Status
+export async function getStorageStatus() {
+  return fetchApi<StorageStatusResponse>("/storage/status");
+}
+
+// Bucket CRUD
+export async function listStorageBuckets(includeDisabled: boolean = false) {
+  const params = includeDisabled ? "?include_disabled=true" : "";
+  return fetchApi<StorageBucketListResponse>(`/storage/buckets${params}`);
+}
+
+export async function getStorageBucket(bucketId: string) {
+  return fetchApi<StorageBucket>(`/storage/buckets/${bucketId}`);
+}
+
+export async function createStorageBucket(bucket: StorageBucketCreate) {
+  return fetchApi<StorageBucket>("/storage/buckets", {
+    method: "POST",
+    body: JSON.stringify(bucket),
+  });
+}
+
+export async function updateStorageBucket(bucketId: string, update: StorageBucketUpdate) {
+  return fetchApi<StorageBucket>(`/storage/buckets/${bucketId}`, {
+    method: "PUT",
+    body: JSON.stringify(update),
+  });
+}
+
+export async function deleteStorageBucket(bucketId: string) {
+  const response = await fetch(`${API_BASE}/storage/buckets/${bucketId}`, {
+    method: "DELETE",
+    headers: globalAuthToken ? { Authorization: `Bearer ${globalAuthToken}` } : {},
+  });
+
+  if (!response.ok) {
+    const error = await response.text();
+    return { error: error || `HTTP ${response.status}` };
+  }
+  return { data: { success: true } };
+}
+
+// Bucket Testing
+export async function testBucketConnectivity(bucketId: string) {
+  return fetchApi<BucketConnectivityTestResult>(`/storage/buckets/${bucketId}/test`, {
+    method: "POST",
+  });
+}
+
+// Bucket History
+export async function getBucketHistory(bucketId: string, limit: number = 50) {
+  return fetchApi<StorageBucketHistoryItem[]>(
+    `/storage/buckets/${bucketId}/history?limit=${limit}`
+  );
+}
+
+// Namespace Overrides
+export async function listNamespaceOverrides() {
+  return fetchApi<NamespaceOverrideListResponse>("/storage/overrides");
+}
+
+export async function createNamespaceOverride(override: NamespaceBucketOverrideCreate) {
+  return fetchApi<NamespaceBucketOverride>("/storage/overrides", {
+    method: "POST",
+    body: JSON.stringify(override),
+  });
+}
+
+export async function deleteNamespaceOverride(overrideId: number) {
+  const response = await fetch(`${API_BASE}/storage/overrides/${overrideId}`, {
+    method: "DELETE",
+    headers: globalAuthToken ? { Authorization: `Bearer ${globalAuthToken}` } : {},
+  });
+
+  if (!response.ok) {
+    const error = await response.text();
+    return { error: error || `HTTP ${response.status}` };
+  }
+  return { data: { success: true } };
 }
