@@ -9,7 +9,7 @@
 
 export type StorageTier = "bronze" | "silver" | "gold";
 
-export type BucketStatus = "active" | "readonly" | "disabled";
+export type BucketStatus = "active" | "readonly" | "disabled" | "archive";
 
 // ============================================================================
 // Storage Bucket Models

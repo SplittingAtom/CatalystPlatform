@@ -123,6 +123,23 @@ One bucket can be marked as the default fallback. It's used when:
 - No namespace override applies
 - A catch-all is needed
 
+### 2.5 Bucket Status
+
+Each bucket has an operational status that controls its behavior:
+
+| Status | Description |
+|--------|-------------|
+| **Active** | Bucket is operational and can be used for reading and writing data |
+| **Readonly** | Bucket is accessible for read operations only; write operations are blocked |
+| **Disabled** | Bucket is soft-deleted and excluded from all operations |
+| **Archive** | Bucket is designated for storing backups of datasets; used for long-term retention and disaster recovery |
+
+**Archive Status Use Cases:**
+- Store periodic snapshots of production data
+- Maintain historical versions of datasets for compliance
+- Keep backups in separate storage locations for disaster recovery
+- Preserve data that is no longer actively queried but must be retained
+
 ---
 
 ## 3. Database Schema
@@ -190,7 +207,7 @@ One bucket can be marked as the default fallback. It's used when:
 | `region` | VARCHAR(50) | AWS region (default: us-east-1) |
 | `tiers` | TEXT[] | Array of tiers: bronze, silver, gold |
 | `priority` | INTEGER | Routing priority (1-1000) |
-| `status` | VARCHAR(20) | active, readonly, disabled |
+| `status` | VARCHAR(20) | active, readonly, disabled, archive |
 | `is_default` | BOOLEAN | Whether this is the fallback bucket |
 | `warehouse_prefix` | VARCHAR(255) | Path prefix within bucket |
 | `has_custom_credentials` | BOOLEAN | Uses bucket-specific credentials |
