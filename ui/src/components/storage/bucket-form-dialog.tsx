@@ -30,7 +30,7 @@ import type {
   BucketStatus,
 } from "@/types/storage";
 
-const ALL_TIERS: StorageTier[] = ["bronze", "silver", "gold"];
+const ALL_TIERS: StorageTier[] = ["sandbox", "bronze", "silver", "gold"];
 const ALL_STATUSES: BucketStatus[] = ["active", "readonly", "disabled"];
 
 interface BucketFormDialogProps {

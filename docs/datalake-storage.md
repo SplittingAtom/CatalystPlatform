@@ -14,7 +14,7 @@
 
 The Datalake Storage system provides multi-bucket S3 storage management for the Catalyst Data Platform. It enables organizations to:
 
-- **Route data by quality tier** (bronze, silver, gold) to different storage backends
+- **Route data by quality tier** (sandbox, bronze, silver, gold) to different storage backends
 - **Configure namespace-specific overrides** for custom data placement
 - **Manage multiple S3-compatible buckets** with independent credentials
 - **Track all configuration changes** with full audit history
@@ -51,15 +51,16 @@ The Datalake Storage system provides multi-bucket S3 storage management for the 
 │   └─────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────┬──────────────────────────────────────────┘
                                    │
-         ┌─────────────────────────┼─────────────────────────┐
-         ▼                         ▼                         ▼
-┌─────────────────┐      ┌─────────────────┐      ┌─────────────────┐
-│   Bronze Bucket │      │  Silver Bucket  │      │   Gold Bucket   │
-│  (Raw Data)     │      │  (Processed)    │      │  (Analytics)    │
-│                 │      │                 │      │                 │
-│  MinIO/S3       │      │  MinIO/S3       │      │  AWS S3         │
-│  Low-cost       │      │  Standard       │      │  High IOPS      │
-└─────────────────┘      └─────────────────┘      └─────────────────┘
+    ┌──────────────┬───────────────┼───────────────┬──────────────┐
+    ▼              ▼               ▼               ▼              │
+┌──────────┐ ┌──────────┐ ┌──────────────┐ ┌──────────────┐       │
+│ Sandbox  │ │  Bronze  │ │    Silver    │ │     Gold     │       │
+│  Bucket  │ │  Bucket  │ │    Bucket    │ │    Bucket    │       │
+│(Dev/Test)│ │(Raw Data)│ │ (Processed)  │ │ (Analytics)  │       │
+│          │ │          │ │              │ │              │       │
+│ Local    │ │ MinIO/S3 │ │   MinIO/S3   │ │   AWS S3     │       │
+│ Dev Env  │ │ Low-cost │ │   Standard   │ │  High IOPS   │       │
+└──────────┘ └──────────┘ └──────────────┘ └──────────────┘       │
 ```
 
 ### 1.4 Feature Flag
@@ -84,6 +85,7 @@ Data quality tiers determine which bucket stores the data:
 
 | Tier | Description | Typical Use Case |
 |------|-------------|------------------|
+| **Sandbox** | Experimental, temporary data | Development, testing, prototypes |
 | **Bronze** | Raw, unprocessed data | Landing zone for ingestion |
 | **Silver** | Cleaned, validated data | Intermediate processing |
 | **Gold** | Aggregated, business-ready | Analytics and reporting |
@@ -205,7 +207,7 @@ Each bucket has an operational status that controls its behavior:
 | `bucket_name` | VARCHAR(255) | Actual S3 bucket name |
 | `endpoint` | TEXT | S3 endpoint URL |
 | `region` | VARCHAR(50) | AWS region (default: us-east-1) |
-| `tiers` | TEXT[] | Array of tiers: bronze, silver, gold |
+| `tiers` | TEXT[] | Array of tiers: sandbox, bronze, silver, gold |
 | `priority` | INTEGER | Routing priority (1-1000) |
 | `status` | VARCHAR(20) | active, readonly, disabled, archive |
 | `is_default` | BOOLEAN | Whether this is the fallback bucket |
@@ -259,6 +261,7 @@ GET /storage/status
   "bucket_count": 3,
   "default_bucket": "data-lake-primary",
   "tier_coverage": {
+    "sandbox": true,
     "bronze": true,
     "silver": true,
     "gold": true
@@ -518,6 +521,16 @@ DELETE /storage/overrides/{override_id}
 **Scenario:** Separate storage by data quality with different performance characteristics.
 
 ```json
+// Sandbox bucket - Development and testing
+{
+  "name": "Sandbox Storage",
+  "bucket_name": "datalake-sandbox",
+  "endpoint": "http://minio-dev:9000",
+  "tiers": ["sandbox"],
+  "priority": 100,
+  "description": "Experimental data and prototypes"
+}
+
 // Bronze bucket - High capacity, low cost
 {
   "name": "Bronze Storage",
@@ -558,7 +571,7 @@ DELETE /storage/overrides/{override_id}
   "bucket_name": "datalake-us",
   "endpoint": "https://s3.us-east-1.amazonaws.com",
   "region": "us-east-1",
-  "tiers": ["bronze", "silver", "gold"]
+  "tiers": ["sandbox", "bronze", "silver", "gold"]
 }
 
 // EU bucket
@@ -567,7 +580,7 @@ DELETE /storage/overrides/{override_id}
   "bucket_name": "datalake-eu",
   "endpoint": "https://s3.eu-west-1.amazonaws.com",
   "region": "eu-west-1",
-  "tiers": ["bronze", "silver", "gold"]
+  "tiers": ["sandbox", "bronze", "silver", "gold"]
 }
 
 // Override for EU data
@@ -588,7 +601,7 @@ DELETE /storage/overrides/{override_id}
 {
   "name": "Sales Department",
   "bucket_name": "sales-data",
-  "tiers": ["bronze", "silver", "gold"]
+  "tiers": ["sandbox", "bronze", "silver", "gold"]
 }
 
 // Override
@@ -602,7 +615,7 @@ DELETE /storage/overrides/{override_id}
 {
   "name": "HR Department",
   "bucket_name": "hr-data",
-  "tiers": ["bronze", "silver", "gold"]
+  "tiers": ["sandbox", "bronze", "silver", "gold"]
 }
 
 // Override
@@ -792,7 +805,7 @@ curl http://localhost:8000/storage/status | jq '.tier_coverage'
 # Add missing tier to an existing bucket
 curl -X PUT http://localhost:8000/storage/buckets/{bucket_id} \
   -H "Content-Type: application/json" \
-  -d '{"tiers": ["bronze", "silver", "gold"]}'
+  -d '{"tiers": ["sandbox", "bronze", "silver", "gold"]}'
 ```
 
 ---

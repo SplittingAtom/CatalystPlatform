@@ -5,7 +5,14 @@
 
 -- Quality tier enum
 DO $$ BEGIN
-    CREATE TYPE storage_tier AS ENUM ('bronze', 'silver', 'gold');
+    CREATE TYPE storage_tier AS ENUM ('sandbox', 'bronze', 'silver', 'gold');
+EXCEPTION
+    WHEN duplicate_object THEN null;
+END $$;
+
+-- Add sandbox tier to existing enum if it doesn't exist
+DO $$ BEGIN
+    ALTER TYPE storage_tier ADD VALUE IF NOT EXISTS 'sandbox' BEFORE 'bronze';
 EXCEPTION
     WHEN duplicate_object THEN null;
 END $$;

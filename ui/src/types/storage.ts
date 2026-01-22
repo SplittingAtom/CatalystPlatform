@@ -7,7 +7,7 @@
 // Enums
 // ============================================================================
 
-export type StorageTier = "bronze" | "silver" | "gold";
+export type StorageTier = "sandbox" | "bronze" | "silver" | "gold";
 
 export type BucketStatus = "active" | "readonly" | "disabled" | "archive";
 

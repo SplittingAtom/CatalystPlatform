@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 class StorageTier(str, Enum):
     """Storage quality tier."""
 
+    SANDBOX = "sandbox"
     BRONZE = "bronze"
     SILVER = "silver"
     GOLD = "gold"
