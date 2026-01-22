@@ -92,6 +92,37 @@ export async function getStorage() {
   return fetchApi<StorageInfo>("/storage");
 }
 
+export async function getStorageBreakdown() {
+  return fetchApi<{
+    multi_bucket_enabled: boolean;
+    total_bytes: number;
+    total_objects: number;
+    total_size: {
+      value: number;
+      unit: string;
+      formatted: string;
+    };
+    buckets: Array<{
+      bucket_id?: string;
+      bucket: string;
+      name?: string;
+      tiers?: string[];
+      is_default?: boolean;
+      status?: string;
+      total_bytes: number;
+      object_count: number;
+      size: {
+        value: number;
+        unit: string;
+        formatted: string;
+      };
+      error?: string | null;
+    }>;
+    error?: string;
+    fallback_error?: string;
+  }>("/storage/breakdown");
+}
+
 // Namespaces
 export async function getNamespaces() {
   return fetchApi<{ namespaces: string[] }>("/namespaces");
@@ -502,6 +533,59 @@ export async function bulkIngest(
       total_tables: number;
       total_errors: number;
     },
+  };
+}
+
+export interface BulkMergeResult {
+  domain: string;
+  database: string;
+  table: string;
+  quality: string;
+  total_rows: number;
+  total_columns: number;
+  files_merged: number;
+  file_details: { file: string; rows: number }[];
+  errors: { file: string; error: string }[];
+}
+
+export async function bulkMergeIngest(
+  files: File[],
+  domain: string,
+  database: string,
+  tableName: string,
+  quality: string = "bronze",
+  mode: string = "overwrite"
+) {
+  const formData = new FormData();
+  files.forEach((file) => formData.append("files", file));
+
+  const headers: Record<string, string> = {};
+  if (globalAuthToken) {
+    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  }
+
+  const params = new URLSearchParams({
+    domain,
+    database,
+    table_name: tableName,
+    quality,
+    mode,
+  });
+
+  const response = await fetch(
+    `${API_BASE}/ingest/bulk/merge?${params}`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    }
+  );
+
+  if (!response.ok) {
+    return { error: await response.text() };
+  }
+  return {
+    data: await response.json() as BulkMergeResult,
   };
 }
 

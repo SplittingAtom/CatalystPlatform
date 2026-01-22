@@ -3,3 +3,4 @@ export { BucketFormDialog } from "./bucket-form-dialog";
 export { BucketHistoryDialog } from "./bucket-history-dialog";
 export { StorageBuckets } from "./storage-buckets";
 export { NamespaceOverrides } from "./namespace-overrides";
+export { StorageBreakdownDialog } from "./storage-breakdown-dialog";

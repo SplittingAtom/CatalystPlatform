@@ -1,0 +1,266 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  AlertCircle,
+  Database,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  Server,
+} from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { TierBadge } from "./tier-badge";
+import { getStorageBreakdown } from "@/lib/api";
+import type { StorageTier, BucketStatus } from "@/types/storage";
+
+interface BucketBreakdown {
+  bucket_id?: string;
+  bucket: string;
+  name?: string;
+  tiers?: StorageTier[];
+  is_default?: boolean;
+  status?: BucketStatus;
+  total_bytes: number;
+  object_count: number;
+  size: {
+    value: number;
+    unit: string;
+    formatted: string;
+  };
+  error?: string | null;
+}
+
+interface StorageBreakdownResponse {
+  multi_bucket_enabled: boolean;
+  total_bytes: number;
+  total_objects: number;
+  total_size: {
+    value: number;
+    unit: string;
+    formatted: string;
+  };
+  buckets: BucketBreakdown[];
+  error?: string;
+  fallback_error?: string;
+}
+
+interface StorageBreakdownDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export function StorageBreakdownDialog({
+  open,
+  onOpenChange,
+}: StorageBreakdownDialogProps) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [breakdown, setBreakdown] = useState<StorageBreakdownResponse | null>(
+    null
+  );
+
+  const loadBreakdown = async () => {
+    setLoading(true);
+    setError(null);
+    const result = await getStorageBreakdown();
+    if (result.error) {
+      setError(result.error);
+    } else if (result.data) {
+      // Sort buckets by size (largest first)
+      const sortedData = {
+        ...result.data,
+        buckets: [...result.data.buckets].sort((a, b) => b.total_bytes - a.total_bytes),
+      };
+      setBreakdown(sortedData);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    if (open) {
+      loadBreakdown();
+    }
+  }, [open]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-6xl max-h-[80vh] overflow-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <HardDrive className="h-5 w-5" />
+            Storage Breakdown
+          </DialogTitle>
+          <DialogDescription>
+            View storage usage across all configured S3 buckets
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          {error && (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          {loading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="h-6 w-6 animate-spin" />
+            </div>
+          ) : breakdown ? (
+            <>
+              {/* Summary Section */}
+              <div className="grid grid-cols-3 gap-4">
+                <div className="border rounded-lg p-4">
+                  <div className="text-sm text-muted-foreground mb-1">
+                    Total Storage
+                  </div>
+                  <div className="text-2xl font-bold">
+                    {breakdown.total_size.formatted}
+                  </div>
+                </div>
+                <div className="border rounded-lg p-4">
+                  <div className="text-sm text-muted-foreground mb-1">
+                    Total Objects
+                  </div>
+                  <div className="text-2xl font-bold">
+                    {breakdown.total_objects.toLocaleString()}
+                  </div>
+                </div>
+                <div className="border rounded-lg p-4">
+                  <div className="text-sm text-muted-foreground mb-1">
+                    Storage Mode
+                  </div>
+                  <div className="text-2xl font-bold">
+                    {breakdown.multi_bucket_enabled ? "Multi" : "Single"}
+                  </div>
+                </div>
+              </div>
+
+              {/* Fallback Error Warning */}
+              {breakdown.fallback_error && (
+                <Alert>
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertDescription>
+                    Multi-bucket mode encountered an error, showing single
+                    bucket fallback: {breakdown.fallback_error}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* Buckets Table */}
+              <div>
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-lg font-medium">
+                    Buckets ({breakdown.buckets.length})
+                  </h3>
+                  <Button variant="outline" size="sm" onClick={loadBreakdown}>
+                    <RefreshCw className="mr-2 h-4 w-4" />
+                    Refresh
+                  </Button>
+                </div>
+
+                {breakdown.buckets.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground">
+                    No storage buckets found
+                  </div>
+                ) : (
+                  <div className="border rounded-lg">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Name</TableHead>
+                          {breakdown.multi_bucket_enabled && (
+                            <TableHead>Tiers</TableHead>
+                          )}
+                          <TableHead>S3 Bucket</TableHead>
+                          <TableHead className="text-right">Objects</TableHead>
+                          <TableHead className="text-right">Size</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {breakdown.buckets.map((bucket, index) => (
+                          <TableRow key={bucket.bucket_id || index}>
+                            <TableCell className="font-medium">
+                              <div className="flex items-center gap-2">
+                                {breakdown.multi_bucket_enabled ? (
+                                  <>
+                                    {bucket.is_default ? (
+                                      <Database className="h-4 w-4 text-yellow-500" />
+                                    ) : (
+                                      <Server className="h-4 w-4 text-muted-foreground" />
+                                    )}
+                                    {bucket.name || bucket.bucket}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Database className="h-4 w-4 text-primary" />
+                                    {bucket.bucket}
+                                  </>
+                                )}
+                              </div>
+                            </TableCell>
+                            {breakdown.multi_bucket_enabled && (
+                              <TableCell>
+                                <div className="flex flex-wrap gap-1">
+                                  {bucket.tiers?.map((tier) => (
+                                    <TierBadge key={tier} tier={tier} />
+                                  )) || (
+                                    <Badge variant="outline">None</Badge>
+                                  )}
+                                </div>
+                              </TableCell>
+                            )}
+                            <TableCell className="font-mono text-sm">
+                              {bucket.bucket}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {bucket.error ? (
+                                <span className="text-destructive text-xs">
+                                  Error
+                                </span>
+                              ) : (
+                                bucket.object_count.toLocaleString()
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right font-medium">
+                              {bucket.error ? (
+                                <span className="text-destructive text-xs">
+                                  {bucket.error}
+                                </span>
+                              ) : (
+                                bucket.size.formatted
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

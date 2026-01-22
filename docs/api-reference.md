@@ -68,6 +68,101 @@ Get workload audit logs (admin only).
 }
 ```
 
+### GET /storage
+Get S3 storage size and object count for the default bucket.
+
+**Response:**
+```json
+{
+  "bucket": "data",
+  "total_bytes": 1048576,
+  "object_count": 42,
+  "size": {
+    "value": 1.0,
+    "unit": "MB",
+    "formatted": "1.00 MB"
+  }
+}
+```
+
+### GET /storage/breakdown
+Get storage breakdown by bucket (multi-bucket and single-bucket mode).
+
+**Response (single-bucket mode):**
+```json
+{
+  "multi_bucket_enabled": false,
+  "total_bytes": 1048576,
+  "total_objects": 42,
+  "total_size": {
+    "value": 1.0,
+    "unit": "MB",
+    "formatted": "1.00 MB"
+  },
+  "buckets": [
+    {
+      "bucket": "data",
+      "total_bytes": 1048576,
+      "object_count": 42,
+      "size": {
+        "value": 1.0,
+        "unit": "MB",
+        "formatted": "1.00 MB"
+      },
+      "error": null
+    }
+  ]
+}
+```
+
+**Response (multi-bucket mode):**
+```json
+{
+  "multi_bucket_enabled": true,
+  "total_bytes": 5242880,
+  "total_objects": 150,
+  "total_size": {
+    "value": 5.0,
+    "unit": "MB",
+    "formatted": "5.00 MB"
+  },
+  "buckets": [
+    {
+      "bucket_id": "uuid",
+      "bucket": "gold-bucket",
+      "name": "Gold Tier Storage",
+      "tiers": ["gold"],
+      "is_default": true,
+      "status": "active",
+      "total_bytes": 3145728,
+      "object_count": 100,
+      "size": {
+        "value": 3.0,
+        "unit": "MB",
+        "formatted": "3.00 MB"
+      },
+      "error": null
+    },
+    {
+      "bucket_id": "uuid",
+      "bucket": "bronze-bucket",
+      "name": "Bronze Tier Storage",
+      "tiers": ["bronze", "silver"],
+      "is_default": false,
+      "status": "active",
+      "total_bytes": 2097152,
+      "object_count": 50,
+      "size": {
+        "value": 2.0,
+        "unit": "MB",
+        "formatted": "2.00 MB"
+      },
+      "error": null
+    }
+  ]
+}
+```
+
 ## Authentication
 
 ### GET /auth/me
@@ -285,6 +380,39 @@ Preview bulk import.
 {
   "directory": "/path/to/files",
   "file_pattern": "*.csv"
+}
+```
+
+### POST /ingest/bulk/merge
+Merge multiple files into a single table.
+
+**Query Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| domain | string | Yes | Target domain name |
+| database | string | Yes | Target database/schema name |
+| table_name | string | Yes | Target table name |
+| quality | string | No | Quality tier (bronze, silver, gold). Default: bronze |
+| mode | string | No | Write mode: `overwrite` (default) or `append` |
+
+**Request:** `multipart/form-data` with `files` field containing one or more files.
+
+**Response:**
+```json
+{
+  "domain": "nyc",
+  "database": "taxi",
+  "table": "nyc.taxi.yellow_trips",
+  "quality": "gold",
+  "total_rows": 15000,
+  "total_columns": 20,
+  "files_merged": 3,
+  "file_details": [
+    {"file": "jan_2024.parquet", "rows": 5000},
+    {"file": "feb_2024.parquet", "rows": 5000},
+    {"file": "mar_2024.parquet", "rows": 5000}
+  ],
+  "errors": []
 }
 ```
 

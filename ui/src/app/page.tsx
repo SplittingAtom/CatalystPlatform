@@ -29,7 +29,8 @@ import { LogsTab } from "@/components/logs/logs-tab";
 import { BiTab } from "@/components/bi/bi-tab";
 import { NotebookTab } from "@/components/notebook/notebook-tab";
 import { SchedulerTab } from "@/components/scheduler/scheduler-tab";
-import { getHealth, getStorage, StorageInfo } from "@/lib/api";
+import { StorageBreakdownDialog } from "@/components/storage";
+import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -66,6 +67,7 @@ export default function Home() {
   );
   const [activeTab, setActiveTab] = useState<string>("catalog");
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [storageDialogOpen, setStorageDialogOpen] = useState(false);
 
   const openGistsWindow = () => {
     const width = 1200;
@@ -124,9 +126,15 @@ export default function Home() {
   // Fetch storage info periodically
   useEffect(() => {
     const fetchStorage = async () => {
-      const result = await getStorage();
+      const result = await getStorageBreakdown();
       if (result.data) {
-        setStorageInfo(result.data);
+        // Use total storage across all buckets
+        setStorageInfo({
+          bucket: result.data.multi_bucket_enabled ? "All Buckets" : result.data.buckets[0]?.bucket || "Unknown",
+          total_bytes: result.data.total_bytes,
+          object_count: result.data.total_objects,
+          size: result.data.total_size,
+        });
       }
     };
     fetchStorage();
@@ -135,12 +143,12 @@ export default function Home() {
   }, []);
 
   // Count workload tabs that are accessible
-  const workloadTabCount = ["catalog", "ingestion", "wrangling", "query", "bi", "notebook"].filter(
+  const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "notebook"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
   // Count system tabs that are accessible
-  const systemTabCount = ["logs", "scheduler"].filter(
+  const systemTabCount = ["catalog", "logs", "scheduler"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
@@ -183,12 +191,6 @@ export default function Home() {
             <AppMenu />
             {workloadTabCount > 0 && (
               <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${workloadTabCount}, minmax(0, 1fr))` }}>
-                {canRead("catalog") && (
-                  <TabsTrigger value="catalog" className="flex items-center gap-2">
-                    <Database className="h-4 w-4" />
-                    Catalog
-                  </TabsTrigger>
-                )}
                 {canRead("ingestion") && (
                   <TabsTrigger value="ingestion" className="flex items-center gap-2">
                     <Upload className="h-4 w-4" />
@@ -227,6 +229,12 @@ export default function Home() {
           <div className="flex items-center gap-2">
             {systemTabCount > 0 && (
               <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${systemTabCount}, minmax(0, 1fr))` }}>
+                {canRead("catalog") && (
+                  <TabsTrigger value="catalog" className="flex items-center gap-2">
+                    <Database className="h-4 w-4" />
+                    Catalog
+                  </TabsTrigger>
+                )}
                 {canRead("logs") && (
                   <TabsTrigger value="logs" className="flex items-center gap-2">
                     <FileText className="h-4 w-4" />
@@ -241,12 +249,16 @@ export default function Home() {
                 )}
               </TabsList>
             )}
-            <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
+            <button
+              onClick={() => setStorageDialogOpen(true)}
+              className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm hover:bg-muted/80 transition-colors cursor-pointer"
+              title="View storage breakdown"
+            >
               <HardDrive className="h-4 w-4 text-muted-foreground" />
               <span className="text-muted-foreground font-medium">
                 {storageInfo ? storageInfo.size.formatted : "..."}
               </span>
-            </div>
+            </button>
             <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -362,6 +374,12 @@ export default function Home() {
           </TabsContent>
         )}
       </main>
+
+      {/* Storage Breakdown Dialog */}
+      <StorageBreakdownDialog
+        open={storageDialogOpen}
+        onOpenChange={setStorageDialogOpen}
+      />
     </Tabs>
   );
 }

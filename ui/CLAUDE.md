@@ -22,6 +22,9 @@ ui/src/
 │   │   └── permission-gate.tsx  # Conditional rendering by permission
 │   ├── catalog/             # Catalog browser
 │   ├── ingestion/           # Data ingestion
+│   │   ├── ingestion-tab.tsx    # Main ingestion with Single/Bulk tabs
+│   │   ├── bulk-upload.tsx      # Multi-file upload with merge support
+│   │   └── table-selector.tsx   # Catalog tree for selecting tables
 │   ├── wrangling/           # Data transformation
 │   ├── query/               # Query builder
 │   │   ├── query-tab.tsx    # Main query interface
@@ -81,18 +84,29 @@ ui/src/
 ## Header Bar
 
 ```
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ [Menu] │ Catalog │ Ingestion │ Wrangling │ Query │ Insights │ Notebook │ │ Logs │ ● │ ☀ │
-│        └──────────────────────────────────────────────────────────┘ └────┘ └───┘└───┘
-│                          Workload Bar                               System Status Theme
-└───────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ [Menu] │ Ingestion │ Wrangling │ Query │ Insights │ Notebook │ │ Catalog │ Logs │ 💾 │ ● │ ☀ │
+│        └──────────────────────────────────────────────────┘ └────────────┘ └──┘└──┘└──┘
+│                       Workload Bar                            System Bar    Storage API Theme
+└──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **App Menu**: Navigation to Dashboard, Configurations, User Management, Gists, Settings
-- **Workload Bar**: Catalog, Ingestion, Wrangling, Query, Insights, Notebook
-- **System Bar**: Logs, Scheduler (coming soon)
-- **Status**: API connection (green=online, red=offline, yellow=checking)
+- **Workload Bar**: Ingestion, Wrangling, Query, Insights, Notebook
+- **System Bar**: Catalog, Logs, Scheduler (coming soon)
+- **Storage**: Total storage across all buckets (clickable to view breakdown)
+- **API Status**: API connection (green=online, red=offline, yellow=checking)
 - **Theme**: Cycles Light (☀) → Dark (☽) → Tokyo Night (✦)
+
+### Storage Breakdown Dialog
+
+Click the storage indicator to view a detailed breakdown by bucket. The dialog shows:
+- Total storage size and object count across all buckets
+- Individual bucket details (name, S3 bucket, tiers, size, object count)
+- Storage mode (single-bucket vs multi-bucket)
+- Sorted by size (largest first)
+
+Component: `components/storage/storage-breakdown-dialog.tsx`
 
 ## Themes
 
@@ -151,6 +165,281 @@ interface VisualQueryState {
   aggregation: AggregationConfig;  // GROUP BY and aggregates
 }
 ```
+
+## Visual Pipeline Builder (`components/wrangling/visual-pipeline/`)
+
+Interactive data transformation interface with 50+ operations for building Polars/Pandas pipelines.
+
+### Architecture
+
+```
+┌─────────────────┬────────────────────────┬──────────────────┐
+│  Operations     │      Pipeline          │  Properties &    │
+│   Palette       │       Canvas           │    Preview       │
+│   (256px)       │                        │   (384px)        │
+├─────────────────┼────────────────────────┼──────────────────┤
+│ Engine Toggle   │  Table Selector        │  Properties      │
+│ [Polars/Pandas] │  [Select Table ▼]      │  Panel (264px)   │
+│                 │                        │  ┌────────────┐  │
+│ Search Ops      │  ┌─────────────────┐   │  │  Filter    │  │
+│ [___________]   │  │   Source Table  │   │  │  Config    │  │
+│                 │  └─────────────────┘   │  └────────────┘  │
+│ Datalake Ops    │         ↓              │                  │
+│ ├ Save Existing │  ┌─────────────────┐   │  Preview Panel   │
+│ └ Save New      │  │   Filter Row    │   │  ┌────────────┐  │
+│                 │  └─────────────────┘   │  │ 10 rows    │  │
+│ Selection (7)   │         ↓              │  │ [data...]  │  │
+│ ├ Filter        │  ┌─────────────────┐   │  └────────────┘  │
+│ ├ Select        │  │   Group By      │   │                  │
+│ ├ Head/Tail     │  └─────────────────┘   │                  │
+│ └ ...           │                        │                  │
+│                 │                        │                  │
+│ Columns (5)     │                        │                  │
+│ String Ops (8)  │                        │                  │
+│ DateTime (3)    │                        │                  │
+│ Expressions (4) │                        │                  │
+└─────────────────┴────────────────────────┴──────────────────┘
+```
+
+### Operation Categories (50+ operations)
+
+Operations are organized into collapsible categories:
+
+1. **Datalake Operations** (2) - Save to Iceberg tables
+2. **Selection & Filtering** (7) - Filter, select, head, tail, slice, sample, unique
+3. **Column Operations** (5) - Rename, drop, cast, add column, reorder
+4. **Sorting** (2) - Sort, top K
+5. **Aggregation** (3) - Group by, pivot, unpivot
+6. **Joins** (2) - Join, concat
+7. **String Operations** (8) - Lower, upper, strip, replace, extract, split, contains, concat
+8. **DateTime Operations** (3) - Extract, truncate, offset
+9. **Null Handling** (2) - Fill null, drop nulls
+10. **Expressions** (4) - When/then, window, rolling, arithmetic
+11. **Nested Data** (2) - Explode, flatten
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `visual-pipeline.tsx` | Main container with DnD context |
+| `pipeline-context.tsx` | State management (session, nodes, preview) |
+| `operation-palette.tsx` | Left sidebar with draggable operations |
+| `pipeline-canvas.tsx` | Center drop zone for operations |
+| `properties-panel.tsx` | Right panel with configuration forms |
+| `preview-panel.tsx` | Bottom panel showing transformed data |
+| `operation-forms/*.tsx` | 30+ configuration forms for operations |
+| `types.ts` | TypeScript definitions for all operations |
+| `utils/operation-registry.ts` | Operation metadata registry |
+
+### Drag-and-Drop Flow
+
+Uses `@dnd-kit/core`:
+
+1. **Drag operation** from palette
+2. **Drop on canvas** (or specific node to insert after)
+3. **Node added** to pipeline with default config
+4. **Click node** to configure in properties panel
+5. **Preview updates** automatically
+6. **Apply or save** to Iceberg table
+
+### State Management (`pipeline-context.tsx`)
+
+```typescript
+interface PipelineState {
+  sourceTable: string | null;
+  sessionId: string | null;
+  engine: WranglingEngine;       // "polars" | "pandas"
+  nodes: PipelineNode[];
+  selectedNodeId: string | null;
+  sourceSchema: ColumnInfo[];
+  previewData: Record<string, unknown[]> | null;
+  previewRowCount: number;
+  loading: boolean;
+  error: string | null;
+}
+
+interface PipelineNode {
+  id: string;
+  type: OperationType;           // e.g., "filter", "group_by"
+  config: Record<string, unknown>;
+  enabled: boolean;
+  position: { x: number; y: number };
+}
+```
+
+### Configuration Forms (`operation-forms/`)
+
+Each operation type has a dedicated form component:
+
+**Phase 1 Forms (11):**
+- `filter-form.tsx` - Column, operator, value selection
+- `select-form.tsx` - Multi-column checkbox list
+- `sort-form.tsx` - Column order with asc/desc
+- `group-by-form.tsx` - Group columns + aggregations
+- `rename-form.tsx` - Old → new column mapping
+- `drop-form.tsx` - Column selection to remove
+- `cast-form.tsx` - Column + target data type
+- `fill-null-form.tsx` - Strategy + value
+- `head-tail-form.tsx` - Number of rows
+- `unique-form.tsx` - Columns + keep strategy
+- `save-to-existing-form.tsx`, `save-to-new-form.tsx` - Table + mode
+
+**Phase 2 Forms (19):**
+- `slice-form.tsx` - Offset + length
+- `sample-form.tsx` - Count/fraction + seed
+- `with-column-form.tsx` - Name + Polars expression
+- `reorder-form.tsx` - Drag columns to reorder
+- `top-k-form.tsx` - K + column + descending
+- `pivot-form.tsx` - On/index/values + aggregate
+- `unpivot-form.tsx` - Columns + variable/value names
+- `join-form.tsx` - Right table + join keys + type
+- `concat-form.tsx` - Tables + mode (vertical/horizontal)
+- `string-transform-form.tsx` - Shared for lower/upper/strip
+- `string-pattern-form.tsx` - Shared for replace/extract/contains
+- `string-split-form.tsx` - Separator
+- `string-concat-form.tsx` - Columns + separator
+- `datetime-form.tsx` - Shared for extract/truncate/offset
+- `drop-nulls-form.tsx` - Columns (optional)
+- `explode-form.tsx` - List column
+- `flatten-form.tsx` - Struct column
+- `arithmetic-form.tsx` - Expression + output column
+- `window-form.tsx` - Function + partition/order by
+- `rolling-form.tsx` - Function + window size
+- `when-then-form.tsx` - Cases + otherwise
+
+### Form Design Patterns
+
+**Shared Forms:**
+Multiple operation types share forms when they have similar config:
+- `string-transform-form.tsx` handles `str_lower`, `str_upper`, `str_strip`
+- `string-pattern-form.tsx` handles `str_replace`, `str_extract`, `str_contains`
+- `datetime-form.tsx` handles `dt_extract`, `dt_truncate`, `dt_offset`
+
+**Common Props:**
+```typescript
+interface FormProps {
+  config: Record<string, unknown>;
+  onChange: (config: Record<string, unknown>) => void;
+  columns: string[];
+  columnTypes: Record<string, string>;
+  operationType?: OperationType; // For shared forms
+}
+```
+
+### Operation Registry (`utils/operation-registry.ts`)
+
+Central registry defining all operations:
+
+```typescript
+export const OPERATION_REGISTRY: Record<OperationType, OperationMeta> = {
+  filter: {
+    type: "filter",
+    label: "Filter",
+    description: "Filter rows by condition",
+    icon: "Filter",
+    category: "selection",
+    phase: 1,
+    defaultConfig: { column: "", operator: "eq", value: "" },
+    transformsSchema: false,
+    requiresColumns: true,
+  },
+  // ... 50+ more operations
+};
+```
+
+**Helper Functions:**
+- `getOperationMeta(type)` - Get metadata for operation type
+- `getOperationsGroupedByCategory()` - Get operations by category
+- `getPhase1Operations()` - Get only Phase 1 operations
+- `CATEGORY_LABELS` - Human-readable category names
+
+### Session API Integration
+
+**Start Session:**
+```typescript
+const { sessionId, schema, rowCount, data } = await startSession(
+  sourceTable,
+  engine
+);
+```
+
+**Execute Preview:**
+```typescript
+const result = await executeOperations(sessionId, {
+  operations: nodes.map(n => ({
+    type: n.type,
+    config: n.config,
+    enabled: n.enabled
+  })),
+  preview: true,
+  limit: 1000
+});
+```
+
+**Save to Table:**
+```typescript
+await saveToTable(sessionId, targetTable, mode);
+```
+
+### Icons (Lucide)
+
+Operations use Lucide icons:
+- Filter → `Filter`
+- Select → `Columns`
+- Sort → `ArrowUpDown`
+- Group By → `Group`
+- Join → `Merge`
+- DateTime → `CalendarDays`
+- Save → `Database`, `DatabaseZap`
+
+Icons mapped in `operation-palette.tsx`.
+
+### Engine Toggle
+
+Switch between Polars and Pandas:
+- Located in palette header
+- Maintains session when switching
+- Polars: Fast, memory-efficient
+- Pandas: Traditional, familiar API
+
+### Preview Panel
+
+Shows transformed data:
+- Default: 100 rows
+- Displays schema (column names + types)
+- Shows row count
+- Updates automatically on config change
+- Scrollable table view
+
+### Properties Panel
+
+Configuration UI:
+- Appears when node selected
+- Form based on operation type
+- Live validation
+- Help text and examples
+- Close button to deselect
+
+### Best Practices
+
+**Performance:**
+- Use Polars for large datasets
+- Filter early in pipeline
+- Limit preview rows
+- Drop unnecessary columns
+
+**UX:**
+- Provide default configs
+- Show column types
+- Validate inputs
+- Display helpful examples
+- Clear error messages
+
+**Development:**
+- Shared forms reduce code duplication
+- Registry pattern makes adding operations easy
+- Immutable state updates
+- TypeScript for type safety
 
 ## BI Dashboard Editor (`components/bi/editor/`)
 

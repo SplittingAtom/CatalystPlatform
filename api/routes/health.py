@@ -112,27 +112,23 @@ def _format_bytes(size_bytes: int) -> dict:
         return {"value": round(value, 2), "unit": "TB", "formatted": f"{value:.2f} TB"}
 
 
-@router.get("/storage")
-def get_storage_size():
-    """Get S3 bucket storage size and object count."""
-    settings = get_settings()
-
+def _get_bucket_size(bucket_name: str, endpoint: str, access_key: str, secret_key: str, region: str) -> dict:
+    """Helper function to get size and object count for a specific bucket."""
     try:
         s3_client = boto3.client(
             "s3",
-            endpoint_url=settings.s3.endpoint,
-            aws_access_key_id=settings.s3.access_key,
-            aws_secret_access_key=settings.s3.secret_key,
-            region_name=settings.s3.region,
+            endpoint_url=endpoint,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            region_name=region,
             config=BotoConfig(signature_version="s3v4"),
         )
 
-        # List all objects in the bucket to calculate total size
         total_size = 0
         object_count = 0
         paginator = s3_client.get_paginator("list_objects_v2")
 
-        for page in paginator.paginate(Bucket=settings.s3.bucket):
+        for page in paginator.paginate(Bucket=bucket_name):
             if "Contents" in page:
                 for obj in page["Contents"]:
                     total_size += obj.get("Size", 0)
@@ -141,16 +137,145 @@ def get_storage_size():
         size_info = _format_bytes(total_size)
 
         return {
-            "bucket": settings.s3.bucket,
+            "bucket": bucket_name,
             "total_bytes": total_size,
             "object_count": object_count,
             "size": size_info,
+            "error": None,
         }
     except Exception as e:
         return {
-            "bucket": settings.s3.bucket,
+            "bucket": bucket_name,
             "error": str(e),
             "total_bytes": 0,
             "object_count": 0,
             "size": {"value": 0, "unit": "B", "formatted": "0 B"},
+        }
+
+
+@router.get("/storage")
+def get_storage_size():
+    """Get S3 bucket storage size and object count."""
+    settings = get_settings()
+
+    result = _get_bucket_size(
+        bucket_name=settings.s3.bucket,
+        endpoint=settings.s3.endpoint,
+        access_key=settings.s3.access_key,
+        secret_key=settings.s3.secret_key,
+        region=settings.s3.region,
+    )
+    return result
+
+
+@router.get("/storage/breakdown")
+def get_storage_breakdown():
+    """Get storage breakdown by bucket.
+
+    Returns storage size for each configured bucket in multi-bucket mode,
+    or just the single bucket in single-bucket mode.
+    """
+    settings = get_settings()
+
+    # Import here to avoid circular dependency
+    from config.settings import is_feature_enabled, get_app_db_uri
+
+    try:
+        multi_bucket_enabled = is_feature_enabled("multi_bucket_storage")
+
+        if multi_bucket_enabled:
+            # Multi-bucket mode: get storage for each bucket
+            try:
+                from core.storage_repository import StorageRepository
+
+                connection_string = get_app_db_uri()
+                if not connection_string:
+                    # Fall back to single bucket if app DB not configured
+                    raise Exception("Application database not configured")
+
+                repo = StorageRepository(connection_string)
+                buckets = repo.list_buckets(include_disabled=False)
+
+                bucket_breakdowns = []
+                total_bytes = 0
+                total_objects = 0
+
+                for bucket in buckets:
+                    # Get bucket with credentials
+                    bucket_with_creds = repo.get_bucket_with_credentials(bucket.id)
+
+                    # Use bucket-specific credentials or fall back to env
+                    import os
+                    access_key = bucket_with_creds.access_key_id if bucket_with_creds else os.getenv("S3_ACCESS_KEY", "")
+                    secret_key = bucket_with_creds.secret_access_key if bucket_with_creds else os.getenv("S3_SECRET_KEY", "")
+
+                    bucket_info = _get_bucket_size(
+                        bucket_name=bucket.bucket_name,
+                        endpoint=bucket.endpoint,
+                        access_key=access_key,
+                        secret_key=secret_key,
+                        region=bucket.region,
+                    )
+
+                    # Add bucket metadata
+                    bucket_info["bucket_id"] = str(bucket.id)
+                    bucket_info["name"] = bucket.name
+                    bucket_info["tiers"] = bucket.tiers
+                    bucket_info["is_default"] = bucket.is_default
+                    bucket_info["status"] = bucket.status
+
+                    bucket_breakdowns.append(bucket_info)
+
+                    if not bucket_info.get("error"):
+                        total_bytes += bucket_info["total_bytes"]
+                        total_objects += bucket_info["object_count"]
+
+                return {
+                    "multi_bucket_enabled": True,
+                    "total_bytes": total_bytes,
+                    "total_objects": total_objects,
+                    "total_size": _format_bytes(total_bytes),
+                    "buckets": bucket_breakdowns,
+                }
+            except Exception as e:
+                # Fall back to single bucket mode if something goes wrong
+                single_bucket = _get_bucket_size(
+                    bucket_name=settings.s3.bucket,
+                    endpoint=settings.s3.endpoint,
+                    access_key=settings.s3.access_key,
+                    secret_key=settings.s3.secret_key,
+                    region=settings.s3.region,
+                )
+                return {
+                    "multi_bucket_enabled": False,
+                    "total_bytes": single_bucket["total_bytes"],
+                    "total_objects": single_bucket["object_count"],
+                    "total_size": single_bucket["size"],
+                    "buckets": [single_bucket],
+                    "fallback_error": str(e),
+                }
+        else:
+            # Single-bucket mode
+            single_bucket = _get_bucket_size(
+                bucket_name=settings.s3.bucket,
+                endpoint=settings.s3.endpoint,
+                access_key=settings.s3.access_key,
+                secret_key=settings.s3.secret_key,
+                region=settings.s3.region,
+            )
+            return {
+                "multi_bucket_enabled": False,
+                "total_bytes": single_bucket["total_bytes"],
+                "total_objects": single_bucket["object_count"],
+                "total_size": single_bucket["size"],
+                "buckets": [single_bucket],
+            }
+    except Exception as e:
+        return {
+            "multi_bucket_enabled": False,
+            "error": str(e),
+            "total_bytes": 0,
+            "total_objects": 0,
+            "total_size": {"value": 0, "unit": "B", "formatted": "0 B"},
+            "buckets": [],
         }
