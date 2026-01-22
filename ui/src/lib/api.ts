@@ -132,7 +132,7 @@ export async function getTableMetadata(namespace: string, table: string) {
 
 export async function getCatalogTree() {
   return fetchApi<{
-    tree: Record<string, { databases: Record<string, { tables: string[]; quality?: "bronze" | "silver" | "gold" }> }>;
+    tree: Record<string, { databases: Record<string, { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }> }>;
   }>("/catalog/tree");
 }
 
@@ -377,10 +377,16 @@ export async function previewFile(file: File, fileType: string, limit: number = 
   const formData = new FormData();
   formData.append("file", file);
 
+  const headers: Record<string, string> = {};
+  if (globalAuthToken) {
+    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  }
+
   const response = await fetch(
     `${API_BASE}/ingest/preview?file_type=${fileType}&limit=${limit}`,
     {
       method: "POST",
+      headers,
       body: formData,
     }
   );
@@ -401,10 +407,16 @@ export async function ingestFile(
   const formData = new FormData();
   formData.append("file", file);
 
+  const headers: Record<string, string> = {};
+  if (globalAuthToken) {
+    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  }
+
   const response = await fetch(
     `${API_BASE}/ingest/${namespace}/${table}/${fileType}?mode=${mode}`,
     {
       method: "POST",
+      headers,
       body: formData,
     }
   );
@@ -437,8 +449,14 @@ export async function bulkPreview(files: File[]) {
   const formData = new FormData();
   files.forEach((file) => formData.append("files", file));
 
+  const headers: Record<string, string> = {};
+  if (globalAuthToken) {
+    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  }
+
   const response = await fetch(`${API_BASE}/ingest/bulk/preview`, {
     method: "POST",
+    headers,
     body: formData,
   });
 
@@ -457,10 +475,16 @@ export async function bulkIngest(
   const formData = new FormData();
   files.forEach((file) => formData.append("files", file));
 
+  const headers: Record<string, string> = {};
+  if (globalAuthToken) {
+    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  }
+
   const response = await fetch(
     `${API_BASE}/ingest/bulk?domain=${encodeURIComponent(domain)}&database=${encodeURIComponent(database)}&quality=${encodeURIComponent(quality)}`,
     {
       method: "POST",
+      headers,
       body: formData,
     }
   );

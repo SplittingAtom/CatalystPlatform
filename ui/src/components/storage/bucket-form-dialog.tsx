@@ -53,7 +53,7 @@ export function BucketFormDialog({
   const [bucketName, setBucketName] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [region, setRegion] = useState("us-east-1");
-  const [tiers, setTiers] = useState<StorageTier[]>(["bronze"]);
+  const [tiers, setTiers] = useState<StorageTier[]>([]);
   const [priority, setPriority] = useState("100");
   const [warehousePrefix, setWarehousePrefix] = useState("warehouse");
   const [isDefault, setIsDefault] = useState(false);
@@ -87,7 +87,7 @@ export function BucketFormDialog({
         setBucketName("");
         setEndpoint("");
         setRegion("us-east-1");
-        setTiers(["bronze"]);
+        setTiers([]);
         setPriority("100");
         setWarehousePrefix("warehouse");
         setIsDefault(false);
@@ -148,13 +148,12 @@ export function BucketFormDialog({
     const isPriorityValid = !isNaN(priorityNum) && priorityNum >= 1 && priorityNum <= 1000;
 
     if (isEditing) {
-      return name.trim() !== "" && tiers.length > 0 && isPriorityValid;
+      return name.trim() !== "" && isPriorityValid;
     }
     return (
       name.trim() !== "" &&
       bucketName.trim() !== "" &&
       endpoint.trim() !== "" &&
-      tiers.length > 0 &&
       isPriorityValid
     );
   };
@@ -230,7 +229,7 @@ export function BucketFormDialog({
 
           {/* Tiers */}
           <div className="space-y-2">
-            <Label>Quality Tiers *</Label>
+            <Label>Quality Tiers</Label>
             <div className="flex gap-4">
               {ALL_TIERS.map((tier) => (
                 <div key={tier} className="flex items-center space-x-2">

@@ -466,7 +466,9 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
               </div>
             ) : (
               <div className="space-y-0.5">
-                {Object.entries(filteredTree).map(([domain, data]) => (
+                {Object.entries(filteredTree)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([domain, data]) => (
                   <div key={domain}>
                     {/* Domain */}
                     <button
@@ -486,7 +488,9 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
                     {expandedDomains.has(domain) && (
                       <div className="ml-4">
-                        {Object.entries(data.databases).map(([database, dbData]) => {
+                        {Object.entries(data.databases)
+                          .sort(([a], [b]) => a.localeCompare(b))
+                          .map(([database, dbData]) => {
                           const dbKey = `${domain}.${database}`;
                           // Try to get quality from database name pattern
                           const quality = dbData.quality ||
@@ -514,7 +518,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
                               {/* Tables */}
                               {expandedDatabases.has(dbKey) && (
                                 <div className="ml-4 space-y-0.5">
-                                  {dbData.tables.map((table) => {
+                                  {[...dbData.tables].sort((a, b) => a.localeCompare(b)).map((table) => {
                                     const tableKey = `${domain}.${database}.${table}`;
                                     return (
                                       <div key={tableKey}>

@@ -84,7 +84,9 @@ export function StorageBuckets() {
     if (result.error) {
       setError(result.error);
     } else if (result.data) {
-      setBuckets(result.data.buckets);
+      // Sort by priority descending (higher numbers first)
+      const sorted = [...result.data.buckets].sort((a, b) => b.priority - a.priority);
+      setBuckets(sorted);
     }
     setLoading(false);
   }, []);

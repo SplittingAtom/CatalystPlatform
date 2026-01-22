@@ -43,7 +43,7 @@ class StorageBucketBase(BaseModel):
     endpoint: str = Field(..., description="S3 endpoint URL")
     region: str = Field(default="us-east-1", description="S3 region")
     tiers: list[StorageTier] = Field(
-        default=[StorageTier.BRONZE], description="Quality tiers this bucket serves"
+        default=[], description="Quality tiers this bucket serves (empty = no tier routing)"
     )
     priority: int = Field(
         default=100, ge=1, le=1000, description="Routing priority (lower = higher)"

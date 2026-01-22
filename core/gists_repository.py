@@ -1,9 +1,7 @@
 """Repository for Gists module database operations."""
 
-import json
 import logging
 from contextlib import contextmanager
-from datetime import datetime
 from typing import Any, Generator, Optional
 from uuid import UUID
 
@@ -150,7 +148,7 @@ class GistsRepository:
                        g.created_at, g.updated_at,
                        u.display_name as owner_name, u.email as owner_email
                 FROM gists g
-                LEFT JOIN users u ON u.id = g.owner_id
+                LEFT JOIN public.users u ON u.id = g.owner_id
                 WHERE g.id = %s
                 """,
                 (str(gist_id),),
@@ -308,7 +306,7 @@ class GistsRepository:
                        (SELECT COUNT(*) FROM gist_stars gs WHERE gs.gist_id = g.id) as star_count,
                        EXISTS (SELECT 1 FROM gist_stars gs WHERE gs.gist_id = g.id AND gs.user_id = %s) as is_starred
                 FROM gists g
-                LEFT JOIN users u ON u.id = g.owner_id
+                LEFT JOIN public.users u ON u.id = g.owner_id
                 {where_clause}
                 ORDER BY {sort_column} {sort_order}
                 LIMIT %s OFFSET %s
@@ -521,7 +519,7 @@ class GistsRepository:
                        gv.change_type, gv.changed_by, gv.changed_at, gv.change_reason,
                        u.display_name as changed_by_name
                 FROM gist_versions gv
-                LEFT JOIN users u ON u.id = gv.changed_by
+                LEFT JOIN public.users u ON u.id = gv.changed_by
                 WHERE gv.gist_id = %s
                 ORDER BY gv.version DESC
                 LIMIT %s
@@ -690,7 +688,7 @@ class GistsRepository:
     ) -> tuple[Optional[str], Optional[str]]:
         """Get user display name and email."""
         cursor.execute(
-            "SELECT display_name, email FROM users WHERE id = %s",
+            "SELECT display_name, email FROM public.users WHERE id = %s",
             (str(user_id),),
         )
         row = cursor.fetchone()
