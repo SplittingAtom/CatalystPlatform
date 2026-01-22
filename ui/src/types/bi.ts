@@ -18,7 +18,7 @@ export type ChartType =
   | "treemap"
   | "table";
 
-export type DataSourceType = "sql" | "visual";
+export type DataSourceType = "sql" | "visual" | "gist";
 
 export type ChangeType = "create" | "update" | "restore";
 
@@ -79,7 +79,15 @@ export interface VisualDataSource {
   limit?: number;
 }
 
-export type DataSource = SqlDataSource | VisualDataSource;
+export interface GistDataSource {
+  type: "gist";
+  gist_id: string;
+  gist_version?: number | null;
+  resolved_sql?: string | null;
+  parameters?: Record<string, unknown>;
+}
+
+export type DataSource = SqlDataSource | VisualDataSource | GistDataSource;
 
 export interface FilterConfig {
   id: string;
@@ -284,4 +292,81 @@ export interface TemplateListResponse {
 
 export interface DuplicateDashboardRequest {
   name?: string;
+}
+
+// ============================================================================
+// Gist Integration Types
+// ============================================================================
+
+export interface AttachGistRequest {
+  gist_id: string;
+  version?: number | null;
+}
+
+export interface AttachGistResponse {
+  chart_id: string;
+  gist_id: string;
+  gist_title: string;
+  gist_version: number;
+  schema: Array<{ name: string; type: string }>;
+  sample_data: Record<string, unknown[]>;
+  row_count: number;
+}
+
+export interface ChartSchemaResponse {
+  chart_id: string;
+  schema: Array<{ name: string; type: string }>;
+  numeric_columns: string[];
+  category_columns: string[];
+  date_columns: string[];
+}
+
+export interface QuickChartCreate {
+  chart_type: ChartType;
+  position?: LayoutConfig;
+}
+
+// ============================================================================
+// Drag & Drop Types
+// ============================================================================
+
+export type DragItemType = "visualization" | "gist";
+
+export interface DraggedVisualization {
+  type: "visualization";
+  chartType: ChartType;
+}
+
+export interface DraggedGist {
+  type: "gist";
+  gistId: string;
+  gistTitle: string;
+}
+
+export type DraggedItem = DraggedVisualization | DraggedGist;
+
+export type DropTargetType = "canvas" | "chart";
+
+export interface CanvasDropTarget {
+  type: "canvas";
+  position: { x: number; y: number };
+}
+
+export interface ChartDropTarget {
+  type: "chart";
+  chartId: string;
+}
+
+export type DropTarget = CanvasDropTarget | ChartDropTarget;
+
+// ============================================================================
+// Chart Widget States
+// ============================================================================
+
+export type ChartWidgetState = "empty" | "pending" | "configured" | "error";
+
+export interface ChartWidgetStatus {
+  state: ChartWidgetState;
+  message?: string;
+  gistTitle?: string;
 }

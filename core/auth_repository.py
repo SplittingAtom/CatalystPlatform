@@ -23,13 +23,11 @@ from models.auth import (
     GroupUpdate,
     Module,
     Permission,
-    PermissionMatrix,
     Role,
     RoleCreate,
     RoleUpdate,
     ServiceAccount,
     ServiceAccountCreate,
-    ServiceAccountUpdate,
     ServiceAccountWithKey,
     User,
     UserCreate,
@@ -78,7 +76,7 @@ class AuthRepository:
         """Log an authentication audit event."""
         cursor.execute(
             """
-            INSERT INTO auth_audit_log (event_type, user_id, service_account_id, ip_address, user_agent, details)
+            INSERT INTO public.auth_audit_log (event_type, user_id, service_account_id, ip_address, user_agent, details)
             VALUES (%s, %s, %s, %s, %s, %s)
             """,
             (
@@ -101,7 +99,7 @@ class AuthRepository:
     def _get_role_permissions(self, cursor: RealDictCursor, role_id: UUID) -> list[Permission]:
         """Get permissions for a role."""
         cursor.execute(
-            "SELECT module, access FROM role_permissions WHERE role_id = %s",
+            "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
             (str(role_id),),
         )
         return [self._row_to_permission(row) for row in cursor.fetchall()]
@@ -109,7 +107,7 @@ class AuthRepository:
     def _get_group_permissions(self, cursor: RealDictCursor, group_id: UUID) -> list[Permission]:
         """Get permissions for a group."""
         cursor.execute(
-            "SELECT module, access FROM group_permissions WHERE group_id = %s",
+            "SELECT module, access FROM public.group_permissions WHERE group_id = %s",
             (str(group_id),),
         )
         return [self._row_to_permission(row) for row in cursor.fetchall()]
@@ -124,7 +122,7 @@ class AuthRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, is_default, created_at, updated_at
-                FROM roles WHERE id = %s
+                FROM public.roles WHERE id = %s
                 """,
                 (str(role_id),),
             )
@@ -149,7 +147,7 @@ class AuthRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, is_default, created_at, updated_at
-                FROM roles ORDER BY name
+                FROM public.roles ORDER BY name
                 """
             )
             roles = []
@@ -172,7 +170,7 @@ class AuthRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, is_default, created_at, updated_at
-                FROM roles WHERE is_default = TRUE LIMIT 1
+                FROM public.roles WHERE is_default = TRUE LIMIT 1
                 """
             )
             row = cursor.fetchone()
@@ -195,11 +193,11 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             # If this is a default role, unset other defaults
             if role.is_default:
-                cursor.execute("UPDATE roles SET is_default = FALSE WHERE is_default = TRUE")
+                cursor.execute("UPDATE public.roles SET is_default = FALSE WHERE is_default = TRUE")
 
             cursor.execute(
                 """
-                INSERT INTO roles (name, description, is_default)
+                INSERT INTO public.roles (name, description, is_default)
                 VALUES (%s, %s, %s)
                 RETURNING id, name, description, is_default, created_at, updated_at
                 """,
@@ -211,7 +209,7 @@ class AuthRepository:
             for perm in role.permissions:
                 cursor.execute(
                     """
-                    INSERT INTO role_permissions (role_id, module, access)
+                    INSERT INTO public.role_permissions (role_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
                     (str(row["id"]), perm.module.value, perm.access.value),
@@ -254,27 +252,27 @@ class AuthRepository:
                 params.append(update.description)
             if update.is_default is not None:
                 if update.is_default:
-                    cursor.execute("UPDATE roles SET is_default = FALSE WHERE is_default = TRUE")
+                    cursor.execute("UPDATE public.roles SET is_default = FALSE WHERE is_default = TRUE")
                 updates.append("is_default = %s")
                 params.append(update.is_default)
 
             if updates:
                 params.append(str(role_id))
                 cursor.execute(
-                    f"UPDATE roles SET {', '.join(updates)} WHERE id = %s",
+                    f"UPDATE public.roles SET {', '.join(updates)} WHERE id = %s",
                     params,
                 )
 
             # Update permissions if provided
             if update.permissions is not None:
                 cursor.execute(
-                    "DELETE FROM role_permissions WHERE role_id = %s",
+                    "DELETE FROM public.role_permissions WHERE role_id = %s",
                     (str(role_id),),
                 )
                 for perm in update.permissions:
                     cursor.execute(
                         """
-                        INSERT INTO role_permissions (role_id, module, access)
+                        INSERT INTO public.role_permissions (role_id, module, access)
                         VALUES (%s, %s, %s)
                         """,
                         (str(role_id), perm.module.value, perm.access.value),
@@ -293,14 +291,14 @@ class AuthRepository:
         """Delete a role."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "SELECT name FROM roles WHERE id = %s",
+                "SELECT name FROM public.roles WHERE id = %s",
                 (str(role_id),),
             )
             row = cursor.fetchone()
             if not row:
                 return False
 
-            cursor.execute("DELETE FROM roles WHERE id = %s", (str(role_id),))
+            cursor.execute("DELETE FROM public.roles WHERE id = %s", (str(role_id),))
 
             self._log_audit(
                 cursor,
@@ -323,8 +321,8 @@ class AuthRepository:
                 SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
                        u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
                        r.name as role_name
-                FROM users u
-                LEFT JOIN roles r ON r.id = u.role_id
+                FROM public.users u
+                LEFT JOIN public.roles r ON r.id = u.role_id
                 WHERE u.id = %s
                 """,
                 (str(user_id),),
@@ -343,8 +341,8 @@ class AuthRepository:
                 SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
                        u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
                        r.name as role_name
-                FROM users u
-                LEFT JOIN roles r ON r.id = u.role_id
+                FROM public.users u
+                LEFT JOIN public.roles r ON r.id = u.role_id
                 WHERE u.supabase_id = %s
                 """,
                 (str(supabase_id),),
@@ -363,8 +361,8 @@ class AuthRepository:
                 SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
                        u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
                        r.name as role_name
-                FROM users u
-                LEFT JOIN roles r ON r.id = u.role_id
+                FROM public.users u
+                LEFT JOIN public.roles r ON r.id = u.role_id
                 WHERE u.email = %s
                 """,
                 (email,),
@@ -389,8 +387,8 @@ class AuthRepository:
         cursor.execute(
             """
             SELECT g.id, g.name, g.description, g.created_at
-            FROM groups g
-            JOIN user_groups ug ON ug.group_id = g.id
+            FROM public.groups g
+            JOIN public.user_groups ug ON ug.group_id = g.id
             WHERE ug.user_id = %s
             """,
             (str(row["id"]),),
@@ -443,15 +441,15 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             where_clause = "" if include_inactive else "WHERE u.is_active = TRUE"
 
-            cursor.execute(f"SELECT COUNT(*) FROM users u {where_clause}")
+            cursor.execute(f"SELECT COUNT(*) FROM public.users u {where_clause}")
             total = cursor.fetchone()["count"]
 
             cursor.execute(
                 f"""
                 SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
                        u.created_at, r.name as role_name
-                FROM users u
-                LEFT JOIN roles r ON r.id = u.role_id
+                FROM public.users u
+                LEFT JOIN public.roles r ON r.id = u.role_id
                 {where_clause}
                 ORDER BY u.email
                 LIMIT %s OFFSET %s
@@ -491,7 +489,7 @@ class AuthRepository:
 
             cursor.execute(
                 """
-                INSERT INTO users (supabase_id, email, display_name, role_id, is_super_admin)
+                INSERT INTO public.users (supabase_id, email, display_name, role_id, is_super_admin)
                 VALUES (%s, %s, %s, %s, %s)
                 RETURNING id
                 """,
@@ -508,7 +506,7 @@ class AuthRepository:
             # Add to groups
             for group_id in user.group_ids:
                 cursor.execute(
-                    "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                    "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s)",
                     (str(user_id), str(group_id)),
                 )
 
@@ -551,19 +549,19 @@ class AuthRepository:
             if updates:
                 params.append(str(user_id))
                 cursor.execute(
-                    f"UPDATE users SET {', '.join(updates)} WHERE id = %s",
+                    f"UPDATE public.users SET {', '.join(updates)} WHERE id = %s",
                     params,
                 )
 
             # Update group memberships
             if update.group_ids is not None:
                 cursor.execute(
-                    "DELETE FROM user_groups WHERE user_id = %s",
+                    "DELETE FROM public.user_groups WHERE user_id = %s",
                     (str(user_id),),
                 )
                 for group_id in update.group_ids:
                     cursor.execute(
-                        "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                        "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s)",
                         (str(user_id), str(group_id)),
                     )
 
@@ -580,7 +578,7 @@ class AuthRepository:
         """Deactivate a user (soft delete)."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "UPDATE users SET is_active = FALSE WHERE id = %s",
+                "UPDATE public.users SET is_active = FALSE WHERE id = %s",
                 (str(user_id),),
             )
 
@@ -597,7 +595,7 @@ class AuthRepository:
         """Update user's last login timestamp."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "UPDATE users SET last_login_at = NOW() WHERE id = %s",
+                "UPDATE public.users SET last_login_at = NOW() WHERE id = %s",
                 (str(user_id),),
             )
 
@@ -605,7 +603,7 @@ class AuthRepository:
         """Link a Supabase ID to an existing user."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "UPDATE users SET supabase_id = %s WHERE id = %s",
+                "UPDATE public.users SET supabase_id = %s WHERE id = %s",
                 (str(supabase_id), str(user_id)),
             )
 
@@ -651,7 +649,7 @@ class AuthRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, created_at, updated_at
-                FROM groups WHERE id = %s
+                FROM public.groups WHERE id = %s
                 """,
                 (str(group_id),),
             )
@@ -666,9 +664,9 @@ class AuthRepository:
                 """
                 SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
                        u.created_at, r.name as role_name
-                FROM users u
-                JOIN user_groups ug ON ug.user_id = u.id
-                LEFT JOIN roles r ON r.id = u.role_id
+                FROM public.users u
+                JOIN public.user_groups ug ON ug.user_id = u.id
+                LEFT JOIN public.roles r ON r.id = u.role_id
                 WHERE ug.group_id = %s
                 """,
                 (str(group_id),),
@@ -702,7 +700,7 @@ class AuthRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, created_at
-                FROM groups ORDER BY name
+                FROM public.groups ORDER BY name
                 """
             )
             return [
@@ -720,7 +718,7 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO groups (name, description)
+                INSERT INTO public.groups (name, description)
                 VALUES (%s, %s)
                 RETURNING id
                 """,
@@ -732,7 +730,7 @@ class AuthRepository:
             for perm in group.permissions:
                 cursor.execute(
                     """
-                    INSERT INTO group_permissions (group_id, module, access)
+                    INSERT INTO public.group_permissions (group_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
                     (str(group_id), perm.module.value, perm.access.value),
@@ -741,7 +739,7 @@ class AuthRepository:
             # Add members
             for user_id in group.user_ids:
                 cursor.execute(
-                    "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                    "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s)",
                     (str(user_id), str(group_id)),
                 )
 
@@ -775,20 +773,20 @@ class AuthRepository:
             if updates:
                 params.append(str(group_id))
                 cursor.execute(
-                    f"UPDATE groups SET {', '.join(updates)} WHERE id = %s",
+                    f"UPDATE public.groups SET {', '.join(updates)} WHERE id = %s",
                     params,
                 )
 
             # Update permissions
             if update.permissions is not None:
                 cursor.execute(
-                    "DELETE FROM group_permissions WHERE group_id = %s",
+                    "DELETE FROM public.group_permissions WHERE group_id = %s",
                     (str(group_id),),
                 )
                 for perm in update.permissions:
                     cursor.execute(
                         """
-                        INSERT INTO group_permissions (group_id, module, access)
+                        INSERT INTO public.group_permissions (group_id, module, access)
                         VALUES (%s, %s, %s)
                         """,
                         (str(group_id), perm.module.value, perm.access.value),
@@ -797,12 +795,12 @@ class AuthRepository:
             # Update members
             if update.user_ids is not None:
                 cursor.execute(
-                    "DELETE FROM user_groups WHERE group_id = %s",
+                    "DELETE FROM public.user_groups WHERE group_id = %s",
                     (str(group_id),),
                 )
                 for user_id in update.user_ids:
                     cursor.execute(
-                        "INSERT INTO user_groups (user_id, group_id) VALUES (%s, %s)",
+                        "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s)",
                         (str(user_id), str(group_id)),
                     )
 
@@ -819,14 +817,14 @@ class AuthRepository:
         """Delete a group."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "SELECT name FROM groups WHERE id = %s",
+                "SELECT name FROM public.groups WHERE id = %s",
                 (str(group_id),),
             )
             row = cursor.fetchone()
             if not row:
                 return False
 
-            cursor.execute("DELETE FROM groups WHERE id = %s", (str(group_id),))
+            cursor.execute("DELETE FROM public.groups WHERE id = %s", (str(group_id),))
 
             self._log_audit(
                 cursor,
@@ -848,7 +846,7 @@ class AuthRepository:
                 """
                 SELECT id, name, description, key_prefix, role_id, is_active,
                        last_used_at, expires_at, created_by, created_at, updated_at
-                FROM service_accounts WHERE id = %s
+                FROM public.service_accounts WHERE id = %s
                 """,
                 (str(account_id),),
             )
@@ -858,7 +856,7 @@ class AuthRepository:
 
             # Get permissions
             cursor.execute(
-                "SELECT module, access FROM service_account_permissions WHERE service_account_id = %s",
+                "SELECT module, access FROM public.service_account_permissions WHERE service_account_id = %s",
                 (str(account_id),),
             )
             permissions = [self._row_to_permission(r) for r in cursor.fetchall()]
@@ -885,7 +883,7 @@ class AuthRepository:
                 """
                 SELECT id, name, description, key_prefix, key_hash, role_id, is_active,
                        last_used_at, expires_at, created_by, created_at, updated_at
-                FROM service_accounts WHERE key_prefix = %s
+                FROM public.service_accounts WHERE key_prefix = %s
                 """,
                 (prefix,),
             )
@@ -895,7 +893,7 @@ class AuthRepository:
 
             # Get permissions
             cursor.execute(
-                "SELECT module, access FROM service_account_permissions WHERE service_account_id = %s",
+                "SELECT module, access FROM public.service_account_permissions WHERE service_account_id = %s",
                 (str(row["id"]),),
             )
             permissions = [self._row_to_permission(r) for r in cursor.fetchall()]
@@ -924,13 +922,13 @@ class AuthRepository:
                 """
                 SELECT id, name, description, key_prefix, role_id, is_active,
                        last_used_at, expires_at, created_by, created_at, updated_at
-                FROM service_accounts ORDER BY name
+                FROM public.service_accounts ORDER BY name
                 """
             )
             accounts = []
             for row in cursor.fetchall():
                 cursor.execute(
-                    "SELECT module, access FROM service_account_permissions WHERE service_account_id = %s",
+                    "SELECT module, access FROM public.service_account_permissions WHERE service_account_id = %s",
                     (str(row["id"]),),
                 )
                 permissions = [self._row_to_permission(r) for r in cursor.fetchall()]
@@ -961,7 +959,7 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO service_accounts (name, description, key_prefix, key_hash, role_id, expires_at, created_by)
+                INSERT INTO public.service_accounts (name, description, key_prefix, key_hash, role_id, expires_at, created_by)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, created_at, updated_at
                 """,
@@ -982,7 +980,7 @@ class AuthRepository:
             for perm in account.permissions:
                 cursor.execute(
                     """
-                    INSERT INTO service_account_permissions (service_account_id, module, access)
+                    INSERT INTO public.service_account_permissions (service_account_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
                     (str(account_id), perm.module.value, perm.access.value),
@@ -1056,7 +1054,7 @@ class AuthRepository:
         """Delete (revoke) a service account."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "SELECT name FROM service_accounts WHERE id = %s",
+                "SELECT name FROM public.service_accounts WHERE id = %s",
                 (str(account_id),),
             )
             row = cursor.fetchone()
@@ -1064,7 +1062,7 @@ class AuthRepository:
                 return False
 
             cursor.execute(
-                "DELETE FROM service_accounts WHERE id = %s",
+                "DELETE FROM public.service_accounts WHERE id = %s",
                 (str(account_id),),
             )
 
@@ -1081,7 +1079,7 @@ class AuthRepository:
         """Update last used timestamp for a service account."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "UPDATE service_accounts SET last_used_at = NOW() WHERE id = %s",
+                "UPDATE public.service_accounts SET last_used_at = NOW() WHERE id = %s",
                 (str(account_id),),
             )
 
@@ -1161,14 +1159,14 @@ class AuthRepository:
 
             where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
-            cursor.execute(f"SELECT COUNT(*) FROM auth_audit_log {where_sql}", params)
+            cursor.execute(f"SELECT COUNT(*) FROM public.auth_audit_log {where_sql}", params)
             total = cursor.fetchone()["count"]
 
             params.extend([limit, offset])
             cursor.execute(
                 f"""
                 SELECT id, event_type, user_id, service_account_id, ip_address, user_agent, details, created_at
-                FROM auth_audit_log
+                FROM public.auth_audit_log
                 {where_sql}
                 ORDER BY created_at DESC
                 LIMIT %s OFFSET %s

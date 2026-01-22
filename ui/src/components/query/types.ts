@@ -8,7 +8,7 @@ export interface CatalogTree {
     databases: {
       [database: string]: {
         tables: string[];
-        quality?: "bronze" | "silver" | "gold";
+        quality?: "sandbox" | "bronze" | "silver" | "gold";
       };
     };
   };
@@ -24,7 +24,7 @@ export interface CatalogTreeWithSchema {
           rowCount?: number;
           schema?: Array<{ name: string; type: string }>;
         }[];
-        quality?: "bronze" | "silver" | "gold";
+        quality?: "sandbox" | "bronze" | "silver" | "gold";
       };
     };
   };

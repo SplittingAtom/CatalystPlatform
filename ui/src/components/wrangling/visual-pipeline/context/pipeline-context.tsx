@@ -19,6 +19,7 @@ import {
   PipelineNode,
   OperationType,
   ColumnInfo,
+  WranglingEngine,
 } from "../types";
 import {
   pipelineReducer,
@@ -52,6 +53,9 @@ interface PipelineContextValue {
   // Source actions
   setSourceTable: (table: string) => Promise<void>;
   clearSource: () => void;
+
+  // Engine actions
+  setEngine: (engine: WranglingEngine) => void;
 
   // Node actions
   addNode: (operationType: OperationType, afterNodeId?: string) => void;
@@ -124,7 +128,8 @@ export function PipelineProvider({
     dispatch({ type: "SET_ERROR", payload: null });
 
     try {
-      const result = await startSession(table);
+      // Use the current engine from state
+      const result = await startSession(table, state.engine);
 
       if (result.error) {
         dispatch({ type: "SET_ERROR", payload: result.error });
@@ -140,6 +145,7 @@ export function PipelineProvider({
             schema: result.data.schema,
             data: result.data.data,
             rowCount: result.data.row_count,
+            engine: result.data.engine,
           },
         });
 
@@ -149,6 +155,7 @@ export function PipelineProvider({
         logWorkload("wrangling", "visual_session_started", {
           table,
           rows: result.data.row_count,
+          engine: result.data.engine,
         });
       }
     } catch (err) {
@@ -156,12 +163,16 @@ export function PipelineProvider({
     } finally {
       dispatch({ type: "SET_LOADING", payload: false });
     }
-  }, [onSessionChange, onPreviewUpdate]);
+  }, [onSessionChange, onPreviewUpdate, state.engine]);
 
   const clearSource = useCallback(() => {
     dispatch({ type: "CLEAR_SOURCE" });
     onSessionChange?.(null);
   }, [onSessionChange]);
+
+  const setEngine = useCallback((engine: WranglingEngine) => {
+    dispatch({ type: "SET_ENGINE", payload: { engine } });
+  }, []);
 
   // -------------------------------------------------------------------------
   // Node Actions
@@ -394,6 +405,7 @@ export function PipelineProvider({
     enabledNodeCount,
     setSourceTable,
     clearSource,
+    setEngine,
     addNode,
     removeNode,
     updateNodeConfig,

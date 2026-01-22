@@ -16,7 +16,6 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 from jupyter_client import KernelManager
-from jupyter_client.session import Session
 
 logger = logging.getLogger(__name__)
 

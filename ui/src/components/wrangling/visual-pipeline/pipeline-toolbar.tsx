@@ -186,7 +186,7 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
           <DialogHeader>
             <DialogTitle>Generated Python Code</DialogTitle>
             <DialogDescription>
-              Polars code that reproduces your pipeline operations
+              {state.engine === "pandas" ? "Pandas" : "Polars"} code that reproduces your pipeline operations
             </DialogDescription>
           </DialogHeader>
           <div className="relative">

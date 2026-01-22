@@ -3,7 +3,7 @@
  * Manages pipeline state with immutable updates
  */
 
-import { PipelineState, PipelineNode, ColumnInfo, OperationType } from "../types";
+import { PipelineState, PipelineNode, ColumnInfo, OperationType, WranglingEngine } from "../types";
 import { generateNodeId, getOperationMeta } from "../utils/operation-registry";
 
 // ============================================================================
@@ -13,6 +13,7 @@ import { generateNodeId, getOperationMeta } from "../utils/operation-registry";
 export const initialPipelineState: PipelineState = {
   sourceTable: null,
   sessionId: null,
+  engine: "polars",
   nodes: [],
   selectedNodeId: null,
   sourceSchema: [],
@@ -27,8 +28,9 @@ export const initialPipelineState: PipelineState = {
 // ============================================================================
 
 export type PipelineAction =
-  | { type: "SET_SOURCE"; payload: { table: string; sessionId: string; schema: ColumnInfo[]; data: Record<string, unknown[]>; rowCount: number } }
+  | { type: "SET_SOURCE"; payload: { table: string; sessionId: string; schema: ColumnInfo[]; data: Record<string, unknown[]>; rowCount: number; engine: WranglingEngine } }
   | { type: "CLEAR_SOURCE" }
+  | { type: "SET_ENGINE"; payload: { engine: WranglingEngine } }
   | { type: "ADD_NODE"; payload: { operationType: OperationType; afterNodeId?: string } }
   | { type: "REMOVE_NODE"; payload: { nodeId: string } }
   | { type: "UPDATE_NODE_CONFIG"; payload: { nodeId: string; config: Record<string, unknown> } }
@@ -49,11 +51,12 @@ export type PipelineAction =
 export function pipelineReducer(state: PipelineState, action: PipelineAction): PipelineState {
   switch (action.type) {
     case "SET_SOURCE": {
-      const { table, sessionId, schema, data, rowCount } = action.payload;
+      const { table, sessionId, schema, data, rowCount, engine } = action.payload;
       return {
         ...state,
         sourceTable: table,
         sessionId,
+        engine,
         sourceSchema: schema,
         previewData: data,
         previewRowCount: rowCount,
@@ -65,6 +68,18 @@ export function pipelineReducer(state: PipelineState, action: PipelineAction): P
 
     case "CLEAR_SOURCE": {
       return initialPipelineState;
+    }
+
+    case "SET_ENGINE": {
+      const { engine } = action.payload;
+      // Only allow changing engine when no operations have been added
+      if (state.nodes.length > 0) {
+        return state;
+      }
+      return {
+        ...state,
+        engine,
+      };
     }
 
     case "ADD_NODE": {

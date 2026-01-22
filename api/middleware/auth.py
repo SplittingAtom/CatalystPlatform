@@ -7,9 +7,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from config.settings import is_auth_enabled, get_settings
+from config.settings import is_auth_enabled, get_app_db_uri
 from core.permissions import ANONYMOUS_USER
-from core.supabase_client import get_supabase_client, extract_user_id_from_token
+from core.supabase_client import get_supabase_client
 from models.auth import CurrentUser
 
 logger = logging.getLogger(__name__)
@@ -120,12 +120,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         """Lazy load auth repository to avoid import issues."""
         if self._auth_repository is None:
             from core.auth_repository import AuthRepository
-            settings = get_settings()
-            if settings.catalog.db_backend == "postgresql":
-                conn_string = (
-                    f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
-                    f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
-                )
+            conn_string = get_app_db_uri()
+            if conn_string:
                 self._auth_repository = AuthRepository(conn_string)
         return self._auth_repository
 

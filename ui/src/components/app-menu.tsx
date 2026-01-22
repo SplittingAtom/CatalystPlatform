@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Atom, Settings, LayoutDashboard, Users, UserCog } from "lucide-react";
+import { Atom, Settings, LayoutDashboard, Users } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,12 +28,6 @@ const menuItems = [
     href: "/user-management",
     icon: Users,
     description: "Manage users and roles",
-  },
-  {
-    label: "Personal Settings",
-    href: "/settings",
-    icon: UserCog,
-    description: "Your personal settings",
   },
 ];
 

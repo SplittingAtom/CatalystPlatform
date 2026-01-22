@@ -120,10 +120,45 @@ Drag-and-drop query builder with a visual canvas:
 
 Toggle the right panel using the History or Bookmark buttons in the editor header:
 
-- **Query History**: Recent queries with execution status, row count, and duration
-- **Saved Queries**: Queries saved with custom names for reuse
+- **Query History**: Recent queries with execution status, row count, and duration (stored in localStorage)
+- **Saved Queries**: Queries saved as SQL Gists with sharing, versioning, and organization features (stored in PostgreSQL)
 
 Click any query in either panel to load it into the SQL editor.
+
+#### Saved Queries (Gists Integration)
+
+Saved queries are stored as Gists with `language: sql`, providing:
+
+| Feature | Description |
+|---------|-------------|
+| **Visibility** | Private (only you), Group (team members), or Public (organization-wide) |
+| **Folders** | Organize queries into folders (stored as `folder-*` tags) |
+| **Tags** | Add custom tags for organization and search |
+| **Stars** | Star frequently used queries for quick access |
+| **Versioning** | Full version history with restore capability |
+| **Scope Filter** | View My Queries, Starred, Shared with Groups, or Public |
+
+**Saving a Query:**
+1. Write or execute a SQL query in the editor
+2. Click the **+** button in the Saved panel header
+3. Fill in:
+   - **Visibility**: Choose Private, Group, or Public
+   - **Name**: Descriptive name for the query
+   - **Description**: Optional explanation of what the query does
+   - **Folder**: Organize into existing or new folder
+   - **Tags**: Add searchable tags
+4. Click **Save**
+
+**Loading a Query:**
+- Click any saved query to load its SQL into the editor
+- Use the scope dropdown to filter by My Queries, Starred, Group, or Public
+- Search by name, description, or tags
+
+**Managing Queries:**
+- **Star**: Click the star icon to bookmark frequently used queries
+- **Edit**: Click the edit icon to modify name, description, visibility, or tags
+- **Delete**: Click the trash icon to remove a query (cannot be undone)
+- **Right-click**: Context menu with Load, Star, Edit, and Delete options
 
 ## Table Interactions
 
@@ -355,7 +390,10 @@ GET /query/{namespace}/{table_name}/count
 | `sql-generator.ts` | `ui/components/query/visual-builder/` | Generates SQL from visual state |
 | `results-panel.tsx` | `ui/components/query/` | Query results display |
 | `query-history.tsx` | `ui/components/query/` | Query history panel |
-| `saved-queries.tsx` | `ui/components/query/` | Saved queries panel |
+| `saved-queries.tsx` | `ui/components/query/` | Saved queries panel (Gists integration) |
+| `save-query-dialog.tsx` | `ui/components/query/` | Save query dialog with visibility/tags |
+| `migration-dialog.tsx` | `ui/components/query/` | localStorage to Gists migration prompt |
+| `migration-utils.ts` | `ui/components/query/` | Migration detection and execution utilities |
 
 ## Notes
 
@@ -364,4 +402,6 @@ GET /query/{namespace}/{table_name}/count
 - Use LIMIT clause for large tables
 - Results can be exported to CSV
 - Query history is stored in browser localStorage
+- **Saved queries are stored as SQL Gists** in the database (not localStorage)
 - Visual builder state is not persisted between sessions
+- Legacy localStorage queries are automatically detected with a migration prompt

@@ -12,6 +12,7 @@ import {
   HardDrive,
   LogOut,
   Search,
+  Settings,
   ShieldAlert,
   Upload,
   User,
@@ -27,6 +28,7 @@ import { QueryTab } from "@/components/query/query-tab";
 import { LogsTab } from "@/components/logs/logs-tab";
 import { BiTab } from "@/components/bi/bi-tab";
 import { NotebookTab } from "@/components/notebook/notebook-tab";
+import { SchedulerTab } from "@/components/scheduler/scheduler-tab";
 import { getHealth, getStorage, StorageInfo } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -208,7 +210,7 @@ export default function Home() {
                 {canRead("bi") && (
                   <TabsTrigger value="bi" className="flex items-center gap-2">
                     <BarChart3 className="h-4 w-4" />
-                    BI
+                    Insights
                   </TabsTrigger>
                 )}
                 {canRead("notebook") && (
@@ -232,7 +234,7 @@ export default function Home() {
                   </TabsTrigger>
                 )}
                 {canRead("scheduler") && (
-                  <TabsTrigger value="scheduler" disabled className="flex items-center gap-2">
+                  <TabsTrigger value="scheduler" className="flex items-center gap-2">
                     <Calendar className="h-4 w-4" />
                     Scheduler
                   </TabsTrigger>
@@ -290,6 +292,10 @@ export default function Home() {
                   <DropdownMenuItem onClick={openGistsWindow}>
                     <Code className="mr-2 h-4 w-4" />
                     My Gists
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => router.push("/settings")}>
+                    <Settings className="mr-2 h-4 w-4" />
+                    Settings
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={handleLogout} className="text-red-600 focus:text-red-600">
@@ -352,16 +358,7 @@ export default function Home() {
 
         {canRead("scheduler") && (
           <TabsContent value="scheduler" className="h-full overflow-hidden mt-0">
-            <div className="h-full flex items-center justify-center">
-              <div className="text-center space-y-4">
-                <Calendar className="h-16 w-16 mx-auto text-muted-foreground" />
-                <h2 className="text-2xl font-semibold">Scheduler</h2>
-                <p className="text-muted-foreground">Coming Soon</p>
-                <p className="text-sm text-muted-foreground max-w-md">
-                  Schedule and automate data pipelines, ingestion jobs, and query executions.
-                </p>
-              </div>
-            </div>
+            <SchedulerTab />
           </TabsContent>
         )}
       </main>

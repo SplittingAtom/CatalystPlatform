@@ -580,6 +580,7 @@ class SessionStartResponse(BaseModel):
     schema_: list[dict[str, Any]] = Field(serialization_alias="schema")
     row_count: int
     data: Optional[dict[str, Any]] = None
+    engine: Literal["polars", "pandas"] = "polars"
 
 
 class ExecuteRequest(BaseModel):
@@ -637,6 +638,7 @@ class SessionState(BaseModel):
     history_length: int
     can_undo: bool
     applied_operations: list[Operation]
+    engine: Literal["polars", "pandas"] = "polars"
 
 
 class PipelineRequest(BaseModel):

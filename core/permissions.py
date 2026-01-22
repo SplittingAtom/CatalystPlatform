@@ -1,6 +1,5 @@
 """Permission resolution and access control for Catalyst Data Platform."""
 
-from typing import Optional
 from uuid import UUID
 
 from models.auth import (

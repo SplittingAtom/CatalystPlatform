@@ -5,8 +5,11 @@
 import { getSessionId } from "./bi-session";
 import { getAuthToken } from "./api";
 import type {
+  AttachGistRequest,
+  AttachGistResponse,
   Chart,
   ChartCreate,
+  ChartSchemaResponse,
   ChartUpdate,
   ChartExecuteRequest,
   ChartExecuteResponse,
@@ -19,6 +22,7 @@ import type {
   DashboardVersion,
   DuplicateDashboardRequest,
   ExecuteAllResponse,
+  QuickChartCreate,
   RestoreVersionRequest,
   Template,
   TemplateListResponse,
@@ -254,6 +258,41 @@ export async function deleteChart(
     `/bi/charts/${chartId}`,
     { method: "DELETE" }
   );
+}
+
+/**
+ * Attach a gist to a chart as its data source
+ */
+export async function attachGistToChart(
+  chartId: string,
+  request: AttachGistRequest
+): Promise<ApiResponse<AttachGistResponse>> {
+  return fetchBiApi<AttachGistResponse>(`/bi/charts/${chartId}/attach-gist`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+/**
+ * Get the schema of a chart's data source
+ */
+export async function getChartSchema(
+  chartId: string
+): Promise<ApiResponse<ChartSchemaResponse>> {
+  return fetchBiApi<ChartSchemaResponse>(`/bi/charts/${chartId}/schema`);
+}
+
+/**
+ * Create a quick chart (for drag-drop)
+ */
+export async function createQuickChart(
+  dashboardId: string,
+  request: QuickChartCreate
+): Promise<ApiResponse<Chart>> {
+  return fetchBiApi<Chart>(`/bi/dashboards/${dashboardId}/charts/quick`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
 }
 
 // ============================================================================

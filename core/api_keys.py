@@ -1,6 +1,5 @@
 """API key generation and verification utilities for Catalyst Data Platform."""
 
-import hashlib
 import secrets
 from typing import Optional, Tuple
 

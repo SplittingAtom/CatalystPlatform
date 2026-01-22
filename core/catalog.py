@@ -1,5 +1,6 @@
-"""Iceberg catalog management."""
+"""Iceberg catalog management with multi-bucket support."""
 
+import logging
 from typing import Any, Optional
 
 import pyarrow as pa
@@ -20,7 +21,11 @@ from pyiceberg.types import (
 )
 
 from config import get_settings
-from models import Database, Domain, Field, Quality, Table
+from config.settings import get_app_db_uri, is_feature_enabled
+from models import Database, Domain, Table
+from models.storage import BucketResolution, StorageTier
+
+logger = logging.getLogger(__name__)
 
 
 # Mapping from simple type names to Iceberg types
@@ -80,15 +85,31 @@ def arrow_type_to_iceberg(arrow_type: pa.DataType) -> str:
 
 
 class Catalog:
-    """Manages the Iceberg catalog and table operations."""
+    """Manages the Iceberg catalog and table operations with multi-bucket support."""
 
     def __init__(self):
         self.settings = get_settings()
         self._catalog: Optional[SqlCatalog] = None
+        self._bucket_catalogs: dict[str, SqlCatalog] = {}  # Cache catalogs by bucket
+        self._storage_repo = None
+
+    def _get_storage_repository(self):
+        """Lazy-load the storage repository."""
+        if self._storage_repo is None:
+            db_uri = get_app_db_uri()
+            if db_uri and is_feature_enabled("multi_bucket_storage"):
+                from core.storage_repository import StorageRepository
+
+                self._storage_repo = StorageRepository(db_uri)
+        return self._storage_repo
+
+    def _is_multi_bucket_enabled(self) -> bool:
+        """Check if multi-bucket storage is enabled."""
+        return is_feature_enabled("multi_bucket_storage")
 
     @property
     def catalog(self) -> SqlCatalog:
-        """Lazy-load the catalog connection."""
+        """Lazy-load the default catalog connection."""
         if self._catalog is None:
             self._catalog = load_catalog(
                 self.settings.catalog.name,
@@ -104,6 +125,63 @@ class Catalog:
                 },
             )
         return self._catalog
+
+    def _get_catalog_for_bucket(self, bucket: BucketResolution) -> SqlCatalog:
+        """Get or create a catalog instance for a specific bucket.
+
+        This allows tables to be stored in different S3 buckets based on tier.
+        """
+        cache_key = f"{bucket.bucket_name}:{bucket.endpoint}"
+
+        if cache_key not in self._bucket_catalogs:
+            # Use bucket-specific credentials if available, otherwise fall back to default
+            access_key = bucket.access_key_id or self.settings.s3.access_key
+            secret_key = bucket.secret_access_key or self.settings.s3.secret_key
+
+            self._bucket_catalogs[cache_key] = load_catalog(
+                self.settings.catalog.name,
+                **{
+                    "type": "sql",
+                    "uri": self.settings.catalog.database_uri,
+                    "warehouse": bucket.warehouse_path,
+                    "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
+                    "s3.endpoint": bucket.endpoint,
+                    "s3.access-key-id": access_key,
+                    "s3.secret-access-key": secret_key,
+                    "s3.region": bucket.region,
+                },
+            )
+            logger.info(f"Created catalog for bucket: {bucket.bucket_name}")
+
+        return self._bucket_catalogs[cache_key]
+
+    def resolve_bucket_for_tier(self, tier: StorageTier, namespace: Optional[str] = None) -> Optional[BucketResolution]:
+        """Resolve the appropriate bucket for a tier and optional namespace.
+
+        Returns None if multi-bucket is disabled or no bucket is configured.
+        """
+        if not self._is_multi_bucket_enabled():
+            return None
+
+        storage_repo = self._get_storage_repository()
+        if not storage_repo:
+            return None
+
+        if namespace:
+            return storage_repo.resolve_bucket(namespace, tier)
+        else:
+            return storage_repo.get_bucket_for_tier(tier)
+
+    def get_catalog_for_tier(self, tier: StorageTier, namespace: Optional[str] = None) -> SqlCatalog:
+        """Get the appropriate catalog for a tier.
+
+        If multi-bucket is enabled and a bucket is configured for this tier,
+        returns a catalog configured for that bucket. Otherwise returns the default catalog.
+        """
+        bucket = self.resolve_bucket_for_tier(tier, namespace)
+        if bucket:
+            return self._get_catalog_for_bucket(bucket)
+        return self.catalog
 
     def _build_schema(self, table: Table) -> Schema:
         """Convert our Table model to an Iceberg Schema."""
@@ -134,35 +212,71 @@ class Catalog:
         return namespace
 
     def create_namespace_from_models(self, domain: Domain, database: Database) -> str:
-        """Create a namespace from domain/database models."""
+        """Create a namespace from domain/database models.
+
+        If multi-bucket storage is enabled, creates namespace in the appropriate bucket.
+        """
         namespace = f"{domain.name}.{database.name}"
         properties = {
             "domain": domain.name,
             "quality": database.quality.value,
             "description": database.description or "",
         }
-        return self.create_namespace(namespace, properties)
+
+        # Get the appropriate catalog based on tier
+        tier = StorageTier(database.quality.value)
+        target_catalog = self.get_catalog_for_tier(tier, namespace)
+
+        from pyiceberg.exceptions import NamespaceAlreadyExistsError
+
+        try:
+            target_catalog.create_namespace(namespace, properties=properties)
+        except NamespaceAlreadyExistsError:
+            pass
+
+        return namespace
 
     def create_table(self, domain: Domain, database: Database, table: Table) -> str:
-        """Create an Iceberg table from our Table model."""
-        namespace = self.create_namespace_from_models(domain, database)
+        """Create an Iceberg table from our Table model.
+
+        If multi-bucket storage is enabled, creates table in the bucket
+        configured for the database's quality tier.
+        """
+        namespace = f"{domain.name}.{database.name}"
         full_name = f"{namespace}.{table.name}"
 
+        # Get the appropriate catalog based on tier
+        tier = StorageTier(database.quality.value)
+        target_catalog = self.get_catalog_for_tier(tier, namespace)
+
+        # Ensure namespace exists in target catalog
+        self.create_namespace_from_models(domain, database)
+
         # Check if table exists
-        existing_tables = [t[2] for t in self.catalog.list_tables(namespace)]
+        existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
         if table.name in existing_tables:
             return full_name
 
         schema = self._build_schema(table)
-        self.catalog.create_table(
+
+        # Build properties including bucket info if multi-bucket enabled
+        properties = {
+            "description": table.description or "",
+            "domain": domain.name,
+            "database": database.name,
+            "quality": database.quality.value,
+        }
+
+        # Add bucket info to properties for traceability
+        bucket = self.resolve_bucket_for_tier(tier, namespace)
+        if bucket:
+            properties["storage.bucket"] = bucket.bucket_name
+            properties["storage.resolution_method"] = bucket.resolution_method
+
+        target_catalog.create_table(
             identifier=full_name,
             schema=schema,
-            properties={
-                "description": table.description or "",
-                "domain": domain.name,
-                "database": database.name,
-                "quality": database.quality.value,
-            },
+            properties=properties,
         )
         return full_name
 
@@ -172,15 +286,44 @@ class Catalog:
         table_name: str,
         arrow_schema: pa.Schema,
         properties: Optional[dict[str, str]] = None,
+        tier: Optional[StorageTier] = None,
     ) -> str:
-        """Create an Iceberg table from an Arrow schema."""
+        """Create an Iceberg table from an Arrow schema.
+
+        Args:
+            namespace: The namespace (domain.database format)
+            table_name: Name for the new table
+            arrow_schema: PyArrow schema defining the table structure
+            properties: Optional table properties
+            tier: Optional quality tier for bucket routing (defaults to bronze)
+        """
+        # Determine tier from namespace or default to bronze
+        if tier is None:
+            # Try to extract tier from namespace (e.g., "baseball.bronze" -> bronze)
+            parts = namespace.split(".")
+            if len(parts) >= 2:
+                try:
+                    tier = StorageTier(parts[1].lower())
+                except ValueError:
+                    tier = StorageTier.BRONZE
+            else:
+                tier = StorageTier.BRONZE
+
+        # Get the appropriate catalog based on tier
+        target_catalog = self.get_catalog_for_tier(tier, namespace)
+
         # Ensure namespace exists
-        self.create_namespace(namespace)
+        from pyiceberg.exceptions import NamespaceAlreadyExistsError
+
+        try:
+            target_catalog.create_namespace(namespace, properties={})
+        except NamespaceAlreadyExistsError:
+            pass
 
         full_name = f"{namespace}.{table_name}"
 
         # Check if table exists
-        existing_tables = [t[2] for t in self.catalog.list_tables(namespace)]
+        existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
         if table_name in existing_tables:
             return full_name
 
@@ -199,10 +342,18 @@ class Catalog:
             )
 
         schema = Schema(*fields)
-        self.catalog.create_table(
+
+        # Build properties with bucket info
+        table_properties = dict(properties or {})
+        bucket = self.resolve_bucket_for_tier(tier, namespace)
+        if bucket:
+            table_properties["storage.bucket"] = bucket.bucket_name
+            table_properties["storage.resolution_method"] = bucket.resolution_method
+
+        target_catalog.create_table(
             identifier=full_name,
             schema=schema,
-            properties=properties or {},
+            properties=table_properties,
         )
         return full_name
 

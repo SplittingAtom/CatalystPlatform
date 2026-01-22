@@ -103,6 +103,19 @@ const MODULES: Module[] = [
 
 const ACCESS_LEVELS: AccessLevel[] = ["none", "reader", "contributor"];
 
+const MODULE_DISPLAY_NAMES: Record<Module, string> = {
+  catalog: "Catalog",
+  ingestion: "Ingestion",
+  wrangling: "Wrangling",
+  query: "Query",
+  bi: "Insights",
+  notebook: "Notebook",
+  logs: "Logs",
+  scheduler: "Scheduler",
+  configurations: "Configurations",
+  user_management: "User Management",
+};
+
 function PermissionMatrix({
   permissions,
   onChange,
@@ -141,8 +154,8 @@ function PermissionMatrix({
         <TableBody>
           {MODULES.map((module) => (
             <TableRow key={module}>
-              <TableCell className="font-medium capitalize">
-                {module.replace("_", " ")}
+              <TableCell className="font-medium">
+                {MODULE_DISPLAY_NAMES[module]}
               </TableCell>
               {ACCESS_LEVELS.map((level) => (
                 <TableCell key={level} className="text-center">
@@ -369,14 +382,14 @@ function UsersTab() {
             <div className="space-y-2">
               <Label htmlFor="role">Role</Label>
               <Select
-                value={formData.role_id}
-                onValueChange={(value) => setFormData({ ...formData, role_id: value })}
+                value={formData.role_id || "_none"}
+                onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="Select a role" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">No role</SelectItem>
+                  <SelectItem value="_none">No role</SelectItem>
                   {roles.map((role) => (
                     <SelectItem key={role.id} value={role.id}>
                       {role.name}
@@ -1123,14 +1136,14 @@ function ServiceAccountsTab() {
               <div className="space-y-2">
                 <Label htmlFor="role">Role (optional)</Label>
                 <Select
-                  value={formData.role_id}
-                  onValueChange={(value) => setFormData({ ...formData, role_id: value })}
+                  value={formData.role_id || "_none"}
+                  onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Select a role" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">No role</SelectItem>
+                    <SelectItem value="_none">No role</SelectItem>
                     {roles.map((role) => (
                       <SelectItem key={role.id} value={role.id}>
                         {role.name}

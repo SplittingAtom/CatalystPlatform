@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Bookmark, FolderPlus } from "lucide-react";
+import { Bookmark, FolderPlus, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,15 +21,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { SavedQuery } from "./saved-queries";
+import { GistVisibilitySelector } from "@/components/gists/gist-visibility-selector";
+import { GistTagsInput } from "@/components/gists/gist-tags-input";
+import type { Gist, GistCreate, GistUpdate, GistVisibility } from "@/types/gists";
+import { FOLDER_TAG_PREFIX } from "@/types/gists";
 
 interface SaveQueryDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSave: (query: Omit<SavedQuery, "id" | "createdAt" | "updatedAt">) => void;
+  onSave: (data: GistCreate | GistUpdate, gistId?: string) => Promise<void>;
   currentSql: string;
   existingFolders: string[];
-  editingQuery?: SavedQuery | null;
+  editingGist?: Gist | null;
+  isSaving?: boolean;
 }
 
 export function SaveQueryDialog({
@@ -38,49 +42,104 @@ export function SaveQueryDialog({
   onSave,
   currentSql,
   existingFolders,
-  editingQuery,
+  editingGist,
+  isSaving = false,
 }: SaveQueryDialogProps) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [folder, setFolder] = useState("");
   const [newFolder, setNewFolder] = useState("");
   const [showNewFolder, setShowNewFolder] = useState(false);
+  const [visibility, setVisibility] = useState<GistVisibility>("private");
+  const [groupIds, setGroupIds] = useState<string[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
 
-  // Reset form when dialog opens/closes or editing query changes
+  // Reset form when dialog opens/closes or editing gist changes
   useEffect(() => {
     if (open) {
-      if (editingQuery) {
-        setName(editingQuery.name);
-        setDescription(editingQuery.description || "");
-        setFolder(editingQuery.folder || "");
+      if (editingGist) {
+        setName(editingGist.title);
+        setDescription(editingGist.description || "");
+        setVisibility(editingGist.visibility);
+        setGroupIds(editingGist.groups?.map((g) => g.group_id) || []);
+
+        // Extract folder and non-folder tags
+        const folderTag = editingGist.tags.find((t) =>
+          t.name.startsWith(FOLDER_TAG_PREFIX)
+        );
+        const otherTags = editingGist.tags
+          .filter((t) => !t.name.startsWith(FOLDER_TAG_PREFIX))
+          .map((t) => t.name);
+
+        if (folderTag) {
+          // Convert folder tag back to readable name
+          const folderName = folderTag.name
+            .slice(FOLDER_TAG_PREFIX.length)
+            .replace(/-/g, " ");
+          // Capitalize first letter of each word
+          setFolder(
+            folderName
+              .split(" ")
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(" ")
+          );
+        } else {
+          setFolder("");
+        }
+        setTags(otherTags);
       } else {
         setName("");
         setDescription("");
         setFolder("");
+        setVisibility("private");
+        setGroupIds([]);
+        setTags([]);
       }
       setNewFolder("");
       setShowNewFolder(false);
     }
-  }, [open, editingQuery]);
+  }, [open, editingGist]);
 
-  function handleSave() {
+  async function handleSave() {
     if (!name.trim()) return;
 
     const finalFolder = showNewFolder ? newFolder.trim() : folder;
 
-    onSave({
-      name: name.trim(),
-      description: description.trim() || undefined,
-      sql: editingQuery?.sql || currentSql,
-      folder: finalFolder || undefined,
-    });
+    // Convert folder to tag
+    const folderTag = finalFolder
+      ? `${FOLDER_TAG_PREFIX}${finalFolder.toLowerCase().replace(/\s+/g, "-")}`
+      : null;
 
-    // Reset form
-    setName("");
-    setDescription("");
-    setFolder("");
-    setNewFolder("");
-    setShowNewFolder(false);
+    // Combine folder tag with other tags (filter out any existing folder tags from user tags)
+    const allTags = [
+      ...(folderTag ? [folderTag] : []),
+      ...tags.filter((t) => !t.startsWith(FOLDER_TAG_PREFIX)),
+    ];
+
+    if (editingGist) {
+      // Update existing gist
+      const update: GistUpdate = {
+        title: name.trim(),
+        description: description.trim() || undefined,
+        visibility,
+        group_ids: visibility === "group" ? groupIds : undefined,
+        tags: allTags,
+        change_reason: "Updated via query editor",
+      };
+      await onSave(update, editingGist.id);
+    } else {
+      // Create new gist
+      const create: GistCreate = {
+        title: name.trim(),
+        description: description.trim() || undefined,
+        language: "sql",
+        content: currentSql,
+        visibility,
+        group_ids: visibility === "group" ? groupIds : undefined,
+        tags: allTags,
+      };
+      await onSave(create);
+    }
   }
 
   function generateNameFromSql(sql: string): string {
@@ -100,19 +159,30 @@ export function SaveQueryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Bookmark className="h-5 w-5" />
-            {editingQuery ? "Edit Saved Query" : "Save Query"}
+            {editingGist ? "Edit Saved Query" : "Save Query"}
           </DialogTitle>
           <DialogDescription>
-            {editingQuery
+            {editingGist
               ? "Update the details of your saved query."
-              : "Save this query for quick access later."}
+              : "Save this query for quick access later. You can share it with your team or keep it private."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-4">
+          {/* Visibility */}
+          <div className="grid gap-2">
+            <Label>Visibility</Label>
+            <GistVisibilitySelector
+              visibility={visibility}
+              onVisibilityChange={setVisibility}
+              groupIds={groupIds}
+              onGroupIdsChange={setGroupIds}
+            />
+          </div>
+
           {/* Name */}
           <div className="grid gap-2">
             <Label htmlFor="name">Name</Label>
@@ -162,13 +232,13 @@ export function SaveQueryDialog({
               </div>
             ) : (
               <div className="flex gap-2">
-                <Select value={folder} onValueChange={setFolder}>
+                <Select value={folder || "__none__"} onValueChange={(v) => setFolder(v === "__none__" ? "" : v)}>
                   <SelectTrigger className="flex-1">
                     <SelectValue placeholder="Select folder..." />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">No folder</SelectItem>
-                    {existingFolders.map((f) => (
+                    <SelectItem value="__none__">No folder</SelectItem>
+                    {existingFolders.filter((f) => f && f.trim()).map((f) => (
                       <SelectItem key={f} value={f}>
                         {f}
                       </SelectItem>
@@ -188,22 +258,38 @@ export function SaveQueryDialog({
             )}
           </div>
 
+          {/* Tags */}
+          <GistTagsInput
+            tags={tags}
+            onTagsChange={setTags}
+            maxTags={9} // Leave room for folder tag
+          />
+
           {/* SQL Preview */}
           <div className="grid gap-2">
             <Label>SQL</Label>
             <div className="bg-muted rounded-md p-2 font-mono text-xs max-h-24 overflow-auto">
               <pre className="whitespace-pre-wrap">
-                {editingQuery?.sql || currentSql}
+                {editingGist?.content || currentSql}
               </pre>
             </div>
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving}>
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={!name.trim()}>
-            {editingQuery ? "Update" : "Save"}
+          <Button onClick={handleSave} disabled={!name.trim() || isSaving}>
+            {isSaving ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Saving...
+              </>
+            ) : editingGist ? (
+              "Update"
+            ) : (
+              "Save"
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

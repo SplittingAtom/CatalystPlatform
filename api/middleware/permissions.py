@@ -1,16 +1,15 @@
 """Permission guards for FastAPI route protection."""
 
 import logging
-from functools import wraps
-from typing import Callable, Optional
+from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
 
-from config.settings import get_settings, is_auth_enabled
-from core.permissions import can_read, can_write, has_access
+from config.settings import is_auth_enabled, get_app_db_uri
+from core.permissions import has_access
 from models.auth import AccessLevel, CurrentUser, Module
 
-from .auth import get_current_user, get_optional_user
+from .auth import get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -173,14 +172,10 @@ def _log_permission_denied(
 ) -> None:
     """Log a permission denied event to the audit log."""
     try:
-        settings = get_settings()
-        if settings.catalog.db_backend == "postgresql":
+        conn_string = get_app_db_uri()
+        if conn_string:
             from core.auth_repository import AuthRepository
 
-            conn_string = (
-                f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
-                f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
-            )
             auth_repo = AuthRepository(conn_string)
 
             # Get client IP

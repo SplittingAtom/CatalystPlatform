@@ -2,7 +2,7 @@
 
 import os
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/config", tags=["Configuration"])
@@ -29,14 +29,11 @@ class S3ConfigResponse(BaseModel):
 class CatalogConfigResponse(BaseModel):
     """Catalog configuration response model."""
     name: str
-    db_backend: str  # 'sqlite' or 'postgresql'
-    # SQLite settings
-    db_path: Optional[str] = None
     # PostgreSQL settings
-    pg_host: Optional[str] = None
-    pg_port: Optional[int] = None
-    pg_database: Optional[str] = None
-    pg_user: Optional[str] = None
+    pg_host: str
+    pg_port: int
+    pg_database: str
+    pg_user: str
 
 
 class ConfigResponse(BaseModel):
@@ -73,18 +70,12 @@ def get_config():
         region=os.getenv("S3_REGION", "us-east-1"),
     )
 
-    db_backend = os.getenv("CATALOG_DB_BACKEND", "sqlite")
-
     catalog_config = CatalogConfigResponse(
         name=os.getenv("CATALOG_NAME", "catalyst"),
-        db_backend=db_backend,
-        # SQLite settings
-        db_path=os.getenv("CATALOG_DB_PATH") if db_backend == "sqlite" else None,
-        # PostgreSQL settings
-        pg_host=os.getenv("CATALOG_PG_HOST") if db_backend == "postgresql" else None,
-        pg_port=int(os.getenv("CATALOG_PG_PORT", "5432")) if db_backend == "postgresql" else None,
-        pg_database=os.getenv("CATALOG_PG_DATABASE") if db_backend == "postgresql" else None,
-        pg_user=os.getenv("CATALOG_PG_USER") if db_backend == "postgresql" else None,
+        pg_host=os.getenv("CATALOG_PG_HOST", "localhost"),
+        pg_port=int(os.getenv("CATALOG_PG_PORT", "5432")),
+        pg_database=os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog"),
+        pg_user=os.getenv("CATALOG_PG_USER", "catalyst"),
     )
 
     return ConfigResponse(s3=s3_config, catalog=catalog_config)
@@ -218,14 +209,6 @@ def test_s3_connection(config: S3ConfigRequest):
 @router.get("/postgres/status", response_model=TestConnectionResponse)
 def get_postgres_status():
     """Check PostgreSQL connection status."""
-    db_backend = os.getenv("CATALOG_DB_BACKEND", "sqlite")
-
-    if db_backend != "postgresql":
-        return TestConnectionResponse(
-            success=False,
-            error="PostgreSQL is not configured as the catalog backend"
-        )
-
     try:
         import psycopg2
 

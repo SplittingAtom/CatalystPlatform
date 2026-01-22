@@ -33,6 +33,7 @@ class DataSourceType(str, Enum):
 
     SQL = "sql"
     VISUAL = "visual"
+    GIST = "gist"  # SQL from a saved gist
 
 
 class ChangeType(str, Enum):
@@ -111,7 +112,17 @@ class VisualDataSource(BaseModel):
     limit: Optional[int] = Field(default=1000, description="Row limit")
 
 
-DataSource = Union[SqlDataSource, VisualDataSource]
+class GistDataSource(BaseModel):
+    """Gist-based data source - SQL from a saved gist."""
+
+    type: DataSourceType = Field(default=DataSourceType.GIST)
+    gist_id: str = Field(..., description="UUID of the gist containing SQL")
+    gist_version: Optional[int] = Field(default=None, description="Pin to specific version (null = latest)")
+    resolved_sql: Optional[str] = Field(default=None, description="Cached SQL from gist (populated on resolve)")
+    parameters: Optional[dict[str, Any]] = Field(default=None, description="Query parameters")
+
+
+DataSource = Union[SqlDataSource, VisualDataSource, GistDataSource]
 
 
 class FilterConfig(BaseModel):
@@ -378,3 +389,49 @@ class DuplicateDashboardRequest(BaseModel):
     """Request model for duplicating a dashboard."""
 
     name: Optional[str] = Field(default=None, description="New dashboard name (defaults to 'Copy of X')")
+
+
+# ============================================================================
+# Gist Integration Models
+# ============================================================================
+
+
+class AttachGistRequest(BaseModel):
+    """Request model for attaching a gist to a chart."""
+
+    gist_id: str = Field(..., description="UUID of the gist to attach")
+    version: Optional[int] = Field(default=None, description="Pin to specific version (null = latest)")
+
+
+class AttachGistResponse(BaseModel):
+    """Response model for attaching a gist to a chart."""
+
+    chart_id: str
+    gist_id: str
+    gist_title: str
+    gist_version: int
+    schema_: list[dict[str, str]] = Field(serialization_alias="schema", description="Column schema")
+    sample_data: dict[str, list[Any]] = Field(default_factory=dict, description="Sample rows for preview")
+    row_count: int = Field(default=0, description="Total rows from sample query")
+
+
+class ChartSchemaResponse(BaseModel):
+    """Response model for chart schema (columns available for mapping)."""
+
+    chart_id: str
+    schema_: list[dict[str, str]] = Field(serialization_alias="schema", description="Column schema")
+    numeric_columns: list[str] = Field(default_factory=list, description="Columns suitable for Y-axis")
+    category_columns: list[str] = Field(default_factory=list, description="Columns suitable for X-axis")
+    date_columns: list[str] = Field(default_factory=list, description="Date/timestamp columns")
+
+
+# ============================================================================
+# Quick Chart Creation (for drag-drop)
+# ============================================================================
+
+
+class QuickChartCreate(BaseModel):
+    """Request model for quick chart creation from drag-drop."""
+
+    chart_type: ChartType = Field(..., description="Type of chart")
+    position: Optional[LayoutConfig] = Field(default=None, description="Grid position")

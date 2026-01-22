@@ -198,3 +198,13 @@ export const VISIBILITY_DESCRIPTIONS: Record<GistVisibility, string> = {
   group: "Members of selected groups can see this gist",
   public: "Anyone in the organization can see this gist",
 };
+
+// ============================================================================
+// Saved Queries Integration
+// ============================================================================
+
+/**
+ * Prefix for folder tags when saving queries as gists.
+ * Folders are stored as tags with this prefix (e.g., "folder-analytics").
+ */
+export const FOLDER_TAG_PREFIX = "folder-";

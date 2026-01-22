@@ -27,7 +27,7 @@ class S3Config:
         return f"s3://{self.bucket}/warehouse"
 
 
-# Project root directory (where catalog.db lives)
+# Project root directory
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -93,19 +93,10 @@ class AuthConfig:
 
 @dataclass
 class CatalogConfig:
-    """Iceberg catalog configuration with PostgreSQL support."""
+    """Iceberg catalog configuration with PostgreSQL."""
 
     name: str = "catalyst"
     catalog_type: str = "sql"
-
-    # Database backend: 'sqlite' or 'postgresql'
-    db_backend: str = os.getenv("CATALOG_DB_BACKEND", "sqlite")
-
-    # SQLite settings (legacy)
-    sqlite_path: str = os.getenv(
-        "CATALOG_DB_PATH",
-        os.path.join(PROJECT_ROOT, "catalog.db")
-    )
 
     # PostgreSQL settings
     pg_host: str = os.getenv("CATALOG_PG_HOST", "localhost")
@@ -116,18 +107,71 @@ class CatalogConfig:
 
     @property
     def database_uri(self) -> str:
-        """Get the database URI based on backend type."""
-        if self.db_backend == "postgresql":
-            return (
-                f"postgresql+psycopg2://{self.pg_user}:{self.pg_password}"
-                f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
-            )
-        return f"sqlite:///{self.sqlite_path}"
+        """Get the PostgreSQL database URI."""
+        return (
+            f"postgresql+psycopg2://{self.pg_user}:{self.pg_password}"
+            f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
+        )
 
-    # Legacy property for backwards compatibility
+
+@dataclass
+class AppDbConfig:
+    """Application database configuration (Supabase PostgreSQL).
+
+    This database holds config, auth, BI, and gists tables.
+    Separate from the Iceberg catalog database.
+    """
+
+    pg_host: str = os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost"))
+    pg_port: int = int(os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433")))
+    pg_database: str = os.getenv("APP_DB_DATABASE", "postgres")
+    pg_user: str = os.getenv("APP_DB_USER", "supabase")
+    pg_password: str = os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", ""))
+
     @property
-    def database_path(self) -> str:
-        return self.sqlite_path
+    def database_uri(self) -> str:
+        """Get the PostgreSQL database URI."""
+        return (
+            f"postgresql://{self.pg_user}:{self.pg_password}"
+            f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
+        )
+
+    @property
+    def database_uri_psycopg2(self) -> str:
+        """Get the PostgreSQL database URI for psycopg2."""
+        return (
+            f"postgresql+psycopg2://{self.pg_user}:{self.pg_password}"
+            f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
+        )
+
+
+@dataclass
+class SchedulerConfig:
+    """Scheduler background execution configuration."""
+
+    # Whether scheduler background execution is enabled
+    enabled: bool = os.getenv("SCHEDULER_ENABLED", "true").lower() == "true"
+
+    # Seconds between cron checks (how often to poll for due jobs)
+    check_interval: int = int(os.getenv("SCHEDULER_CHECK_INTERVAL", "60"))
+
+    # Number of worker processes for Dramatiq
+    worker_processes: int = int(os.getenv("SCHEDULER_WORKER_PROCESSES", "2"))
+
+    # Threads per worker for Dramatiq
+    worker_threads: int = int(os.getenv("SCHEDULER_WORKER_THREADS", "10"))
+
+    # Default job timeout in seconds
+    default_timeout: int = int(os.getenv("SCHEDULER_DEFAULT_TIMEOUT", "3600"))
+
+    # Default max retries for failed jobs
+    max_retries: int = int(os.getenv("SCHEDULER_MAX_RETRIES", "3"))
+
+    # Minimum backoff time in milliseconds for retries
+    min_backoff_ms: int = int(os.getenv("SCHEDULER_MIN_BACKOFF_MS", "1000"))
+
+    # Maximum backoff time in milliseconds for retries
+    max_backoff_ms: int = int(os.getenv("SCHEDULER_MAX_BACKOFF_MS", "300000"))
 
 
 @dataclass
@@ -138,6 +182,8 @@ class Settings:
     catalog: CatalogConfig = field(default_factory=CatalogConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     cors: CorsConfig = field(default_factory=CorsConfig)
+    app_db: AppDbConfig = field(default_factory=AppDbConfig)
+    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -151,8 +197,6 @@ class Settings:
         )
         catalog = CatalogConfig(
             name=os.getenv("CATALOG_NAME", CatalogConfig.name),
-            db_backend=os.getenv("CATALOG_DB_BACKEND", "sqlite"),
-            sqlite_path=os.getenv("CATALOG_DB_PATH", CatalogConfig.sqlite_path),
             pg_host=os.getenv("CATALOG_PG_HOST", CatalogConfig.pg_host),
             pg_port=int(os.getenv("CATALOG_PG_PORT", str(CatalogConfig.pg_port))),
             pg_database=os.getenv("CATALOG_PG_DATABASE", CatalogConfig.pg_database),
@@ -168,7 +212,14 @@ class Settings:
             refresh_token_lifetime_seconds=int(os.getenv("AUTH_REFRESH_LIFETIME", "604800")),
             api_key_prefix=os.getenv("AUTH_API_KEY_PREFIX", "sk_live_"),
         )
-        return cls(s3=s3, catalog=catalog, auth=auth)
+        app_db = AppDbConfig(
+            pg_host=os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost")),
+            pg_port=int(os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433"))),
+            pg_database=os.getenv("APP_DB_DATABASE", "postgres"),
+            pg_user=os.getenv("APP_DB_USER", "supabase"),
+            pg_password=os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", "")),
+        )
+        return cls(s3=s3, catalog=catalog, auth=auth, app_db=app_db)
 
 
 @lru_cache
@@ -189,8 +240,6 @@ CONFIG_KEY_MAPPING = {
     "s3.bucket": "S3_BUCKET",
     "s3.region": "S3_REGION",
     "catalog.name": "CATALOG_NAME",
-    "catalog.db_backend": "CATALOG_DB_BACKEND",
-    "catalog.db_path": "CATALOG_DB_PATH",
     "catalog.pg_host": "CATALOG_PG_HOST",
     "catalog.pg_port": "CATALOG_PG_PORT",
     "catalog.pg_database": "CATALOG_PG_DATABASE",
@@ -340,8 +389,6 @@ class HybridConfigLoader:
 
         catalog = CatalogConfig(
             name=self.get("catalog.name", "catalyst"),
-            db_backend=self.get("catalog.db_backend", "sqlite"),
-            sqlite_path=self.get("catalog.db_path", os.path.join(PROJECT_ROOT, "catalog.db")),
             pg_host=self.get("catalog.pg_host", "localhost"),
             pg_port=int(self.get("catalog.pg_port", 5432)),
             pg_database=self.get("catalog.pg_database", "iceberg_catalog"),
@@ -357,19 +404,22 @@ _hybrid_loader: Optional[HybridConfigLoader] = None
 
 
 def _build_config_db_uri() -> Optional[str]:
-    """Build database URI for config repository."""
-    db_backend = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+    """Build database URI for config repository (App Database / Supabase)."""
+    host = os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost"))
+    port = os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433"))
+    database = os.getenv("APP_DB_DATABASE", "postgres")
+    user = os.getenv("APP_DB_USER", "supabase")
+    password = os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", ""))
 
-    if db_backend != "postgresql":
+    if not password:
         return None
 
-    host = os.getenv("CATALOG_PG_HOST", "localhost")
-    port = os.getenv("CATALOG_PG_PORT", "5432")
-    database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
-    user = os.getenv("CATALOG_PG_USER", "catalyst")
-    password = os.getenv("CATALOG_PG_PASSWORD", "")
-
     return f"postgresql://{user}:{password}@{host}:{port}/{database}"
+
+
+def get_app_db_uri() -> Optional[str]:
+    """Get the application database URI (Supabase PostgreSQL)."""
+    return _build_config_db_uri()
 
 
 def get_hybrid_loader() -> HybridConfigLoader:
@@ -445,3 +495,24 @@ def get_auth_config() -> AuthConfig:
     """
     settings = get_settings()
     return settings.auth
+
+
+def get_scheduler_config() -> SchedulerConfig:
+    """
+    Get the scheduler configuration.
+
+    Returns:
+        SchedulerConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.scheduler
+
+
+def is_scheduler_enabled() -> bool:
+    """
+    Check if scheduler background execution is enabled.
+
+    Returns:
+        True if SCHEDULER_ENABLED is true, False otherwise
+    """
+    return get_scheduler_config().enabled

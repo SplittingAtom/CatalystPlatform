@@ -8,9 +8,6 @@ from pydantic import BaseModel
 from core.catalog import Catalog
 from core.query import (
     count_rows,
-    get_table_metadata,
-    get_table_schema,
-    list_snapshots,
     query_sql,
     query_table,
     sanitize_for_json,

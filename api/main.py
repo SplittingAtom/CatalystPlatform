@@ -1,8 +1,7 @@
 """FastAPI application for the Catalyst data platform."""
 
-import math
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,8 +38,11 @@ from api.routes import (
     notebook,
     polars,
     query,
+    reactors,
     roles,
+    scheduler,
     service_accounts,
+    storage,
     tables,
     users,
 )
@@ -105,20 +107,6 @@ def get_catalog() -> Catalog:
     return _catalog
 
 
-def sanitize_for_json(data: dict[str, Any]) -> dict[str, Any]:
-    """Replace NaN and Inf values with None for JSON serialization."""
-    def clean_value(v):
-        if isinstance(v, float):
-            if math.isnan(v) or math.isinf(v):
-                return None
-        return v
-
-    return {
-        key: [clean_value(v) for v in values] if isinstance(values, list) else values
-        for key, values in data.items()
-    }
-
-
 # Include routers
 app.include_router(health.router)
 app.include_router(metrics.router)
@@ -138,6 +126,9 @@ app.include_router(polars.router)
 app.include_router(bi.router)
 app.include_router(notebook.router)
 app.include_router(gists.router)
+app.include_router(storage.router)
+app.include_router(scheduler.router)
+app.include_router(reactors.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)

@@ -3,7 +3,6 @@
 import json
 import logging
 from contextlib import contextmanager
-from datetime import datetime
 from typing import Any, Generator, Optional
 
 import psycopg2

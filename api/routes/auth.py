@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 
 from api.middleware.auth import get_current_user, get_optional_user
-from config.settings import get_settings, is_auth_enabled
+from config.settings import get_settings, is_auth_enabled, get_app_db_uri
 from core.supabase_client import get_supabase_client
 from models.auth import AuthStatus, CurrentUser, PermissionMatrix
 
@@ -236,19 +236,14 @@ async def sync_user(
         )
 
     # The middleware already synced the user, just return their info
-    settings = get_settings()
-    if settings.catalog.db_backend != "postgresql":
-        raise HTTPException(
-            status_code=500,
-            detail="User sync requires PostgreSQL backend",
-        )
-
     from core.auth_repository import AuthRepository
 
-    conn_string = (
-        f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
-        f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
-    )
+    conn_string = get_app_db_uri()
+    if not conn_string:
+        raise HTTPException(
+            status_code=500,
+            detail="Application database not configured",
+        )
     auth_repo = AuthRepository(conn_string)
 
     # Get fresh user data
@@ -298,16 +293,12 @@ async def logout(
     """
     if user and user.id != UUID("00000000-0000-0000-0000-000000000000"):
         # Log the logout event
-        settings = get_settings()
-        if settings.catalog.db_backend == "postgresql":
+        conn_string = get_app_db_uri()
+        if conn_string:
             try:
                 from core.auth_repository import AuthRepository
                 from models.auth import AuditEventType
 
-                conn_string = (
-                    f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
-                    f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
-                )
                 auth_repo = AuthRepository(conn_string)
 
                 ip_address = request.client.host if request.client else None

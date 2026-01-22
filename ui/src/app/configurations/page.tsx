@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText } from "lucide-react";
+import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,8 +13,15 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { AppMenu } from "@/components/app-menu";
 import { ConfigList, ConfigHistory, FeatureFlags, AuditLog } from "@/components/config";
 import { StorageBuckets, NamespaceOverrides } from "@/components/storage";
-import { getStorageStatus } from "@/lib/api";
+import { ReactorsTab } from "@/components/reactors/reactors-tab";
+import { getStorageStatus, getAuthToken } from "@/lib/api";
+import { useAuth } from "@/components/auth/auth-provider";
 import type { StorageStatusResponse } from "@/types/storage";
+
+const getAuthHeaders = (): HeadersInit => {
+  const token = getAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 interface CatalogConfig {
   name: string;
@@ -31,6 +38,7 @@ interface ConfigResponse {
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export default function ConfigurationsPage() {
+  const { isLoading: authLoading, user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
@@ -51,10 +59,12 @@ export default function ConfigurationsPage() {
   const [storageStatus, setStorageStatus] = useState<StorageStatusResponse | null>(null);
   const [storageBucketsTab, setStorageBucketsTab] = useState<"buckets" | "overrides">("buckets");
 
+  // Wait for auth to be ready before loading config
   useEffect(() => {
+    if (authLoading) return;
     loadConfig();
     loadStorageStatus();
-  }, []);
+  }, [authLoading]);
 
   async function loadStorageStatus() {
     const result = await getStorageStatus();
@@ -67,7 +77,9 @@ export default function ConfigurationsPage() {
     setPgStatus("checking");
     setPgStatusError(null);
     try {
-      const response = await fetch(`${API_BASE}/config/postgres/status`);
+      const response = await fetch(`${API_BASE}/config/postgres/status`, {
+        headers: getAuthHeaders(),
+      });
       const data = await response.json();
       if (data.success) {
         setPgStatus("online");
@@ -87,7 +99,9 @@ export default function ConfigurationsPage() {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE}/config`);
+      const response = await fetch(`${API_BASE}/config`, {
+        headers: getAuthHeaders(),
+      });
       if (response.ok) {
         const data = await response.json();
         setApiStatus("online");
@@ -177,6 +191,10 @@ export default function ConfigurationsPage() {
               <TabsTrigger value="catalog" className="flex items-center gap-2">
                 <Database className="h-4 w-4" />
                 Catalog
+              </TabsTrigger>
+              <TabsTrigger value="reactors" className="flex items-center gap-2">
+                <Server className="h-4 w-4" />
+                Reactors
               </TabsTrigger>
               <TabsTrigger value="configs" className="flex items-center gap-2">
                 <Cog className="h-4 w-4" />
@@ -358,6 +376,25 @@ export default function ConfigurationsPage() {
                       </div>
                     </>
                   )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="reactors">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Server className="h-5 w-5" />
+                    Reactor Management
+                  </CardTitle>
+                  <CardDescription>
+                    Monitor and manage distributed workload reactors for processing scheduled jobs.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="h-[600px]">
+                    <ReactorsTab />
+                  </div>
                 </CardContent>
               </Card>
             </TabsContent>

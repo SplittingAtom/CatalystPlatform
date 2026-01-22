@@ -111,6 +111,16 @@ export async function listGists(
 }
 
 /**
+ * List SQL gists (saved queries).
+ * Convenience wrapper around listGists with language preset to "sql".
+ */
+export async function listSqlGists(
+  filters?: Omit<Partial<GistListFilters>, "language">
+): Promise<ApiResponse<GistListResponse>> {
+  return listGists({ ...filters, language: "sql" });
+}
+
+/**
  * Create a new gist
  */
 export async function createGist(gist: GistCreate): Promise<ApiResponse<Gist>> {

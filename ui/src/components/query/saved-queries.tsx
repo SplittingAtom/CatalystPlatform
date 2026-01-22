@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Bookmark,
   Search,
@@ -9,9 +9,15 @@ import {
   Edit2,
   FolderOpen,
   Plus,
-  ChevronDown,
   ChevronRight,
   File,
+  Lock,
+  Users,
+  Globe,
+  Star,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,19 +46,40 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { SaveQueryDialog } from "./save-query-dialog";
-
-const SAVED_QUERIES_KEY = "catalyst-saved-queries";
-
-export interface SavedQuery {
-  id: string;
-  name: string;
-  description?: string;
-  sql: string;
-  folder?: string;
-  createdAt: string;
-  updatedAt: string;
-}
+import {
+  listSqlGists,
+  createGist,
+  updateGist,
+  deleteGist,
+  getGist,
+  starGist,
+  unstarGist,
+} from "@/lib/gists-api";
+import type {
+  Gist,
+  GistSummary,
+  GistCreate,
+  GistUpdate,
+  GistScope,
+  GistTag,
+} from "@/types/gists";
+import { FOLDER_TAG_PREFIX } from "@/types/gists";
+import { MigrationDialog } from "./migration-dialog";
+import { hasLegacyQueries, getLegacyQueries } from "./migration-utils";
 
 interface SavedQueriesProps {
   onLoadQuery: (sql: string) => void;
@@ -60,31 +87,42 @@ interface SavedQueriesProps {
 }
 
 export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
-  const [queries, setQueries] = useState<SavedQuery[]>([]);
+  const [queries, setQueries] = useState<GistSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
-  const [editingQuery, setEditingQuery] = useState<SavedQuery | null>(null);
+  const [editingGist, setEditingGist] = useState<Gist | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [scope, setScope] = useState<GistScope>("my");
+  const [loadingGistId, setLoadingGistId] = useState<string | null>(null);
+  const [showMigrationDialog, setShowMigrationDialog] = useState(false);
+  const [legacyQueries, setLegacyQueries] = useState<ReturnType<typeof getLegacyQueries>>([]);
 
-  // Load from localStorage
+  // Check for legacy queries on mount
   useEffect(() => {
-    const stored = localStorage.getItem(SAVED_QUERIES_KEY);
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          setQueries(parsed);
-        }
-      } catch {
-        // Invalid JSON, ignore
-      }
+    if (hasLegacyQueries()) {
+      setLegacyQueries(getLegacyQueries());
+      setShowMigrationDialog(true);
     }
   }, []);
 
-  // Save to localStorage
-  function saveToStorage(newQueries: SavedQuery[]) {
-    localStorage.setItem(SAVED_QUERIES_KEY, JSON.stringify(newQueries));
-    setQueries(newQueries);
-  }
+  // Fetch queries from API
+  const fetchQueries = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const result = await listSqlGists({ scope, limit: 100, sort_by: "updated", sort_order: "desc" });
+    if (result.error) {
+      setError(result.error);
+    } else if (result.data) {
+      setQueries(result.data.gists);
+    }
+    setLoading(false);
+  }, [scope]);
+
+  useEffect(() => {
+    fetchQueries();
+  }, [fetchQueries]);
 
   // Filter queries by search
   const filteredQueries = useMemo(() => {
@@ -92,18 +130,35 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
     const lowerQuery = searchQuery.toLowerCase();
     return queries.filter(
       (q) =>
-        q.name.toLowerCase().includes(lowerQuery) ||
+        q.title.toLowerCase().includes(lowerQuery) ||
         q.description?.toLowerCase().includes(lowerQuery) ||
-        q.sql.toLowerCase().includes(lowerQuery)
+        q.tags.some((t) => t.name.toLowerCase().includes(lowerQuery))
     );
   }, [queries, searchQuery]);
 
+  // Extract folder from tags
+  function getFolderFromTags(tags: GistTag[]): string {
+    const folderTag = tags.find((t) => t.name.startsWith(FOLDER_TAG_PREFIX));
+    if (folderTag) {
+      // Remove prefix and convert back to readable name
+      const folderName = folderTag.name
+        .slice(FOLDER_TAG_PREFIX.length)
+        .replace(/-/g, " ");
+      // Capitalize first letter of each word
+      return folderName
+        .split(" ")
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ");
+    }
+    return "Uncategorized";
+  }
+
   // Group by folder
   const groupedQueries = useMemo(() => {
-    const groups: Record<string, SavedQuery[]> = {};
+    const groups: Record<string, GistSummary[]> = {};
 
     for (const query of filteredQueries) {
-      const folder = query.folder || "Uncategorized";
+      const folder = getFolderFromTags(query.tags);
       if (!groups[folder]) {
         groups[folder] = [];
       }
@@ -117,10 +172,10 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
       return a.localeCompare(b);
     });
 
-    const sorted: Record<string, SavedQuery[]> = {};
+    const sorted: Record<string, GistSummary[]> = {};
     for (const key of sortedKeys) {
-      // Sort queries within folder by name
-      sorted[key] = groups[key].sort((a, b) => a.name.localeCompare(b.name));
+      // Sort queries within folder by title
+      sorted[key] = groups[key].sort((a, b) => a.title.localeCompare(b.title));
     }
 
     return sorted;
@@ -130,50 +185,94 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
   const folders = useMemo(() => {
     const folderSet = new Set<string>();
     for (const q of queries) {
-      if (q.folder) folderSet.add(q.folder);
+      const folder = getFolderFromTags(q.tags);
+      // Exclude "Uncategorized" and empty strings
+      if (folder && folder !== "Uncategorized" && folder.trim()) {
+        folderSet.add(folder);
+      }
     }
     return Array.from(folderSet).sort();
   }, [queries]);
 
-  function handleSaveQuery(query: Omit<SavedQuery, "id" | "createdAt" | "updatedAt">) {
-    const now = new Date().toISOString();
-
-    if (editingQuery) {
-      // Update existing
-      const updated = queries.map((q) =>
-        q.id === editingQuery.id
-          ? { ...q, ...query, updatedAt: now }
-          : q
-      );
-      saveToStorage(updated);
-    } else {
-      // Create new
-      const newQuery: SavedQuery = {
-        ...query,
-        id: `saved-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-        createdAt: now,
-        updatedAt: now,
-      };
-      saveToStorage([...queries, newQuery]);
+  async function handleSaveQuery(data: GistCreate | GistUpdate, gistId?: string) {
+    setIsSaving(true);
+    try {
+      if (gistId) {
+        const result = await updateGist(gistId, data as GistUpdate);
+        if (result.error) throw new Error(result.error);
+      } else {
+        const result = await createGist(data as GistCreate);
+        if (result.error) throw new Error(result.error);
+      }
+      await fetchQueries();
+      setEditingGist(null);
+      setSaveDialogOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save query");
+    } finally {
+      setIsSaving(false);
     }
-
-    setEditingQuery(null);
-    setSaveDialogOpen(false);
   }
 
-  function handleDeleteQuery(id: string) {
-    saveToStorage(queries.filter((q) => q.id !== id));
+  async function handleDeleteQuery(id: string) {
+    const result = await deleteGist(id);
+    if (result.error) {
+      setError(result.error);
+    } else {
+      await fetchQueries();
+    }
   }
 
-  function handleEditQuery(query: SavedQuery) {
-    setEditingQuery(query);
-    setSaveDialogOpen(true);
+  async function handleEditQuery(query: GistSummary) {
+    // Fetch full gist to get content
+    setLoadingGistId(query.id);
+    const result = await getGist(query.id);
+    setLoadingGistId(null);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    if (result.data) {
+      setEditingGist(result.data);
+      setSaveDialogOpen(true);
+    }
   }
 
-  function truncateSql(sql: string, maxLength: number = 60) {
-    const singleLine = sql.replace(/\s+/g, " ").trim();
-    if (singleLine.length <= maxLength) return singleLine;
-    return singleLine.substring(0, maxLength) + "...";
+  async function handleLoadQuery(query: GistSummary) {
+    // Fetch full gist to get content
+    setLoadingGistId(query.id);
+    const result = await getGist(query.id);
+    setLoadingGistId(null);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    if (result.data) {
+      onLoadQuery(result.data.content);
+    }
+  }
+
+  async function handleToggleStar(query: GistSummary, e: React.MouseEvent) {
+    e.stopPropagation();
+    if (query.is_starred) {
+      await unstarGist(query.id);
+    } else {
+      await starGist(query.id);
+    }
+    await fetchQueries();
+  }
+
+  function getVisibilityIcon(visibility: string) {
+    switch (visibility) {
+      case "private":
+        return <Lock className="h-3 w-3 text-muted-foreground" />;
+      case "group":
+        return <Users className="h-3 w-3 text-blue-500" />;
+      case "public":
+        return <Globe className="h-3 w-3 text-green-500" />;
+      default:
+        return null;
+    }
   }
 
   return (
@@ -187,19 +286,46 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
             {queries.length}
           </Badge>
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6"
-          onClick={() => {
-            setEditingQuery(null);
-            setSaveDialogOpen(true);
-          }}
-          disabled={!currentSql?.trim()}
-          title="Save current query"
-        >
-          <Plus className="h-3 w-3" />
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            onClick={fetchQueries}
+            disabled={loading}
+            title="Refresh"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            onClick={() => {
+              setEditingGist(null);
+              setSaveDialogOpen(true);
+            }}
+            disabled={!currentSql?.trim()}
+            title="Save current query"
+          >
+            <Plus className="h-3 w-3" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Scope Filter */}
+      <div className="px-2 py-1.5 border-b">
+        <Select value={scope} onValueChange={(v) => setScope(v as GistScope)}>
+          <SelectTrigger className="h-7 text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="my">My Queries</SelectItem>
+            <SelectItem value="starred">Starred</SelectItem>
+            <SelectItem value="group">Shared with Groups</SelectItem>
+            <SelectItem value="public">Public</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {/* Search */}
@@ -215,12 +341,34 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
         </div>
       </div>
 
+      {/* Error Display */}
+      {error && (
+        <div className="p-2 mx-2 mt-2 bg-destructive/10 border border-destructive/20 rounded-md text-xs text-destructive flex items-center gap-2">
+          <AlertCircle className="h-3 w-3 flex-shrink-0" />
+          <span className="truncate">{error}</span>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-4 w-4 ml-auto"
+            onClick={() => setError(null)}
+          >
+            ×
+          </Button>
+        </div>
+      )}
+
       {/* Saved Queries List */}
       <ScrollArea className="flex-1">
-        {filteredQueries.length === 0 ? (
+        {loading && queries.length === 0 ? (
+          <div className="p-4 flex items-center justify-center">
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+          </div>
+        ) : filteredQueries.length === 0 ? (
           <div className="p-4 text-center text-sm text-muted-foreground">
             {queries.length === 0
-              ? "No saved queries yet"
+              ? scope === "my"
+                ? "No saved queries yet"
+                : `No ${scope} queries found`
               : "No matching queries"}
           </div>
         ) : (
@@ -242,30 +390,71 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                         <ContextMenuTrigger>
                           <div
                             className="group flex items-start gap-2 p-2 rounded-md hover:bg-muted/50 cursor-pointer"
-                            onClick={() => onLoadQuery(query.sql)}
+                            onClick={() => handleLoadQuery(query)}
                           >
-                            <File className="h-3 w-3 flex-shrink-0 mt-0.5 text-muted-foreground" />
+                            {loadingGistId === query.id ? (
+                              <Loader2 className="h-3 w-3 flex-shrink-0 mt-0.5 animate-spin" />
+                            ) : (
+                              <File className="h-3 w-3 flex-shrink-0 mt-0.5 text-muted-foreground" />
+                            )}
                             <div className="flex-1 min-w-0">
-                              <p className="text-xs font-medium truncate">
-                                {query.name}
-                              </p>
+                              <div className="flex items-center gap-1">
+                                <p className="text-xs font-medium truncate flex-1">
+                                  {query.title}
+                                </p>
+                                <TooltipProvider delayDuration={200}>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <span>{getVisibilityIcon(query.visibility)}</span>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="left" className="text-xs">
+                                      {query.visibility === "private" && "Private"}
+                                      {query.visibility === "group" && "Shared with groups"}
+                                      {query.visibility === "public" && "Public"}
+                                    </TooltipContent>
+                                  </Tooltip>
+                                </TooltipProvider>
+                              </div>
                               {query.description && (
                                 <p className="text-[10px] text-muted-foreground truncate">
                                   {query.description}
                                 </p>
                               )}
-                              <p className="text-[10px] font-mono text-muted-foreground truncate mt-0.5">
-                                {truncateSql(query.sql)}
-                              </p>
+                              {/* Show non-folder tags */}
+                              {query.tags.filter((t) => !t.name.startsWith(FOLDER_TAG_PREFIX)).length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {query.tags
+                                    .filter((t) => !t.name.startsWith(FOLDER_TAG_PREFIX))
+                                    .slice(0, 3)
+                                    .map((tag) => (
+                                      <Badge
+                                        key={tag.id}
+                                        variant="outline"
+                                        className="text-[9px] px-1 py-0"
+                                      >
+                                        {tag.name}
+                                      </Badge>
+                                    ))}
+                                </div>
+                              )}
                             </div>
                             <div className="flex-shrink-0 opacity-0 group-hover:opacity-100 flex gap-1">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className={`h-5 w-5 ${query.is_starred ? "opacity-100 text-yellow-500" : ""}`}
+                                onClick={(e) => handleToggleStar(query, e)}
+                                title={query.is_starred ? "Unstar" : "Star"}
+                              >
+                                <Star className={`h-3 w-3 ${query.is_starred ? "fill-current" : ""}`} />
+                              </Button>
                               <Button
                                 variant="ghost"
                                 size="icon"
                                 className="h-5 w-5"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onLoadQuery(query.sql);
+                                  handleLoadQuery(query);
                                 }}
                                 title="Load query"
                               >
@@ -299,7 +488,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                                   <AlertDialogHeader>
                                     <AlertDialogTitle>Delete Saved Query</AlertDialogTitle>
                                     <AlertDialogDescription>
-                                      Are you sure you want to delete "{query.name}"? This action
+                                      Are you sure you want to delete "{query.title}"? This action
                                       cannot be undone.
                                     </AlertDialogDescription>
                                   </AlertDialogHeader>
@@ -317,9 +506,13 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                           </div>
                         </ContextMenuTrigger>
                         <ContextMenuContent>
-                          <ContextMenuItem onClick={() => onLoadQuery(query.sql)}>
+                          <ContextMenuItem onClick={() => handleLoadQuery(query)}>
                             <Play className="h-3 w-3 mr-2" />
                             Load Query
+                          </ContextMenuItem>
+                          <ContextMenuItem onClick={() => handleToggleStar(query, {} as React.MouseEvent)}>
+                            <Star className={`h-3 w-3 mr-2 ${query.is_starred ? "fill-current text-yellow-500" : ""}`} />
+                            {query.is_starred ? "Unstar" : "Star"}
                           </ContextMenuItem>
                           <ContextMenuItem onClick={() => handleEditQuery(query)}>
                             <Edit2 className="h-3 w-3 mr-2" />
@@ -349,9 +542,18 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
         open={saveDialogOpen}
         onOpenChange={setSaveDialogOpen}
         onSave={handleSaveQuery}
-        currentSql={editingQuery?.sql || currentSql || ""}
+        currentSql={editingGist?.content || currentSql || ""}
         existingFolders={folders}
-        editingQuery={editingQuery}
+        editingGist={editingGist}
+        isSaving={isSaving}
+      />
+
+      {/* Migration Dialog */}
+      <MigrationDialog
+        open={showMigrationDialog}
+        onOpenChange={setShowMigrationDialog}
+        legacyQueries={legacyQueries}
+        onMigrationComplete={fetchQueries}
       />
     </div>
   );

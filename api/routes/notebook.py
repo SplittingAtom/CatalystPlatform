@@ -1,17 +1,15 @@
 """Notebook API endpoints."""
 
-import asyncio
-import json
 import logging
 import uuid
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import PlainTextResponse
 
-from api.notebook.file_manager import get_file_manager, NotebookFileManager
-from api.notebook.kernel_manager import get_kernel, shutdown_kernel
+from api.notebook.file_manager import get_file_manager
+from api.notebook.kernel_manager import get_kernel
 from core.catalog import Catalog
 from models.notebook import (
     CompleteRequest,
@@ -20,12 +18,10 @@ from models.notebook import (
     CreateNotebookRequest,
     ExecuteRequest,
     ExecuteResponse,
-    ExportScriptResponse,
     FileListResponse,
     KernelStatus,
     Notebook,
     NotebookFileInfo,
-    NotebookMetadata,
     RenameNotebookRequest,
     SaveTableRequest,
     SendToNotebookRequest,

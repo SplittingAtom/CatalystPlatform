@@ -1,11 +1,11 @@
 """Configuration V2 API routes with database-backed storage."""
 
 import logging
-import os
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from config.settings import get_app_db_uri
 from core.config_repository import ConfigRepository
 from models.config import (
     AuditLogListResponse,
@@ -36,14 +36,14 @@ _cache_ttl: int = 300  # 5 minutes
 
 
 def _get_db_connection_string() -> str:
-    """Build PostgreSQL connection string from environment variables."""
-    host = os.getenv("CATALOG_PG_HOST", "localhost")
-    port = os.getenv("CATALOG_PG_PORT", "5432")
-    database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
-    user = os.getenv("CATALOG_PG_USER", "catalyst")
-    password = os.getenv("CATALOG_PG_PASSWORD", "")
-
-    return f"postgresql://{user}:{password}@{host}:{port}/{database}"
+    """Build PostgreSQL connection string for application database."""
+    connection_string = get_app_db_uri()
+    if not connection_string:
+        raise HTTPException(
+            status_code=500,
+            detail="Application database not configured",
+        )
+    return connection_string
 
 
 def get_repository() -> ConfigRepository:

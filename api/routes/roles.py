@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
 from api.middleware.permissions import require_user_management
-from config.settings import get_settings
+from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
     Role,
@@ -22,19 +22,14 @@ router = APIRouter(prefix="/roles", tags=["Role Management"])
 
 def _get_auth_repository():
     """Get the auth repository instance."""
-    settings = get_settings()
-    if settings.catalog.db_backend != "postgresql":
-        raise HTTPException(
-            status_code=500,
-            detail="Role management requires PostgreSQL backend",
-        )
-
     from core.auth_repository import AuthRepository
 
-    conn_string = (
-        f"postgresql://{settings.catalog.pg_user}:{settings.catalog.pg_password}"
-        f"@{settings.catalog.pg_host}:{settings.catalog.pg_port}/{settings.catalog.pg_database}"
-    )
+    conn_string = get_app_db_uri()
+    if not conn_string:
+        raise HTTPException(
+            status_code=500,
+            detail="Application database not configured",
+        )
     return AuthRepository(conn_string)
 
 

@@ -21,7 +21,16 @@ export function buildLineOption(
 
   // Determine x-axis and y-axis columns
   const xField = config.x_axis?.field || columns[0];
-  const yFields = config.series?.map((s) => s.field) || columns.slice(1);
+
+  // Y-axis fields: use series if defined, otherwise use y_axis.field, or fallback to remaining columns
+  let yFields: string[];
+  if (config.series && config.series.length > 0) {
+    yFields = config.series.map((s) => s.field);
+  } else if (config.y_axis?.field) {
+    yFields = [config.y_axis.field];
+  } else {
+    yFields = columns.filter((c) => c !== xField);
+  }
 
   // Get x-axis data
   const xData = data[xField] as unknown[];

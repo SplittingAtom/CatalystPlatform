@@ -1,23 +1,25 @@
 """BI (Business Intelligence) module API routes."""
 
-import os
 from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Header, Query
-from pydantic import BaseModel
 
+from config.settings import get_app_db_uri
 from core.bi_repository import BiRepository
 from core.catalog import Catalog
 from core.query import query_sql, sanitize_for_json
 from models.bi import (
+    AttachGistRequest,
+    AttachGistResponse,
     Chart,
     ChartCreate,
     ChartExecuteRequest,
     ChartExecuteResponse,
     ChartPreviewRequest,
     ChartPreviewResponse,
+    ChartSchemaResponse,
     ChartUpdate,
     Dashboard,
     DashboardCreate,
@@ -26,6 +28,8 @@ from models.bi import (
     DashboardVersion,
     DuplicateDashboardRequest,
     ExecuteAllResponse,
+    LayoutConfig,
+    QuickChartCreate,
     RestoreVersionRequest,
     Template,
     TemplateListResponse,
@@ -42,13 +46,12 @@ def get_repository() -> BiRepository:
     """Get or create the BI repository instance."""
     global _repository
     if _repository is None:
-        # Build connection string from environment
-        host = os.getenv("CATALOG_PG_HOST", "localhost")
-        port = os.getenv("CATALOG_PG_PORT", "5432")
-        database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
-        user = os.getenv("CATALOG_PG_USER", "catalyst")
-        password = os.getenv("CATALOG_PG_PASSWORD", "catalyst_secret")
-        connection_string = f"postgresql://{user}:{password}@{host}:{port}/{database}"
+        connection_string = get_app_db_uri()
+        if not connection_string:
+            raise HTTPException(
+                status_code=500,
+                detail="Application database not configured",
+            )
         _repository = BiRepository(connection_string)
     return _repository
 
@@ -281,6 +284,37 @@ def delete_chart(chart_id: UUID):
 # ============================================================================
 
 
+def resolve_gist_sql(gist_id: str, version: Optional[int] = None) -> tuple[str, str, int]:
+    """Resolve SQL from a gist, returning (sql, title, version)."""
+    from core.gists_repository import GistsRepository
+    from config.settings import get_app_db_uri
+    from uuid import UUID as PyUUID
+
+    connection_string = get_app_db_uri()
+    if not connection_string:
+        raise HTTPException(status_code=500, detail="Application database not configured")
+
+    gists_repo = GistsRepository(connection_string)
+
+    # Get the gist (returns a Pydantic Gist model)
+    gist = gists_repo.get_gist(PyUUID(gist_id))
+    if not gist:
+        raise HTTPException(status_code=404, detail=f"Gist not found: {gist_id}")
+
+    if gist.language != "sql":
+        raise HTTPException(status_code=400, detail=f"Gist is not SQL (language: {gist.language})")
+
+    # If specific version requested, get from version history
+    if version is not None:
+        versions = gists_repo.get_versions(PyUUID(gist_id))
+        target_version = next((v for v in versions if v.version == version), None)
+        if not target_version:
+            raise HTTPException(status_code=404, detail=f"Gist version {version} not found")
+        return target_version.content, gist.title, version
+
+    return gist.content, gist.title, gist.version
+
+
 def execute_chart_query(data_source: dict, filter_values: Optional[dict] = None, limit: int = 10000) -> tuple[list, dict, int, str]:
     """Execute a chart's data source query and return schema, data, row_count, and SQL."""
     catalog = get_catalog()
@@ -288,7 +322,17 @@ def execute_chart_query(data_source: dict, filter_values: Optional[dict] = None,
     # Get SQL from data source
     source_type = data_source.get("type", "sql")
 
-    if source_type == "sql":
+    if source_type == "gist":
+        # Resolve SQL from gist
+        gist_id = data_source.get("gist_id", "")
+        gist_version = data_source.get("gist_version")
+        resolved_sql = data_source.get("resolved_sql")
+
+        if resolved_sql:
+            sql = resolved_sql
+        else:
+            sql, _, _ = resolve_gist_sql(gist_id, gist_version)
+    elif source_type == "sql":
         sql = data_source.get("sql", "")
     else:
         # Visual builder - construct SQL from configuration
@@ -407,6 +451,162 @@ def preview_chart(request: ChartPreviewRequest):
         )
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Preview failed: {str(e)}")
+
+
+@router.post("/charts/{chart_id}/attach-gist", response_model=AttachGistResponse)
+def attach_gist_to_chart(chart_id: UUID, request: AttachGistRequest):
+    """Attach a gist to a chart as its data source and auto-configure axes."""
+    repo = get_repository()
+    chart = repo.get_chart(chart_id)
+
+    if not chart:
+        raise HTTPException(status_code=404, detail=f"Chart not found: {chart_id}")
+
+    try:
+        # Resolve the gist SQL
+        sql, gist_title, gist_version = resolve_gist_sql(request.gist_id, request.version)
+
+        # Execute a sample query to get schema
+        schema, data, row_count, _ = execute_chart_query(
+            {"type": "sql", "sql": sql},
+            None,
+            100,  # Sample limit
+        )
+
+        # Categorize columns for auto-configuration
+        numeric_types = {"int", "long", "float", "double", "decimal", "numeric", "integer", "bigint", "smallint"}
+        numeric_columns = []
+        all_columns = []
+
+        for col in schema:
+            col_name = col.get("name", "")
+            col_type = col.get("type", "").lower()
+            all_columns.append(col_name)
+            if any(t in col_type for t in numeric_types):
+                numeric_columns.append(col_name)
+
+        # Auto-configure axes: X = first column, Y = first numeric (or second column)
+        x_field = all_columns[0] if all_columns else None
+        y_field = None
+        if numeric_columns:
+            # Prefer a numeric column that's not the x_field
+            y_candidates = [c for c in numeric_columns if c != x_field]
+            y_field = y_candidates[0] if y_candidates else (numeric_columns[0] if numeric_columns else None)
+        elif len(all_columns) > 1:
+            y_field = all_columns[1]
+
+        # Build chart config with auto-populated axes
+        from models.bi import ChartUpdate, GistDataSource, ChartConfig
+
+        new_data_source = GistDataSource(
+            gist_id=request.gist_id,
+            gist_version=gist_version if request.version else None,
+            resolved_sql=sql,
+        )
+
+        # Create chart config with axes and title from gist
+        new_config = ChartConfig(
+            title=gist_title,
+            x_axis={"field": x_field} if x_field else None,
+            y_axis={"field": y_field} if y_field else None,
+        )
+
+        update = ChartUpdate(
+            name=gist_title,  # Set chart name to gist title
+            data_source=new_data_source,
+            chart_config=new_config,
+        )
+        repo.update_chart(chart_id, update)
+
+        return AttachGistResponse(
+            chart_id=str(chart_id),
+            gist_id=request.gist_id,
+            gist_title=gist_title,
+            gist_version=gist_version,
+            schema_=schema,
+            sample_data=data,
+            row_count=row_count,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to attach gist: {str(e)}")
+
+
+@router.get("/charts/{chart_id}/schema", response_model=ChartSchemaResponse)
+def get_chart_schema(chart_id: UUID):
+    """Get the schema (columns) of a chart's data source for mapping."""
+    repo = get_repository()
+    chart = repo.get_chart(chart_id)
+
+    if not chart:
+        raise HTTPException(status_code=404, detail=f"Chart not found: {chart_id}")
+
+    try:
+        # Execute query to get schema
+        schema, _, _, _ = execute_chart_query(
+            chart.data_source,
+            None,
+            1,  # Just need schema, not data
+        )
+
+        # Categorize columns by type
+        numeric_types = {"int", "long", "float", "double", "decimal", "numeric", "integer", "bigint", "smallint"}
+        date_types = {"date", "timestamp", "datetime", "time"}
+
+        numeric_columns = []
+        category_columns = []
+        date_columns = []
+
+        for col in schema:
+            col_name = col.get("name", "")
+            col_type = col.get("type", "").lower()
+
+            # Check for numeric
+            if any(t in col_type for t in numeric_types):
+                numeric_columns.append(col_name)
+                # Numeric columns can also be used as categories (e.g., year, id)
+                category_columns.append(col_name)
+            # Check for date/time
+            elif any(t in col_type for t in date_types):
+                date_columns.append(col_name)
+                category_columns.append(col_name)  # Dates can also be categories
+            else:
+                category_columns.append(col_name)
+
+        return ChartSchemaResponse(
+            chart_id=str(chart_id),
+            schema_=schema,
+            numeric_columns=numeric_columns,
+            category_columns=category_columns,
+            date_columns=date_columns,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to get schema: {str(e)}")
+
+
+@router.post("/dashboards/{dashboard_id}/charts/quick", response_model=Chart)
+def create_quick_chart(dashboard_id: UUID, request: QuickChartCreate):
+    """Create a quick chart (used for drag-drop). Creates empty chart awaiting data source."""
+    repo = get_repository()
+
+    # Verify dashboard exists
+    if not repo.get_dashboard(dashboard_id):
+        raise HTTPException(status_code=404, detail=f"Dashboard not found: {dashboard_id}")
+
+    from models.bi import ChartCreate, SqlDataSource
+
+    # Create chart with placeholder data source
+    chart_create = ChartCreate(
+        name=f"New {request.chart_type.value.title()} Chart",
+        chart_type=request.chart_type,
+        data_source=SqlDataSource(sql="-- Drop a saved SQL query here"),
+        layout_config=request.position or LayoutConfig(),
+    )
+
+    return repo.create_chart(dashboard_id, chart_create)
 
 
 @router.post("/dashboards/{dashboard_id}/execute-all", response_model=ExecuteAllResponse)

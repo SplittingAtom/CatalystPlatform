@@ -1,12 +1,12 @@
 """Table management endpoints."""
 
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from core.catalog import Catalog
-from models import Database, Domain, Field, Quality, Table
+from models import Database, Domain, Quality, Table
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
 

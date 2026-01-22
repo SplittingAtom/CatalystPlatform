@@ -408,9 +408,12 @@ export interface PipelineNode {
   error?: string | null;
 }
 
+export type WranglingEngine = "polars" | "pandas";
+
 export interface PipelineState {
   sourceTable: string | null;
   sessionId: string | null;
+  engine: WranglingEngine;
   nodes: PipelineNode[];
   selectedNodeId: string | null;
   sourceSchema: ColumnInfo[];

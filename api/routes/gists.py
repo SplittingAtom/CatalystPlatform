@@ -1,12 +1,12 @@
 """Gists module API routes."""
 
-import os
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.middleware.auth import get_current_user, get_optional_user
+from api.middleware.auth import get_current_user
+from config.settings import get_app_db_uri
 from core.gists_repository import GistsRepository
 from models.auth import CurrentUser
 from models.gists import (
@@ -30,13 +30,12 @@ def get_repository() -> GistsRepository:
     """Get or create the Gists repository instance."""
     global _repository
     if _repository is None:
-        # Build connection string from environment
-        host = os.getenv("CATALOG_PG_HOST", "localhost")
-        port = os.getenv("CATALOG_PG_PORT", "5432")
-        database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
-        user = os.getenv("CATALOG_PG_USER", "catalyst")
-        password = os.getenv("CATALOG_PG_PASSWORD", "catalyst_secret")
-        connection_string = f"postgresql://{user}:{password}@{host}:{port}/{database}"
+        connection_string = get_app_db_uri()
+        if not connection_string:
+            raise HTTPException(
+                status_code=500,
+                detail="Application database not configured",
+            )
         _repository = GistsRepository(connection_string)
     return _repository
 
@@ -45,12 +44,12 @@ def get_config_repository():
     """Get the config repository for feature flag checks."""
     from core.config_repository import ConfigRepository
 
-    host = os.getenv("CATALOG_PG_HOST", "localhost")
-    port = os.getenv("CATALOG_PG_PORT", "5432")
-    database = os.getenv("CATALOG_PG_DATABASE", "iceberg_catalog")
-    user = os.getenv("CATALOG_PG_USER", "catalyst")
-    password = os.getenv("CATALOG_PG_PASSWORD", "catalyst_secret")
-    connection_string = f"postgresql://{user}:{password}@{host}:{port}/{database}"
+    connection_string = get_app_db_uri()
+    if not connection_string:
+        raise HTTPException(
+            status_code=500,
+            detail="Application database not configured",
+        )
     return ConfigRepository(connection_string)
 
 

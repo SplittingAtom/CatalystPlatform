@@ -45,9 +45,6 @@ htmlcov/
 .tox/
 .nox/
 
-# SQLite catalog (contains data)
-catalog.db
-
 # Logs
 *.log
 /tmp/

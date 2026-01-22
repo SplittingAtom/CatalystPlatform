@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
+from config.settings import is_feature_enabled
 from core.catalog import Catalog
 from core.ingestion import (
     arrow_to_iceberg_type,
@@ -20,6 +21,7 @@ from core.ingestion import (
 )
 from core.query import sanitize_for_json
 from models import Database, Domain, Quality, Table
+from models.storage import StorageTier
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
 
@@ -214,7 +216,11 @@ async def bulk_import(
     database: str = Query(..., description="Database name"),
     quality: str = Query("bronze", description="Quality tier"),
 ):
-    """Bulk import multiple files as tables in a database."""
+    """Bulk import multiple files as tables in a database.
+
+    When multi-bucket storage is enabled, data is automatically routed
+    to the appropriate S3 bucket based on the quality tier.
+    """
     catalog = get_catalog()
     results = []
     errors = []
@@ -222,6 +228,22 @@ async def bulk_import(
     domain_obj = Domain(name=domain)
     quality_enum = Quality(quality)
     database_obj = Database(name=database, quality=quality_enum)
+
+    # Get bucket info if multi-bucket is enabled
+    bucket_info = None
+    if is_feature_enabled("multi_bucket_storage"):
+        try:
+            tier = StorageTier(quality)
+            namespace = f"{domain}.{database}"
+            bucket = catalog.resolve_bucket_for_tier(tier, namespace)
+            if bucket:
+                bucket_info = {
+                    "bucket_name": bucket.bucket_name,
+                    "warehouse_path": bucket.warehouse_path,
+                    "resolution_method": bucket.resolution_method,
+                }
+        except Exception:
+            pass  # Fall back to default bucket
 
     for file in files:
         try:
@@ -270,7 +292,7 @@ async def bulk_import(
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
 
-    return {
+    response = {
         "domain": domain,
         "database": database,
         "quality": quality,
@@ -279,6 +301,11 @@ async def bulk_import(
         "total_tables": len(results),
         "total_errors": len(errors),
     }
+
+    if bucket_info:
+        response["storage"] = bucket_info
+
+    return response
 
 
 @router.post("/bulk/preview")

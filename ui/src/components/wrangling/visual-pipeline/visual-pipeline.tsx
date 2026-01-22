@@ -27,6 +27,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getTables, saveToTable } from "@/lib/api";
 
 import { PipelineProvider, usePipeline } from "./context/pipeline-context";
+import { EngineToggle } from "./engine-toggle";
 import { OperationPalette } from "./operation-palette";
 import { PipelineCanvas } from "./pipeline-canvas";
 import { PipelineToolbar } from "./pipeline-toolbar";
@@ -212,6 +213,9 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
                   Operations
                 </CardTitle>
               </CardHeader>
+              <div className="border-b">
+                <EngineToggle />
+              </div>
               <CardContent className="p-0 flex-1 overflow-hidden">
                 <OperationPalette
                   phase1Only={false}

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Plus, LayoutDashboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DashboardList } from "./dashboard-list";
-import { DashboardEditor } from "./dashboard-editor";
+import { DashboardEditorView } from "./editor";
 import { CreateDashboardDialog } from "./create-dashboard-dialog";
 import { DashboardSearch } from "./dashboard-search";
 import { listDashboards, deleteDashboard, duplicateDashboard } from "@/lib/bi-api";
@@ -103,7 +103,7 @@ export function BiTab() {
   // Render editor view
   if (view === "edit" && selectedDashboardId) {
     return (
-      <DashboardEditor
+      <DashboardEditorView
         dashboardId={selectedDashboardId}
         onBack={handleBackToList}
       />
