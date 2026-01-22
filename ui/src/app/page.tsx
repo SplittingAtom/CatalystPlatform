@@ -14,13 +14,16 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sliders,
   Upload,
   User,
+  Users,
   Wand2,
 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { HomeTab } from "@/components/home";
 import { CatalogTab } from "@/components/catalog/catalog-tab";
 import { IngestionTab } from "@/components/ingestion/ingestion-tab";
 import { WranglingTab } from "@/components/wrangling/wrangling-tab";
@@ -45,10 +48,11 @@ import { Button } from "@/components/ui/button";
 import type { Module } from "@/types/auth";
 
 const STORAGE_KEY = "catalyst-active-tab";
-const VALID_TABS = ["catalog", "ingestion", "wrangling", "query", "bi", "notebook", "logs", "scheduler"];
+const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "notebook", "logs", "scheduler"];
 
-// Map of tab names to required modules
-const TAB_MODULES: Record<string, Module> = {
+// Map of tab names to required modules (home is always accessible)
+const TAB_MODULES: Record<string, Module | null> = {
+  home: null, // Always accessible
   catalog: "catalog",
   ingestion: "ingestion",
   wrangling: "wrangling",
@@ -65,7 +69,7 @@ export default function Home() {
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">(
     "checking"
   );
-  const [activeTab, setActiveTab] = useState<string>("catalog");
+  const [activeTab, setActiveTab] = useState<string>("home");
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [storageDialogOpen, setStorageDialogOpen] = useState(false);
 
@@ -85,7 +89,9 @@ export default function Home() {
   const accessibleTabs = useMemo(() => {
     return VALID_TABS.filter((tab) => {
       const module = TAB_MODULES[tab];
-      return module ? canRead(module) : true;
+      // Home is always accessible (module is null)
+      if (module === null) return true;
+      return canRead(module);
     });
   }, [canRead]);
 
@@ -186,9 +192,9 @@ export default function Home() {
       {/* Header */}
       <header className="border-b flex-shrink-0">
         <div className="px-4 py-2 flex items-center justify-between">
-          {/* Left: App Menu + Workload Tabs */}
+          {/* Left: App Menu (with Home icon) + Workload Tabs */}
           <div className="flex items-center gap-4">
-            <AppMenu />
+            <AppMenu onHomeClick={() => handleTabChange("home")} />
             {workloadTabCount > 0 && (
               <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${workloadTabCount}, minmax(0, 1fr))` }}>
                 {canRead("ingestion") && (
@@ -309,6 +315,24 @@ export default function Home() {
                     <Settings className="mr-2 h-4 w-4" />
                     Settings
                   </DropdownMenuItem>
+                  {/* Admin-only links */}
+                  {(canRead("user_management") || canRead("configurations")) && (
+                    <>
+                      <DropdownMenuSeparator />
+                      {canRead("configurations") && (
+                        <DropdownMenuItem onClick={() => router.push("/configurations")}>
+                          <Sliders className="mr-2 h-4 w-4" />
+                          Configurations
+                        </DropdownMenuItem>
+                      )}
+                      {canRead("user_management") && (
+                        <DropdownMenuItem onClick={() => router.push("/user-management")}>
+                          <Users className="mr-2 h-4 w-4" />
+                          User Management
+                        </DropdownMenuItem>
+                      )}
+                    </>
+                  )}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={handleLogout} className="text-red-600 focus:text-red-600">
                     <LogOut className="mr-2 h-4 w-4" />
@@ -326,6 +350,10 @@ export default function Home() {
 
       {/* Main Content */}
       <main className="px-4 py-4 flex-1 overflow-hidden">
+        <TabsContent value="home" className="h-full overflow-hidden mt-0">
+          <HomeTab onNavigate={handleTabChange} />
+        </TabsContent>
+
         {canRead("catalog") && (
           <TabsContent value="catalog" className="h-full overflow-hidden mt-0">
             <CatalogTab />

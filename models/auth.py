@@ -73,6 +73,20 @@ class AuditEventType(str, Enum):
     API_KEY_ROTATED = "api_key_rotated"
     API_KEY_REVOKED = "api_key_revoked"
     PERMISSION_CHANGED = "permission_changed"
+    # Personal API key events
+    PERSONAL_KEY_CREATED = "personal_key_created"
+    PERSONAL_KEY_ROTATED = "personal_key_rotated"
+    PERSONAL_KEY_REVOKED = "personal_key_revoked"
+    PERSONAL_KEY_EXPIRED = "personal_key_expired"
+    PERSONAL_KEYS_REVOKED_PASSWORD_CHANGE = "personal_keys_revoked_password_change"
+
+
+# ============================================================================
+# Personal API Key Constants
+# ============================================================================
+
+MAX_PERSONAL_KEYS_PER_USER = 3
+PERSONAL_KEY_MAX_EXPIRATION_DAYS = 30
 
 
 # ============================================================================
@@ -419,6 +433,65 @@ class ServiceAccountListResponse(BaseModel):
 
     accounts: list[ServiceAccount]
     total: int
+
+
+# ============================================================================
+# Personal API Key Models
+# ============================================================================
+
+
+class UserApiKeyBase(BaseModel):
+    """Base personal API key model."""
+
+    name: str = Field(
+        ...,
+        min_length=2,
+        max_length=100,
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9\s_-]*$",
+        description="Key name (alphanumeric, spaces, underscores, hyphens)",
+    )
+    description: Optional[str] = None
+
+
+class UserApiKeyCreate(UserApiKeyBase):
+    """Request model for creating a personal API key."""
+
+    expires_in_days: int = Field(
+        default=7,
+        ge=1,
+        le=PERSONAL_KEY_MAX_EXPIRATION_DAYS,
+        description=f"Days until expiration (1-{PERSONAL_KEY_MAX_EXPIRATION_DAYS})",
+    )
+
+
+class UserApiKey(UserApiKeyBase):
+    """Personal API key response model (without the key itself)."""
+
+    id: UUID
+    user_id: UUID
+    key_prefix: str
+    is_active: bool
+    last_used_at: Optional[datetime] = None
+    expires_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class UserApiKeyWithKey(UserApiKey):
+    """Personal API key with the actual key (only returned on creation/rotation)."""
+
+    api_key: str  # Full API key, only shown once
+
+
+class UserApiKeyListResponse(BaseModel):
+    """Personal API key list response."""
+
+    keys: list[UserApiKey]
+    total: int
+    max_allowed: int = MAX_PERSONAL_KEYS_PER_USER
 
 
 # Forward reference update

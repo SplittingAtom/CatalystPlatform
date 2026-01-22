@@ -79,6 +79,10 @@ class AuthConfig:
     # API key configuration
     api_key_prefix: str = os.getenv("AUTH_API_KEY_PREFIX", "sk_live_")
 
+    # Webhook secret for Supabase password change notifications
+    # Set AUTH_WEBHOOK_SECRET to enable webhook signature verification
+    webhook_secret: str = os.getenv("AUTH_WEBHOOK_SECRET", "")
+
     @property
     def enabled(self) -> bool:
         """Check if auth is enabled via feature flag.
@@ -146,6 +150,31 @@ class AppDbConfig:
 
 
 @dataclass
+class DuckDBConfig:
+    """DuckDB query engine configuration.
+
+    Controls memory usage and query result limits to prevent out-of-memory issues.
+    """
+
+    # Maximum memory limit for DuckDB (e.g., "4GB", "8GB", "16GB")
+    # Set to a fraction of available system RAM to prevent OOM
+    memory_limit: str = os.getenv("DUCKDB_MEMORY_LIMIT", "4GB")
+
+    # Maximum number of threads DuckDB can use (0 = auto-detect)
+    threads: int = int(os.getenv("DUCKDB_THREADS", "0"))
+
+    # Maximum number of rows to return from a query (safety limit)
+    # Set to 0 to disable (use with caution)
+    max_result_rows: int = int(os.getenv("DUCKDB_MAX_RESULT_ROWS", "1000000"))
+
+    # Enable query progress tracking
+    enable_progress_bar: bool = os.getenv("DUCKDB_PROGRESS_BAR", "false").lower() == "true"
+
+    # Temporary directory for DuckDB spill-to-disk
+    temp_directory: str = os.getenv("DUCKDB_TEMP_DIR", "/tmp/duckdb")
+
+
+@dataclass
 class SchedulerConfig:
     """Scheduler background execution configuration."""
 
@@ -183,6 +212,7 @@ class Settings:
     auth: AuthConfig = field(default_factory=AuthConfig)
     cors: CorsConfig = field(default_factory=CorsConfig)
     app_db: AppDbConfig = field(default_factory=AppDbConfig)
+    duckdb: DuckDBConfig = field(default_factory=DuckDBConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
 
     @classmethod
@@ -211,6 +241,7 @@ class Settings:
             session_lifetime_seconds=int(os.getenv("AUTH_SESSION_LIFETIME", "3600")),
             refresh_token_lifetime_seconds=int(os.getenv("AUTH_REFRESH_LIFETIME", "604800")),
             api_key_prefix=os.getenv("AUTH_API_KEY_PREFIX", "sk_live_"),
+            webhook_secret=os.getenv("AUTH_WEBHOOK_SECRET", ""),
         )
         app_db = AppDbConfig(
             pg_host=os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost")),
@@ -516,3 +547,14 @@ def is_scheduler_enabled() -> bool:
         True if SCHEDULER_ENABLED is true, False otherwise
     """
     return get_scheduler_config().enabled
+
+
+def get_duckdb_config() -> DuckDBConfig:
+    """
+    Get the DuckDB configuration.
+
+    Returns:
+        DuckDBConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.duckdb

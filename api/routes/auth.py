@@ -316,3 +316,141 @@ async def logout(
                 logger.warning(f"Failed to log logout event: {e}")
 
     return {"success": True}
+
+
+class PasswordChangedWebhookRequest(BaseModel):
+    """Request body for password change webhook from Supabase."""
+
+    user_id: UUID  # Supabase user ID
+    email: Optional[str] = None
+    event_type: str = "password_change"
+
+
+def _verify_webhook_signature(request: Request, body: bytes) -> bool:
+    """
+    Verify webhook signature from Supabase.
+
+    The signature should be in X-Webhook-Signature header as HMAC-SHA256.
+    """
+    import hashlib
+    import hmac
+
+    settings = get_settings()
+    webhook_secret = settings.auth.webhook_secret
+
+    if not webhook_secret:
+        # No secret configured - allow unsigned requests (dev mode)
+        # In production, always set AUTH_WEBHOOK_SECRET
+        return True
+
+    signature = request.headers.get("X-Webhook-Signature")
+    if not signature:
+        return False
+
+    expected_signature = hmac.new(
+        webhook_secret.encode(),
+        body,
+        hashlib.sha256,
+    ).hexdigest()
+
+    return hmac.compare_digest(signature, expected_signature)
+
+
+@router.post("/webhook/password-changed")
+async def password_changed_webhook(request: Request):
+    """
+    Webhook endpoint called by Supabase on password change.
+
+    This endpoint revokes all personal API keys for the user
+    whose password was changed, as a security measure.
+
+    Configure Supabase to call this webhook on password change events:
+    ```
+    POST /auth/webhook/password-changed
+    Headers:
+        X-Webhook-Signature: <hmac-sha256-of-body>
+    Body:
+    {
+        "user_id": "supabase-user-uuid",
+        "email": "user@example.com",
+        "event_type": "password_change"
+    }
+    ```
+
+    **Security**: Set AUTH_WEBHOOK_SECRET environment variable to enable
+    signature verification. Without it, the webhook is open (suitable for dev only).
+    """
+    if not is_auth_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="Authentication is not enabled",
+        )
+
+    # Read and verify the request body
+    body = await request.body()
+
+    if not _verify_webhook_signature(request, body):
+        logger.warning("Password change webhook: Invalid or missing signature")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid webhook signature",
+        )
+
+    # Parse the payload
+    import json
+    try:
+        payload_dict = json.loads(body)
+        payload = PasswordChangedWebhookRequest(**payload_dict)
+    except (json.JSONDecodeError, ValueError) as e:
+        logger.warning(f"Password change webhook: Invalid payload: {e}")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid request payload",
+        )
+
+    conn_string = get_app_db_uri()
+    if not conn_string:
+        raise HTTPException(
+            status_code=500,
+            detail="Application database not configured",
+        )
+
+    try:
+        from core.auth_repository import AuthRepository
+        from core.user_api_keys_repository import UserApiKeysRepository
+
+        auth_repo = AuthRepository(conn_string)
+        user_keys_repo = UserApiKeysRepository(conn_string)
+
+        # Look up user by Supabase ID
+        user = auth_repo.get_user_by_supabase_id(payload.user_id)
+        if not user:
+            logger.warning(
+                f"Password change webhook: User not found for Supabase ID {payload.user_id}"
+            )
+            # Return success anyway - user might not be synced yet
+            return {"success": True, "keys_revoked": 0}
+
+        # Revoke all personal API keys
+        ip_address = request.client.host if request.client else None
+        user_agent = request.headers.get("User-Agent")
+
+        keys_revoked = user_keys_repo.revoke_all_user_keys(
+            user_id=user.id,
+            reason="password_change",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+
+        logger.info(
+            f"Password change webhook: Revoked {keys_revoked} API keys for user {user.email}"
+        )
+
+        return {"success": True, "keys_revoked": keys_revoked}
+
+    except Exception as e:
+        logger.error(f"Password change webhook error: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to process password change webhook",
+        )

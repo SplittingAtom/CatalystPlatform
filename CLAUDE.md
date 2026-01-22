@@ -115,6 +115,13 @@ cd ui && npm run dev > /tmp/ui.log 2>&1 &
 - **API**: http://192.168.1.18:8000
 - **API Docs**: http://192.168.1.18:8000/docs (Swagger UI)
 
+### AI Test Account
+When testing Catalyst features that require authentication, use:
+- **Email**: `claude@splittingatom.com`
+- **Password**: `catalyst123`
+
+This account is for AI/automated testing purposes only.
+
 ## Technology Stack
 
 | Layer | Technologies |
@@ -137,7 +144,8 @@ SELECT * FROM baseball.bronze.batting LIMIT 10
 - Controlled by `auth_enabled` feature flag (disabled by default)
 - When enabled, use `Authorization: Bearer <jwt_token>` header
 - Service accounts use `X-API-Key: sk_live_...` header
-- See [docs/authentication.md](docs/authentication.md)
+- Personal API keys use `X-API-Key: pk_live_...` header (self-service, max 30 days)
+- See [docs/authentication.md](docs/authentication.md) and [docs/personal-api-keys.md](docs/personal-api-keys.md)
 
 ### Configuration
 - Environment variables in `.env` (use `.env.example` as template)
@@ -161,6 +169,7 @@ All data endpoints return JSON with columnar data:
 |----------|-------------|
 | [docs/api-reference.md](docs/api-reference.md) | REST API endpoints |
 | [docs/authentication.md](docs/authentication.md) | Auth system and permissions |
+| [docs/personal-api-keys.md](docs/personal-api-keys.md) | Self-service API keys for automation |
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
 | [docs/wrangling.md](docs/wrangling.md) | Polars transformation operations |
 | [docs/query.md](docs/query.md) | SQL query execution |

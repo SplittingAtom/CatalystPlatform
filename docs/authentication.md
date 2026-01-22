@@ -193,3 +193,57 @@ docker-compose -f docker-compose.supabase.yml up -d
 1. Verify PostgREST is running: `curl http://192.168.1.18:3002/`
 2. Check that user_profiles table exists
 3. Verify JWT_SECRET matches between services
+
+## API Keys
+
+Catalyst supports two types of API keys for programmatic access:
+
+### Service Account Keys (Admin-managed)
+
+Service account keys are created and managed by administrators for system integrations.
+
+| Feature | Value |
+|---------|-------|
+| Prefix | `sk_live_` |
+| Expiration | Optional (can be permanent) |
+| Permissions | Configurable per service account |
+| Super admin | Can be granted |
+| Creation | Admin only via `/service-accounts` |
+
+### Personal API Keys (Self-service)
+
+Personal API keys allow users to create their own keys for automation and scripting.
+
+| Feature | Value |
+|---------|-------|
+| Prefix | `pk_live_` |
+| Max per user | 3 active keys |
+| Max expiration | 30 days |
+| Permissions | Inherits user's permissions |
+| Super admin | **Never** (always `false`) |
+| Excluded modules | `user_management` always excluded |
+| Password change | All keys auto-revoked |
+
+**Security Controls:**
+- Keys are bcrypt-hashed before storage
+- Full key shown only once at creation/rotation
+- Rate limited: 60 req/min, 1000 req/hour
+- Audit logged: create, rotate, revoke, expire events
+
+See [Personal API Keys Guide](./personal-api-keys.md) for usage details.
+
+### Using API Keys
+
+Include the key in the `X-API-Key` header:
+
+```bash
+curl http://192.168.1.18:8000/tables \
+  -H "X-API-Key: pk_live_xxxxxxxxxxxx"
+```
+
+Or for service accounts:
+
+```bash
+curl http://192.168.1.18:8000/tables \
+  -H "X-API-Key: sk_live_xxxxxxxxxxxx"
+```

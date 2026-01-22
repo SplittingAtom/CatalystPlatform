@@ -91,11 +91,12 @@ ui/src/
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **App Menu**: Navigation to Dashboard, Configurations, User Management, Gists, Settings
+- **Catalyst Logo**: Click to return to Home page
 - **Workload Bar**: Ingestion, Wrangling, Query, Insights, Notebook
-- **System Bar**: Catalog, Logs, Scheduler (coming soon)
+- **System Bar**: Catalog, Logs, Scheduler
 - **Storage**: Total storage across all buckets (clickable to view breakdown)
 - **API Status**: API connection (green=online, red=offline, yellow=checking)
+- **User Menu**: My Gists, Settings, Configurations (admin), User Management (admin), Sign out
 - **Theme**: Cycles Light (☀) → Dark (☽) → Tokyo Night (✦)
 
 ### Storage Breakdown Dialog
@@ -173,33 +174,39 @@ Interactive data transformation interface with 50+ operations for building Polar
 ### Architecture
 
 ```
-┌─────────────────┬────────────────────────┬──────────────────┐
-│  Operations     │      Pipeline          │  Properties &    │
-│   Palette       │       Canvas           │    Preview       │
-│   (256px)       │                        │   (384px)        │
-├─────────────────┼────────────────────────┼──────────────────┤
-│ Engine Toggle   │  Table Selector        │  Properties      │
-│ [Polars/Pandas] │  [Select Table ▼]      │  Panel (264px)   │
-│                 │                        │  ┌────────────┐  │
-│ Search Ops      │  ┌─────────────────┐   │  │  Filter    │  │
-│ [___________]   │  │   Source Table  │   │  │  Config    │  │
-│                 │  └─────────────────┘   │  └────────────┘  │
-│ Datalake Ops    │         ↓              │                  │
-│ ├ Save Existing │  ┌─────────────────┐   │  Preview Panel   │
-│ └ Save New      │  │   Filter Row    │   │  ┌────────────┐  │
-│                 │  └─────────────────┘   │  │ 10 rows    │  │
-│ Selection (7)   │         ↓              │  │ [data...]  │  │
-│ ├ Filter        │  ┌─────────────────┐   │  └────────────┘  │
-│ ├ Select        │  │   Group By      │   │                  │
-│ ├ Head/Tail     │  └─────────────────┘   │                  │
-│ └ ...           │                        │                  │
-│                 │                        │                  │
-│ Columns (5)     │                        │                  │
-│ String Ops (8)  │                        │                  │
-│ DateTime (3)    │                        │                  │
-│ Expressions (4) │                        │                  │
-└─────────────────┴────────────────────────┴──────────────────┘
+┌─────────────────┬────────────────────────┬────────────────────┐
+│  Operations     │      Pipeline          │  Properties &      │
+│   Palette       │       Canvas           │    Preview         │
+│   (256px)       │                        │   (450px)          │
+├─────────────────┼────────────────────────┼────────────────────┤
+│ Engine Toggle   │  Table Selector        │  Properties Panel  │
+│ [Polars/Pandas] │  [Select Table ▼]      │  (resizable ↕)     │
+│                 │                        │  ┌──────────────┐  │
+│ Search Ops      │  ┌─────────────────┐   │  │  Filter      │  │
+│ [___________]   │  │   Source Table  │   │  │  Config      │  │
+│                 │  └─────────────────┘   │  └──────────────┘  │
+│ Datalake Ops    │         ↓              │  ══ drag bar ══    │
+│ ├ Save Existing │  ┌─────────────────┐   │  Preview Panel     │
+│ └ Save New      │  │   Filter Row    │   │  ┌──────────────┐  │
+│                 │  └─────────────────┘   │  │ 10 rows  [↗] │  │
+│ Selection (7)   │         ↓              │  │ [data...]    │  │
+│ ├ Filter        │  ┌─────────────────┐   │  └──────────────┘  │
+│ ├ Select        │  │   Group By      │   │                    │
+│ ├ Head/Tail     │  └─────────────────┘   │                    │
+│ └ ...           │                        │                    │
+│                 │                        │                    │
+│ Columns (5)     │                        │                    │
+│ String Ops (8)  │                        │                    │
+│ DateTime (3)    │                        │                    │
+│ Expressions (4) │                        │                    │
+└─────────────────┴────────────────────────┴────────────────────┘
 ```
+
+### Panel Features
+
+- **Properties Panel**: Vertically resizable via drag handle (150px - 500px range)
+- **Preview Panel**: Click [↗] icon to open in a new browser window (popout)
+- **Right Column**: 450px wide for better data visibility
 
 ### Operation Categories (50+ operations)
 
@@ -221,12 +228,15 @@ Operations are organized into collapsible categories:
 
 | File | Purpose |
 |------|---------|
-| `visual-pipeline.tsx` | Main container with DnD context |
+| `visual-pipeline.tsx` | Main container with DnD context, resizable panels |
+| `pipeline-toolbar.tsx` | Toolbar with Preview, Code, Save buttons |
 | `pipeline-context.tsx` | State management (session, nodes, preview) |
+| `state/pipeline-reducer.ts` | State reducer with session recovery |
 | `operation-palette.tsx` | Left sidebar with draggable operations |
 | `pipeline-canvas.tsx` | Center drop zone for operations |
-| `properties-panel.tsx` | Right panel with configuration forms |
-| `preview-panel.tsx` | Bottom panel showing transformed data |
+| `properties-panel.tsx` | Resizable right panel with configuration forms |
+| `preview-panel.tsx` | Data preview with popout support |
+| `save-as-gist-dialog.tsx` | Save pipeline code as Python gist |
 | `operation-forms/*.tsx` | 30+ configuration forms for operations |
 | `types.ts` | TypeScript definitions for all operations |
 | `utils/operation-registry.ts` | Operation metadata registry |
@@ -266,6 +276,36 @@ interface PipelineNode {
   position: { x: number; y: number };
 }
 ```
+
+### Session Recovery
+
+The pipeline context handles session expiry gracefully:
+
+1. **Detection**: Checks for "Session not found" errors from API
+2. **Recovery**: Automatically creates new session with same source table
+3. **Preservation**: Uses `RECOVER_SESSION` action to update session without clearing nodes
+4. **Retry**: Re-executes the failed operation with new session
+
+```typescript
+// Reducer actions
+type PipelineAction =
+  | { type: "SET_SOURCE"; payload: {...} }      // Clears nodes (new table)
+  | { type: "RECOVER_SESSION"; payload: {...} } // Preserves nodes (session recovery)
+  | ...
+```
+
+### Save as Gist
+
+Pipeline code can be saved as a Python gist:
+
+1. Click **Code** button in toolbar
+2. Click **Save as Gist** button
+3. Dialog auto-fills:
+   - Title from source table name
+   - Tags: `wrangling`, `generated`, `polars`/`pandas`
+   - Visibility: Private (default)
+4. Code is generated in function format with docstring
+5. Saved via Gists API (`createGist()`)
 
 ### Configuration Forms (`operation-forms/`)
 

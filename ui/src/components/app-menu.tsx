@@ -1,66 +1,34 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { Atom, Settings, LayoutDashboard, Users } from "lucide-react";
+import { Atom } from "lucide-react";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
-const menuItems = [
-  {
-    label: "Dashboard",
-    href: "/",
-    icon: LayoutDashboard,
-    description: "Main application dashboard",
-  },
-  {
-    label: "Configurations",
-    href: "/configurations",
-    icon: Settings,
-    description: "System configurations",
-  },
-  {
-    label: "User Management",
-    href: "/user-management",
-    icon: Users,
-    description: "Manage users and roles",
-  },
-];
+interface AppMenuProps {
+  onHomeClick?: () => void;
+}
 
-export function AppMenu() {
-  const router = useRouter();
-
+export function AppMenu({ onHomeClick }: AppMenuProps) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button className="flex items-center gap-3 hover:opacity-80 transition-opacity focus:outline-none">
-          <Atom className="h-6 w-6 text-primary" />
-          <h1 className="text-xl font-semibold">Catalyst</h1>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-56">
-        {menuItems.map((item, index) => (
-          <div key={item.href}>
-            {index > 0 && index === 1 && <DropdownMenuSeparator />}
-            <DropdownMenuItem
-              onClick={() => router.push(item.href)}
-              className="cursor-pointer"
-            >
-              <item.icon className="h-4 w-4 mr-2" />
-              <div className="flex flex-col">
-                <span>{item.label}</span>
-                <span className="text-xs text-muted-foreground">
-                  {item.description}
-                </span>
-              </div>
-            </DropdownMenuItem>
-          </div>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            onClick={onHomeClick}
+            className="flex items-center gap-2 hover:opacity-80 transition-opacity focus:outline-none px-2 py-1 rounded-md hover:bg-muted"
+          >
+            <Atom className="h-6 w-6 text-primary" />
+            <h1 className="text-xl font-semibold">Catalyst</h1>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>
+          <p>Go to Home</p>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }

@@ -212,6 +212,76 @@ Enable/disable user (admin only).
 }
 ```
 
+## Personal API Keys
+
+Self-service API keys for programmatic access. See [Personal API Keys Guide](./personal-api-keys.md) for details.
+
+### GET /api-keys
+List all personal API keys for the current user.
+
+**Response:**
+```json
+{
+  "keys": [
+    {
+      "id": "uuid",
+      "name": "my-script-key",
+      "description": "For data sync",
+      "key_prefix": "pk_live_abc123def456",
+      "is_active": true,
+      "last_used_at": "2026-01-22T14:30:00Z",
+      "expires_at": "2026-01-29T12:00:00Z",
+      "created_at": "2026-01-22T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "max_allowed": 3
+}
+```
+
+### POST /api-keys
+Create a new personal API key.
+
+**Request:**
+```json
+{
+  "name": "my-key",
+  "description": "Optional description",
+  "expires_in_days": 7
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Default | Description |
+|------|------|----------|---------|-------------|
+| name | string | Yes | - | Key name (2-100 chars, alphanumeric/spaces/underscores/hyphens) |
+| description | string | No | null | Optional description |
+| expires_in_days | int | No | 7 | Days until expiration (1-30) |
+
+**Response (201 Created):**
+```json
+{
+  "id": "uuid",
+  "name": "my-key",
+  "key_prefix": "pk_live_abc123def456",
+  "api_key": "pk_live_abc123def456ghi789...",
+  "is_active": true,
+  "expires_at": "2026-01-29T12:00:00Z",
+  "created_at": "2026-01-22T12:00:00Z"
+}
+```
+
+**Note:** The `api_key` field is only returned on creation. Store it securely.
+
+### GET /api-keys/{id}
+Get details of a specific key.
+
+### POST /api-keys/{id}/rotate
+Rotate key (generate new secret). Returns new key like POST /api-keys.
+
+### DELETE /api-keys/{id}
+Revoke a key. Returns 204 No Content.
+
 ## Namespaces
 
 ### GET /namespaces

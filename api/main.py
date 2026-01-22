@@ -24,6 +24,7 @@ def load_env_file():
 load_env_file()
 
 from api.routes import (
+    api_keys,
     auth,
     bi,
     config,
@@ -48,6 +49,7 @@ from api.routes import (
 )
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
+from api.middleware.rate_limit import RateLimitMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
 from config.settings import get_settings
@@ -83,6 +85,9 @@ app.add_middleware(
 # Add Prometheus metrics middleware
 app.add_middleware(PrometheusMiddleware)
 
+# Add rate limiting middleware (applied after auth, so we can rate limit by user)
+app.add_middleware(RateLimitMiddleware, requests_per_minute=60, requests_per_hour=1000)
+
 # Add authentication middleware
 app.add_middleware(AuthMiddleware)
 
@@ -115,6 +120,7 @@ app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)
 app.include_router(service_accounts.router)
+app.include_router(api_keys.router)
 app.include_router(config.router)
 app.include_router(config_v2.router)
 app.include_router(namespaces.router)

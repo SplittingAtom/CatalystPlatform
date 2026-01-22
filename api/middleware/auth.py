@@ -40,6 +40,7 @@ PUBLIC_ENDPOINTS = {
     "/auth/status",
     "/auth/login",
     "/auth/refresh",
+    "/auth/webhook/password-changed",  # Supabase webhook for password changes
     "/metrics",
 }
 
@@ -109,7 +110,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     When auth is enabled:
     - Public endpoints pass through without auth
-    - API key requests are validated against service accounts
+    - API key requests are validated against service accounts (sk_live_) or personal keys (pk_live_)
     - JWT requests are validated via Supabase
     - Unauthenticated requests to protected endpoints get 401
     """
@@ -117,6 +118,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app):
         super().__init__(app)
         self._auth_repository = None
+        self._user_api_keys_repository = None
 
     def _get_auth_repository(self):
         """Lazy load auth repository to avoid import issues."""
@@ -126,6 +128,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if conn_string:
                 self._auth_repository = AuthRepository(conn_string)
         return self._auth_repository
+
+    def _get_user_api_keys_repository(self):
+        """Lazy load user API keys repository to avoid import issues."""
+        if self._user_api_keys_repository is None:
+            from core.user_api_keys_repository import UserApiKeysRepository
+            conn_string = get_app_db_uri()
+            if conn_string:
+                self._user_api_keys_repository = UserApiKeysRepository(conn_string)
+        return self._user_api_keys_repository
 
     async def dispatch(self, request: Request, call_next) -> Response:
         # Always allow OPTIONS requests to pass through for CORS preflight
@@ -170,7 +181,26 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return cors_error_response(401, "Not authenticated", request)
 
     async def _validate_api_key(self, api_key: str, request: Request) -> Optional[CurrentUser]:
-        """Validate API key and return user context."""
+        """Validate API key and return user context.
+
+        Supports both service account keys (sk_live_) and personal keys (pk_live_).
+        """
+        from core.api_keys import is_personal_key
+
+        # Check if this is a personal key (pk_live_)
+        if is_personal_key(api_key):
+            user_keys_repo = self._get_user_api_keys_repository()
+            if not user_keys_repo:
+                logger.warning("User API keys repository not available for personal key validation")
+                return None
+
+            try:
+                return user_keys_repo.validate_personal_key(api_key)
+            except Exception as e:
+                logger.error(f"Error validating personal API key: {e}")
+                return None
+
+        # Otherwise, validate as service account key (sk_live_)
         auth_repo = self._get_auth_repository()
         if not auth_repo:
             logger.warning("Auth repository not available for API key validation")
