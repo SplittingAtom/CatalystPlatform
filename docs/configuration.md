@@ -2,8 +2,8 @@
 
 ## Catalyst Data Platform - Technical Reference
 
-**Version:** 2.0
-**Last Updated:** 2026-01-19
+**Version:** 2.1
+**Last Updated:** 2026-01-25
 **Status:** Production Ready
 
 ---
@@ -493,6 +493,8 @@ await toggleFeatureFlag("maintenance_mode");
 
 **Important**: The `auth_enabled` flag controls platform-wide authentication. When disabled (default), all endpoints are accessible anonymously with full permissions. When enabled, users must authenticate via Supabase and permissions are enforced based on their role and group memberships.
 
+**Per-Module Authentication**: When `auth_enabled` is true, administrators can configure individual modules to allow public access (no authentication required) while keeping other modules protected. See [Authentication - Endpoint Security](authentication.md#endpoint-security-per-module-authentication) for details.
+
 **Important**: The `functions_enabled` flag must be enabled to use the Functions module. All `/functions/*` endpoints return 404 when disabled. See [docs/functions.md](functions.md) for setup instructions.
 
 ### 6.2 Usage Patterns
@@ -814,12 +816,16 @@ psql -h localhost -p 5433 -U supabase -d supabase -c "\dt"
 | File | Purpose |
 |------|---------|
 | `api/routes/auth.py` | Authentication proxy endpoints |
+| `api/routes/endpoint_security.py` | Per-module authentication policy endpoints |
 | `api/middleware/auth.py` | JWT/API key validation middleware |
 | `core/auth_repository.py` | User/role/group database operations |
+| `core/endpoint_security_repository.py` | Endpoint policy database operations |
 | `core/supabase_client.py` | Supabase GoTrue client |
 | `core/permissions.py` | Permission constants and helpers |
 | `models/auth.py` | Auth-related Pydantic models |
+| `models/endpoint_security.py` | Endpoint policy Pydantic models |
 | `docker/supabase/init/01-catalyst-app-schema.sql` | Auth schema (part of consolidated app schema) |
+| `docker/supabase/init/03-endpoint-security-schema.sql` | Endpoint security schema |
 
 ### Storage Files
 
@@ -848,8 +854,11 @@ psql -h localhost -p 5433 -U supabase -d supabase -c "\dt"
 |------|---------|
 | `ui/src/components/auth/auth-provider.tsx` | AuthContext and useAuth hook |
 | `ui/src/components/auth/permission-gate.tsx` | Conditional rendering by permission |
+| `ui/src/components/security/endpoint-security.tsx` | Per-module auth policy UI |
 | `ui/src/lib/supabase/client.ts` | Supabase client singleton |
+| `ui/src/lib/endpoint-security-api.ts` | Endpoint security API client |
 | `ui/src/types/auth.ts` | Auth TypeScript interfaces |
+| `ui/src/types/endpoint-security.ts` | Endpoint security TypeScript types |
 | `ui/src/app/login/page.tsx` | Login page |
 
 ---

@@ -1,6 +1,9 @@
 -- Functions Module Schema
 -- Enables users to create Python functions exposed as REST API endpoints
 
+-- Use public schema for Catalyst app tables (auth schema is reserved for GoTrue)
+SET search_path TO public;
+
 -- ============================================================================
 -- ENUMS
 -- ============================================================================

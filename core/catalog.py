@@ -21,7 +21,7 @@ from pyiceberg.types import (
 )
 
 from config import get_settings
-from config.settings import get_app_db_uri, is_feature_enabled
+from config.settings import get_app_db_uri
 from models import Database, Domain, Table
 from models.storage import BucketResolution, StorageTier
 
@@ -97,15 +97,11 @@ class Catalog:
         """Lazy-load the storage repository."""
         if self._storage_repo is None:
             db_uri = get_app_db_uri()
-            if db_uri and is_feature_enabled("multi_bucket_storage"):
+            if db_uri:
                 from core.storage_repository import StorageRepository
 
                 self._storage_repo = StorageRepository(db_uri)
         return self._storage_repo
-
-    def _is_multi_bucket_enabled(self) -> bool:
-        """Check if multi-bucket storage is enabled."""
-        return is_feature_enabled("multi_bucket_storage")
 
     @property
     def catalog(self) -> SqlCatalog:
@@ -158,11 +154,8 @@ class Catalog:
     def resolve_bucket_for_tier(self, tier: StorageTier, namespace: Optional[str] = None) -> Optional[BucketResolution]:
         """Resolve the appropriate bucket for a tier and optional namespace.
 
-        Returns None if multi-bucket is disabled or no bucket is configured.
+        Returns None if no bucket is configured.
         """
-        if not self._is_multi_bucket_enabled():
-            return None
-
         storage_repo = self._get_storage_repository()
         if not storage_repo:
             return None

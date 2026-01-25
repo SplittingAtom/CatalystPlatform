@@ -2,8 +2,8 @@
 
 ## Catalyst Data Platform - Technical Reference
 
-**Version:** 1.0
-**Last Updated:** 2026-01-21
+**Version:** 1.1
+**Last Updated:** 2026-01-25
 **Status:** Production Ready
 
 ---
@@ -61,18 +61,6 @@ The Datalake Storage system provides multi-bucket S3 storage management for the 
 │ Local    │ │ MinIO/S3 │ │   MinIO/S3   │ │   AWS S3     │       │
 │ Dev Env  │ │ Low-cost │ │   Standard   │ │  High IOPS   │       │
 └──────────┘ └──────────┘ └──────────────┘ └──────────────┘       │
-```
-
-### 1.4 Feature Flag
-
-Multi-bucket storage is controlled by the `multi_bucket_storage` feature flag. When disabled, the platform uses the single bucket configured via environment variables.
-
-```bash
-# Enable via API
-curl -X POST http://localhost:8000/config/v2/flags/multi_bucket_storage/toggle
-
-# Check status
-curl http://localhost:8000/storage/status
 ```
 
 ---
@@ -647,20 +635,7 @@ if resolution:
     print(f"Resolution method: {resolution.resolution_method}")
 ```
 
-### 7.2 Checking Feature Flag
-
-```python
-from config.settings import is_feature_enabled
-
-if is_feature_enabled("multi_bucket_storage"):
-    # Use multi-bucket routing
-    bucket = resolve_bucket(namespace, tier)
-else:
-    # Use single bucket from environment
-    bucket = get_default_bucket_from_env()
-```
-
-### 7.3 Getting Bucket Credentials
+### 7.2 Getting Bucket Credentials
 
 ```python
 # Get bucket with credentials (internal use only)
@@ -679,46 +654,34 @@ else:
 
 ---
 
-## 8. Migration from Single-Bucket
+## 8. Initial Setup
 
 ### 8.1 Prerequisites
 
-1. Enable the `multi_bucket_storage` feature flag
-2. Have your current S3 configuration available
+Have your S3 configuration available (endpoint, bucket name, credentials).
 
-### 8.2 Migration Steps
+### 8.2 Setup Steps
 
 ```bash
 # 1. Check current configuration
 curl http://localhost:8000/storage/status
 
-# 2. Enable multi-bucket feature
-curl -X POST http://localhost:8000/config/v2/flags/multi_bucket_storage/toggle
-
-# 3. Create bucket matching current configuration
+# 2. Create your first bucket
 curl -X POST http://localhost:8000/storage/buckets \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Primary Data Lake",
-    "bucket_name": "your-current-bucket",
+    "bucket_name": "your-bucket",
     "endpoint": "http://your-minio:9000",
-    "tiers": ["bronze", "silver", "gold"],
+    "tiers": ["sandbox", "bronze", "silver", "gold"],
     "is_default": true
   }'
 
-# 4. Verify bucket is active
+# 3. Verify bucket is active
 curl http://localhost:8000/storage/buckets
 
-# 5. Test connectivity
+# 4. Test connectivity
 curl -X POST http://localhost:8000/storage/buckets/{bucket_id}/test
-```
-
-### 8.3 Rollback
-
-If issues occur, disable the feature flag to revert to single-bucket mode:
-
-```bash
-curl -X POST http://localhost:8000/config/v2/flags/multi_bucket_storage/toggle
 ```
 
 ---
@@ -779,22 +742,7 @@ curl -I http://your-endpoint:9000
 # Ensure access_key_id and secret_access_key were provided correctly
 ```
 
-### 10.3 Feature Flag Not Working
-
-**Symptom:** UI shows "Multi-bucket storage is currently disabled"
-
-```bash
-# Check feature flag status
-curl http://localhost:8000/config/v2/flags/multi_bucket_storage
-
-# Enable if disabled
-curl -X POST http://localhost:8000/config/v2/flags/multi_bucket_storage/toggle
-
-# Clear config cache
-curl -X POST http://localhost:8000/config/v2/reload
-```
-
-### 10.4 Missing Tier Coverage
+### 10.3 Missing Tier Coverage
 
 **Symptom:** "No bucket configured for tier 'X'"
 

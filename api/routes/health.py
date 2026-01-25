@@ -172,107 +172,67 @@ def get_storage_size():
 def get_storage_breakdown():
     """Get storage breakdown by bucket.
 
-    Returns storage size for each configured bucket in multi-bucket mode,
-    or just the single bucket in single-bucket mode.
+    Returns storage size for each configured bucket.
     """
     settings = get_settings()
 
     # Import here to avoid circular dependency
-    from config.settings import is_feature_enabled, get_app_db_uri
+    from config.settings import get_app_db_uri
 
     try:
-        multi_bucket_enabled = is_feature_enabled("multi_bucket_storage")
+        from core.storage_repository import StorageRepository
+        import os
 
-        if multi_bucket_enabled:
-            # Multi-bucket mode: get storage for each bucket
-            try:
-                from core.storage_repository import StorageRepository
+        connection_string = get_app_db_uri()
+        if not connection_string:
+            raise Exception("Application database not configured")
 
-                connection_string = get_app_db_uri()
-                if not connection_string:
-                    # Fall back to single bucket if app DB not configured
-                    raise Exception("Application database not configured")
+        repo = StorageRepository(connection_string)
+        buckets = repo.list_buckets(include_disabled=False)
 
-                repo = StorageRepository(connection_string)
-                buckets = repo.list_buckets(include_disabled=False)
+        bucket_breakdowns = []
+        total_bytes = 0
+        total_objects = 0
 
-                bucket_breakdowns = []
-                total_bytes = 0
-                total_objects = 0
+        for bucket in buckets:
+            # Get bucket with credentials
+            bucket_with_creds = repo.get_bucket_with_credentials(bucket.id)
 
-                for bucket in buckets:
-                    # Get bucket with credentials
-                    bucket_with_creds = repo.get_bucket_with_credentials(bucket.id)
+            # Use bucket-specific credentials or fall back to env
+            access_key = bucket_with_creds.access_key_id if bucket_with_creds and bucket_with_creds.access_key_id else os.getenv("S3_ACCESS_KEY", "")
+            secret_key = bucket_with_creds.secret_access_key if bucket_with_creds and bucket_with_creds.secret_access_key else os.getenv("S3_SECRET_KEY", "")
 
-                    # Use bucket-specific credentials or fall back to env
-                    import os
-                    access_key = bucket_with_creds.access_key_id if bucket_with_creds and bucket_with_creds.access_key_id else os.getenv("S3_ACCESS_KEY", "")
-                    secret_key = bucket_with_creds.secret_access_key if bucket_with_creds and bucket_with_creds.secret_access_key else os.getenv("S3_SECRET_KEY", "")
-
-                    bucket_info = _get_bucket_size(
-                        bucket_name=bucket.bucket_name,
-                        endpoint=bucket.endpoint,
-                        access_key=access_key,
-                        secret_key=secret_key,
-                        region=bucket.region,
-                    )
-
-                    # Add bucket metadata
-                    bucket_info["bucket_id"] = str(bucket.id)
-                    bucket_info["name"] = bucket.name
-                    bucket_info["tiers"] = bucket.tiers
-                    bucket_info["is_default"] = bucket.is_default
-                    bucket_info["status"] = bucket.status
-
-                    bucket_breakdowns.append(bucket_info)
-
-                    if not bucket_info.get("error"):
-                        total_bytes += bucket_info["total_bytes"]
-                        total_objects += bucket_info["object_count"]
-
-                return {
-                    "multi_bucket_enabled": True,
-                    "total_bytes": total_bytes,
-                    "total_objects": total_objects,
-                    "total_size": _format_bytes(total_bytes),
-                    "buckets": bucket_breakdowns,
-                }
-            except Exception as e:
-                # Fall back to single bucket mode if something goes wrong
-                single_bucket = _get_bucket_size(
-                    bucket_name=settings.s3.bucket,
-                    endpoint=settings.s3.endpoint,
-                    access_key=settings.s3.access_key,
-                    secret_key=settings.s3.secret_key,
-                    region=settings.s3.region,
-                )
-                return {
-                    "multi_bucket_enabled": False,
-                    "total_bytes": single_bucket["total_bytes"],
-                    "total_objects": single_bucket["object_count"],
-                    "total_size": single_bucket["size"],
-                    "buckets": [single_bucket],
-                    "fallback_error": str(e),
-                }
-        else:
-            # Single-bucket mode
-            single_bucket = _get_bucket_size(
-                bucket_name=settings.s3.bucket,
-                endpoint=settings.s3.endpoint,
-                access_key=settings.s3.access_key,
-                secret_key=settings.s3.secret_key,
-                region=settings.s3.region,
+            bucket_info = _get_bucket_size(
+                bucket_name=bucket.bucket_name,
+                endpoint=bucket.endpoint,
+                access_key=access_key,
+                secret_key=secret_key,
+                region=bucket.region,
             )
-            return {
-                "multi_bucket_enabled": False,
-                "total_bytes": single_bucket["total_bytes"],
-                "total_objects": single_bucket["object_count"],
-                "total_size": single_bucket["size"],
-                "buckets": [single_bucket],
-            }
+
+            # Add bucket metadata
+            bucket_info["bucket_id"] = str(bucket.id)
+            bucket_info["name"] = bucket.name
+            bucket_info["tiers"] = bucket.tiers
+            bucket_info["is_default"] = bucket.is_default
+            bucket_info["status"] = bucket.status
+
+            bucket_breakdowns.append(bucket_info)
+
+            if not bucket_info.get("error"):
+                total_bytes += bucket_info["total_bytes"]
+                total_objects += bucket_info["object_count"]
+
+        return {
+            "multi_bucket_enabled": True,  # Always enabled (kept for backward compatibility)
+            "total_bytes": total_bytes,
+            "total_objects": total_objects,
+            "total_size": _format_bytes(total_bytes),
+            "buckets": bucket_breakdowns,
+        }
     except Exception as e:
         return {
-            "multi_bucket_enabled": False,
+            "multi_bucket_enabled": True,  # Always enabled (kept for backward compatibility)
             "error": str(e),
             "total_bytes": 0,
             "total_objects": 0,

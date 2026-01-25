@@ -192,6 +192,96 @@ docker-compose -f docker-compose.supabase.yml up -d
 2. Check that user_profiles table exists
 3. Verify JWT_SECRET matches between services
 
+## Endpoint Security (Per-Module Authentication)
+
+Catalyst allows administrators to configure authentication requirements on a per-module basis. This enables scenarios where some API modules are publicly accessible while others require authentication.
+
+### How It Works
+
+When the `auth_enabled` feature flag is enabled, each API module can be configured with one of two authentication modes:
+
+| Mode | Description |
+|------|-------------|
+| **Key-based Authentication** (`key_auth`) | Requires valid JWT token or API key. Default for all modules. |
+| **No Authentication** (`no_auth`) | Publicly accessible. Requests get read-only access to that module only. |
+
+### Available Modules
+
+| Module | Description | Can be Public? |
+|--------|-------------|----------------|
+| `catalog` | Browse and manage data catalog | Yes |
+| `ingestion` | Import data files | Yes |
+| `wrangling` | Transform data with pipelines | Yes |
+| `query` | Execute SQL queries | Yes |
+| `bi` | Insights dashboards and charts | Yes |
+| `logs` | View application logs | Yes |
+| `scheduler` | Scheduled jobs | Yes |
+| `functions` | Python functions | Yes |
+| `gists` | Code snippets | Yes |
+| `configurations` | System settings | **No (Protected)** |
+| `user_management` | User administration | **No (Protected)** |
+
+**Protected modules** cannot be set to `no_auth` to prevent accidental exposure of critical features.
+
+### Public Access Behavior
+
+When a module is configured for public access (`no_auth`):
+
+1. Requests to that module don't require authentication
+2. The request gets a limited anonymous user with:
+   - **Read-only access** to the specific module
+   - **No access** to other modules
+   - Email: `public@catalyst.local`
+
+This means public users can view data but cannot modify it.
+
+### Managing Endpoint Policies
+
+**Via UI:**
+1. Navigate to **Configurations** → **Security** tab
+2. Use the dropdown for each module to toggle between authentication modes
+3. Protected modules show a lock icon and cannot be changed
+
+**Via API:**
+```bash
+# List all policies
+curl http://localhost:8000/endpoint-security/policies
+
+# Update a module's policy
+curl -X PUT http://localhost:8000/endpoint-security/policies/catalog \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
+  -d '{"auth_mode": "no_auth", "reason": "Enable public catalog browsing"}'
+
+# Bulk update multiple modules
+curl -X POST http://localhost:8000/endpoint-security/bulk-update \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
+  -d '{
+    "updates": [["catalog", "no_auth"], ["query", "no_auth"]],
+    "reason": "Enable public data access"
+  }'
+```
+
+### Audit Trail
+
+All policy changes are recorded in the audit log with:
+- Who made the change
+- When it was made
+- Previous and new authentication modes
+- Optional reason for the change
+
+View the audit log via API:
+```bash
+curl "http://localhost:8000/endpoint-security/audit?limit=50"
+```
+
+### Cache Behavior
+
+Policy changes take effect within 30 seconds across all API workers. Each worker maintains its own cache with a 30-second TTL.
+
+---
+
 ## API Keys
 
 Catalyst supports two types of API keys for programmatic access:

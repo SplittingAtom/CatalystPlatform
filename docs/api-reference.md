@@ -86,36 +86,9 @@ Get S3 storage size and object count for the default bucket.
 ```
 
 ### GET /storage/breakdown
-Get storage breakdown by bucket (multi-bucket and single-bucket mode).
+Get storage breakdown by bucket.
 
-**Response (single-bucket mode):**
-```json
-{
-  "multi_bucket_enabled": false,
-  "total_bytes": 1048576,
-  "total_objects": 42,
-  "total_size": {
-    "value": 1.0,
-    "unit": "MB",
-    "formatted": "1.00 MB"
-  },
-  "buckets": [
-    {
-      "bucket": "data",
-      "total_bytes": 1048576,
-      "object_count": 42,
-      "size": {
-        "value": 1.0,
-        "unit": "MB",
-        "formatted": "1.00 MB"
-      },
-      "error": null
-    }
-  ]
-}
-```
-
-**Response (multi-bucket mode):**
+**Response:**
 ```json
 {
   "multi_bucket_enabled": true,
@@ -162,6 +135,8 @@ Get storage breakdown by bucket (multi-bucket and single-bucket mode).
   ]
 }
 ```
+
+**Note:** The `multi_bucket_enabled` field is always `true` (kept for backward compatibility).
 
 ## Authentication
 
@@ -211,6 +186,139 @@ Enable/disable user (admin only).
   "is_active": false
 }
 ```
+
+## Endpoint Security
+
+Per-module authentication policies. Requires super-admin access. See [Authentication Guide](./authentication.md#endpoint-security-per-module-authentication) for details.
+
+### GET /endpoint-security/policies
+List all endpoint policies.
+
+**Response:**
+```json
+{
+  "policies": [
+    {
+      "id": 1,
+      "module": "catalog",
+      "auth_mode": "key_auth",
+      "description": "Browse and manage data catalog",
+      "created_at": "2026-01-20T10:00:00Z",
+      "updated_at": "2026-01-25T14:30:00Z",
+      "updated_by": "admin@example.com"
+    }
+  ],
+  "total": 11
+}
+```
+
+### GET /endpoint-security/policies/{module}
+Get policy for a specific module.
+
+**Response:**
+```json
+{
+  "id": 1,
+  "module": "catalog",
+  "auth_mode": "no_auth",
+  "description": "Browse and manage data catalog",
+  "created_at": "2026-01-20T10:00:00Z",
+  "updated_at": "2026-01-25T14:30:00Z",
+  "updated_by": "admin@example.com"
+}
+```
+
+### PUT /endpoint-security/policies/{module}
+Update a module's authentication policy.
+
+**Request:**
+```json
+{
+  "auth_mode": "no_auth",
+  "reason": "Enable public catalog browsing"
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| auth_mode | string | Yes | `key_auth` or `no_auth` |
+| reason | string | No | Reason for change (recorded in audit) |
+
+**Response:** Updated policy object
+
+**Errors:**
+- `400` - Invalid auth_mode or protected module cannot be set to no_auth
+- `403` - Requires super-admin permission
+- `404` - Module not found
+
+### POST /endpoint-security/bulk-update
+Update multiple module policies at once.
+
+**Request:**
+```json
+{
+  "updates": [
+    ["catalog", "no_auth"],
+    ["query", "no_auth"],
+    ["configurations", "no_auth"]
+  ],
+  "reason": "Enable public data access"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "updated_count": 2,
+  "skipped_modules": ["configurations"],
+  "message": "Updated 2 policies, skipped 1 (protected)"
+}
+```
+
+### GET /endpoint-security/audit
+Get audit log of policy changes.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| module | string | null | Filter by module name |
+| limit | int | 50 | Max entries (1-100) |
+| offset | int | 0 | Pagination offset |
+
+**Response:**
+```json
+{
+  "entries": [
+    {
+      "id": 1,
+      "module": "catalog",
+      "old_auth_mode": "key_auth",
+      "new_auth_mode": "no_auth",
+      "changed_by": "admin@example.com",
+      "changed_at": "2026-01-25T14:30:00Z",
+      "ip_address": "192.168.1.100",
+      "reason": "Enable public catalog browsing"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+### GET /endpoint-security/protected-modules
+List modules that cannot be set to public access.
+
+**Response:**
+```json
+{
+  "protected_modules": ["configurations", "user_management"]
+}
+```
+
+---
 
 ## Personal API Keys
 

@@ -12,7 +12,6 @@ import pyarrow.parquet as pq
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
-from config.settings import is_feature_enabled
 from core.catalog import Catalog
 from core.ingestion import (
     arrow_to_iceberg_type,
@@ -229,21 +228,20 @@ async def bulk_import(
     quality_enum = Quality(quality)
     database_obj = Database(name=database, quality=quality_enum)
 
-    # Get bucket info if multi-bucket is enabled
+    # Get bucket info for storage routing
     bucket_info = None
-    if is_feature_enabled("multi_bucket_storage"):
-        try:
-            tier = StorageTier(quality)
-            namespace = f"{domain}.{database}"
-            bucket = catalog.resolve_bucket_for_tier(tier, namespace)
-            if bucket:
-                bucket_info = {
-                    "bucket_name": bucket.bucket_name,
-                    "warehouse_path": bucket.warehouse_path,
-                    "resolution_method": bucket.resolution_method,
-                }
-        except Exception:
-            pass  # Fall back to default bucket
+    try:
+        tier = StorageTier(quality)
+        namespace = f"{domain}.{database}"
+        bucket = catalog.resolve_bucket_for_tier(tier, namespace)
+        if bucket:
+            bucket_info = {
+                "bucket_name": bucket.bucket_name,
+                "warehouse_path": bucket.warehouse_path,
+                "resolution_method": bucket.resolution_method,
+            }
+    except Exception:
+        pass  # Fall back to default bucket
 
     for file in files:
         try:
@@ -328,21 +326,20 @@ async def bulk_merge_import(
     quality_enum = Quality(quality)
     database_obj = Database(name=database, quality=quality_enum)
 
-    # Get bucket info if multi-bucket is enabled
+    # Get bucket info for storage routing
     bucket_info = None
-    if is_feature_enabled("multi_bucket_storage"):
-        try:
-            tier = StorageTier(quality)
-            namespace = f"{domain}.{database}"
-            bucket = catalog.resolve_bucket_for_tier(tier, namespace)
-            if bucket:
-                bucket_info = {
-                    "bucket_name": bucket.bucket_name,
-                    "warehouse_path": bucket.warehouse_path,
-                    "resolution_method": bucket.resolution_method,
-                }
-        except Exception:
-            pass  # Fall back to default bucket
+    try:
+        tier = StorageTier(quality)
+        namespace = f"{domain}.{database}"
+        bucket = catalog.resolve_bucket_for_tier(tier, namespace)
+        if bucket:
+            bucket_info = {
+                "bucket_name": bucket.bucket_name,
+                "warehouse_path": bucket.warehouse_path,
+                "resolution_method": bucket.resolution_method,
+            }
+    except Exception:
+        pass  # Fall back to default bucket
 
     # Read and concatenate all files
     tables = []

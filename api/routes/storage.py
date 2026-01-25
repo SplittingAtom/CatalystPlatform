@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from config.settings import get_app_db_uri, is_feature_enabled
+from config.settings import get_app_db_uri
 from core.storage_repository import StorageRepository
 from models.storage import (
     BucketConnectivityTestResult,
@@ -59,15 +59,6 @@ def _get_client_ip(request: Request) -> Optional[str]:
     return request.client.host if request.client else None
 
 
-def _check_feature_enabled() -> None:
-    """Check if multi-bucket storage feature is enabled."""
-    if not is_feature_enabled("multi_bucket_storage"):
-        raise HTTPException(
-            status_code=403,
-            detail="Multi-bucket storage feature is not enabled. Enable the 'multi_bucket_storage' feature flag.",
-        )
-
-
 # ============================================================================
 # Status Endpoint
 # ============================================================================
@@ -75,33 +66,19 @@ def _check_feature_enabled() -> None:
 
 @router.get("/status", response_model=StorageStatusResponse)
 def get_storage_status():
-    """Get storage system status including feature flag state."""
+    """Get storage system status."""
     try:
-        multi_bucket_enabled = is_feature_enabled("multi_bucket_storage")
+        repo = get_repository()
+        buckets = repo.list_buckets()
+        default_bucket = repo.get_default_bucket()
+        tier_coverage = repo.get_tier_coverage()
 
-        if multi_bucket_enabled:
-            repo = get_repository()
-            buckets = repo.list_buckets()
-            default_bucket = repo.get_default_bucket()
-            tier_coverage = repo.get_tier_coverage()
-
-            return StorageStatusResponse(
-                multi_bucket_enabled=True,
-                bucket_count=len(buckets),
-                default_bucket=default_bucket.bucket_name if default_bucket else None,
-                tier_coverage=tier_coverage,
-            )
-        else:
-            # Return status indicating single-bucket mode (env-based)
-            from config.settings import get_settings
-
-            settings = get_settings()
-            return StorageStatusResponse(
-                multi_bucket_enabled=False,
-                bucket_count=1,
-                default_bucket=settings.s3.bucket,
-                tier_coverage={"sandbox": True, "bronze": True, "silver": True, "gold": True},
-            )
+        return StorageStatusResponse(
+            multi_bucket_enabled=True,  # Always enabled (kept for backward compatibility)
+            bucket_count=len(buckets),
+            default_bucket=default_bucket.bucket_name if default_bucket else None,
+            tier_coverage=tier_coverage,
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -119,7 +96,6 @@ def list_buckets(
     include_disabled: bool = Query(False, description="Include disabled buckets"),
 ):
     """List all storage buckets."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         buckets = repo.list_buckets(include_disabled)
@@ -134,7 +110,6 @@ def list_buckets(
 @router.post("/buckets", response_model=StorageBucket, status_code=201)
 def create_bucket(bucket: StorageBucketCreate, request: Request):
     """Create a new storage bucket."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         result = repo.create_bucket(bucket, actor="api", actor_ip=_get_client_ip(request))
@@ -154,7 +129,6 @@ def create_bucket(bucket: StorageBucketCreate, request: Request):
 @router.get("/buckets/{bucket_id}", response_model=StorageBucket)
 def get_bucket(bucket_id: UUID):
     """Get a storage bucket by ID."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         bucket = repo.get_bucket(bucket_id)
@@ -171,7 +145,6 @@ def get_bucket(bucket_id: UUID):
 @router.put("/buckets/{bucket_id}", response_model=StorageBucket)
 def update_bucket(bucket_id: UUID, update: StorageBucketUpdate, request: Request):
     """Update a storage bucket."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         result = repo.update_bucket(
@@ -190,7 +163,6 @@ def update_bucket(bucket_id: UUID, update: StorageBucketUpdate, request: Request
 @router.delete("/buckets/{bucket_id}", status_code=204)
 def delete_bucket(bucket_id: UUID, request: Request):
     """Delete (disable) a storage bucket."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         success = repo.delete_bucket(
@@ -215,7 +187,6 @@ def delete_bucket(bucket_id: UUID, request: Request):
 @router.post("/buckets/{bucket_id}/test", response_model=BucketConnectivityTestResult)
 def test_bucket_connectivity(bucket_id: UUID):
     """Test S3 connectivity for a bucket."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         result = repo.test_bucket_connectivity(bucket_id)
@@ -238,7 +209,6 @@ def get_bucket_history(
     limit: int = Query(50, ge=1, le=200, description="Maximum entries to return"),
 ):
     """Get change history for a bucket."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
 
@@ -271,7 +241,6 @@ def resolve_bucket(
     This endpoint returns the bucket that would be used for storing data
     in the specified namespace with the given quality tier.
     """
-    _check_feature_enabled()
     try:
         repo = get_repository()
         resolution = repo.resolve_bucket(namespace, tier)
@@ -300,7 +269,6 @@ def resolve_bucket(
 @router.get("/tier/{tier}", response_model=BucketResolution)
 def get_bucket_for_tier(tier: StorageTier):
     """Get the primary bucket configured for a specific tier."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         resolution = repo.get_bucket_for_tier(tier)
@@ -334,7 +302,6 @@ def get_bucket_for_tier(tier: StorageTier):
 @router.get("/overrides", response_model=NamespaceOverrideListResponse)
 def list_overrides():
     """List all namespace bucket overrides."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         overrides = repo.list_overrides()
@@ -358,7 +325,6 @@ def create_override(override: NamespaceBucketOverrideCreate, request: Request):
     - "sales.*" - matches all namespaces starting with "sales."
     - "analytics.gold.*" - matches analytics.gold and sub-namespaces
     """
-    _check_feature_enabled()
     try:
         repo = get_repository()
 
@@ -388,7 +354,6 @@ def create_override(override: NamespaceBucketOverrideCreate, request: Request):
 @router.delete("/overrides/{override_id}", status_code=204)
 def delete_override(override_id: int, request: Request):
     """Delete a namespace bucket override."""
-    _check_feature_enabled()
     try:
         repo = get_repository()
         success = repo.delete_override(

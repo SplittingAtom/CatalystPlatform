@@ -2,6 +2,7 @@
 
 import logging
 from typing import Optional
+from uuid import UUID
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -10,9 +11,96 @@ from starlette.responses import JSONResponse, Response
 from config.settings import is_auth_enabled, get_app_db_uri
 from core.permissions import ANONYMOUS_USER
 from core.supabase_client import get_supabase_client
-from models.auth import CurrentUser
+from models.auth import AccessLevel, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
+
+# Mapping of URL path prefixes to module names
+ENDPOINT_MODULE_MAP: dict[str, str] = {
+    "/namespaces": "catalog",
+    "/tables": "catalog",
+    "/data": "catalog",
+    "/catalog": "catalog",
+    "/ingestion": "ingestion",
+    "/ingest": "ingestion",
+    "/upload": "ingestion",
+    "/polars": "wrangling",
+    "/wrangling": "wrangling",
+    "/query": "query",
+    "/bi": "bi",
+    "/dashboards": "bi",
+    "/charts": "bi",
+    "/logs": "logs",
+    "/scheduler": "scheduler",
+    "/jobs": "scheduler",
+    "/functions": "functions",
+    "/gists": "gists",
+    "/config": "configurations",
+    "/endpoint-security": "configurations",
+    "/users": "user_management",
+    "/roles": "user_management",
+    "/groups": "user_management",
+    "/service-accounts": "user_management",
+    "/api-keys": "user_management",
+}
+
+
+def get_module_for_endpoint(path: str) -> Optional[str]:
+    """Get the module name for a given endpoint path.
+
+    Args:
+        path: The URL path
+
+    Returns:
+        Module name or None if not mapped
+    """
+    # Check exact prefix matches
+    for prefix, module in ENDPOINT_MODULE_MAP.items():
+        if path.startswith(prefix):
+            return module
+    return None
+
+
+def create_module_anonymous_user(module: str) -> CurrentUser:
+    """Create an anonymous user with read-only access to a specific module.
+
+    This is used when a module allows public access (no_auth).
+    The user gets READER access to the module but no other permissions.
+
+    Args:
+        module: The module to grant access to
+
+    Returns:
+        CurrentUser with limited permissions
+    """
+    # Build permission matrix with only reader access to the specified module
+    permissions_dict = {
+        "catalog": AccessLevel.NONE,
+        "ingestion": AccessLevel.NONE,
+        "wrangling": AccessLevel.NONE,
+        "query": AccessLevel.NONE,
+        "bi": AccessLevel.NONE,
+        "logs": AccessLevel.NONE,
+        "scheduler": AccessLevel.NONE,
+        "configurations": AccessLevel.NONE,
+        "user_management": AccessLevel.NONE,
+    }
+
+    # Grant reader access to the module (if it's a standard module)
+    if module in permissions_dict:
+        permissions_dict[module] = AccessLevel.READER
+
+    return CurrentUser(
+        id=UUID("00000000-0000-0000-0000-000000000001"),
+        supabase_id=None,
+        email="public@catalyst.local",
+        display_name="Public User",
+        role=None,
+        groups=[],
+        is_super_admin=False,
+        effective_permissions=PermissionMatrix(**permissions_dict),
+        is_service_account=False,
+    )
 
 
 def cors_error_response(status_code: int, detail: str, request: Request) -> JSONResponse:
@@ -110,6 +198,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     When auth is enabled:
     - Public endpoints pass through without auth
+    - Module endpoints with 'no_auth' policy get anonymous read access
     - API key requests are validated against service accounts (sk_live_) or personal keys (pk_live_)
     - JWT requests are validated via Supabase
     - Unauthenticated requests to protected endpoints get 401
@@ -119,6 +208,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self._auth_repository = None
         self._user_api_keys_repository = None
+        self._endpoint_security_repository = None
 
     def _get_auth_repository(self):
         """Lazy load auth repository to avoid import issues."""
@@ -138,6 +228,34 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 self._user_api_keys_repository = UserApiKeysRepository(conn_string)
         return self._user_api_keys_repository
 
+    def _get_endpoint_security_repository(self):
+        """Lazy load endpoint security repository to avoid import issues."""
+        if self._endpoint_security_repository is None:
+            from core.endpoint_security_repository import EndpointSecurityRepository
+            conn_string = get_app_db_uri()
+            if conn_string:
+                self._endpoint_security_repository = EndpointSecurityRepository(conn_string)
+        return self._endpoint_security_repository
+
+    def _get_module_auth_mode(self, module: str) -> Optional[str]:
+        """Get the authentication mode for a module.
+
+        Args:
+            module: Module name
+
+        Returns:
+            'no_auth' or 'key_auth', or None if repository unavailable
+        """
+        try:
+            repo = self._get_endpoint_security_repository()
+            if repo:
+                from models.endpoint_security import AuthMode
+                auth_mode = repo.get_auth_mode(module)
+                return auth_mode.value
+        except Exception as e:
+            logger.warning(f"Failed to get auth mode for module {module}: {e}")
+        return None
+
     async def dispatch(self, request: Request, call_next) -> Response:
         # Always allow OPTIONS requests to pass through for CORS preflight
         if request.method == "OPTIONS":
@@ -156,6 +274,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if is_public_endpoint(request.url.path):
             request.state.user = None
             return await call_next(request)
+
+        # Check if module allows anonymous access via endpoint security policy
+        module = get_module_for_endpoint(request.url.path)
+        if module:
+            auth_mode = self._get_module_auth_mode(module)
+            if auth_mode == "no_auth":
+                # Module allows public access - grant limited anonymous user
+                request.state.user = create_module_anonymous_user(module)
+                return await call_next(request)
 
         # Try API key authentication first
         api_key = extract_api_key(request)

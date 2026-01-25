@@ -163,6 +163,7 @@ SELECT * FROM baseball.bronze.batting LIMIT 10
 - When enabled, use `Authorization: Bearer <jwt_token>` header
 - Service accounts use `X-API-Key: sk_live_...` header
 - Personal API keys use `X-API-Key: pk_live_...` header (self-service, max 30 days)
+- **Per-module authentication**: When auth is enabled, individual modules can be configured for public access
 - See [docs/authentication.md](docs/authentication.md) and [docs/personal-api-keys.md](docs/personal-api-keys.md)
 
 ### Configuration

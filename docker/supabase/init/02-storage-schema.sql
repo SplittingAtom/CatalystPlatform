@@ -3,6 +3,9 @@
 -- Multi-bucket S3 storage configuration with quality tier routing
 -- ============================================================================
 
+-- Use public schema for Catalyst app tables (auth schema is reserved for GoTrue)
+SET search_path TO public;
+
 -- Quality tier enum
 DO $$ BEGIN
     CREATE TYPE storage_tier AS ENUM ('sandbox', 'bronze', 'silver', 'gold');
@@ -250,15 +253,6 @@ CREATE TRIGGER trigger_ensure_single_default
     FOR EACH ROW
     WHEN (NEW.is_default = TRUE)
     EXECUTE FUNCTION ensure_single_default_bucket();
-
--- ============================================================================
--- SEED DATA
--- Add feature flag for multi-bucket storage
--- ============================================================================
-
-INSERT INTO feature_flags (flag_key, enabled, description)
-VALUES ('multi_bucket_storage', FALSE, 'Enable multi-bucket S3 storage routing based on quality tiers')
-ON CONFLICT (flag_key) DO NOTHING;
 
 -- ============================================================================
 -- COMMENTS

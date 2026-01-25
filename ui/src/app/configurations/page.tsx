@@ -14,9 +14,9 @@ import { AppMenu } from "@/components/app-menu";
 import { ConfigList, ConfigHistory, FeatureFlags, AuditLog } from "@/components/config";
 import { StorageBuckets, NamespaceOverrides } from "@/components/storage";
 import { ReactorsTab } from "@/components/reactors/reactors-tab";
-import { getStorageStatus, getAuthToken } from "@/lib/api";
+import { EndpointSecurity } from "@/components/security";
+import { getAuthToken } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
-import type { StorageStatusResponse } from "@/types/storage";
 
 const getAuthHeaders = (): HeadersInit => {
   const token = getAuthToken();
@@ -56,22 +56,13 @@ export default function ConfigurationsPage() {
   const [historyConfigKey, setHistoryConfigKey] = useState<string | null>(null);
 
   // Storage buckets state
-  const [storageStatus, setStorageStatus] = useState<StorageStatusResponse | null>(null);
   const [storageBucketsTab, setStorageBucketsTab] = useState<"buckets" | "overrides">("buckets");
 
   // Wait for auth to be ready before loading config
   useEffect(() => {
     if (authLoading) return;
     loadConfig();
-    loadStorageStatus();
   }, [authLoading]);
-
-  async function loadStorageStatus() {
-    const result = await getStorageStatus();
-    if (result.data) {
-      setStorageStatus(result.data);
-    }
-  }
 
   async function checkPostgresStatus() {
     setPgStatus("checking");
@@ -226,28 +217,18 @@ export default function ConfigurationsPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {storageStatus && !storageStatus.multi_bucket_enabled ? (
-                    <Alert className="mb-4">
-                      <AlertDescription>
-                        Multi-bucket storage is currently disabled. Enable the{" "}
-                        <code className="bg-muted px-1 py-0.5 rounded">multi_bucket_storage</code>{" "}
-                        feature flag to manage storage buckets.
-                      </AlertDescription>
-                    </Alert>
-                  ) : (
-                    <Tabs value={storageBucketsTab} onValueChange={(v) => setStorageBucketsTab(v as "buckets" | "overrides")}>
-                      <TabsList className="mb-4">
-                        <TabsTrigger value="buckets">Buckets</TabsTrigger>
-                        <TabsTrigger value="overrides">Namespace Overrides</TabsTrigger>
-                      </TabsList>
-                      <TabsContent value="buckets" className="mt-0">
-                        <StorageBuckets />
-                      </TabsContent>
-                      <TabsContent value="overrides" className="mt-0">
-                        <NamespaceOverrides />
-                      </TabsContent>
-                    </Tabs>
-                  )}
+                  <Tabs value={storageBucketsTab} onValueChange={(v) => setStorageBucketsTab(v as "buckets" | "overrides")}>
+                    <TabsList className="mb-4">
+                      <TabsTrigger value="buckets">Buckets</TabsTrigger>
+                      <TabsTrigger value="overrides">Namespace Overrides</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="buckets" className="mt-0">
+                      <StorageBuckets />
+                    </TabsContent>
+                    <TabsContent value="overrides" className="mt-0">
+                      <NamespaceOverrides />
+                    </TabsContent>
+                  </Tabs>
                 </CardContent>
               </Card>
             </TabsContent>
@@ -464,21 +445,14 @@ export default function ConfigurationsPage() {
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <Shield className="h-5 w-5" />
-                    Security Settings
+                    Endpoint Authentication
                   </CardTitle>
                   <CardDescription>
-                    Authentication and authorization settings (coming soon).
+                    Configure which API modules require authentication and which are publicly accessible.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-center py-12 text-muted-foreground">
-                    <Shield className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                    <p>Authentication features are not yet implemented.</p>
-                    <p className="text-sm mt-2">
-                      This section will include API key management, OAuth configuration,
-                      and role-based access control settings.
-                    </p>
-                  </div>
+                  <EndpointSecurity />
                 </CardContent>
               </Card>
             </TabsContent>

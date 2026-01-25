@@ -2,6 +2,9 @@
 -- This file creates config, auth, BI, and gists tables
 -- Run against the Supabase PostgreSQL database (port 5433)
 
+-- Use public schema for Catalyst app tables (auth schema is reserved for GoTrue)
+SET search_path TO public;
+
 -- ============================================================================
 -- SHARED TRIGGER FUNCTION
 -- ============================================================================
