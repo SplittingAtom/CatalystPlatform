@@ -211,6 +211,83 @@ Get health and metrics for all platform PostgreSQL databases.
 
 See [Database Architecture](databases.md) for detailed documentation.
 
+### GET /databases/{db_id}/backups
+List available backups for a database.
+
+**Parameters:**
+| Name | Type | Description |
+|------|------|-------------|
+| db_id | string | Database ID (`iceberg_catalog` or `app_db`) |
+
+**Response:**
+```json
+{
+  "backups": [
+    {
+      "filename": "iceberg_catalog_20260125_201500.sql",
+      "database_id": "iceberg_catalog",
+      "database_name": "Iceberg Catalog",
+      "created_at": "2026-01-25T20:15:00Z",
+      "size_bytes": 2770,
+      "size_formatted": "2.71 KB"
+    }
+  ],
+  "total": 1,
+  "backup_dir": "/path/to/backups"
+}
+```
+
+### POST /databases/{db_id}/backup
+Create a new backup of the database using pg_dump.
+
+**Response:**
+```json
+{
+  "success": true,
+  "backup": {
+    "filename": "iceberg_catalog_20260125_201500.sql",
+    "database_id": "iceberg_catalog",
+    "database_name": "Iceberg Catalog",
+    "created_at": "2026-01-25T20:15:00Z",
+    "size_bytes": 2770,
+    "size_formatted": "2.71 KB"
+  },
+  "error": null,
+  "duration_seconds": 0.14
+}
+```
+
+### POST /databases/{db_id}/restore
+Restore database from a backup file. **Warning:** This drops all existing data.
+
+**Request:**
+```json
+{
+  "filename": "iceberg_catalog_20260125_201500.sql"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "Database restored successfully from iceberg_catalog_20260125_201500.sql",
+  "error": null,
+  "duration_seconds": 1.5
+}
+```
+
+### DELETE /databases/{db_id}/backups/{filename}
+Delete a backup file.
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "Backup iceberg_catalog_20260125_201500.sql deleted"
+}
+```
+
 ## Authentication
 
 ### GET /auth/me

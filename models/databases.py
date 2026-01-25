@@ -56,3 +56,57 @@ class DatabaseStatusResponse(BaseModel):
     databases: list[DatabaseInfo] = Field(..., description="List of database statuses")
     overall_status: OverallStatus = Field(..., description="Overall system health")
     checked_at: datetime = Field(..., description="Timestamp of health check")
+
+
+# ============================================================================
+# Backup/Restore Models
+# ============================================================================
+
+
+class BackupInfo(BaseModel):
+    """Information about a database backup file."""
+
+    filename: str = Field(..., description="Backup filename")
+    database_id: str = Field(..., description="Database ID (iceberg_catalog, app_db)")
+    database_name: str = Field(..., description="Database display name")
+    created_at: datetime = Field(..., description="When backup was created")
+    size_bytes: int = Field(..., description="Backup file size in bytes")
+    size_formatted: str = Field(..., description="Human-readable size")
+
+
+class BackupListResponse(BaseModel):
+    """Response model for listing backups."""
+
+    backups: list[BackupInfo] = Field(..., description="List of available backups")
+    total: int = Field(..., description="Total number of backups")
+    backup_dir: str = Field(..., description="Backup directory path")
+
+
+class BackupCreateRequest(BaseModel):
+    """Request model for creating a backup."""
+
+    pass  # No additional parameters needed for now
+
+
+class BackupCreateResponse(BaseModel):
+    """Response model for backup creation."""
+
+    success: bool = Field(..., description="Whether backup was successful")
+    backup: Optional[BackupInfo] = Field(None, description="Backup info if successful")
+    error: Optional[str] = Field(None, description="Error message if failed")
+    duration_seconds: float = Field(..., description="Time taken for backup")
+
+
+class RestoreRequest(BaseModel):
+    """Request model for restoring from backup."""
+
+    filename: str = Field(..., description="Backup filename to restore from")
+
+
+class RestoreResponse(BaseModel):
+    """Response model for restore operation."""
+
+    success: bool = Field(..., description="Whether restore was successful")
+    message: str = Field(..., description="Status message")
+    error: Optional[str] = Field(None, description="Error message if failed")
+    duration_seconds: float = Field(..., description="Time taken for restore")

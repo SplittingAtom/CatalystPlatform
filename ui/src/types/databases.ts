@@ -43,3 +43,36 @@ export interface DatabaseStatusResponse {
   overall_status: OverallStatus;
   checked_at: string;
 }
+
+// ============================================================================
+// Backup/Restore Types
+// ============================================================================
+
+export interface BackupInfo {
+  filename: string;
+  database_id: string;
+  database_name: string;
+  created_at: string;
+  size_bytes: number;
+  size_formatted: string;
+}
+
+export interface BackupListResponse {
+  backups: BackupInfo[];
+  total: number;
+  backup_dir: string;
+}
+
+export interface BackupCreateResponse {
+  success: boolean;
+  backup: BackupInfo | null;
+  error: string | null;
+  duration_seconds: number;
+}
+
+export interface RestoreResponse {
+  success: boolean;
+  message: string;
+  error: string | null;
+  duration_seconds: number;
+}

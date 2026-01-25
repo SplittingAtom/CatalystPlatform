@@ -1,8 +1,13 @@
 /**
- * API client for database status endpoints.
+ * API client for database status and backup/restore endpoints.
  */
 
-import type { DatabaseStatusResponse } from "@/types/databases";
+import type {
+  DatabaseStatusResponse,
+  BackupListResponse,
+  BackupCreateResponse,
+  RestoreResponse,
+} from "@/types/databases";
 import { getAuthToken } from "./api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -51,4 +56,46 @@ async function fetchApi<T>(
  */
 export async function getDatabaseStatus(): Promise<ApiResponse<DatabaseStatusResponse>> {
   return fetchApi<DatabaseStatusResponse>("/databases/status");
+}
+
+/**
+ * List available backups for a database.
+ */
+export async function listBackups(dbId: string): Promise<ApiResponse<BackupListResponse>> {
+  return fetchApi<BackupListResponse>(`/databases/${dbId}/backups`);
+}
+
+/**
+ * Create a backup of a database.
+ */
+export async function createBackup(dbId: string): Promise<ApiResponse<BackupCreateResponse>> {
+  return fetchApi<BackupCreateResponse>(`/databases/${dbId}/backup`, {
+    method: "POST",
+  });
+}
+
+/**
+ * Restore a database from a backup file.
+ */
+export async function restoreBackup(
+  dbId: string,
+  filename: string
+): Promise<ApiResponse<RestoreResponse>> {
+  return fetchApi<RestoreResponse>(`/databases/${dbId}/restore`, {
+    method: "POST",
+    body: JSON.stringify({ filename }),
+  });
+}
+
+/**
+ * Delete a backup file.
+ */
+export async function deleteBackup(
+  dbId: string,
+  filename: string
+): Promise<ApiResponse<{ success: boolean; message: string }>> {
+  return fetchApi<{ success: boolean; message: string }>(
+    `/databases/${dbId}/backups/${encodeURIComponent(filename)}`,
+    { method: "DELETE" }
+  );
 }
