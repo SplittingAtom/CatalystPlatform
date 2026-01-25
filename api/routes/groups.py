@@ -79,6 +79,10 @@ async def create_group(
     Create a new group.
 
     Requires user_management:contributor access.
+
+    Groups can have an optional role assigned via `role_id`. Members of the
+    group will inherit permissions from this role in addition to any
+    permission overrides specified in the `permissions` field.
     """
     auth_repo = _get_auth_repository()
 
@@ -89,6 +93,15 @@ async def create_group(
             raise HTTPException(
                 status_code=400,
                 detail="Group with this name already exists",
+            )
+
+    # Validate role_id if provided
+    if group_data.role_id:
+        role = auth_repo.get_role(group_data.role_id)
+        if not role:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Role not found: {group_data.role_id}",
             )
 
     # Validate user IDs
@@ -114,6 +127,9 @@ async def update_group(
     Update a group.
 
     Requires user_management:contributor access.
+
+    To assign or change a role, set `role_id` to the desired role's UUID.
+    To remove an assigned role, explicitly set `role_id` to `null`.
     """
     auth_repo = _get_auth_repository()
 
@@ -121,6 +137,13 @@ async def update_group(
     existing = auth_repo.get_group(group_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Group not found")
+
+    # Check if group is IdP-managed and warn about membership changes
+    if existing.is_idp_managed and update.user_ids is not None:
+        logger.warning(
+            f"Modifying membership of IdP-managed group {group_id}. "
+            "Changes may be overwritten on next IdP sync."
+        )
 
     # Check name uniqueness if changing
     if update.name and update.name.lower() != existing.name.lower():
@@ -131,6 +154,16 @@ async def update_group(
                     status_code=400,
                     detail="Group with this name already exists",
                 )
+
+    # Validate role_id if explicitly provided and not None
+    # (allow None to remove role assignment)
+    if "role_id" in update.model_fields_set and update.role_id is not None:
+        role = auth_repo.get_role(update.role_id)
+        if not role:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Role not found: {update.role_id}",
+            )
 
     # Validate user IDs
     if update.user_ids:

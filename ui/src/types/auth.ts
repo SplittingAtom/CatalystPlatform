@@ -52,6 +52,8 @@ export interface GroupSummary {
   id: string;
   name: string;
   description: string | null;
+  role_id: string | null;
+  role_name: string | null;
   created_at: string;
 }
 
@@ -116,13 +118,17 @@ export interface AuthContextType {
   canWrite: (module: Module) => boolean;
 }
 
-// Group with members
+// Group with members and role assignment
 export interface Group {
   id: string;
   name: string;
   description: string | null;
-  permissions: Permission[];
+  role_id: string | null;
+  role: Role | null;
+  permissions: Permission[];  // Override permissions
   members: UserSummary[];
+  is_idp_managed: boolean;
+  idp_source: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -183,13 +189,15 @@ export interface RoleUpdate {
 export interface GroupCreate {
   name: string;
   description?: string;
-  permissions?: Permission[];
+  role_id?: string | null;  // Assign a role to this group
+  permissions?: Permission[];  // Override permissions
   user_ids?: string[];
 }
 
 export interface GroupUpdate {
   name?: string;
   description?: string;
+  role_id?: string | null;  // Can be explicitly set to null to remove
   permissions?: Permission[];
   user_ids?: string[];
 }

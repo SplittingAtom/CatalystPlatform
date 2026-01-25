@@ -670,12 +670,14 @@ function RolesTab() {
 
 function GroupsTab() {
   const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<GroupSummary | null>(null);
   const [formData, setFormData] = useState({
     name: "",
     description: "",
+    role_id: "" as string | null,
     permissions: [] as Permission[],
   });
   const [saving, setSaving] = useState(false);
@@ -684,8 +686,9 @@ function GroupsTab() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listGroups();
-      if (res.data) setGroups(res.data.groups);
+      const [groupsRes, rolesRes] = await Promise.all([listGroups(), listRoles()]);
+      if (groupsRes.data) setGroups(groupsRes.data.groups);
+      if (rolesRes.data) setRoles(rolesRes.data.roles);
     } catch {
       setError("Failed to load groups");
     }
@@ -698,7 +701,7 @@ function GroupsTab() {
 
   const openCreateDialog = () => {
     setEditingGroup(null);
-    setFormData({ name: "", description: "", permissions: [] });
+    setFormData({ name: "", description: "", role_id: "", permissions: [] });
     setDialogOpen(true);
     setError(null);
   };
@@ -708,6 +711,7 @@ function GroupsTab() {
     setFormData({
       name: group.name,
       description: group.description || "",
+      role_id: group.role_id || "",
       permissions: [],
     });
     setDialogOpen(true);
@@ -722,12 +726,14 @@ function GroupsTab() {
         await updateGroup(editingGroup.id, {
           name: formData.name,
           description: formData.description || undefined,
+          role_id: formData.role_id || null,
           permissions: formData.permissions,
         });
       } else {
         await createGroup({
           name: formData.name,
           description: formData.description || undefined,
+          role_id: formData.role_id || null,
           permissions: formData.permissions,
         });
       }
@@ -778,6 +784,7 @@ function GroupsTab() {
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
+              <TableHead>Role</TableHead>
               <TableHead>Description</TableHead>
               <TableHead>Created</TableHead>
               <TableHead className="w-[50px]"></TableHead>
@@ -787,6 +794,13 @@ function GroupsTab() {
             {groups.map((group) => (
               <TableRow key={group.id}>
                 <TableCell className="font-medium">{group.name}</TableCell>
+                <TableCell>
+                  {group.role_name ? (
+                    <Badge variant="secondary">{group.role_name}</Badge>
+                  ) : (
+                    <span className="text-muted-foreground">Custom permissions</span>
+                  )}
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   {group.description || "-"}
                 </TableCell>
@@ -819,7 +833,7 @@ function GroupsTab() {
             ))}
             {groups.length === 0 && (
               <TableRow>
-                <TableCell colSpan={4} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
                   No groups found
                 </TableCell>
               </TableRow>
@@ -833,7 +847,9 @@ function GroupsTab() {
           <DialogHeader>
             <DialogTitle>{editingGroup ? "Edit Group" : "Add Group"}</DialogTitle>
             <DialogDescription>
-              {editingGroup ? "Update group details and permissions" : "Create a new group with permissions"}
+              {editingGroup
+                ? "Update group details, role assignment, and permission overrides"
+                : "Create a new group. Assign a role for base permissions, or use custom permissions only."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
@@ -857,10 +873,37 @@ function GroupsTab() {
                 />
               </div>
             </div>
+
             <div className="space-y-2">
-              <Label>Additional Permissions</Label>
+              <Label htmlFor="role">Role Assignment</Label>
               <p className="text-sm text-muted-foreground">
-                Group permissions are added on top of role permissions
+                Members inherit permissions from the assigned role. Select "Custom permissions only" to define permissions manually.
+              </p>
+              <Select
+                value={formData.role_id || "_none"}
+                onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select a role" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="_none">Custom permissions only</SelectItem>
+                  {roles.map((role) => (
+                    <SelectItem key={role.id} value={role.id}>
+                      {role.name}
+                      {role.is_default && " (Default)"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Permission Overrides</Label>
+              <p className="text-sm text-muted-foreground">
+                {formData.role_id
+                  ? "Add permissions beyond the assigned role. These override permissions stack with the role."
+                  : "Define custom permissions for this group."}
               </p>
               <PermissionMatrix
                 permissions={formData.permissions}

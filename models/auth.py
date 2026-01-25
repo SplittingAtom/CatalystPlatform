@@ -78,6 +78,11 @@ class AuditEventType(str, Enum):
     PERSONAL_KEY_REVOKED = "personal_key_revoked"
     PERSONAL_KEY_EXPIRED = "personal_key_expired"
     PERSONAL_KEYS_REVOKED_PASSWORD_CHANGE = "personal_keys_revoked_password_change"
+    # GBAC events
+    GROUP_ROLE_ASSIGNED = "group_role_assigned"
+    GROUP_ROLE_REMOVED = "group_role_removed"
+    USER_GROUP_SYNC = "user_group_sync"
+    GROUP_SYNC_FROM_IDP = "group_sync_from_idp"
 
 
 # ============================================================================
@@ -241,7 +246,8 @@ class GroupBase(BaseModel):
 class GroupCreate(GroupBase):
     """Request model for creating a group."""
 
-    permissions: list[Permission] = []
+    role_id: Optional[UUID] = None  # Assign a role to this group
+    permissions: list[Permission] = []  # Override permissions
     user_ids: list[UUID] = []
 
 
@@ -250,6 +256,7 @@ class GroupUpdate(BaseModel):
 
     name: Optional[str] = Field(None, min_length=2, max_length=100)
     description: Optional[str] = None
+    role_id: Optional[UUID] = None  # Can be explicitly set to None to remove
     permissions: Optional[list[Permission]] = None
     user_ids: Optional[list[UUID]] = None
 
@@ -258,6 +265,8 @@ class GroupSummary(GroupBase):
     """Minimal group representation."""
 
     id: UUID
+    role_id: Optional[UUID] = None
+    role_name: Optional[str] = None
     created_at: datetime
 
     class Config:
@@ -268,8 +277,12 @@ class Group(GroupBase):
     """Full group response model."""
 
     id: UUID
-    permissions: list[Permission] = []
+    role_id: Optional[UUID] = None
+    role: Optional["Role"] = None  # Full role object when loaded
+    permissions: list[Permission] = []  # Override permissions
     members: list[UserSummary] = []
+    is_idp_managed: bool = False
+    idp_source: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -492,5 +505,6 @@ class UserApiKeyListResponse(BaseModel):
     max_allowed: int = MAX_PERSONAL_KEYS_PER_USER
 
 
-# Forward reference update
+# Forward reference updates
 User.model_rebuild()
+Group.model_rebuild()

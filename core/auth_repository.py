@@ -375,44 +375,57 @@ class AuthRepository:
 
     def _build_user(self, cursor: RealDictCursor, row: dict) -> User:
         """Build a User model from a database row."""
-        # Get role
+        # Get user's direct role (deprecated, for backward compat)
         role = None
-        role_permissions: list[Permission] = []
+        user_role_permissions: list[Permission] = []
         if row["role_id"]:
             role = self.get_role(row["role_id"])
             if role:
-                role_permissions = role.permissions
+                user_role_permissions = role.permissions
 
-        # Get groups
+        # Get groups with their roles
         cursor.execute(
             """
-            SELECT g.id, g.name, g.description, g.created_at
+            SELECT g.id, g.name, g.description, g.role_id, g.created_at,
+                   r.name as role_name
             FROM public.groups g
             JOIN public.user_groups ug ON ug.group_id = g.id
+            LEFT JOIN public.roles r ON r.id = g.role_id
             WHERE ug.user_id = %s
             """,
             (str(row["id"]),),
         )
-        groups = [
-            GroupSummary(
+
+        groups: list[GroupSummary] = []
+        group_roles: list[Optional[Role]] = []
+        group_override_permissions: list[list[Permission]] = []
+
+        for g in cursor.fetchall():
+            groups.append(GroupSummary(
                 id=g["id"],
                 name=g["name"],
                 description=g["description"],
+                role_id=g["role_id"],
+                role_name=g["role_name"],
                 created_at=g["created_at"],
-            )
-            for g in cursor.fetchall()
-        ]
+            ))
 
-        # Get group permissions
-        group_permissions: list[list[Permission]] = []
-        for group in groups:
-            group_permissions.append(self._get_group_permissions(cursor, group.id))
+            # Get group's role if it has one
+            if g["role_id"]:
+                group_role = self.get_role(g["role_id"])
+                group_roles.append(group_role)
+            else:
+                group_roles.append(None)
 
-        # Calculate effective permissions
+            # Get group's override permissions
+            group_override_permissions.append(self._get_group_permissions(cursor, g["id"]))
+
+        # Calculate effective permissions with GBAC model
         effective_permissions = calculate_effective_permissions(
-            role_permissions,
-            group_permissions,
-            row["is_super_admin"],
+            user_role_permissions=user_role_permissions,
+            group_roles=group_roles,
+            group_override_permissions=group_override_permissions,
+            is_super_admin=row["is_super_admin"],
         )
 
         return User(
@@ -648,8 +661,10 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, name, description, created_at, updated_at
-                FROM public.groups WHERE id = %s
+                SELECT g.id, g.name, g.description, g.role_id, g.is_idp_managed,
+                       g.idp_source, g.created_at, g.updated_at
+                FROM public.groups g
+                WHERE g.id = %s
                 """,
                 (str(group_id),),
             )
@@ -657,6 +672,12 @@ class AuthRepository:
             if not row:
                 return None
 
+            # Get the group's role if assigned
+            role = None
+            if row["role_id"]:
+                role = self.get_role(row["role_id"])
+
+            # Get override permissions
             permissions = self._get_group_permissions(cursor, group_id)
 
             # Get members
@@ -688,8 +709,12 @@ class AuthRepository:
                 id=row["id"],
                 name=row["name"],
                 description=row["description"],
+                role_id=row["role_id"],
+                role=role,
                 permissions=permissions,
                 members=members,
+                is_idp_managed=row["is_idp_managed"] or False,
+                idp_source=row["idp_source"],
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
             )
@@ -699,8 +724,11 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, name, description, created_at
-                FROM public.groups ORDER BY name
+                SELECT g.id, g.name, g.description, g.role_id, g.created_at,
+                       r.name as role_name
+                FROM public.groups g
+                LEFT JOIN public.roles r ON r.id = g.role_id
+                ORDER BY g.name
                 """
             )
             return [
@@ -708,6 +736,8 @@ class AuthRepository:
                     id=row["id"],
                     name=row["name"],
                     description=row["description"],
+                    role_id=row["role_id"],
+                    role_name=row["role_name"],
                     created_at=row["created_at"],
                 )
                 for row in cursor.fetchall()
@@ -718,15 +748,15 @@ class AuthRepository:
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO public.groups (name, description)
-                VALUES (%s, %s)
+                INSERT INTO public.groups (name, description, role_id)
+                VALUES (%s, %s, %s)
                 RETURNING id
                 """,
-                (group.name, group.description),
+                (group.name, group.description, str(group.role_id) if group.role_id else None),
             )
             group_id = cursor.fetchone()["id"]
 
-            # Insert permissions
+            # Insert override permissions
             for perm in group.permissions:
                 cursor.execute(
                     """
@@ -747,7 +777,10 @@ class AuthRepository:
                 cursor,
                 AuditEventType.GROUP_CREATED,
                 user_id=actor_id,
-                details={"group_name": group.name},
+                details={
+                    "group_name": group.name,
+                    "role_id": str(group.role_id) if group.role_id else None,
+                },
             )
 
         return self.get_group(group_id)  # type: ignore
@@ -760,8 +793,19 @@ class AuthRepository:
     ) -> Optional[Group]:
         """Update a group."""
         with self._get_cursor() as cursor:
+            # Get current state for audit
+            cursor.execute(
+                "SELECT name, role_id FROM public.groups WHERE id = %s",
+                (str(group_id),),
+            )
+            current = cursor.fetchone()
+            if not current:
+                return None
+
+            old_role_id = current["role_id"]
+
             updates = []
-            params = []
+            params: list[Any] = []
 
             if update.name is not None:
                 updates.append("name = %s")
@@ -770,6 +814,13 @@ class AuthRepository:
                 updates.append("description = %s")
                 params.append(update.description)
 
+            # Handle role_id update (can be set to None explicitly)
+            role_id_changed = False
+            if "role_id" in update.model_fields_set:
+                updates.append("role_id = %s")
+                params.append(str(update.role_id) if update.role_id else None)
+                role_id_changed = old_role_id != update.role_id
+
             if updates:
                 params.append(str(group_id))
                 cursor.execute(
@@ -777,7 +828,7 @@ class AuthRepository:
                     params,
                 )
 
-            # Update permissions
+            # Update override permissions
             if update.permissions is not None:
                 cursor.execute(
                     "DELETE FROM public.group_permissions WHERE group_id = %s",
@@ -804,12 +855,37 @@ class AuthRepository:
                         (str(user_id), str(group_id)),
                     )
 
-            self._log_audit(
-                cursor,
-                AuditEventType.GROUP_UPDATED,
-                user_id=actor_id,
-                details={"group_id": str(group_id)},
-            )
+            # Log appropriate audit event
+            if role_id_changed:
+                new_role_id = update.role_id
+                if new_role_id:
+                    self._log_audit(
+                        cursor,
+                        AuditEventType.GROUP_ROLE_ASSIGNED,
+                        user_id=actor_id,
+                        details={
+                            "group_id": str(group_id),
+                            "old_role_id": str(old_role_id) if old_role_id else None,
+                            "new_role_id": str(new_role_id),
+                        },
+                    )
+                else:
+                    self._log_audit(
+                        cursor,
+                        AuditEventType.GROUP_ROLE_REMOVED,
+                        user_id=actor_id,
+                        details={
+                            "group_id": str(group_id),
+                            "old_role_id": str(old_role_id) if old_role_id else None,
+                        },
+                    )
+            else:
+                self._log_audit(
+                    cursor,
+                    AuditEventType.GROUP_UPDATED,
+                    user_id=actor_id,
+                    details={"group_id": str(group_id)},
+                )
 
         return self.get_group(group_id)
 
@@ -1117,9 +1193,10 @@ class AuthRepository:
                 role_permissions = role.permissions
 
         effective_permissions = calculate_effective_permissions(
-            role_permissions + account.permissions,
-            [],
-            False,
+            user_role_permissions=role_permissions + account.permissions,
+            group_roles=[],
+            group_override_permissions=[],
+            is_super_admin=False,
         )
 
         return CurrentUser(

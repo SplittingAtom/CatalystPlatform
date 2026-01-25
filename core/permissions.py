@@ -1,5 +1,6 @@
 """Permission resolution and access control for Catalyst Data Platform."""
 
+from typing import Optional
 from uuid import UUID
 
 from models.auth import (
@@ -8,6 +9,7 @@ from models.auth import (
     Module,
     Permission,
     PermissionMatrix,
+    Role,
 )
 
 
@@ -36,21 +38,24 @@ ANONYMOUS_USER = CurrentUser(
 
 
 def calculate_effective_permissions(
-    role_permissions: list[Permission],
-    group_permissions: list[list[Permission]],
+    user_role_permissions: list[Permission],
+    group_roles: list[Optional[Role]],
+    group_override_permissions: list[list[Permission]],
     is_super_admin: bool = False,
 ) -> PermissionMatrix:
     """
-    Calculate effective permissions for a user.
+    Calculate effective permissions for a user using GBAC model.
 
-    Resolution order:
+    Resolution order (maximum wins):
     1. Super admin -> all CONTRIBUTOR
-    2. Start with role permissions
-    3. For each module, take the highest access from role and all groups
+    2. User's direct role permissions (deprecated, for backward compatibility)
+    3. Permissions from group roles (NEW - primary mechanism)
+    4. Group-specific permission overrides
 
     Args:
-        role_permissions: Permissions from the user's role
-        group_permissions: List of permission lists from each group
+        user_role_permissions: Permissions from user's direct role (deprecated)
+        group_roles: List of Role objects from each group (can contain None)
+        group_override_permissions: List of override permission lists from each group
         is_super_admin: Whether the user is a super admin
 
     Returns:
@@ -72,13 +77,20 @@ def calculate_effective_permissions(
     # Initialize with no access
     effective: dict[Module, AccessLevel] = {module: AccessLevel.NONE for module in Module}
 
-    # Apply role permissions
-    for perm in role_permissions:
+    # 1. Apply user's direct role permissions (deprecated, backward compat)
+    for perm in user_role_permissions:
         if perm.access > effective[perm.module]:
             effective[perm.module] = perm.access
 
-    # Apply group permissions (take highest)
-    for group_perms in group_permissions:
+    # 2. Apply group roles (NEW - primary mechanism)
+    for group_role in group_roles:
+        if group_role:
+            for perm in group_role.permissions:
+                if perm.access > effective[perm.module]:
+                    effective[perm.module] = perm.access
+
+    # 3. Apply group-specific permission overrides
+    for group_perms in group_override_permissions:
         for perm in group_perms:
             if perm.access > effective[perm.module]:
                 effective[perm.module] = perm.access
@@ -93,6 +105,24 @@ def calculate_effective_permissions(
         scheduler=effective[Module.SCHEDULER],
         configurations=effective[Module.CONFIGURATIONS],
         user_management=effective[Module.USER_MANAGEMENT],
+    )
+
+
+def calculate_effective_permissions_legacy(
+    role_permissions: list[Permission],
+    group_permissions: list[list[Permission]],
+    is_super_admin: bool = False,
+) -> PermissionMatrix:
+    """
+    Legacy wrapper for backward compatibility.
+
+    Use calculate_effective_permissions() for new code.
+    """
+    return calculate_effective_permissions(
+        user_role_permissions=role_permissions,
+        group_roles=[],  # No group roles in legacy mode
+        group_override_permissions=group_permissions,
+        is_super_admin=is_super_admin,
     )
 
 
