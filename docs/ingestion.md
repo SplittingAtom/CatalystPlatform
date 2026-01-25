@@ -155,7 +155,10 @@ files: <file1>, <file2>, ...
 **Query Parameters:**
 - `domain` (required): Target domain name
 - `database` (required): Target database name
-- `quality` (optional): Quality tier (bronze, silver, gold). Default: bronze
+- `quality` (optional): Quality tier (bronze, silver, gold, sandbox). Default: bronze
+
+**Prerequisites:**
+- An S3 bucket must be configured for the specified quality tier (or a default bucket must exist)
 
 **Response:**
 ```json
@@ -170,7 +173,19 @@ files: <file1>, <file2>, ...
     {"file": "bad.csv", "error": "Invalid CSV format"}
   ],
   "total_tables": 1,
-  "total_errors": 1
+  "total_errors": 1,
+  "storage": {
+    "bucket_name": "catalyst-data",
+    "warehouse_path": "s3://catalyst-data/warehouse",
+    "resolution_method": "tier"
+  }
+}
+```
+
+**Error Response (no bucket configured):**
+```json
+{
+  "detail": "No S3 bucket configured for tier 'bronze'. Please configure a storage bucket..."
 }
 ```
 
@@ -211,8 +226,11 @@ Merges multiple files into a single table.
 - `domain` (required): Target domain name
 - `database` (required): Target database/schema name
 - `table_name` (required): Target table name
-- `quality` (optional): Quality tier (bronze, silver, gold). Default: bronze
+- `quality` (optional): Quality tier (bronze, silver, gold, sandbox). Default: bronze
 - `mode` (optional): Write mode - `overwrite` (default) or `append`
+
+**Prerequisites:**
+- An S3 bucket must be configured for the specified quality tier (or a default bucket must exist)
 
 **Response:**
 ```json
@@ -306,15 +324,73 @@ Content-Type: application/json
 - `mode` (optional): `append` (default) or `overwrite`
 - `create_table` (optional): If `true`, creates the table from the data schema if it doesn't exist
 
+**Prerequisites (when `create_table: true`):**
+- An S3 bucket must be configured for the bronze tier (or a default bucket must exist)
+- The namespace must be in `domain.database` format
+
 ## UI Components
 
 - `ui/src/components/ingestion/ingestion-tab.tsx` - Main ingestion interface with tab navigation and single file upload
 - `ui/src/components/ingestion/bulk-upload.tsx` - Bulk upload component for multi-file ingestion with merge support
 - `ui/src/components/ingestion/table-selector.tsx` - Hierarchical catalog browser for selecting existing tables (used in append mode)
 
+## Storage Bucket Requirements
+
+Before ingesting data that creates new tables, an S3 bucket must be configured for the target quality tier. This validation ensures data has a proper storage location before processing begins.
+
+### How Bucket Resolution Works
+
+When creating new tables during ingestion, the system resolves the storage bucket in this order:
+
+1. **Namespace Override**: Check if a specific bucket is configured for the namespace pattern (e.g., `sales.*`)
+2. **Tier-Based Routing**: Use a bucket configured for the quality tier (bronze, silver, gold, sandbox)
+3. **Default Bucket**: Fall back to the bucket marked as default
+
+### Error Handling
+
+If no bucket is configured, the ingestion will fail with a 400 error before processing files:
+
+```json
+{
+  "detail": "No S3 bucket configured for tier 'gold'. Please configure a storage bucket before ingesting data. Currently configured tiers: bronze, silver. Use the Storage management UI or POST /storage/buckets API to configure a bucket with this tier, or set a default bucket."
+}
+```
+
+### Configuring Storage Buckets
+
+Configure storage buckets via:
+
+- **UI**: Settings → Storage (requires admin permissions)
+- **API**: `POST /storage/buckets` endpoint
+
+Example bucket configuration:
+```json
+{
+  "name": "Production Gold Data",
+  "bucket_name": "catalyst-gold",
+  "endpoint": "http://minio:9000",
+  "region": "us-east-1",
+  "tiers": ["gold"],
+  "priority": 50,
+  "warehouse_prefix": "warehouse",
+  "is_default": false
+}
+```
+
+### Affected Endpoints
+
+The following endpoints validate bucket configuration before proceeding:
+
+- `POST /ingest/bulk` - Bulk import (creates new tables)
+- `POST /ingest/bulk/merge` - Bulk merge import (creates or overwrites tables)
+- `POST /ingest/{namespace}/{table_name}/api` with `create_table: true`
+
+Note: Simple ingestion endpoints (CSV, JSON, Parquet) that ingest to existing tables do not require this validation since the table already has a storage location.
+
 ## Notes
 
-- Tables are created automatically if they don't exist
+- Tables are created automatically if they don't exist (when bucket is configured)
 - Schema is inferred from the first file
 - Subsequent uploads must match the existing schema
 - Large files are processed in batches
+- Storage bucket must be configured for the target tier before creating new tables

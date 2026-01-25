@@ -20,7 +20,7 @@ from core.ingestion import (
 )
 from core.query import sanitize_for_json
 from models import Database, Domain, Quality, Table
-from models.storage import StorageTier
+from models.storage import BucketResolution, StorageTier
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
 
@@ -39,6 +39,81 @@ def set_catalog(catalog: Catalog) -> None:
     """Set the catalog instance."""
     global _catalog
     _catalog = catalog
+
+
+def validate_bucket_configured(
+    catalog: Catalog,
+    tier: StorageTier,
+    namespace: str,
+) -> Optional[BucketResolution]:
+    """Validate that an S3 bucket is configured for the given tier and namespace.
+
+    This check ensures that data can be stored before proceeding with ingestion.
+    The behavior depends on whether multi-bucket storage is enabled:
+
+    - **Multi-bucket mode** (storage_buckets table exists): A bucket must be
+      configured for the tier, or a default bucket must exist. Raises HTTPException
+      if neither is configured.
+
+    - **Single-bucket mode** (no storage repository): Returns None, allowing
+      ingestion to proceed with the default S3 settings from environment variables.
+      This provides backwards compatibility with single-bucket deployments.
+
+    Args:
+        catalog: The catalog instance
+        tier: The storage tier (bronze, silver, gold, sandbox)
+        namespace: The namespace (domain.database format)
+
+    Returns:
+        BucketResolution if multi-bucket is enabled and a bucket is configured,
+        None if single-bucket mode (use default S3 settings from environment)
+
+    Raises:
+        HTTPException: If multi-bucket mode is enabled but no bucket is configured
+    """
+    bucket = catalog.resolve_bucket_for_tier(tier, namespace)
+
+    if bucket is None:
+        # Check if storage repository is configured (multi-bucket mode)
+        storage_repo = catalog._get_storage_repository()
+        if storage_repo is not None:
+            # Multi-bucket mode is enabled but no bucket is configured
+            tier_coverage = storage_repo.get_tier_coverage()
+            configured_tiers = [t for t, configured in tier_coverage.items() if configured]
+            default_bucket = storage_repo.get_default_bucket()
+
+            if default_bucket:
+                # A default bucket exists, so we can proceed
+                # Return a resolution pointing to the default bucket
+                return BucketResolution(
+                    bucket_id=default_bucket.id,
+                    bucket_name=default_bucket.bucket_name,
+                    endpoint=default_bucket.endpoint,
+                    warehouse_prefix=default_bucket.warehouse_prefix,
+                    warehouse_path=f"s3://{default_bucket.bucket_name}/{default_bucket.warehouse_prefix}",
+                    region=default_bucket.region,
+                    resolution_method="default",
+                )
+
+            # No bucket configured at all
+            error_msg = (
+                f"No S3 bucket configured for tier '{tier.value}'. "
+                f"Please configure a storage bucket before ingesting data. "
+            )
+            if configured_tiers:
+                error_msg += f"Currently configured tiers: {', '.join(configured_tiers)}. "
+            else:
+                error_msg += "No tiers are currently configured. "
+            error_msg += (
+                "Use the Storage management UI or POST /storage/buckets API "
+                "to configure a bucket with this tier, or set a default bucket."
+            )
+            raise HTTPException(status_code=400, detail=error_msg)
+
+        # Single-bucket mode: storage_repo is None, so return None to indicate
+        # that ingestion should use default S3 settings from environment variables
+
+    return bucket
 
 
 class APIIngestPreviewRequest(BaseModel):
@@ -218,7 +293,9 @@ async def bulk_import(
     """Bulk import multiple files as tables in a database.
 
     When multi-bucket storage is enabled, data is automatically routed
-    to the appropriate S3 bucket based on the quality tier.
+    to the appropriate S3 bucket based on the quality tier. This endpoint
+    validates that a bucket is configured for the specified tier before
+    proceeding with ingestion.
     """
     catalog = get_catalog()
     results = []
@@ -228,20 +305,18 @@ async def bulk_import(
     quality_enum = Quality(quality)
     database_obj = Database(name=database, quality=quality_enum)
 
-    # Get bucket info for storage routing
+    # Validate bucket is configured before processing files
+    tier = StorageTier(quality)
+    namespace = f"{domain}.{database}"
+    bucket = validate_bucket_configured(catalog, tier, namespace)
+
     bucket_info = None
-    try:
-        tier = StorageTier(quality)
-        namespace = f"{domain}.{database}"
-        bucket = catalog.resolve_bucket_for_tier(tier, namespace)
-        if bucket:
-            bucket_info = {
-                "bucket_name": bucket.bucket_name,
-                "warehouse_path": bucket.warehouse_path,
-                "resolution_method": bucket.resolution_method,
-            }
-    except Exception:
-        pass  # Fall back to default bucket
+    if bucket:
+        bucket_info = {
+            "bucket_name": bucket.bucket_name,
+            "warehouse_path": bucket.warehouse_path,
+            "resolution_method": bucket.resolution_method,
+        }
 
     for file in files:
         try:
@@ -319,6 +394,8 @@ async def bulk_merge_import(
 
     All files must have compatible schemas (same column names).
     Data from all files is concatenated and written to the target table.
+    This endpoint validates that a bucket is configured for the specified
+    tier before proceeding with ingestion.
     """
     catalog = get_catalog()
 
@@ -326,20 +403,18 @@ async def bulk_merge_import(
     quality_enum = Quality(quality)
     database_obj = Database(name=database, quality=quality_enum)
 
-    # Get bucket info for storage routing
+    # Validate bucket is configured before processing files
+    tier = StorageTier(quality)
+    namespace = f"{domain}.{database}"
+    bucket = validate_bucket_configured(catalog, tier, namespace)
+
     bucket_info = None
-    try:
-        tier = StorageTier(quality)
-        namespace = f"{domain}.{database}"
-        bucket = catalog.resolve_bucket_for_tier(tier, namespace)
-        if bucket:
-            bucket_info = {
-                "bucket_name": bucket.bucket_name,
-                "warehouse_path": bucket.warehouse_path,
-                "resolution_method": bucket.resolution_method,
-            }
-    except Exception:
-        pass  # Fall back to default bucket
+    if bucket:
+        bucket_info = {
+            "bucket_name": bucket.bucket_name,
+            "warehouse_path": bucket.warehouse_path,
+            "resolution_method": bucket.resolution_method,
+        }
 
     # Read and concatenate all files
     tables = []
@@ -585,6 +660,10 @@ async def ingest_from_api(
                 detail=f"Invalid namespace format: {namespace}. Expected 'domain.database'",
             )
         domain_name, database_name = ns_parts
+
+        # Validate bucket is configured before creating table
+        tier = StorageTier.BRONZE
+        validate_bucket_configured(catalog, tier, namespace)
 
         domain = Domain(name=domain_name)
         database = Database(name=database_name, quality=Quality.BRONZE)
