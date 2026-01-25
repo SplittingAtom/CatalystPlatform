@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server } from "lucide-react";
+import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,7 @@ import { AppMenu } from "@/components/app-menu";
 import { ConfigList, ConfigHistory, FeatureFlags, AuditLog } from "@/components/config";
 import { StorageBuckets, NamespaceOverrides } from "@/components/storage";
 import { ReactorsTab } from "@/components/reactors/reactors-tab";
+import { DatabasesTab } from "@/components/databases";
 import { EndpointSecurity } from "@/components/security";
 import { getAuthToken } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -182,6 +183,10 @@ export default function ConfigurationsPage() {
               <TabsTrigger value="catalog" className="flex items-center gap-2">
                 <Database className="h-4 w-4" />
                 Catalog
+              </TabsTrigger>
+              <TabsTrigger value="databases" className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4" />
+                Databases
               </TabsTrigger>
               <TabsTrigger value="reactors" className="flex items-center gap-2">
                 <Server className="h-4 w-4" />
@@ -357,6 +362,23 @@ export default function ConfigurationsPage() {
                       </div>
                     </>
                   )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="databases">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <HardDrive className="h-5 w-5" />
+                    Database Health
+                  </CardTitle>
+                  <CardDescription>
+                    Monitor health and metrics for platform PostgreSQL databases.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <DatabasesTab />
                 </CardContent>
               </Card>
             </TabsContent>

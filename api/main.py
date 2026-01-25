@@ -30,6 +30,7 @@ from api.routes import (
     config,
     config_v2,
     data,
+    databases,
     endpoint_security,
     functions,
     gists,
@@ -134,6 +135,7 @@ app.include_router(bi.router)
 app.include_router(gists.router)
 app.include_router(functions.router)
 app.include_router(storage.router)
+app.include_router(databases.router)
 app.include_router(scheduler.router)
 app.include_router(reactors.router)
 
