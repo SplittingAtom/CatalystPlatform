@@ -228,11 +228,15 @@ Polars was chosen for data wrangling because:
 
 ### Current Implementation
 - Supabase GoTrue authentication with JWT
-- Role-based access control (roles + groups)
-- Module-level permissions (reader/contributor)
+- **Group-Based Access Control (GBAC)**: Users inherit permissions through group membership
+  - Groups can have an assigned role (members inherit all role permissions)
+  - Groups can have override permissions (extend or specialize the role)
+  - Permission resolution: MAX(user role, group roles, group overrides)
+- Module-level permissions (none/reader/contributor)
 - Personal API keys with 30-day max expiration
 - Service accounts for automation
 - CORS configured per PLATFORM_URL
+- IdP integration ready (idp_id, idp_source fields for future SCIM sync)
 
 ### JWT Configuration
 ```bash

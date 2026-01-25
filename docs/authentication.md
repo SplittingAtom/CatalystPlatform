@@ -1,6 +1,6 @@
 # Authentication & Authorization
 
-Catalyst uses self-hosted Supabase for authentication with Role-Based Access Control (RBAC).
+Catalyst uses self-hosted Supabase for authentication with Group-Based Access Control (GBAC).
 
 ## Architecture
 
@@ -20,57 +20,177 @@ Catalyst uses self-hosted Supabase for authentication with Role-Based Access Con
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
 │                    Backend (API)                             │
-│            JWT Validation + Role Checking                    │
+│       JWT Validation + GBAC Permission Resolution            │
 └──────────────────────────────────────────────────────────────┘
                            │
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
 │                  PostgreSQL Database                         │
-│          user_profiles table (role, is_active)               │
+│     users, groups, roles, role_permissions, group_permissions│
 └──────────────────────────────────────────────────────────────┘
 ```
 
+## Group-Based Access Control (GBAC)
+
+Catalyst uses a flexible permission model where users inherit permissions through **group membership**. Groups can be assigned a role, and members automatically inherit that role's permissions.
+
+### Permission Resolution
+
+Effective permissions are calculated from three sources (maximum wins):
+
+1. **User's direct role** (deprecated, for backward compatibility)
+2. **Group roles** - Primary mechanism. Each group can have an assigned role.
+3. **Group override permissions** - Per-module overrides that extend the base role.
+
+```
+                    ┌─────────────────┐
+                    │     User        │
+                    └────────┬────────┘
+                             │
+         ┌───────────────────┼───────────────────┐
+         ▼                   ▼                   ▼
+┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│  User's Direct  │ │  Group Roles    │ │ Group Overrides │
+│  Role (legacy)  │ │  (primary)      │ │ (extensions)    │
+└────────┬────────┘ └────────┬────────┘ └────────┬────────┘
+         │                   │                   │
+         └───────────────────┼───────────────────┘
+                             ▼
+                    ┌─────────────────┐
+                    │  MAX() of all   │
+                    │  access levels  │
+                    └─────────────────┘
+```
+
+**Example:** A user belongs to two groups:
+- "Data Engineers" group (assigned "Data Engineer" role with `ingestion:contributor`)
+- "Log Auditors" group (assigned "Viewer" role + `logs:reader` override)
+
+The user's effective permissions are the maximum of all sources, so they get:
+- `ingestion:contributor` from the Data Engineers group role
+- `logs:reader` from the Log Auditors group override
+- Plus all other permissions from both group roles
+
+### Access Levels
+
+| Level | Value | Description |
+|-------|-------|-------------|
+| `none` | 0 | No access |
+| `reader` | 1 | Read-only access |
+| `contributor` | 2 | Full read/write access |
+
+### Modules
+
+| Module | Description |
+|--------|-------------|
+| `catalog` | Browse namespaces and tables |
+| `ingestion` | Import and ingest data |
+| `wrangling` | Transform data with Polars |
+| `query` | Execute SQL queries |
+| `bi` | Insights dashboards and charts |
+| `logs` | View application logs |
+| `scheduler` | Scheduled job management |
+| `configurations` | System configuration |
+| `user_management` | User and group administration |
+
 ## Roles
 
-| Role | Description | Permissions |
-|------|-------------|-------------|
-| **Admin** | Full access | All operations including user management and table deletion |
-| **Editor** | Create and modify | Ingestion, wrangling, create tables |
-| **Viewer** | Read-only | Query tables, view logs, browse namespaces |
+Roles define a base set of permissions for all modules. Catalyst includes these seed roles:
 
-## Endpoint Permissions
+| Role | Description | Key Permissions |
+|------|-------------|-----------------|
+| **Data Engineer** | Build and maintain data pipelines | catalog, ingestion, wrangling, query, bi: contributor |
+| **Business Analyst** | Create dashboards and explore data | catalog, query, bi: contributor; ingestion, wrangling: reader |
+| **Data Scientist** | Data exploration and transformation | catalog, query, wrangling, bi: contributor |
+| **Viewer** | Read-only access | catalog, query, bi, logs: reader |
+
+## Default Groups
+
+Catalyst creates these default groups on installation:
+
+### Core Groups (Role-based)
+
+| Group | Assigned Role | Description |
+|-------|---------------|-------------|
+| **Platform Administrators** | None (super admin) | Full platform access. Members should have `is_super_admin=true`. |
+| **Data Engineers** | Data Engineer | Build and maintain data pipelines, manage catalog and ingestion. |
+| **Business Analysts** | Business Analyst | Create dashboards, run queries, and explore data. |
+| **Data Scientists** | Data Scientist | Data exploration, transformation, and analysis. |
+| **Viewers** | Viewer | Read-only access. Default group for new users. |
+
+### Specialized Groups (Role + Overrides)
+
+These groups use a base role (typically Viewer) plus permission overrides for specific use cases:
+
+| Group | Base Role | Override Permissions | Use Case |
+|-------|-----------|---------------------|----------|
+| **Scheduler Operators** | Viewer | `scheduler:contributor` | Operations team managing scheduled jobs |
+| **Log Auditors** | Viewer | `logs:reader` | Compliance and audit team |
+| **Config Managers** | Viewer | `configurations:contributor` | Platform configuration team |
+| **Ingestion Operators** | Viewer | `ingestion:contributor` | Data loading team for batch operations |
+| **Query Power Users** | Business Analyst | `wrangling:reader` | Analysts who need wrangling visibility |
+
+## Module Permissions
+
+Endpoint access is controlled by module-level permissions. Each endpoint requires a minimum access level on its module.
 
 ### Public (No Auth Required)
 - `GET /health` - Health check
 - `GET /info` - Platform info
+- `GET /auth/status` - Auth configuration
 
-### Viewer Role
-- `GET /namespaces` - List namespaces
-- `GET /tables` - List tables
-- `GET /tables/{namespace}` - List tables in namespace
-- `GET /tables/{namespace}/{table}/schema` - Get schema
-- `GET /tables/{namespace}/{table}/metadata` - Get metadata
-- `GET /tables/{namespace}/{table}/snapshots` - Get snapshots
-- `POST /query/*` - All query operations
-- `GET /query/*` - All query operations
-- `GET /logs` - View logs
+### Catalog Module (catalog)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /namespaces`, `GET /tables`, `GET /tables/{ns}`, `GET /tables/{ns}/{tbl}/schema`, `GET /tables/{ns}/{tbl}/metadata`, `GET /tables/{ns}/{tbl}/snapshots` |
+| `contributor` | `POST /namespaces`, `POST /tables`, `DELETE /tables/{ns}/{tbl}` |
 
-### Editor Role
-- All Viewer permissions, plus:
-- `POST /namespaces` - Create namespace
-- `POST /tables` - Create table
-- `POST /ingest/*` - All ingestion operations
-- `POST /wrangle/*` - All wrangling operations
-- `POST /polars/*` - All Polars wrangling operations
+### Query Module (query)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /query/*`, `POST /query/*`, `GET /data/*`, `POST /data/*` |
 
-### Admin Role
-- All Editor permissions, plus:
-- `DELETE /tables/{namespace}/{table}` - Drop tables
-- `GET /auth/users` - List all users
-- `POST /auth/users` - Create new users
-- `PUT /auth/users/{id}/role` - Change user roles
-- `PUT /auth/users/{id}/status` - Enable/disable users
-- `GET /logs/workload` - View workload audit logs
+### Ingestion Module (ingestion)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `POST /ingest/preview`, `POST /ingest/api/preview` |
+| `contributor` | `POST /ingest/{ns}/{tbl}/*`, `POST /ingest/bulk/*` |
+
+### Wrangling Module (wrangling)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /polars/session/*` |
+| `contributor` | `POST /polars/*`, `POST /wrangle/*` |
+
+### BI Module (bi)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /bi/*` |
+| `contributor` | `POST /bi/*`, `PUT /bi/*`, `DELETE /bi/*` |
+
+### Logs Module (logs)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /logs`, `GET /logs/workload` |
+
+### Scheduler Module (scheduler)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /scheduler/*` |
+| `contributor` | `POST /scheduler/*`, `PUT /scheduler/*`, `DELETE /scheduler/*` |
+
+### Configurations Module (configurations)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /config/*`, `GET /feature-flags/*` |
+| `contributor` | `POST /config/*`, `PUT /config/*`, `PUT /feature-flags/*` |
+
+### User Management Module (user_management)
+| Access | Endpoints |
+|--------|-----------|
+| `contributor` | `GET /users/*`, `POST /users/*`, `PUT /users/*`, `DELETE /users/*`, `GET /groups/*`, `POST /groups/*`, `PUT /groups/*`, `DELETE /groups/*`, `GET /roles/*`, `POST /roles/*`, `PUT /roles/*`, `DELETE /roles/*`, `GET /service-accounts/*`, `POST /service-accounts/*` |
+
+**Note:** Super admins have `contributor` access to all modules.
 
 ## Setup
 
@@ -105,16 +225,34 @@ docker logs supabase-rest
 1. Navigate to the login page: http://192.168.1.18:3000/login
 2. Click "Sign Up" tab
 3. Enter email and password
-4. The first user is automatically granted the **admin** role
+4. The first user is automatically granted **super admin** status
 
 ## User Management
 
-Admins can manage users at http://192.168.1.18:3000/admin
+The Admin page (http://192.168.1.18:3000/admin) provides four tabs for managing access control:
 
-- **Add User**: Click "Add User" and enter email/password
-- **Change Role**: Select a new role from the dropdown
-- **Disable Account**: Toggle the status switch
-- **Note**: Admins cannot change their own role or disable their own account
+### Users Tab
+- **Add User**: Create new users with optional group assignments
+- **Edit User**: Change display name, groups, and status
+- **Super Admin**: Grant/revoke super admin privileges
+- **Note**: Users cannot modify their own super admin status
+
+### Groups Tab
+- **Create Group**: Define a new group with optional role assignment
+- **Assign Role**: Select a role to assign to the group (members inherit permissions)
+- **Override Permissions**: Add per-module permission overrides
+- **Manage Members**: Add/remove users from groups
+- **IdP-Managed Groups**: Groups synced from identity providers show a badge and cannot have membership modified locally
+
+### Roles Tab
+- **View Roles**: See all available roles and their permissions
+- **Create Role**: Define custom roles with specific module permissions
+- **Edit Role**: Modify role permissions (affects all groups using this role)
+
+### Service Accounts Tab
+- **Create Service Account**: Generate API keys for automation
+- **Manage Permissions**: Configure service account access levels
+- **Rotate Keys**: Generate new API keys for security
 
 ## Configuration
 
@@ -137,32 +275,234 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your-super-secret-jwt-token-with-at-least-32-chara
 
 ## Database Schema
 
-### user_profiles Table
+### users Table
 ```sql
-CREATE TABLE public.user_profiles (
-    id UUID PRIMARY KEY,
-    email TEXT NOT NULL UNIQUE,
-    display_name TEXT,
-    role user_role NOT NULL DEFAULT 'viewer',
-    is_active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    supabase_id UUID UNIQUE,           -- Link to Supabase auth
+    email VARCHAR(255) NOT NULL UNIQUE,
+    display_name VARCHAR(255),
+    role_id UUID REFERENCES roles(id), -- Direct role (deprecated)
+    is_active BOOLEAN DEFAULT TRUE,
+    is_super_admin BOOLEAN DEFAULT FALSE,
+    last_login_at TIMESTAMPTZ,
+    idp_id VARCHAR(255),               -- External IdP identifier (for SCIM)
+    idp_source VARCHAR(100),           -- Source IdP name
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 ```
 
-### audit_log Table
+### groups Table
 ```sql
-CREATE TABLE public.audit_log (
+CREATE TABLE groups (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID,
-    action TEXT NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id TEXT,
-    details JSONB,
-    ip_address INET,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    name VARCHAR(100) NOT NULL UNIQUE,
+    description TEXT,
+    role_id UUID REFERENCES roles(id), -- Assigned role (members inherit)
+    idp_id VARCHAR(255),               -- External IdP identifier (for SCIM)
+    idp_source VARCHAR(100),           -- Source IdP name
+    is_idp_managed BOOLEAN DEFAULT FALSE, -- If TRUE, membership managed by IdP
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 ```
+
+### roles Table
+```sql
+CREATE TABLE roles (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(100) NOT NULL UNIQUE,
+    description TEXT,
+    is_default BOOLEAN DEFAULT FALSE,  -- Default role for new users
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+```
+
+### role_permissions Table
+```sql
+CREATE TABLE role_permissions (
+    id SERIAL PRIMARY KEY,
+    role_id UUID NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    module module_type NOT NULL,       -- Enum: catalog, ingestion, etc.
+    access access_level NOT NULL,      -- Enum: none, reader, contributor
+    UNIQUE(role_id, module)
+);
+```
+
+### group_permissions Table (Overrides)
+```sql
+CREATE TABLE group_permissions (
+    id SERIAL PRIMARY KEY,
+    group_id UUID NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    module module_type NOT NULL,
+    access access_level NOT NULL,
+    UNIQUE(group_id, module)
+);
+```
+
+### user_groups Table
+```sql
+CREATE TABLE user_groups (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    group_id UUID NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    PRIMARY KEY(user_id, group_id)
+);
+```
+
+### auth_audit_log Table
+```sql
+CREATE TABLE auth_audit_log (
+    id SERIAL PRIMARY KEY,
+    event_type VARCHAR(50) NOT NULL,   -- login_success, group_role_assigned, etc.
+    user_id UUID REFERENCES users(id),
+    service_account_id UUID REFERENCES service_accounts(id),
+    ip_address VARCHAR(45),
+    user_agent TEXT,
+    details JSONB,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+```
+
+## Group API
+
+Manage groups programmatically via the Groups API. Requires `user_management:contributor` access.
+
+### List Groups
+
+```bash
+GET /groups
+```
+
+**Response:**
+```json
+{
+  "groups": [
+    {
+      "id": "uuid",
+      "name": "Data Engineers",
+      "description": "Build and maintain data pipelines",
+      "role_id": "uuid",
+      "role_name": "Data Engineer",
+      "created_at": "2026-01-20T10:00:00Z"
+    }
+  ],
+  "total": 10
+}
+```
+
+### Get Group Details
+
+```bash
+GET /groups/{group_id}
+```
+
+**Response:**
+```json
+{
+  "id": "uuid",
+  "name": "Data Engineers",
+  "description": "Build and maintain data pipelines",
+  "role_id": "uuid",
+  "role": {
+    "id": "uuid",
+    "name": "Data Engineer",
+    "permissions": [...]
+  },
+  "permissions": [],
+  "members": [
+    {"id": "uuid", "email": "user@example.com", "display_name": "User"}
+  ],
+  "is_idp_managed": false,
+  "idp_source": null,
+  "created_at": "2026-01-20T10:00:00Z",
+  "updated_at": "2026-01-25T14:30:00Z"
+}
+```
+
+### Create Group
+
+```bash
+POST /groups
+```
+
+**Request:**
+```json
+{
+  "name": "My Team",
+  "description": "Team description",
+  "role_id": "uuid",
+  "permissions": [
+    {"module": "scheduler", "access": "contributor"}
+  ],
+  "user_ids": ["uuid1", "uuid2"]
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| name | string | Yes | Unique group name (2-100 chars) |
+| description | string | No | Group description |
+| role_id | UUID | No | Role to assign (members inherit permissions) |
+| permissions | array | No | Override permissions (extend role) |
+| user_ids | array | No | Initial member user IDs |
+
+### Update Group
+
+```bash
+PUT /groups/{group_id}
+```
+
+**Request:**
+```json
+{
+  "name": "Updated Name",
+  "role_id": "new-role-uuid",
+  "permissions": [
+    {"module": "logs", "access": "reader"}
+  ]
+}
+```
+
+To remove a role assignment, set `role_id` to `null`:
+```json
+{
+  "role_id": null
+}
+```
+
+### Delete Group
+
+```bash
+DELETE /groups/{group_id}
+```
+
+Users are removed from the group but not deleted.
+
+### Add/Remove Members
+
+```bash
+# Add member
+POST /groups/{group_id}/members/{user_id}
+
+# Remove member
+DELETE /groups/{group_id}/members/{user_id}
+```
+
+### IdP-Managed Groups
+
+Groups synced from identity providers (e.g., Azure AD, Okta) have:
+
+| Field | Description |
+|-------|-------------|
+| `is_idp_managed` | `true` if managed by IdP |
+| `idp_source` | IdP name (e.g., "azure_ad", "okta") |
+| `idp_id` | External identifier for SCIM sync |
+
+**Warning:** Modifying membership of IdP-managed groups will log a warning. Changes may be overwritten on the next IdP sync.
+
+---
 
 ## Troubleshooting
 
@@ -172,7 +512,7 @@ CREATE TABLE public.audit_log (
 3. Clear browser storage and log in again
 
 ### "Requires X role" Error
-Your user doesn't have sufficient permissions. Contact an admin to upgrade your role.
+Your user doesn't have sufficient permissions. Ask an administrator to add you to an appropriate group, or request specific permission overrides.
 
 ### Supabase Services Not Starting
 ```bash

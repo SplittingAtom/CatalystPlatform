@@ -40,7 +40,7 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 **Supabase App DB stores:**
 - Storage: `storage_buckets` (S3 bucket configs with tier-based routing)
 - Configuration: `app_config`, `feature_flags`, `config_audit_log`
-- Authentication: `users`, `roles`, `groups`, `permissions`, `service_accounts`, `auth_audit_log`
+- Authentication (GBAC): `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups`, `service_accounts`, `personal_api_keys`, `auth_audit_log`
 - BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
 - Functions: `functions`, `function_versions`, `function_executions`, `function_group_access`
@@ -158,8 +158,12 @@ Tables use `database.schema.table` notation:
 SELECT * FROM baseball.bronze.batting LIMIT 10
 ```
 
-### Authentication
+### Authentication & Authorization (GBAC)
 - Controlled by `auth_enabled` feature flag (disabled by default)
+- **Group-Based Access Control (GBAC)**: Users inherit permissions through group membership
+  - Groups can have an assigned role (members inherit all role permissions)
+  - Groups can have permission overrides (extend or specialize the role)
+  - Permission resolution: MAX(user direct role, group roles, group overrides)
 - When enabled, use `Authorization: Bearer <jwt_token>` header
 - Service accounts use `X-API-Key: sk_live_...` header
 - Personal API keys use `X-API-Key: pk_live_...` header (self-service, max 30 days)

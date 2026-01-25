@@ -390,6 +390,154 @@ Rotate key (generate new secret). Returns new key like POST /api-keys.
 ### DELETE /api-keys/{id}
 Revoke a key. Returns 204 No Content.
 
+## Groups
+
+Group management for GBAC (Group-Based Access Control). Requires `user_management:contributor` access.
+
+### GET /groups
+List all groups.
+
+**Response:**
+```json
+{
+  "groups": [
+    {
+      "id": "uuid",
+      "name": "Data Engineers",
+      "description": "Build and maintain data pipelines",
+      "role_id": "uuid",
+      "role_name": "Data Engineer",
+      "created_at": "2026-01-20T10:00:00Z"
+    }
+  ],
+  "total": 10
+}
+```
+
+### GET /groups/{group_id}
+Get a group by ID with members and permissions.
+
+**Response:**
+```json
+{
+  "id": "uuid",
+  "name": "Data Engineers",
+  "description": "Build and maintain data pipelines",
+  "role_id": "uuid",
+  "role": {
+    "id": "uuid",
+    "name": "Data Engineer",
+    "description": "Role description",
+    "is_default": false,
+    "permissions": [
+      {"module": "catalog", "access": "contributor"},
+      {"module": "ingestion", "access": "contributor"}
+    ]
+  },
+  "permissions": [],
+  "members": [
+    {
+      "id": "uuid",
+      "email": "user@example.com",
+      "display_name": "User Name",
+      "is_active": true,
+      "is_super_admin": false,
+      "role_name": null,
+      "created_at": "2026-01-15T08:00:00Z"
+    }
+  ],
+  "is_idp_managed": false,
+  "idp_source": null,
+  "created_at": "2026-01-20T10:00:00Z",
+  "updated_at": "2026-01-25T14:30:00Z"
+}
+```
+
+### POST /groups
+Create a new group.
+
+**Request:**
+```json
+{
+  "name": "My Team",
+  "description": "Team description",
+  "role_id": "uuid",
+  "permissions": [
+    {"module": "scheduler", "access": "contributor"}
+  ],
+  "user_ids": ["uuid1", "uuid2"]
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| name | string | Yes | Unique group name (2-100 chars) |
+| description | string | No | Group description |
+| role_id | UUID | No | Role to assign to group (members inherit) |
+| permissions | array | No | Override permissions (extend the role) |
+| user_ids | array | No | Initial member user IDs |
+
+**Response:** Full group object (201 Created)
+
+### PUT /groups/{group_id}
+Update a group.
+
+**Request:**
+```json
+{
+  "name": "Updated Name",
+  "description": "New description",
+  "role_id": "new-role-uuid",
+  "permissions": [
+    {"module": "logs", "access": "reader"}
+  ],
+  "user_ids": ["uuid1", "uuid2", "uuid3"]
+}
+```
+
+To remove a role assignment, explicitly set `role_id` to `null`:
+```json
+{
+  "role_id": null
+}
+```
+
+**Response:** Updated group object
+
+### DELETE /groups/{group_id}
+Delete a group. Users are removed from the group but not deleted.
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "Group deleted"
+}
+```
+
+### POST /groups/{group_id}/members/{user_id}
+Add a user to a group.
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "User added to group 'Data Engineers'"
+}
+```
+
+### DELETE /groups/{group_id}/members/{user_id}
+Remove a user from a group.
+
+**Response:**
+```json
+{
+  "success": true,
+  "message": "User removed from group 'Data Engineers'"
+}
+```
+
 ## Namespaces
 
 ### GET /namespaces

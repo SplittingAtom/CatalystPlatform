@@ -1320,13 +1320,13 @@ export default function UserManagementPage() {
                     <UserPlus className="h-4 w-4" />
                     Users
                   </TabsTrigger>
-                  <TabsTrigger value="roles" className="flex items-center gap-2">
-                    <Shield className="h-4 w-4" />
-                    Roles
-                  </TabsTrigger>
                   <TabsTrigger value="groups" className="flex items-center gap-2">
                     <Users className="h-4 w-4" />
                     Groups
+                  </TabsTrigger>
+                  <TabsTrigger value="roles" className="flex items-center gap-2">
+                    <Shield className="h-4 w-4" />
+                    Roles
                   </TabsTrigger>
                   <TabsTrigger value="service-accounts" className="flex items-center gap-2">
                     <Key className="h-4 w-4" />
@@ -1339,11 +1339,11 @@ export default function UserManagementPage() {
                     <TabsContent value="users" className="mt-0">
                       <UsersTab />
                     </TabsContent>
-                    <TabsContent value="roles" className="mt-0">
-                      <RolesTab />
-                    </TabsContent>
                     <TabsContent value="groups" className="mt-0">
                       <GroupsTab />
+                    </TabsContent>
+                    <TabsContent value="roles" className="mt-0">
+                      <RolesTab />
                     </TabsContent>
                     <TabsContent value="service-accounts" className="mt-0">
                       <ServiceAccountsTab />
