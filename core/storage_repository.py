@@ -21,13 +21,12 @@ import json
 import logging
 import os
 import time
-from contextlib import contextmanager
-from typing import Any, Generator, Optional
+from typing import Any, Optional
 from uuid import UUID
 
-import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from core.base_repository import BaseRepository
 from models.storage import (
     BucketConnectivityTestResult,
     BucketResolution,
@@ -45,7 +44,7 @@ from models.storage import (
 logger = logging.getLogger(__name__)
 
 
-class StorageRepository:
+class StorageRepository(BaseRepository):
     """Repository for storage bucket CRUD operations with tier-based routing."""
 
     def __init__(self, connection_string: str):
@@ -54,7 +53,7 @@ class StorageRepository:
         Args:
             connection_string: PostgreSQL connection string
         """
-        self._connection_string = connection_string
+        super().__init__(connection_string)
         self._encryption_key = os.environ.get("STORAGE_ENCRYPTION_KEY")
         if not self._encryption_key:
             logger.warning(
@@ -102,24 +101,6 @@ class StorageRepository:
         except Exception as e:
             logger.warning(f"Failed to decrypt secret (may be unencrypted): {e}")
             return encrypted  # Return as-is, might be unencrypted
-
-    @contextmanager
-    def _get_cursor(self) -> Generator[RealDictCursor, None, None]:
-        """Get a database cursor with automatic connection management."""
-        conn = None
-        try:
-            conn = psycopg2.connect(self._connection_string)
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            yield cursor
-            conn.commit()
-        except Exception as e:
-            if conn:
-                conn.rollback()
-            logger.error(f"Database error: {e}")
-            raise
-        finally:
-            if conn:
-                conn.close()
 
     def _log_audit(
         self,

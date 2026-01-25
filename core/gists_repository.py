@@ -1,13 +1,12 @@
 """Repository for Gists module database operations."""
 
 import logging
-from contextlib import contextmanager
-from typing import Any, Generator, Optional
+from typing import Any, Optional
 from uuid import UUID
 
-import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from core.base_repository import BaseRepository
 from models.gists import (
     ChangeType,
     Gist,
@@ -27,34 +26,8 @@ from models.gists import (
 logger = logging.getLogger(__name__)
 
 
-class GistsRepository:
+class GistsRepository(BaseRepository):
     """Repository for Gist CRUD operations."""
-
-    def __init__(self, connection_string: str):
-        """Initialize the repository with a PostgreSQL connection string.
-
-        Args:
-            connection_string: PostgreSQL connection string
-        """
-        self._connection_string = connection_string
-
-    @contextmanager
-    def _get_cursor(self) -> Generator[RealDictCursor, None, None]:
-        """Get a database cursor with automatic connection management."""
-        conn = None
-        try:
-            conn = psycopg2.connect(self._connection_string)
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            yield cursor
-            conn.commit()
-        except Exception as e:
-            if conn:
-                conn.rollback()
-            logger.error(f"Database error: {e}")
-            raise
-        finally:
-            if conn:
-                conn.close()
 
     # =========================================================================
     # Gist CRUD

@@ -3,12 +3,9 @@
 import logging
 import threading
 import time
-from contextlib import contextmanager
-from typing import Generator, Optional
+from typing import Optional
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
-
+from core.base_repository import BaseRepository
 from models.endpoint_security import (
     ALL_MODULES,
     AuthMode,
@@ -24,7 +21,7 @@ logger = logging.getLogger(__name__)
 CACHE_TTL = 30
 
 
-class EndpointSecurityRepository:
+class EndpointSecurityRepository(BaseRepository):
     """Repository for endpoint security policy CRUD operations with caching.
 
     Note: Each worker process has its own cache instance. When a policy is
@@ -39,27 +36,9 @@ class EndpointSecurityRepository:
         Args:
             connection_string: PostgreSQL connection string
         """
-        self._connection_string = connection_string
+        super().__init__(connection_string)
         self._cache: dict[str, tuple[AuthMode, float]] = {}  # module -> (auth_mode, timestamp)
         self._cache_lock = threading.Lock()
-
-    @contextmanager
-    def _get_cursor(self) -> Generator[RealDictCursor, None, None]:
-        """Get a database cursor with automatic connection management."""
-        conn = None
-        try:
-            conn = psycopg2.connect(self._connection_string)
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            yield cursor
-            conn.commit()
-        except Exception as e:
-            if conn:
-                conn.rollback()
-            logger.error(f"Database error: {e}")
-            raise
-        finally:
-            if conn:
-                conn.close()
 
     def invalidate_cache(self, module: Optional[str] = None) -> None:
         """Invalidate the cache for a specific module or all modules.

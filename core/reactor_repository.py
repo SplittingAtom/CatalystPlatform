@@ -2,14 +2,13 @@
 
 import logging
 import secrets
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID, uuid4
 
-import psycopg2
 import psycopg2.extras
 
+from core.base_repository import BaseRepository
 from models.reactor import (
     Reactor,
     ReactorHeartbeat,
@@ -36,27 +35,8 @@ logger = logging.getLogger(__name__)
 psycopg2.extras.register_uuid()
 
 
-class ReactorRepository:
+class ReactorRepository(BaseRepository):
     """Repository for reactor and workload database operations."""
-
-    def __init__(self, connection_string: str):
-        """Initialize with database connection string."""
-        self._connection_string = connection_string
-
-    @contextmanager
-    def _get_cursor(self):
-        """Get a database cursor with automatic connection management."""
-        conn = psycopg2.connect(self._connection_string)
-        try:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
-                yield cursor
-            conn.commit()
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"Database error: {e}")
-            raise
-        finally:
-            conn.close()
 
     # =========================================================================
     # Reactor CRUD
