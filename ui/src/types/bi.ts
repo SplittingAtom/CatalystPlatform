@@ -7,6 +7,7 @@
 // ============================================================================
 
 export type ChartType =
+  // Basic Charts
   | "bar"
   | "line"
   | "area"
@@ -16,7 +17,19 @@ export type ChartType =
   | "gauge"
   | "kpi"
   | "treemap"
-  | "table";
+  | "table"
+  // Statistical Charts
+  | "heatmap"
+  | "funnel"
+  | "radar"
+  | "waterfall"
+  | "boxplot"
+  // Advanced Charts (requires bi_advanced_charts flag)
+  | "sankey"
+  | "sunburst"
+  | "candlestick"
+  | "parallel"
+  | "calendar";
 
 export type DataSourceType = "sql" | "visual" | "gist";
 
@@ -60,6 +73,40 @@ export interface ChartConfig {
   min_value?: number;
   max_value?: number;
   thresholds?: Array<{ value: number; color: string }>;
+  // Heatmap-specific
+  x_category_field?: string;
+  y_category_field?: string;
+  heat_value_field?: string;
+  // Funnel-specific
+  name_field?: string;
+  // Radar-specific
+  indicators?: Array<{ name: string; max?: number }>;
+  radar_shape?: "polygon" | "circle";
+  // Waterfall-specific
+  positive_color?: string;
+  negative_color?: string;
+  total_color?: string;
+  // Boxplot-specific
+  category_field?: string;
+  values_field?: string;
+  // Sankey-specific
+  source_field?: string;
+  target_field?: string;
+  link_value_field?: string;
+  // Sunburst-specific
+  hierarchy_fields?: string[];
+  // Candlestick-specific (OHLC)
+  date_field?: string;
+  open_field?: string;
+  high_field?: string;
+  low_field?: string;
+  close_field?: string;
+  // Parallel-specific
+  dimension_fields?: string[];
+  // Calendar-specific
+  calendar_date_field?: string;
+  calendar_value_field?: string;
+  calendar_year?: number;
 }
 
 export interface SqlDataSource {
@@ -119,6 +166,7 @@ export interface Dashboard {
   settings: DashboardSettings;
   global_filters: FilterConfig[];
   is_template: boolean;
+  is_public: boolean;
   template_id: string | null;
   version: number;
   created_at: string;
@@ -132,6 +180,7 @@ export interface DashboardSummary {
   owner_id: string;
   chart_count: number;
   is_template: boolean;
+  is_public: boolean;
   version: number;
   created_at: string;
   updated_at: string;
@@ -142,6 +191,7 @@ export interface DashboardCreate {
   description?: string;
   settings?: Partial<DashboardSettings>;
   template_id?: string;
+  is_public?: boolean;
 }
 
 export interface DashboardUpdate {
@@ -150,6 +200,7 @@ export interface DashboardUpdate {
   layout?: Array<Record<string, unknown>>;
   settings?: Partial<DashboardSettings>;
   global_filters?: FilterConfig[];
+  is_public?: boolean;
 }
 
 export interface DashboardListResponse {

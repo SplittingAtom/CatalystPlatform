@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { FileText, RefreshCw, Download, ExternalLink } from "lucide-react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { FileText, RefreshCw, Download, ExternalLink, ArrowDown } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { getLogs } from "@/lib/api";
 
 export function LogsTab() {
@@ -180,8 +180,37 @@ export function LogsTab() {
   }
 
   function LogViewer({ logs, source }: { logs: string[]; source: string }) {
+    const parentRef = useRef<HTMLDivElement>(null);
+    const [isAtBottom, setIsAtBottom] = useState(true);
+
+    const virtualizer = useVirtualizer({
+      count: logs.length,
+      getScrollElement: () => parentRef.current,
+      estimateSize: () => 20,
+      overscan: 20,
+    });
+
+    const scrollToBottom = useCallback(() => {
+      if (parentRef.current) {
+        parentRef.current.scrollTop = parentRef.current.scrollHeight;
+      }
+    }, []);
+
+    const handleScroll = useCallback(() => {
+      if (!parentRef.current) return;
+      const { scrollTop, scrollHeight, clientHeight } = parentRef.current;
+      const atBottom = scrollHeight - scrollTop - clientHeight < 50;
+      setIsAtBottom(atBottom);
+    }, []);
+
+    useEffect(() => {
+      if (isAtBottom && logs.length > 0) {
+        scrollToBottom();
+      }
+    }, [logs, isAtBottom, scrollToBottom]);
+
     return (
-      <div className="flex flex-col h-full">
+      <div className="flex flex-col h-full min-h-0">
         <div className="flex justify-between items-center flex-shrink-0 mb-2">
           <span className="text-sm text-muted-foreground">
             {logs.length} lines from /tmp/{source}.log
@@ -195,11 +224,58 @@ export function LogsTab() {
             Download
           </Button>
         </div>
-        <ScrollArea className="flex-1 border rounded-md">
-          <pre className="p-4 text-xs font-mono whitespace-pre-wrap">
-            {logs.length > 0 ? logs.join("\n") : "No logs available"}
-          </pre>
-        </ScrollArea>
+        <div className="flex-1 border rounded-md relative min-h-0">
+          <div
+            ref={parentRef}
+            onScroll={handleScroll}
+            className="absolute inset-0 log-viewer-scroll"
+          >
+            {logs.length === 0 ? (
+              <div className="p-4 text-xs font-mono text-muted-foreground">
+                No logs available
+              </div>
+            ) : (
+              <div
+                style={{
+                  height: `${virtualizer.getTotalSize()}px`,
+                  width: "100%",
+                  position: "relative",
+                }}
+              >
+                {virtualizer.getVirtualItems().map((virtualRow) => (
+                  <div
+                    key={virtualRow.index}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: `${virtualRow.size}px`,
+                      transform: `translateY(${virtualRow.start}px)`,
+                    }}
+                    className="px-4 py-0.5 text-xs font-mono whitespace-pre hover:bg-muted/50"
+                  >
+                    <span className="text-muted-foreground mr-3 select-none w-12 inline-block text-right">
+                      {virtualRow.index + 1}
+                    </span>
+                    {logs[virtualRow.index]}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          {!isAtBottom && logs.length > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="absolute bottom-4 right-4 shadow-lg"
+              onClick={scrollToBottom}
+            >
+              <ArrowDown className="h-4 w-4 mr-1" />
+              Scroll to bottom
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
@@ -244,19 +320,19 @@ export function LogsTab() {
         </div>
       </CardHeader>
       <CardContent className="flex-1 overflow-hidden">
-        <Tabs defaultValue="api" className="h-full flex flex-col">
+        <Tabs defaultValue="api" className="h-full flex flex-col min-h-0">
           <TabsList className="mb-4 flex-shrink-0">
             <TabsTrigger value="api">API Logs</TabsTrigger>
             <TabsTrigger value="ui">UI Logs</TabsTrigger>
             <TabsTrigger value="workload">Workload</TabsTrigger>
           </TabsList>
-          <TabsContent value="api" className="flex-1 overflow-hidden mt-0">
+          <TabsContent value="api" className="flex-1 overflow-hidden mt-0 min-h-0">
             <LogViewer logs={apiLogs} source="api" />
           </TabsContent>
-          <TabsContent value="ui" className="flex-1 overflow-hidden mt-0">
+          <TabsContent value="ui" className="flex-1 overflow-hidden mt-0 min-h-0">
             <LogViewer logs={uiLogs} source="ui" />
           </TabsContent>
-          <TabsContent value="workload" className="flex-1 overflow-hidden mt-0">
+          <TabsContent value="workload" className="flex-1 overflow-hidden mt-0 min-h-0">
             <LogViewer logs={workloadLogs} source="workload" />
           </TabsContent>
         </Tabs>

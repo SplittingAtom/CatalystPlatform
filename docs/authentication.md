@@ -35,7 +35,7 @@ Catalyst uses self-hosted Supabase for authentication with Role-Based Access Con
 | Role | Description | Permissions |
 |------|-------------|-------------|
 | **Admin** | Full access | All operations including user management and table deletion |
-| **Editor** | Create and modify | Ingestion, wrangling, notebook, create tables |
+| **Editor** | Create and modify | Ingestion, wrangling, create tables |
 | **Viewer** | Read-only | Query tables, view logs, browse namespaces |
 
 ## Endpoint Permissions
@@ -62,8 +62,6 @@ Catalyst uses self-hosted Supabase for authentication with Role-Based Access Con
 - `POST /ingest/*` - All ingestion operations
 - `POST /wrangle/*` - All wrangling operations
 - `POST /polars/*` - All Polars wrangling operations
-- `POST /notebook/*` - Notebook execution
-- `GET/POST /jupyter/*` - JupyterLab notebook
 
 ### Admin Role
 - All Editor permissions, plus:

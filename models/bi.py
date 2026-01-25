@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 class ChartType(str, Enum):
     """Supported chart types."""
 
+    # Basic charts
     BAR = "bar"
     LINE = "line"
     AREA = "area"
@@ -26,6 +27,18 @@ class ChartType(str, Enum):
     KPI = "kpi"
     TREEMAP = "treemap"
     TABLE = "table"
+    # Statistical charts
+    HEATMAP = "heatmap"
+    FUNNEL = "funnel"
+    RADAR = "radar"
+    WATERFALL = "waterfall"
+    BOXPLOT = "boxplot"
+    # Advanced charts
+    SANKEY = "sankey"
+    SUNBURST = "sunburst"
+    CANDLESTICK = "candlestick"
+    PARALLEL = "parallel"
+    CALENDAR = "calendar"
 
 
 class DataSourceType(str, Enum):
@@ -158,6 +171,7 @@ class DashboardCreate(BaseModel):
     description: Optional[str] = Field(default=None, description="Dashboard description")
     settings: Optional[DashboardSettings] = Field(default=None, description="Dashboard settings")
     template_id: Optional[UUID] = Field(default=None, description="Template to clone from")
+    is_public: bool = Field(default=False, description="Whether visible to all users")
 
 
 class DashboardUpdate(BaseModel):
@@ -168,6 +182,7 @@ class DashboardUpdate(BaseModel):
     layout: Optional[list[dict[str, Any]]] = Field(default=None, description="Grid layout")
     settings: Optional[DashboardSettings] = Field(default=None, description="Dashboard settings")
     global_filters: Optional[list[FilterConfig]] = Field(default=None, description="Global filters")
+    is_public: Optional[bool] = Field(default=None, description="Whether visible to all users")
 
 
 class Dashboard(BaseModel):
@@ -181,6 +196,7 @@ class Dashboard(BaseModel):
     settings: DashboardSettings
     global_filters: list[FilterConfig]
     is_template: bool
+    is_public: bool
     template_id: Optional[UUID]
     version: int
     created_at: datetime
@@ -199,6 +215,7 @@ class DashboardSummary(BaseModel):
     owner_id: str
     chart_count: int = Field(default=0, description="Number of charts")
     is_template: bool
+    is_public: bool
     version: int
     created_at: datetime
     updated_at: datetime

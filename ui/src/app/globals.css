@@ -159,3 +159,176 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* React Grid Layout - Resize Handle Styles */
+.react-grid-item > .react-resizable-handle {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  background: transparent;
+}
+
+.react-grid-item > .react-resizable-handle::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: hsl(var(--muted-foreground) / 0.3);
+  transition: background 0.15s ease;
+}
+
+.react-grid-item:hover > .react-resizable-handle::after {
+  background: hsl(var(--primary) / 0.5);
+}
+
+.react-grid-item > .react-resizable-handle:hover::after {
+  background: hsl(var(--primary));
+}
+
+/* Corner handles */
+.react-grid-item > .react-resizable-handle-se {
+  bottom: 0;
+  right: 0;
+  cursor: se-resize;
+}
+.react-grid-item > .react-resizable-handle-se::after {
+  right: 4px;
+  bottom: 4px;
+}
+
+.react-grid-item > .react-resizable-handle-sw {
+  bottom: 0;
+  left: 0;
+  cursor: sw-resize;
+}
+.react-grid-item > .react-resizable-handle-sw::after {
+  left: 4px;
+  bottom: 4px;
+}
+
+.react-grid-item > .react-resizable-handle-ne {
+  top: 0;
+  right: 0;
+  cursor: ne-resize;
+}
+.react-grid-item > .react-resizable-handle-ne::after {
+  right: 4px;
+  top: 4px;
+}
+
+.react-grid-item > .react-resizable-handle-nw {
+  top: 0;
+  left: 0;
+  cursor: nw-resize;
+}
+.react-grid-item > .react-resizable-handle-nw::after {
+  left: 4px;
+  top: 4px;
+}
+
+/* Edge handles */
+.react-grid-item > .react-resizable-handle-n,
+.react-grid-item > .react-resizable-handle-s {
+  left: 50%;
+  transform: translateX(-50%);
+  width: 40px;
+  height: 12px;
+}
+
+.react-grid-item > .react-resizable-handle-n {
+  top: 0;
+  cursor: n-resize;
+}
+.react-grid-item > .react-resizable-handle-n::after {
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 4px;
+}
+
+.react-grid-item > .react-resizable-handle-s {
+  bottom: 0;
+  cursor: s-resize;
+}
+.react-grid-item > .react-resizable-handle-s::after {
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 4px;
+}
+
+.react-grid-item > .react-resizable-handle-e,
+.react-grid-item > .react-resizable-handle-w {
+  top: 50%;
+  transform: translateY(-50%);
+  width: 12px;
+  height: 40px;
+}
+
+.react-grid-item > .react-resizable-handle-e {
+  right: 0;
+  cursor: e-resize;
+}
+.react-grid-item > .react-resizable-handle-e::after {
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 24px;
+}
+
+.react-grid-item > .react-resizable-handle-w {
+  left: 0;
+  cursor: w-resize;
+}
+.react-grid-item > .react-resizable-handle-w::after {
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 24px;
+}
+
+/* Placeholder styling when dragging/resizing */
+.react-grid-placeholder {
+  background: hsl(var(--primary) / 0.2);
+  border: 2px dashed hsl(var(--primary) / 0.5);
+  border-radius: var(--radius);
+  transition: all 0.1s ease;
+}
+
+/* Log viewer scrollbar - always visible */
+.log-viewer-scroll {
+  overflow: auto;
+  scrollbar-width: auto;
+  scrollbar-color: var(--muted-foreground) var(--muted);
+}
+
+.log-viewer-scroll::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+
+.log-viewer-scroll::-webkit-scrollbar-track {
+  background: var(--muted);
+  border-radius: 7px;
+  margin: 2px;
+}
+
+.log-viewer-scroll::-webkit-scrollbar-thumb {
+  background: var(--muted-foreground);
+  border-radius: 7px;
+  border: 3px solid var(--muted);
+  min-height: 40px;
+}
+
+.log-viewer-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--foreground);
+}
+
+.log-viewer-scroll::-webkit-scrollbar-corner {
+  background: var(--muted);
+}

@@ -9,7 +9,6 @@ export type Module =
   | "wrangling"
   | "query"
   | "bi"
-  | "notebook"
   | "logs"
   | "scheduler"
   | "configurations"
@@ -31,7 +30,6 @@ export interface PermissionMatrix {
   wrangling: AccessLevel;
   query: AccessLevel;
   bi: AccessLevel;
-  notebook: AccessLevel;
   logs: AccessLevel;
   scheduler: AccessLevel;
   configurations: AccessLevel;
@@ -260,7 +258,6 @@ export const ANONYMOUS_PERMISSIONS: PermissionMatrix = {
   wrangling: "contributor",
   query: "contributor",
   bi: "contributor",
-  notebook: "contributor",
   logs: "contributor",
   scheduler: "contributor",
   configurations: "contributor",

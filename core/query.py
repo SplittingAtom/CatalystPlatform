@@ -150,8 +150,15 @@ def query_sql(
 
         Performance: Only tables referenced in the SQL query are loaded,
         not the entire catalog.
+
+        Memory Limits: DuckDB is configured with memory limits from settings
+        to prevent out-of-memory issues. See DUCKDB_MEMORY_LIMIT env var.
     """
     import duckdb
+    from config.settings import get_duckdb_config
+
+    # Get DuckDB configuration
+    duckdb_config = get_duckdb_config()
 
     # Build set of all available tables
     available_tables: set[str] = set()
@@ -167,7 +174,14 @@ def query_sql(
         # Fall back to loading all tables only if regex extraction fails
         referenced_tables = available_tables
 
+    # Create DuckDB connection with configuration
     con = duckdb.connect()
+
+    # Configure DuckDB memory and performance settings
+    con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
+    if duckdb_config.threads > 0:
+        con.execute(f"SET threads={duckdb_config.threads}")
+    con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
     created_databases: set[str] = set()
     created_schemas: set[str] = set()
 
@@ -209,6 +223,11 @@ def query_sql(
 
     # Execute SQL directly - users reference tables as database.schema.table
     result = con.execute(sql).fetch_arrow_table()
+
+    # Apply max result rows limit if configured
+    if duckdb_config.max_result_rows > 0 and result.num_rows > duckdb_config.max_result_rows:
+        result = result.slice(0, duckdb_config.max_result_rows)
+
     con.close()
     return result
 

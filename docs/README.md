@@ -37,7 +37,7 @@ Welcome to the Catalyst documentation.
 - [Ingestion](ingestion.md) - Upload and import data files
 - [Wrangling](wrangling.md) - Data transformation pipeline
 - [Query](query.md) - SQL query interface and visual builder
-- [Notebook](notebook.md) - JupyterLab interactive Python notebook
+- [Functions](functions.md) - Python functions for data processing
 - [Logs](logs.md) - Application log viewer
 
 ### Reference
@@ -54,7 +54,7 @@ Welcome to the Catalyst documentation.
 | **Ingestion** | Upload CSV, JSON, Parquet files to Iceberg tables |
 | **Wrangling** | Filter, sort, select, rename, drop columns with Polars |
 | **Query** | Visual query builder and SQL editor with DuckDB |
-| **Notebook** | JupyterLab Python notebooks |
+| **Functions** | Python functions with playground mode for data processing |
 | **Logs** | Real-time API, UI, and Workload log viewer |
 
 ## Key Concepts

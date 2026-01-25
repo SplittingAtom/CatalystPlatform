@@ -72,6 +72,7 @@ interface PipelineContextValue {
   undo: () => Promise<void>;
   reset: () => Promise<void>;
   getCode: () => Promise<string>;
+  getFunctionCode: (functionName?: string) => Promise<string>;
 
   // Utility
   getOperationsForApi: () => Array<{ type: string; config: Record<string, unknown>; enabled: boolean }>;
@@ -226,8 +227,9 @@ export function PipelineProvider({
     }, 500); // 500ms debounce
   }, []);
 
-  const executePreviewInternal = useCallback(async () => {
-    if (!state.sessionId || state.nodes.length === 0) return;
+  const executePreviewInternal = useCallback(async (sessionIdOverride?: string) => {
+    const sessionId = sessionIdOverride || state.sessionId;
+    if (!sessionId || state.nodes.length === 0) return;
 
     const operations = getEnabledOperations(state.nodes);
     if (operations.length === 0) {
@@ -242,7 +244,50 @@ export function PipelineProvider({
     dispatch({ type: "SET_LOADING", payload: true });
 
     try {
-      const result = await executeOperations(state.sessionId, operations, true, 1000);
+      const result = await executeOperations(sessionId, operations, true, 1000);
+
+      // Check for session expiry error
+      const errorMessage = result.error || result.data?.error || "";
+      const isSessionExpired =
+        errorMessage.toLowerCase().includes("session not found") ||
+        errorMessage.includes("404");
+
+      // Auto-recover from session expiry (only if we haven't already retried)
+      if (isSessionExpired && !sessionIdOverride && state.sourceTable) {
+        console.log("Session expired, recreating...");
+
+        const newSession = await startSession(state.sourceTable, state.engine);
+        if (newSession.data) {
+          // Update state with new session (preserving nodes)
+          dispatch({
+            type: "RECOVER_SESSION",
+            payload: {
+              sessionId: newSession.data.session_id,
+              schema: newSession.data.schema,
+              data: newSession.data.data,
+              rowCount: newSession.data.row_count,
+            },
+          });
+
+          // Retry with the new session ID directly
+          const retryResult = await executeOperations(newSession.data.session_id, operations, true, 1000);
+
+          if (retryResult.data && !retryResult.error && !retryResult.data.error) {
+            dispatch({
+              type: "UPDATE_PREVIEW",
+              payload: {
+                schema: retryResult.data.schema,
+                data: retryResult.data.data,
+                rowCount: retryResult.data.row_count,
+              },
+            });
+            onPreviewUpdate?.(retryResult.data.data, retryResult.data.row_count);
+          } else {
+            dispatch({ type: "SET_ERROR", payload: retryResult.error || retryResult.data?.error || "Failed to execute after session recovery" });
+          }
+          return;
+        }
+      }
 
       if (result.error || result.data?.error) {
         dispatch({ type: "SET_ERROR", payload: result.error || result.data?.error || "Unknown error" });
@@ -266,7 +311,7 @@ export function PipelineProvider({
     } finally {
       dispatch({ type: "SET_LOADING", payload: false });
     }
-  }, [state.sessionId, state.nodes, state.sourceSchema, onPreviewUpdate]);
+  }, [state.sessionId, state.nodes, state.sourceSchema, state.sourceTable, state.engine, onPreviewUpdate]);
 
   const executePreview = useCallback(async () => {
     await executePreviewInternal();
@@ -368,6 +413,32 @@ export function PipelineProvider({
     }
   }, [state.sessionId]);
 
+  // Helper to recover session if expired
+  const recoverSessionIfNeeded = useCallback(async (error: string): Promise<string | null> => {
+    const isSessionExpired =
+      error.toLowerCase().includes("session not found") ||
+      error.includes("404");
+
+    if (isSessionExpired && state.sourceTable) {
+      console.log("Session expired, recreating for code generation...");
+      const newSession = await startSession(state.sourceTable, state.engine);
+      if (newSession.data) {
+        // Use RECOVER_SESSION to preserve nodes
+        dispatch({
+          type: "RECOVER_SESSION",
+          payload: {
+            sessionId: newSession.data.session_id,
+            schema: newSession.data.schema,
+            data: newSession.data.data,
+            rowCount: newSession.data.row_count,
+          },
+        });
+        return newSession.data.session_id;
+      }
+    }
+    return null;
+  }, [state.sourceTable, state.engine]);
+
   const getCode = useCallback(async (): Promise<string> => {
     if (!state.sessionId) return "# No session active";
 
@@ -376,6 +447,18 @@ export function PipelineProvider({
 
     try {
       const result = await generateCode(state.sessionId, operations);
+
+      // Check for session expiry and retry
+      if (result.error) {
+        const newSessionId = await recoverSessionIfNeeded(result.error);
+        if (newSessionId) {
+          const retryResult = await generateCode(newSessionId, operations);
+          if (retryResult.data?.code) {
+            return retryResult.data.code;
+          }
+        }
+      }
+
       if (result.data?.code) {
         return result.data.code;
       }
@@ -383,7 +466,45 @@ export function PipelineProvider({
     } catch (err) {
       return `# Error: ${String(err)}`;
     }
-  }, [state.sessionId, state.nodes]);
+  }, [state.sessionId, state.nodes, recoverSessionIfNeeded]);
+
+  const getFunctionCode = useCallback(
+    async (functionName?: string): Promise<string> => {
+      if (!state.sessionId) return "# No session active";
+
+      const operations = getEnabledOperations(state.nodes);
+      if (operations.length === 0) return "# No operations to generate";
+
+      try {
+        const result = await generateCode(state.sessionId, operations, {
+          format: "function",
+          functionName,
+        });
+
+        // Check for session expiry and retry
+        if (result.error) {
+          const newSessionId = await recoverSessionIfNeeded(result.error);
+          if (newSessionId) {
+            const retryResult = await generateCode(newSessionId, operations, {
+              format: "function",
+              functionName,
+            });
+            if (retryResult.data?.code) {
+              return retryResult.data.code;
+            }
+          }
+        }
+
+        if (result.data?.code) {
+          return result.data.code;
+        }
+        return "# Error generating code";
+      } catch (err) {
+        return `# Error: ${String(err)}`;
+      }
+    },
+    [state.sessionId, state.nodes, recoverSessionIfNeeded]
+  );
 
   // -------------------------------------------------------------------------
   // Utility
@@ -418,6 +539,7 @@ export function PipelineProvider({
     undo,
     reset,
     getCode,
+    getFunctionCode,
     getOperationsForApi,
   };
 

@@ -7,7 +7,7 @@ import { DashboardList } from "./dashboard-list";
 import { DashboardEditorView } from "./editor";
 import { CreateDashboardDialog } from "./create-dashboard-dialog";
 import { DashboardSearch } from "./dashboard-search";
-import { listDashboards, deleteDashboard, duplicateDashboard } from "@/lib/bi-api";
+import { listDashboards, deleteDashboard, duplicateDashboard, updateDashboard } from "@/lib/bi-api";
 import type { DashboardSummary } from "@/types/bi";
 
 type View = "list" | "edit";
@@ -93,6 +93,14 @@ export function BiTab() {
     }
   };
 
+  // Handle visibility toggle
+  const handleToggleVisibility = async (dashboardId: string, isPublic: boolean) => {
+    const result = await updateDashboard(dashboardId, { is_public: isPublic });
+    if (!result.error) {
+      loadDashboards();
+    }
+  };
+
   // Handle back to list
   const handleBackToList = () => {
     setSelectedDashboardId(null);
@@ -168,6 +176,7 @@ export function BiTab() {
             onSelect={handleSelectDashboard}
             onDelete={handleDeleteDashboard}
             onDuplicate={handleDuplicateDashboard}
+            onToggleVisibility={handleToggleVisibility}
           />
         )}
       </div>

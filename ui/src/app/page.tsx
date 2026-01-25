@@ -4,11 +4,11 @@ import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
   BarChart3,
-  BookOpen,
   Calendar,
   Code,
   Database,
   FileText,
+  FunctionSquare,
   HardDrive,
   LogOut,
   Search,
@@ -30,7 +30,7 @@ import { WranglingTab } from "@/components/wrangling/wrangling-tab";
 import { QueryTab } from "@/components/query/query-tab";
 import { LogsTab } from "@/components/logs/logs-tab";
 import { BiTab } from "@/components/bi/bi-tab";
-import { NotebookTab } from "@/components/notebook/notebook-tab";
+import { FunctionsTab } from "@/components/functions";
 import { SchedulerTab } from "@/components/scheduler/scheduler-tab";
 import { StorageBreakdownDialog } from "@/components/storage";
 import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
@@ -48,9 +48,10 @@ import { Button } from "@/components/ui/button";
 import type { Module } from "@/types/auth";
 
 const STORAGE_KEY = "catalyst-active-tab";
-const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "notebook", "logs", "scheduler"];
+const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "logs", "scheduler"];
 
 // Map of tab names to required modules (home is always accessible)
+// Note: "functions" uses "query" permission as it's a developer/data engineer feature
 const TAB_MODULES: Record<string, Module | null> = {
   home: null, // Always accessible
   catalog: "catalog",
@@ -58,7 +59,7 @@ const TAB_MODULES: Record<string, Module | null> = {
   wrangling: "wrangling",
   query: "query",
   bi: "bi",
-  notebook: "notebook",
+  functions: "query", // Functions use query permissions
   logs: "logs",
   scheduler: "scheduler",
 };
@@ -149,7 +150,7 @@ export default function Home() {
   }, []);
 
   // Count workload tabs that are accessible
-  const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "notebook"].filter(
+  const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "functions"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
@@ -221,10 +222,10 @@ export default function Home() {
                     Insights
                   </TabsTrigger>
                 )}
-                {canRead("notebook") && (
-                  <TabsTrigger value="notebook" className="flex items-center gap-2">
-                    <BookOpen className="h-4 w-4" />
-                    Notebook
+                {canRead("query") && (
+                  <TabsTrigger value="functions" className="flex items-center gap-2">
+                    <FunctionSquare className="h-4 w-4" />
+                    Functions
                   </TabsTrigger>
                 )}
               </TabsList>
@@ -384,9 +385,9 @@ export default function Home() {
           </TabsContent>
         )}
 
-        {canRead("notebook") && (
-          <TabsContent value="notebook" className="h-full overflow-hidden mt-0">
-            <NotebookTab />
+        {canRead("query") && (
+          <TabsContent value="functions" className="h-full overflow-hidden mt-0">
+            <FunctionsTab />
           </TabsContent>
         )}
 

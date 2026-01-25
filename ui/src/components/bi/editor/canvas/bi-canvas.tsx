@@ -1,11 +1,17 @@
 "use client";
 
+import { useCallback, useMemo, useState, useRef, useEffect } from "react";
 import { useDroppable } from "@dnd-kit/core";
+import GridLayout, { type LayoutItem, noCompactor } from "react-grid-layout";
 import { Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { updateChart } from "@/lib/bi-api";
 import { useDashboardEditor } from "../dashboard-editor-context";
 import { EditorChartWidget } from "./editor-chart-widget";
-import type { Chart } from "@/types/bi";
+import type { Chart, LayoutConfig } from "@/types/bi";
+
+// Import react-grid-layout styles
+import "react-grid-layout/css/styles.css";
 
 // ============================================================================
 // Empty Canvas Placeholder
@@ -56,31 +62,106 @@ function CanvasDropZone({ children }: CanvasDropZoneProps) {
 }
 
 // ============================================================================
-// Chart Grid
+// Resizable Chart Grid
 // ============================================================================
 
 interface ChartGridProps {
   charts: Chart[];
+  containerWidth: number;
 }
 
-function ChartGrid({ charts }: ChartGridProps) {
-  const { state, selectChart } = useDashboardEditor();
+function ChartGrid({ charts, containerWidth }: ChartGridProps) {
+  const { state, selectChart, dispatch } = useDashboardEditor();
+
+  // Convert charts to react-grid-layout format
+  const layout: LayoutItem[] = useMemo(() => {
+    return charts.map((chart) => ({
+      i: chart.id,
+      x: chart.layout_config?.x ?? 0,
+      y: chart.layout_config?.y ?? 0,
+      w: chart.layout_config?.w ?? 6,
+      h: chart.layout_config?.h ?? 4,
+      minW: 3,
+      minH: 2,
+    }));
+  }, [charts]);
+
+  // Handle layout changes (drag or resize)
+  const handleLayoutChange = useCallback(
+    async (newLayout: readonly LayoutItem[]) => {
+      // Find charts that changed
+      for (const item of newLayout) {
+        const chart = charts.find((c) => c.id === item.i);
+        if (!chart) continue;
+
+        const oldLayout = chart.layout_config;
+        const hasChanged =
+          oldLayout?.x !== item.x ||
+          oldLayout?.y !== item.y ||
+          oldLayout?.w !== item.w ||
+          oldLayout?.h !== item.h;
+
+        if (hasChanged) {
+          const newLayoutConfig: LayoutConfig = {
+            x: item.x,
+            y: item.y,
+            w: item.w,
+            h: item.h,
+          };
+
+          // Update in state immediately for responsiveness
+          dispatch({
+            type: "UPDATE_CHART",
+            payload: {
+              chartId: chart.id,
+              chart: { ...chart, layout_config: newLayoutConfig },
+            },
+          });
+
+          // Persist to backend
+          await updateChart(chart.id, { layout_config: newLayoutConfig });
+        }
+      }
+    },
+    [charts, dispatch]
+  );
 
   return (
-    <div className="grid grid-cols-12 gap-4 auto-rows-[80px] p-4">
+    <GridLayout
+      className="layout"
+      width={containerWidth}
+      layout={layout}
+      gridConfig={{
+        cols: 12,
+        rowHeight: 80,
+        margin: [16, 16],
+        containerPadding: [16, 16],
+      }}
+      dragConfig={{
+        enabled: true,
+        handle: ".chart-drag-handle",
+      }}
+      resizeConfig={{
+        enabled: true,
+        handles: ["se", "sw", "ne", "nw", "e", "w", "n", "s"],
+      }}
+      compactor={noCompactor}
+      onLayoutChange={handleLayoutChange}
+    >
       {charts.map((chart) => (
-        <EditorChartWidget
-          key={chart.id}
-          chart={chart}
-          isSelected={state.selectedChartId === chart.id}
-          data={state.chartData[chart.id]}
-          schema={state.chartSchemas[chart.id]}
-          error={state.chartErrors[chart.id]}
-          isExecuting={state.executingCharts.has(chart.id)}
-          onSelect={() => selectChart(chart.id)}
-        />
+        <div key={chart.id} className="h-full">
+          <EditorChartWidget
+            chart={chart}
+            isSelected={state.selectedChartId === chart.id}
+            data={state.chartData[chart.id]}
+            schema={state.chartSchemas[chart.id]}
+            error={state.chartErrors[chart.id]}
+            isExecuting={state.executingCharts.has(chart.id)}
+            onSelect={() => selectChart(chart.id)}
+          />
+        </div>
       ))}
-    </div>
+    </GridLayout>
   );
 }
 
@@ -91,15 +172,59 @@ function ChartGrid({ charts }: ChartGridProps) {
 export function BiCanvas() {
   const { state } = useDashboardEditor();
 
+  // Use ResizeObserver to track container width
+  const containerRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) {
+      // Store width in data attribute for initial render
+      node.dataset.width = String(node.clientWidth);
+    }
+  }, []);
+
   return (
-    <div className="h-full overflow-auto bg-background">
+    <div ref={containerRef} className="h-full overflow-auto bg-background">
       <CanvasDropZone>
         {state.charts.length === 0 ? (
           <EmptyCanvasPlaceholder />
         ) : (
-          <ChartGrid charts={state.charts} />
+          <ResizableChartGridWrapper charts={state.charts} />
         )}
       </CanvasDropZone>
+    </div>
+  );
+}
+
+// ============================================================================
+// Wrapper to handle container width
+// ============================================================================
+
+interface ResizableChartGridWrapperProps {
+  charts: Chart[];
+}
+
+function ResizableChartGridWrapper({ charts }: ResizableChartGridWrapperProps) {
+  const [containerWidth, setContainerWidth] = useState(1200);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        // Account for padding
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+
+    resizeObserver.observe(containerRef.current);
+    // Initial width
+    setContainerWidth(containerRef.current.clientWidth);
+
+    return () => resizeObserver.disconnect();
+  }, []);
+
+  return (
+    <div ref={containerRef} className="w-full">
+      <ChartGrid charts={charts} containerWidth={containerWidth} />
     </div>
   );
 }

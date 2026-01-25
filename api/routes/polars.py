@@ -362,7 +362,14 @@ def generate_code(session_id: str, request: CodeRequest):
     else:
         generator = PolarsCodeGenerator(session.source_table)
 
-    code = generator.generate(request.operations)
+    if request.format == "function":
+        code = generator.generate_function(
+            request.operations,
+            function_name=request.function_name or "transform_data"
+        )
+    else:
+        code = generator.generate(request.operations)
+
     return CodeResponse(code=code)
 
 

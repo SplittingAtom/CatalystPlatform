@@ -139,10 +139,10 @@ class BiRepository:
 
             cursor.execute(
                 """
-                INSERT INTO bi_dashboards (name, description, owner_id, layout, settings, global_filters, template_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO bi_dashboards (name, description, owner_id, layout, settings, global_filters, is_public, template_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, name, description, owner_id, layout, settings, global_filters,
-                          is_template, template_id, version, created_at, updated_at
+                          is_template, is_public, template_id, version, created_at, updated_at
                 """,
                 (
                     dashboard.name,
@@ -151,6 +151,7 @@ class BiRepository:
                     json.dumps(layout),
                     json.dumps(settings.model_dump()),
                     json.dumps([f.model_dump() for f in global_filters]),
+                    dashboard.is_public,
                     str(dashboard.template_id) if dashboard.template_id else None,
                 ),
             )
@@ -178,7 +179,7 @@ class BiRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, owner_id, layout, settings, global_filters,
-                       is_template, template_id, version, created_at, updated_at
+                       is_template, is_public, template_id, version, created_at, updated_at
                 FROM bi_dashboards
                 WHERE id = %s
                 """,
@@ -194,15 +195,24 @@ class BiRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[DashboardSummary], int]:
-        """List dashboards with optional filtering."""
+        """List dashboards with optional filtering.
+
+        Shows dashboards that are:
+        - Owned by the current user (if owner_id provided)
+        - OR public (is_public = TRUE)
+        """
         with self._get_cursor() as cursor:
             # Build WHERE clause
             conditions = []
             params: list[Any] = []
 
+            # Show user's own dashboards OR public dashboards
             if owner_id:
-                conditions.append("d.owner_id = %s")
+                conditions.append("(d.owner_id = %s OR d.is_public = TRUE)")
                 params.append(owner_id)
+            else:
+                # If no owner_id, only show public dashboards
+                conditions.append("d.is_public = TRUE")
 
             if not include_templates:
                 conditions.append("d.is_template = FALSE")
@@ -220,7 +230,7 @@ class BiRepository:
             params.extend([limit, offset])
             cursor.execute(
                 f"""
-                SELECT d.id, d.name, d.description, d.owner_id, d.is_template,
+                SELECT d.id, d.name, d.description, d.owner_id, d.is_template, d.is_public,
                        d.version, d.created_at, d.updated_at,
                        (SELECT COUNT(*) FROM bi_charts c WHERE c.dashboard_id = d.id) as chart_count
                 FROM bi_dashboards d
@@ -240,6 +250,7 @@ class BiRepository:
                     owner_id=row["owner_id"],
                     chart_count=row["chart_count"],
                     is_template=row["is_template"],
+                    is_public=row["is_public"],
                     version=row["version"],
                     created_at=row["created_at"],
                     updated_at=row["updated_at"],
@@ -261,7 +272,7 @@ class BiRepository:
             cursor.execute(
                 """
                 SELECT id, name, description, owner_id, layout, settings, global_filters,
-                       is_template, template_id, version, created_at, updated_at
+                       is_template, is_public, template_id, version, created_at, updated_at
                 FROM bi_dashboards
                 WHERE id = %s
                 """,
@@ -281,14 +292,15 @@ class BiRepository:
                 if update.global_filters is not None
                 else current["global_filters"]
             )
+            new_is_public = update.is_public if update.is_public is not None else current["is_public"]
 
             cursor.execute(
                 """
                 UPDATE bi_dashboards
-                SET name = %s, description = %s, layout = %s, settings = %s, global_filters = %s
+                SET name = %s, description = %s, layout = %s, settings = %s, global_filters = %s, is_public = %s
                 WHERE id = %s
                 RETURNING id, name, description, owner_id, layout, settings, global_filters,
-                          is_template, template_id, version, created_at, updated_at
+                          is_template, is_public, template_id, version, created_at, updated_at
                 """,
                 (
                     new_name,
@@ -296,6 +308,7 @@ class BiRepository:
                     json.dumps(new_layout),
                     json.dumps(new_settings),
                     json.dumps(new_filters),
+                    new_is_public,
                     str(dashboard_id),
                 ),
             )
@@ -344,7 +357,7 @@ class BiRepository:
             # Get source dashboard
             cursor.execute(
                 """
-                SELECT name, description, layout, settings, global_filters
+                SELECT name, description, layout, settings, global_filters, is_public
                 FROM bi_dashboards
                 WHERE id = %s
                 """,
@@ -354,14 +367,14 @@ class BiRepository:
             if not source:
                 return None
 
-            # Create new dashboard
+            # Create new dashboard (copy is private by default)
             name = new_name or f"Copy of {source['name']}"
             cursor.execute(
                 """
-                INSERT INTO bi_dashboards (name, description, owner_id, layout, settings, global_filters)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                INSERT INTO bi_dashboards (name, description, owner_id, layout, settings, global_filters, is_public)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, name, description, owner_id, layout, settings, global_filters,
-                          is_template, template_id, version, created_at, updated_at
+                          is_template, is_public, template_id, version, created_at, updated_at
                 """,
                 (
                     name,
@@ -370,6 +383,7 @@ class BiRepository:
                     json.dumps(source["layout"]),
                     json.dumps(source["settings"]),
                     json.dumps(source["global_filters"]),
+                    False,  # Copies start as private
                 ),
             )
             new_dashboard = cursor.fetchone()
@@ -509,7 +523,7 @@ class BiRepository:
                 SET layout = %s, settings = %s, global_filters = %s
                 WHERE id = %s
                 RETURNING id, name, description, owner_id, layout, settings, global_filters,
-                          is_template, template_id, version, created_at, updated_at
+                          is_template, is_public, template_id, version, created_at, updated_at
                 """,
                 (
                     json.dumps(target["layout"]),
@@ -806,6 +820,7 @@ class BiRepository:
             settings=DashboardSettings(**settings_data) if isinstance(settings_data, dict) else DashboardSettings(),
             global_filters=[FilterConfig(**f) for f in global_filters_data] if global_filters_data else [],
             is_template=row["is_template"],
+            is_public=row["is_public"],
             template_id=row["template_id"],
             version=row["version"],
             created_at=row["created_at"],

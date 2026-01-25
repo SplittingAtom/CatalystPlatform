@@ -16,7 +16,7 @@ import {
   Loader2,
   Copy,
   Check,
-  BookOpen,
+  FileCode,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePipeline } from "./context/pipeline-context";
-import { SendToNotebookDialog } from "@/components/notebook/send-to-notebook-dialog";
+import { SaveAsGistDialog } from "./save-as-gist-dialog";
 
 interface PipelineToolbarProps {
   onSave?: () => void;
@@ -53,13 +53,15 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
     reset,
     clearPipeline,
     getCode,
+    getFunctionCode,
   } = usePipeline();
 
   const [codeDialogOpen, setCodeDialogOpen] = useState(false);
   const [code, setCode] = useState("");
   const [loadingCode, setLoadingCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [notebookDialogOpen, setNotebookDialogOpen] = useState(false);
+  const [gistDialogOpen, setGistDialogOpen] = useState(false);
+  const [functionCode, setFunctionCode] = useState("");
 
   const hasNodes = state.nodes.length > 0;
   const hasSession = !!state.sessionId;
@@ -77,9 +79,33 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
   }
 
   async function handleCopyCode() {
-    await navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      // Try modern clipboard API first
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(code);
+      } else {
+        // Fallback for non-secure contexts
+        const textArea = document.createElement("textarea");
+        textArea.value = code;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-9999px";
+        document.body.appendChild(textArea);
+        textArea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textArea);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy:", err);
+    }
+  }
+
+  async function handleSaveAsGist() {
+    const generatedCode = await getFunctionCode();
+    setFunctionCode(generatedCode);
+    setCodeDialogOpen(false);
+    setGistDialogOpen(true);
   }
 
   return (
@@ -189,8 +215,8 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
               {state.engine === "pandas" ? "Pandas" : "Polars"} code that reproduces your pipeline operations
             </DialogDescription>
           </DialogHeader>
-          <div className="relative">
-            <ScrollArea className="h-[400px] rounded-md border">
+          <div className="space-y-3">
+            <ScrollArea className="h-[400px] rounded-md border bg-muted/30">
               {loadingCode ? (
                 <div className="flex items-center justify-center h-full">
                   <Loader2 className="h-6 w-6 animate-spin" />
@@ -201,7 +227,7 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
                 </pre>
               )}
             </ScrollArea>
-            <div className="absolute top-2 right-2 flex gap-2">
+            <div className="flex justify-end gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -218,27 +244,25 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setCodeDialogOpen(false);
-                  setNotebookDialogOpen(true);
-                }}
+                onClick={handleSaveAsGist}
                 disabled={loadingCode || !code}
               >
-                <BookOpen className="h-4 w-4 mr-1" />
-                Send to Notebook
+                <FileCode className="h-4 w-4 mr-1" />
+                Save as Gist
               </Button>
             </div>
           </div>
         </DialogContent>
       </Dialog>
 
-      {/* Send to Notebook Dialog */}
-      <SendToNotebookDialog
-        open={notebookDialogOpen}
-        onOpenChange={setNotebookDialogOpen}
-        code={code}
-        sourceModule="wrangling"
-        sourceTable={state.sourceTable || undefined}
+      {/* Save as Gist Dialog */}
+      <SaveAsGistDialog
+        open={gistDialogOpen}
+        onOpenChange={setGistDialogOpen}
+        code={functionCode}
+        sourceTable={state.sourceTable || ""}
+        engine={state.engine}
+        operationCount={enabledNodeCount}
       />
 
       {/* Save */}

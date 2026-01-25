@@ -64,6 +64,18 @@ def require_gists_enabled():
         )
 
 
+def get_gist_user_id(user: CurrentUser) -> UUID:
+    """Get the correct user ID for gists operations.
+
+    The gists table references auth.users(id) which uses Supabase auth IDs.
+    For authenticated users, use supabase_id. For anonymous users (when auth
+    is disabled), use the user.id which should be pre-created in auth.users.
+    """
+    if user.supabase_id:
+        return user.supabase_id
+    return user.id
+
+
 # ============================================================================
 # Tag Endpoints (must be before /{gist_id} routes to avoid path conflicts)
 # ============================================================================
@@ -147,7 +159,7 @@ def list_gists(
         sort_order=sort_order,
     )
 
-    return repo.list_gists(filters, user.id)
+    return repo.list_gists(filters, get_gist_user_id(user))
 
 
 @router.post("", response_model=Gist, status_code=201)
@@ -167,7 +179,7 @@ def create_gist(
                 detail="At least one group_id required when visibility is 'group'",
             )
 
-    return repo.create_gist(gist, user.id)
+    return repo.create_gist(gist, get_gist_user_id(user))
 
 
 @router.get("/{gist_id}", response_model=Gist)
@@ -178,7 +190,7 @@ def get_gist(
 ):
     """Get a gist by ID."""
     repo = get_repository()
-    gist = repo.get_gist(gist_id, user.id, increment_view=True)
+    gist = repo.get_gist(gist_id, get_gist_user_id(user), increment_view=True)
 
     if not gist:
         raise HTTPException(status_code=404, detail=f"Gist not found: {gist_id}")
@@ -204,7 +216,7 @@ def update_gist(
                 detail="At least one group_id required when visibility is 'group'",
             )
 
-    gist = repo.update_gist(gist_id, update, user.id)
+    gist = repo.update_gist(gist_id, update, get_gist_user_id(user))
     if not gist:
         raise HTTPException(
             status_code=404,
@@ -223,7 +235,7 @@ def delete_gist(
     """Delete a gist (owner only)."""
     repo = get_repository()
 
-    if not repo.delete_gist(gist_id, user.id):
+    if not repo.delete_gist(gist_id, get_gist_user_id(user)):
         raise HTTPException(
             status_code=404,
             detail=f"Gist not found or you don't have permission: {gist_id}",
@@ -247,11 +259,11 @@ def star_gist(
     repo = get_repository()
 
     # Verify gist exists and user can view it
-    gist = repo.get_gist(gist_id, user.id)
+    gist = repo.get_gist(gist_id, get_gist_user_id(user))
     if not gist:
         raise HTTPException(status_code=404, detail=f"Gist not found: {gist_id}")
 
-    repo.star_gist(gist_id, user.id)
+    repo.star_gist(gist_id, get_gist_user_id(user))
     return {"success": True, "message": f"Starred gist {gist_id}"}
 
 
@@ -264,7 +276,7 @@ def unstar_gist(
     """Unstar a gist."""
     repo = get_repository()
 
-    if not repo.unstar_gist(gist_id, user.id):
+    if not repo.unstar_gist(gist_id, get_gist_user_id(user)):
         raise HTTPException(
             status_code=404,
             detail=f"Gist not starred or not found: {gist_id}",
@@ -289,7 +301,7 @@ def get_gist_versions(
     repo = get_repository()
 
     # Verify gist exists and user can view it
-    gist = repo.get_gist(gist_id, user.id)
+    gist = repo.get_gist(gist_id, get_gist_user_id(user))
     if not gist:
         raise HTTPException(status_code=404, detail=f"Gist not found: {gist_id}")
 
@@ -307,7 +319,7 @@ def restore_gist_version(
     """Restore a gist to a specific version (owner only)."""
     repo = get_repository()
 
-    gist = repo.restore_version(gist_id, version, user.id, reason)
+    gist = repo.restore_version(gist_id, version, get_gist_user_id(user), reason)
     if not gist:
         raise HTTPException(
             status_code=404,

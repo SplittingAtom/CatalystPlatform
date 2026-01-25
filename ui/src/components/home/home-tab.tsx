@@ -4,7 +4,6 @@ import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   BarChart3,
-  BookOpen,
   Calendar,
   Code,
   Database,
@@ -118,13 +117,6 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
       description: "Create dashboards and visualizations from your data",
       icon: <BarChart3 className="h-5 w-5" />,
       module: "bi",
-    },
-    {
-      id: "notebook",
-      title: "Notebook",
-      description: "Run Python code in an interactive notebook environment",
-      icon: <BookOpen className="h-5 w-5" />,
-      module: "notebook",
     },
   ];
 

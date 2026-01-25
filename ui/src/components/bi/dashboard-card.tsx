@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { BarChart3, Clock, Copy, MoreVertical, Trash2 } from "lucide-react";
+import { BarChart3, Clock, Copy, Globe, Lock, MoreVertical, Trash2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import type { DashboardSummary } from "@/types/bi";
 
 interface DashboardCardProps {
@@ -28,6 +34,7 @@ interface DashboardCardProps {
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
+  onToggleVisibility?: (id: string, isPublic: boolean) => void;
 }
 
 export function DashboardCard({
@@ -35,6 +42,7 @@ export function DashboardCard({
   onSelect,
   onDelete,
   onDuplicate,
+  onToggleVisibility,
 }: DashboardCardProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
@@ -61,7 +69,25 @@ export function DashboardCard({
         <CardHeader className="pb-2">
           <div className="flex items-start justify-between">
             <div className="flex-1 min-w-0">
-              <CardTitle className="text-base truncate">{dashboard.name}</CardTitle>
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-base truncate">{dashboard.name}</CardTitle>
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="flex-shrink-0">
+                        {dashboard.is_public ? (
+                          <Globe className="h-3.5 w-3.5 text-green-500" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+                        )}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {dashboard.is_public ? "Public - visible to everyone" : "Private - only visible to you"}
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
               {dashboard.description && (
                 <CardDescription className="line-clamp-2 mt-1">
                   {dashboard.description}
@@ -79,6 +105,29 @@ export function DashboardCard({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {onToggleVisibility && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleVisibility(dashboard.id, !dashboard.is_public);
+                      }}
+                    >
+                      {dashboard.is_public ? (
+                        <>
+                          <Lock className="h-4 w-4 mr-2" />
+                          Make Private
+                        </>
+                      ) : (
+                        <>
+                          <Globe className="h-4 w-4 mr-2" />
+                          Make Public
+                        </>
+                      )}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
                 <DropdownMenuItem
                   onClick={(e) => {
                     e.stopPropagation();

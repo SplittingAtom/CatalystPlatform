@@ -29,6 +29,9 @@ dramatiq>=1.15.0
 dramatiq-pg>=0.11.0
 apscheduler>=3.10.0
 
+# Container management
+docker>=7.0.0
+
 # Testing
 pytest>=8.0.0
 pytest-asyncio>=0.23.0

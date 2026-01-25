@@ -879,39 +879,283 @@ Remove duplicates.
 ### POST /wrangle/pipeline
 Execute transformation pipeline.
 
-## Notebook
+## Functions
 
-### POST /notebook/execute
-Execute Python code.
+Python functions for data processing. See [Functions Guide](./functions.md) for complete documentation.
 
-**Request:**
-```json
-{
-  "code": "print('Hello, World!')"
-}
-```
+**Prerequisite:** The `functions_enabled` feature flag must be enabled. All endpoints return 404 when disabled.
 
-### POST /notebook/reset
-Reset notebook kernel.
-
-### GET /notebook/variables
-List notebook variables.
-
-## JupyterLab
-
-### GET /jupyter/status
-Get JupyterLab server status.
+### GET /functions/health
+Check Functions module health.
 
 **Response:**
 ```json
 {
-  "running": true,
-  "url": "http://192.168.1.18:8888"
+  "status": "healthy",
+  "database": "connected",
+  "feature_enabled": true
 }
 ```
 
-### POST /jupyter/start
-Start JupyterLab server.
+### POST /functions/validate
+Validate function code without saving.
 
-### POST /jupyter/stop
-Stop JupyterLab server.
+**Request:**
+```json
+{
+  "code": "def my_function():\n    return 42"
+}
+```
+
+**Response:**
+```json
+{
+  "valid": true,
+  "error": null,
+  "warnings": []
+}
+```
+
+### POST /functions/playground/parse
+Parse function code to extract function name and parameters.
+
+**Request:**
+```json
+{
+  "code": "def hello(name: str = \"World\"):\n    return {\"message\": f\"Hello, {name}!\"}"
+}
+```
+
+**Response:**
+```json
+{
+  "function_name": "hello",
+  "parameters": [
+    {
+      "name": "name",
+      "type": "str",
+      "required": false,
+      "default": "World"
+    }
+  ],
+  "docstring": null,
+  "valid": true,
+  "error": null
+}
+```
+
+### POST /functions/playground/execute
+Execute arbitrary code without saving (playground mode).
+
+**Request:**
+```json
+{
+  "code": "def hello(name: str = \"World\"):\n    return {\"message\": f\"Hello, {name}!\"}",
+  "parameters": {
+    "name": "Claude"
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "result_type": "value",
+  "data": {
+    "message": "Hello, Claude!"
+  },
+  "execution_time_ms": 42
+}
+```
+
+**Result Types:**
+| Type | Description |
+|------|-------------|
+| `value` | Scalar value (string, number, dict, list) |
+| `dataframe` | Polars/Pandas DataFrame (columnar format) |
+| `error` | Execution failed |
+
+### GET /functions
+List functions with filters.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| scope | string | "my" | Scope: my, group, public, all |
+| status | string | null | Filter by status: enabled, disabled, error |
+| search | string | null | Search in name, description, code |
+| page | int | 1 | Page number |
+| limit | int | 20 | Results per page (max 100) |
+| sort_by | string | "updated" | Sort: updated, created, name, executions |
+| sort_order | string | "desc" | Order: asc, desc |
+
+**Response:**
+```json
+{
+  "functions": [
+    {
+      "id": "uuid",
+      "name": "my_function",
+      "description": "Description",
+      "status": "enabled",
+      "visibility": "private",
+      "parameter_count": 2,
+      "return_type": "dataframe",
+      "owner_id": "uuid",
+      "owner_name": "user@example.com",
+      "version": 3,
+      "execution_count": 42,
+      "last_executed_at": "2026-01-24T10:00:00Z",
+      "created_at": "2026-01-20T08:00:00Z",
+      "updated_at": "2026-01-24T09:00:00Z"
+    }
+  ],
+  "total": 15,
+  "page": 1,
+  "limit": 20,
+  "has_more": false
+}
+```
+
+### POST /functions
+Create a new function.
+
+**Request:**
+```json
+{
+  "name": "get_top_players",
+  "description": "Get top N players by hits",
+  "code": "def get_top_players(n: int = 10):\n    return query('SELECT * FROM batting ORDER BY hits DESC LIMIT ' + str(n))",
+  "parameters": [
+    {
+      "name": "n",
+      "type": "integer",
+      "required": false,
+      "default": 10,
+      "description": "Number of players"
+    }
+  ],
+  "return_type": "dataframe",
+  "visibility": "private"
+}
+```
+
+**Response:** Full function object (201 Created)
+
+### GET /functions/{id}
+Get a function by ID.
+
+### PUT /functions/{id}
+Update a function (owner only).
+
+**Request:**
+```json
+{
+  "code": "def updated_function():\n    return 'new code'",
+  "change_reason": "Fixed bug in calculation"
+}
+```
+
+### DELETE /functions/{id}
+Delete a function (owner only).
+
+### POST /functions/{id}/invoke
+Invoke a function (requires enabled status).
+
+**Request:**
+```json
+{
+  "parameters": {
+    "n": 5
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "result_type": "dataframe",
+  "schema": [
+    {"name": "player_id", "type": "String"},
+    {"name": "hits", "type": "Int64"}
+  ],
+  "data": {
+    "player_id": ["p1", "p2", "p3", "p4", "p5"],
+    "hits": [250, 245, 240, 235, 230]
+  },
+  "row_count": 5,
+  "execution_time_ms": 156
+}
+```
+
+### POST /functions/{id}/test
+Test a function (no execution logging, owner can test disabled functions).
+
+Same request/response as `/invoke`.
+
+### GET /functions/{id}/versions
+Get version history for a function.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| limit | int | 50 | Max versions to return (max 100) |
+
+**Response:**
+```json
+[
+  {
+    "id": "uuid",
+    "function_id": "uuid",
+    "version": 3,
+    "code": "def my_func():\n    return 42",
+    "parameters": [...],
+    "change_type": "update",
+    "changed_by": "uuid",
+    "changed_by_name": "user@example.com",
+    "changed_at": "2026-01-24T09:00:00Z",
+    "change_reason": "Fixed calculation"
+  }
+]
+```
+
+### POST /functions/{id}/versions/{version}/restore
+Restore a function to a specific version (owner only).
+
+**Parameters:**
+| Name | Type | Description |
+|------|------|-------------|
+| reason | string | Optional reason for restore |
+
+**Response:** Updated function object
+
+### GET /functions/{id}/executions
+Get execution history (owner only).
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| limit | int | 50 | Max executions to return |
+| offset | int | 0 | Offset for pagination |
+
+**Response:**
+```json
+[
+  {
+    "id": "uuid",
+    "function_id": "uuid",
+    "executed_by": "uuid",
+    "executed_by_name": "user@example.com",
+    "parameters": {"n": 5},
+    "result_type": "dataframe",
+    "result_preview": "{\"data\": ...}",
+    "row_count": 5,
+    "execution_time_ms": 156,
+    "error_message": null,
+    "executed_at": "2026-01-24T10:00:00Z"
+  }
+]
+```
+

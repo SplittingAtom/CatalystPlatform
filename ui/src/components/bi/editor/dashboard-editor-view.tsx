@@ -79,6 +79,18 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
   const { state, dispatch, setDraggedItem } = useDashboardEditor();
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("bi-sidebar-collapsed") === "true";
+    }
+    return false;
+  });
+
+  const toggleSidebar = () => {
+    const newValue = !isSidebarCollapsed;
+    setIsSidebarCollapsed(newValue);
+    localStorage.setItem("bi-sidebar-collapsed", String(newValue));
+  };
 
   // Configure sensors with 8px activation distance
   const sensors = useSensors(
@@ -326,9 +338,17 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
 
         {/* Main Content */}
         <div className="flex-1 flex overflow-hidden">
-          {/* Left Sidebar */}
-          <div className="w-60 flex-shrink-0">
-            <BiSidebar />
+          {/* Left Sidebar - full height with scroll for SQL queries */}
+          <div
+            className={cn(
+              "flex-shrink-0 h-full transition-all duration-200",
+              isSidebarCollapsed ? "w-12" : "w-80"
+            )}
+          >
+            <BiSidebar
+              collapsed={isSidebarCollapsed}
+              onToggleCollapse={toggleSidebar}
+            />
           </div>
 
           {/* Canvas */}

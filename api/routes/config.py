@@ -61,11 +61,11 @@ def _mask_secret(value: str) -> str:
 @router.get("", response_model=ConfigResponse)
 def get_config():
     """Get current configuration (secrets are masked)."""
-    # Read from environment variables
+    # Read from environment variables (fallback config - primary is in database)
     s3_config = S3ConfigResponse(
-        endpoint=os.getenv("S3_ENDPOINT", "http://192.168.1.5:9000"),
-        access_key=os.getenv("S3_ACCESS_KEY", ""),
-        secret_key=_mask_secret(os.getenv("S3_SECRET_KEY", "")),
+        endpoint=os.getenv("S3_ENDPOINT", "http://localhost:9000"),
+        access_key=os.getenv("S3_ACCESS_KEY", "minioadmin"),
+        secret_key=_mask_secret(os.getenv("S3_SECRET_KEY", "minioadmin")),
         bucket=os.getenv("S3_BUCKET", "data"),
         region=os.getenv("S3_REGION", "us-east-1"),
     )

@@ -8,6 +8,7 @@ interface DashboardListProps {
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
+  onToggleVisibility?: (id: string, isPublic: boolean) => void;
 }
 
 export function DashboardList({
@@ -15,6 +16,7 @@ export function DashboardList({
   onSelect,
   onDelete,
   onDuplicate,
+  onToggleVisibility,
 }: DashboardListProps) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -25,6 +27,7 @@ export function DashboardList({
           onSelect={onSelect}
           onDelete={onDelete}
           onDuplicate={onDuplicate}
+          onToggleVisibility={onToggleVisibility}
         />
       ))}
     </div>

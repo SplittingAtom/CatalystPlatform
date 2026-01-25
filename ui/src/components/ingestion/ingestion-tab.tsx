@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { Upload, FileUp, AlertCircle, CheckCircle, Files } from "lucide-react";
+import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { previewFile, ingestFile, logWorkload } from "@/lib/api";
 import { BulkUpload } from "./bulk-upload";
+import { TableSelector } from "./table-selector";
 
 function SingleFileUpload() {
   const [file, setFile] = useState<File | null>(null);
@@ -19,9 +20,11 @@ function SingleFileUpload() {
     data: Record<string, unknown[]>;
     total_rows: number;
   } | null>(null);
+  const [mode, setMode] = useState<"create" | "append">("create");
   const [domain, setDomain] = useState("");
   const [database, setDatabase] = useState("");
   const [tableName, setTableName] = useState("");
+  const [selectedTable, setSelectedTable] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -88,16 +91,46 @@ function SingleFileUpload() {
   );
 
   const handleIngest = async () => {
-    if (!file || !domain || !database || !tableName) {
+    if (!file) {
+      setError("Please select a file");
+      return;
+    }
+
+    if (mode === "create" && (!domain || !database || !tableName)) {
       setError("Please fill in all fields");
+      return;
+    }
+
+    if (mode === "append" && !selectedTable) {
+      setError("Please select a table to append to");
       return;
     }
 
     setLoading(true);
     setError(null);
 
-    const namespace = `${domain}.${database}`;
-    const result = await ingestFile(namespace, tableName, file, fileType, "overwrite");
+    let namespace: string;
+    let targetTable: string;
+    let writeMode: "append" | "overwrite";
+
+    if (mode === "append") {
+      // Parse the selected table identifier (domain.database.table)
+      const parts = selectedTable.split(".");
+      if (parts.length !== 3) {
+        setError("Invalid table identifier");
+        setLoading(false);
+        return;
+      }
+      namespace = `${parts[0]}.${parts[1]}`;
+      targetTable = parts[2];
+      writeMode = "append";
+    } else {
+      namespace = `${domain}.${database}`;
+      targetTable = tableName;
+      writeMode = "overwrite";
+    }
+
+    const result = await ingestFile(namespace, targetTable, file, fileType, writeMode);
 
     setLoading(false);
 
@@ -105,11 +138,13 @@ function SingleFileUpload() {
       setError(result.error);
       logWorkload("ingestion", "ingest_failed", { file: file.name, error: result.error });
     } else {
-      setSuccess(`Successfully ingested ${result.data?.rows_ingested || 0} rows to ${namespace}.${tableName}`);
+      const action = mode === "append" ? "appended" : "ingested";
+      setSuccess(`Successfully ${action} ${result.data?.rows_ingested || 0} rows to ${namespace}.${targetTable}`);
       logWorkload("ingestion", "file_ingested", {
         file: file.name,
-        table: `${namespace}.${tableName}`,
+        table: `${namespace}.${targetTable}`,
         rows: result.data?.rows_ingested,
+        mode: writeMode,
       });
       setFile(null);
       setPreview(null);
@@ -168,34 +203,70 @@ function SingleFileUpload() {
             </label>
           </div>
 
-          {/* Target Configuration */}
-          <div className="space-y-3">
-            <div>
-              <label className="text-sm font-medium">Database</label>
-              <Input
-                placeholder="e.g., sales, analytics"
-                value={domain}
-                onChange={(e) => setDomain(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
-              />
-            </div>
-            <div>
-              <label className="text-sm font-medium">Schema</label>
-              <Input
-                placeholder="e.g., bronze, silver, gold"
-                value={database}
-                onChange={(e) => setDatabase(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
-              />
-              <p className="text-xs text-muted-foreground mt-1">Quality tier: bronze (raw), silver (cleaned), gold (aggregated)</p>
-            </div>
-            <div>
-              <label className="text-sm font-medium">Table</label>
-              <Input
-                placeholder="e.g., orders, customers"
-                value={tableName}
-                onChange={(e) => setTableName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
-              />
-            </div>
+          {/* Mode Toggle */}
+          <div className="flex gap-2">
+            <Button
+              variant={mode === "create" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setMode("create")}
+              className="flex-1"
+            >
+              <Plus className="h-4 w-4 mr-1" />
+              Create New Table
+            </Button>
+            <Button
+              variant={mode === "append" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setMode("append")}
+              className="flex-1"
+            >
+              <TableIcon className="h-4 w-4 mr-1" />
+              Append to Existing
+            </Button>
           </div>
+
+          {/* Target Configuration */}
+          {mode === "create" ? (
+            <div className="space-y-3">
+              <div>
+                <label className="text-sm font-medium">Database</label>
+                <Input
+                  placeholder="e.g., sales, analytics"
+                  value={domain}
+                  onChange={(e) => setDomain(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Schema</label>
+                <Input
+                  placeholder="e.g., bronze, silver, gold"
+                  value={database}
+                  onChange={(e) => setDatabase(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
+                />
+                <p className="text-xs text-muted-foreground mt-1">Quality tier: bronze (raw), silver (cleaned), gold (aggregated)</p>
+              </div>
+              <div>
+                <label className="text-sm font-medium">Table</label>
+                <Input
+                  placeholder="e.g., orders, customers"
+                  value={tableName}
+                  onChange={(e) => setTableName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Select Table</label>
+              <TableSelector
+                value={selectedTable}
+                onChange={setSelectedTable}
+                placeholder="Select a table to append data to..."
+              />
+              <p className="text-xs text-muted-foreground">
+                Data will be appended to the selected table. Schema must be compatible.
+              </p>
+            </div>
+          )}
 
           {error && (
             <Alert variant="destructive">
@@ -213,10 +284,19 @@ function SingleFileUpload() {
 
           <Button
             onClick={handleIngest}
-            disabled={!file || !domain || !database || !tableName || loading}
+            disabled={
+              !file ||
+              loading ||
+              (mode === "create" && (!domain || !database || !tableName)) ||
+              (mode === "append" && !selectedTable)
+            }
             className="w-full"
           >
-            {loading ? "Processing..." : "Ingest Data"}
+            {loading
+              ? "Processing..."
+              : mode === "append"
+              ? "Append Data"
+              : "Create Table & Ingest"}
           </Button>
         </CardContent>
       </Card>

@@ -17,9 +17,6 @@ docker/
 │   └── init/
 │       ├── 00-create-auth-schema.sql  # GoTrue auth schema
 │       └── 01-catalyst-app-schema.sql # App tables
-├── notebook/
-│   ├── Dockerfile           # Jupyter kernel container
-│   └── requirements.txt
 ├── scripts/
 │   └── create-admin-user.sh # Initial admin user setup
 └── README.md
@@ -53,18 +50,17 @@ docker compose up -d
 
 ## Database Architecture
 
-The platform uses **two separate PostgreSQL databases**:
+The platform uses **two separate PostgreSQL databases** with distinct purposes:
 
 ### 1. Iceberg Catalog Database (port 5432)
 
-Stores PyIceberg catalog metadata ONLY:
-- Table definitions
-- Snapshots
-- Partitions
+Stores **ONLY** Apache Iceberg catalog metadata:
+- Table definitions and schemas
+- Partition specifications
+- Snapshot metadata and manifest lists
+- PyIceberg internal tables
 
-**Options:**
-- User-provided: Point `CATALOG_PG_*` to your existing PostgreSQL
-- Catalyst-deployed: Use `docker compose up -d postgres`
+**This database contains NO application data.** It can be user-provided or deployed by Catalyst.
 
 ```bash
 CATALOG_PG_HOST=localhost
@@ -72,26 +68,33 @@ CATALOG_PG_PORT=5432
 CATALOG_PG_DATABASE=iceberg_catalog
 CATALOG_PG_USER=catalyst
 CATALOG_PG_PASSWORD=catalyst_secret
+CATALOG_DB_BACKEND=postgresql
 ```
 
-### 2. Application Database (port 5433)
+### 2. Application Database (port 5433) - REQUIRED
 
-Stores ALL application data (Supabase PostgreSQL):
+Stores **ALL platform and application data** (Supabase PostgreSQL):
 
-**Tables:**
-- `app_config`, `feature_flags`, `config_audit_log` - Configuration
-- `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups` - Auth
-- `service_accounts`, `auth_audit_log` - API access and audit
-- `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions` - BI/Insights
-- `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars` - Code snippets
+| Category | Tables |
+|----------|--------|
+| **Storage** | `storage_buckets`, `storage_bucket_history`, `namespace_bucket_overrides` |
+| **Configuration** | `app_config`, `feature_flags`, `config_audit_log` |
+| **Authentication** | `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups` |
+| **API Access** | `service_accounts`, `personal_api_keys`, `auth_audit_log` |
+| **BI/Insights** | `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions` |
+| **Gists** | `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars` |
+| **Scheduler** | `scheduled_jobs`, `job_executions`, `worker_pools` |
+| **Reactors** | `reactors`, `workloads` |
 
 ```bash
 APP_DB_HOST=localhost
 APP_DB_PORT=5433
-APP_DB_DATABASE=postgres
+APP_DB_DATABASE=supabase
 APP_DB_USER=supabase
 APP_DB_PASSWORD=supabase_secret
 ```
+
+**IMPORTANT:** This database is required for Catalyst to function. It cannot be disabled or replaced.
 
 ## Startup Options
 

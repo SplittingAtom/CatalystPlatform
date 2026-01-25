@@ -623,7 +623,6 @@ class UserApiKeysRepository:
                 wrangling=effective_permissions.wrangling,
                 query=effective_permissions.query,
                 bi=effective_permissions.bi,
-                notebook=effective_permissions.notebook,
                 logs=effective_permissions.logs,
                 scheduler=effective_permissions.scheduler,
                 configurations=effective_permissions.configurations,

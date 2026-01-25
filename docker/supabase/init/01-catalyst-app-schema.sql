@@ -130,7 +130,7 @@ $$ LANGUAGE plpgsql;
 DO $$ BEGIN
     CREATE TYPE module_type AS ENUM (
         'catalog', 'ingestion', 'wrangling', 'query', 'bi',
-        'notebook', 'logs', 'scheduler', 'configurations', 'user_management'
+        'logs', 'scheduler', 'configurations', 'user_management'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;
@@ -148,7 +148,10 @@ DO $$ BEGIN
         'permission_denied', 'password_change', 'user_created', 'user_updated',
         'user_deleted', 'role_created', 'role_updated', 'role_deleted',
         'group_created', 'group_updated', 'group_deleted', 'api_key_created',
-        'api_key_rotated', 'api_key_revoked', 'permission_changed'
+        'api_key_rotated', 'api_key_revoked', 'permission_changed',
+        -- Personal API key events
+        'personal_key_created', 'personal_key_rotated', 'personal_key_revoked',
+        'personal_key_expired', 'personal_keys_revoked_password_change'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;
@@ -389,6 +392,7 @@ CREATE TABLE IF NOT EXISTS bi_dashboards (
     settings JSONB NOT NULL DEFAULT '{}',
     global_filters JSONB NOT NULL DEFAULT '[]',
     is_template BOOLEAN DEFAULT FALSE,
+    is_public BOOLEAN DEFAULT FALSE,
     template_id UUID REFERENCES bi_dashboards(id),
     version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -398,6 +402,7 @@ CREATE TABLE IF NOT EXISTS bi_dashboards (
 
 CREATE INDEX IF NOT EXISTS idx_bi_dashboards_owner ON bi_dashboards(owner_id);
 CREATE INDEX IF NOT EXISTS idx_bi_dashboards_template ON bi_dashboards(is_template) WHERE is_template = TRUE;
+CREATE INDEX IF NOT EXISTS idx_bi_dashboards_public ON bi_dashboards(is_public) WHERE is_public = TRUE;
 CREATE INDEX IF NOT EXISTS idx_bi_dashboards_updated ON bi_dashboards(updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS bi_dashboard_versions (
@@ -437,7 +442,9 @@ CREATE TABLE IF NOT EXISTS bi_charts (
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     CONSTRAINT valid_chart_type CHECK (chart_type IN (
         'bar', 'line', 'area', 'pie', 'donut', 'scatter',
-        'gauge', 'kpi', 'treemap', 'table'
+        'gauge', 'kpi', 'treemap', 'table',
+        'heatmap', 'funnel', 'radar', 'waterfall', 'boxplot',
+        'sankey', 'sunburst', 'candlestick', 'parallel', 'calendar'
     ))
 );
 
@@ -1105,7 +1112,7 @@ ON CONFLICT (flag_key) DO NOTHING;
 INSERT INTO roles (id, name, description, is_default) VALUES
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'Data Engineer', 'Full access to all data platform features', FALSE),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'Business Analyst', 'Read access to catalog and query, full access to BI', FALSE),
-    ('a0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to wrangling and notebook, read access to catalog', FALSE),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to wrangling, ingestion, and query; read access to catalog and BI', FALSE),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'Viewer', 'Read-only access to catalog and query results', TRUE)
 ON CONFLICT (id) DO NOTHING;
 
@@ -1116,7 +1123,6 @@ INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'wrangling', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'query', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'bi', 'contributor'),
-    ('a0000001-0000-0000-0000-000000000001'::UUID, 'notebook', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'logs', 'reader'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'scheduler', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'configurations', 'contributor'),
@@ -1130,7 +1136,6 @@ INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'wrangling', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'query', 'reader'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'bi', 'contributor'),
-    ('a0000001-0000-0000-0000-000000000002'::UUID, 'notebook', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'logs', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'scheduler', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'configurations', 'none'),
@@ -1144,7 +1149,6 @@ INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'wrangling', 'contributor'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'query', 'contributor'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'bi', 'reader'),
-    ('a0000001-0000-0000-0000-000000000003'::UUID, 'notebook', 'contributor'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'logs', 'none'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'scheduler', 'none'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'configurations', 'none'),
@@ -1158,7 +1162,6 @@ INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'wrangling', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'query', 'reader'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'bi', 'reader'),
-    ('a0000001-0000-0000-0000-000000000004'::UUID, 'notebook', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'logs', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'scheduler', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'configurations', 'none'),

@@ -1,6 +1,7 @@
 """Workload dispatcher for routing jobs to remote reactors."""
 
 import logging
+import os
 from typing import Any, Optional
 from uuid import UUID
 
@@ -34,22 +35,28 @@ class DispatchError(Exception):
     pass
 
 
+def _get_default_callback_url() -> str:
+    """Get the default callback URL based on PLATFORM_URL."""
+    platform_url = os.getenv("PLATFORM_URL", "localhost")
+    return f"http://{platform_url}:8000"
+
+
 class WorkloadDispatcher:
     """Dispatches workloads to available reactors."""
 
     def __init__(
         self,
         repository: Optional[ReactorRepository] = None,
-        callback_base_url: str = "http://localhost:8000",
+        callback_base_url: Optional[str] = None,
     ):
         """Initialize the dispatcher.
 
         Args:
             repository: Optional reactor repository. Creates one if not provided.
-            callback_base_url: Base URL for reactor callbacks
+            callback_base_url: Base URL for reactor callbacks. Defaults to PLATFORM_URL:8000.
         """
         self._repo = repository
-        self._callback_base_url = callback_base_url.rstrip("/")
+        self._callback_base_url = (callback_base_url or _get_default_callback_url()).rstrip("/")
         self._http_client: Optional[httpx.AsyncClient] = None
 
     def _get_repository(self) -> ReactorRepository:
@@ -346,16 +353,24 @@ class WorkloadDispatcher:
 _dispatcher: Optional[WorkloadDispatcher] = None
 
 
-def get_dispatcher(callback_base_url: str = "http://localhost:8000") -> WorkloadDispatcher:
-    """Get or create the global dispatcher instance."""
+def get_dispatcher(callback_base_url: Optional[str] = None) -> WorkloadDispatcher:
+    """Get or create the global dispatcher instance.
+
+    Args:
+        callback_base_url: Optional callback URL. Defaults to PLATFORM_URL:8000.
+    """
     global _dispatcher
     if _dispatcher is None:
         _dispatcher = WorkloadDispatcher(callback_base_url=callback_base_url)
     return _dispatcher
 
 
-def init_dispatcher(callback_base_url: str = "http://localhost:8000") -> WorkloadDispatcher:
-    """Initialize the global dispatcher instance."""
+def init_dispatcher(callback_base_url: Optional[str] = None) -> WorkloadDispatcher:
+    """Initialize the global dispatcher instance.
+
+    Args:
+        callback_base_url: Optional callback URL. Defaults to PLATFORM_URL:8000.
+    """
     global _dispatcher
     _dispatcher = WorkloadDispatcher(callback_base_url=callback_base_url)
     return _dispatcher

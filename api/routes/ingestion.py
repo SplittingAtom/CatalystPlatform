@@ -308,6 +308,148 @@ async def bulk_import(
     return response
 
 
+@router.post("/bulk/merge")
+async def bulk_merge_import(
+    files: list[UploadFile] = File(...),
+    domain: str = Query(..., description="Domain name"),
+    database: str = Query(..., description="Database name"),
+    table_name: str = Query(..., description="Target table name"),
+    quality: str = Query("bronze", description="Quality tier"),
+    mode: str = Query("overwrite", description="Write mode: append or overwrite"),
+):
+    """Merge multiple files into a single table.
+
+    All files must have compatible schemas (same column names).
+    Data from all files is concatenated and written to the target table.
+    """
+    catalog = get_catalog()
+
+    domain_obj = Domain(name=domain)
+    quality_enum = Quality(quality)
+    database_obj = Database(name=database, quality=quality_enum)
+
+    # Get bucket info if multi-bucket is enabled
+    bucket_info = None
+    if is_feature_enabled("multi_bucket_storage"):
+        try:
+            tier = StorageTier(quality)
+            namespace = f"{domain}.{database}"
+            bucket = catalog.resolve_bucket_for_tier(tier, namespace)
+            if bucket:
+                bucket_info = {
+                    "bucket_name": bucket.bucket_name,
+                    "warehouse_path": bucket.warehouse_path,
+                    "resolution_method": bucket.resolution_method,
+                }
+        except Exception:
+            pass  # Fall back to default bucket
+
+    # Read and concatenate all files
+    tables = []
+    file_info = []
+    errors = []
+
+    for file in files:
+        try:
+            filename = file.filename or "unknown"
+            ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+            content = await file.read()
+
+            if ext == "csv":
+                df = pcsv.read_csv(io.BytesIO(content))
+            elif ext == "json":
+                df = pjson.read_json(io.BytesIO(content))
+            elif ext == "parquet":
+                df = pq.read_table(io.BytesIO(content))
+            else:
+                errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
+                continue
+
+            tables.append(df)
+            file_info.append({"file": filename, "rows": df.num_rows})
+
+        except Exception as e:
+            errors.append({"file": file.filename, "error": str(e)})
+
+    if not tables:
+        raise HTTPException(status_code=400, detail="No valid files to import")
+
+    # Concatenate all tables
+    try:
+        combined = pa.concat_tables(tables, promote_options="default")
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to merge files - schemas may be incompatible: {str(e)}"
+        )
+
+    # Normalize column names
+    table_def = Table(name=table_name)
+    column_mapping = {}
+    for field in combined.schema:
+        original_name = field.name
+        normalized = normalize_column_name(original_name)
+        column_mapping[original_name] = normalized
+        iceberg_type = arrow_to_iceberg_type(str(field.type))
+        table_def.add_field(name=normalized, data_type=iceberg_type, nullable=True)
+
+    if column_mapping:
+        combined = combined.rename_columns([column_mapping.get(c, c) for c in combined.column_names])
+
+    # Create or get the table
+    table_identifier = f"{domain}.{database}.{table_name}"
+    table_exists = catalog.table_exists(table_identifier)
+
+    if mode == "overwrite" and table_exists:
+        # Drop existing table to allow schema changes
+        catalog.drop_table(table_identifier)
+        # Use create_table_from_arrow with force=True to skip stale cache check
+        table_identifier = catalog.create_table_from_arrow(
+            namespace=f"{domain}.{database}",
+            table_name=table_name,
+            arrow_schema=combined.schema,
+            properties={
+                "description": "",
+                "domain": domain,
+                "database": database,
+                "quality": quality,
+            },
+            force=True,
+        )
+    elif not table_exists:
+        table_identifier = catalog.create_table_from_arrow(
+            namespace=f"{domain}.{database}",
+            table_name=table_name,
+            arrow_schema=combined.schema,
+            properties={
+                "description": "",
+                "domain": domain,
+                "database": database,
+                "quality": quality,
+            },
+        )
+
+    # Ingest the combined data (use append since we just created/recreated the table)
+    rows = ingest_dataframe(catalog, table_identifier, combined, "append" if mode == "overwrite" else mode)
+
+    response = {
+        "domain": domain,
+        "database": database,
+        "table": table_identifier,
+        "quality": quality,
+        "total_rows": rows,
+        "total_columns": len(combined.schema),
+        "files_merged": len(file_info),
+        "file_details": file_info,
+        "errors": errors,
+    }
+
+    if bucket_info:
+        response["storage"] = bucket_info
+
+    return response
+
+
 @router.post("/bulk/preview")
 async def bulk_preview(files: list[UploadFile] = File(...)):
     """Preview multiple files before bulk import."""

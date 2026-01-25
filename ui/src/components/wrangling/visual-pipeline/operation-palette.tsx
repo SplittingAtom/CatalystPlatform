@@ -50,6 +50,8 @@ import {
   ChevronRight,
   GripHorizontal,
   LucideIcon,
+  Database,
+  DatabaseZap,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -113,6 +115,8 @@ const ICON_MAP: Record<string, LucideIcon> = {
   Activity,
   Calculator,
   Expand,
+  Database,
+  DatabaseZap,
 };
 
 function getIcon(iconName: string): LucideIcon {
@@ -266,6 +270,7 @@ export function OperationPalette({ phase1Only = false, disabled }: OperationPale
     "expression",
     "joins",
     "nested",
+    "datalake",
   ];
 
   // Count total operations shown

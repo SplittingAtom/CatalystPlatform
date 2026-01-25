@@ -396,10 +396,23 @@ export async function saveToTable(
   );
 }
 
-export async function generateCode(sessionId: string, operations: Operation[]) {
+export interface GenerateCodeOptions {
+  format?: "inline" | "function";
+  functionName?: string;
+}
+
+export async function generateCode(
+  sessionId: string,
+  operations: Operation[],
+  options?: GenerateCodeOptions
+) {
   return fetchApi<{ code: string }>(`/polars/session/${sessionId}/code`, {
     method: "POST",
-    body: JSON.stringify({ operations }),
+    body: JSON.stringify({
+      operations,
+      format: options?.format || "inline",
+      function_name: options?.functionName,
+    }),
   });
 }
 

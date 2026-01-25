@@ -18,6 +18,8 @@ scrape_configs:
         replacement: 'catalyst-host'
 
   # Catalyst API Server
+  # Note: Update target IP to match your PLATFORM_URL in .env
+  # Prometheus config doesn't support env vars - use envsubst or sed to template
   - job_name: 'catalyst-api'
     static_configs:
       - targets: ['192.168.1.18:8000']

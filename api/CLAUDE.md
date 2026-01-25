@@ -11,9 +11,6 @@ api/
 │   ├── auth.py          # JWT/API key authentication
 │   ├── metrics.py       # Prometheus metrics
 │   └── permissions.py   # Permission checking
-├── notebook/
-│   ├── kernel_manager.py  # Jupyter kernel lifecycle
-│   └── file_manager.py    # Notebook file operations
 └── routes/
     ├── health.py        # Health/info endpoints
     ├── namespaces.py    # Namespace CRUD
@@ -30,7 +27,6 @@ api/
     ├── groups.py        # Group management
     ├── service_accounts.py  # API key management
     ├── bi.py            # Insights dashboards/charts
-    ├── notebook.py      # Jupyter notebook operations
     └── gists.py         # Code snippets
 ```
 
@@ -152,11 +148,10 @@ Exposed at `/metrics`:
 
 ```bash
 cd /home/ansible/projects/catalyst
-POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2
+POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000
 ```
 
 - `POLARS_RTCOMPAT=1` - CPU compatibility for Polars
-- `--workers 2` - Required for notebook (kernel makes HTTP calls back to API)
 
 ## API Documentation
 

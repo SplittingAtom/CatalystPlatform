@@ -30,13 +30,13 @@ from api.routes import (
     config,
     config_v2,
     data,
+    functions,
     gists,
     groups,
     health,
     ingestion,
     metrics,
     namespaces,
-    notebook,
     polars,
     query,
     reactors,
@@ -108,7 +108,6 @@ def get_catalog() -> Catalog:
         data.set_catalog(_catalog)
         polars.set_catalog(_catalog)
         bi.set_catalog(_catalog)
-        notebook.set_catalog(_catalog)
     return _catalog
 
 
@@ -130,8 +129,8 @@ app.include_router(query.router)
 app.include_router(data.router)
 app.include_router(polars.router)
 app.include_router(bi.router)
-app.include_router(notebook.router)
 app.include_router(gists.router)
+app.include_router(functions.router)
 app.include_router(storage.router)
 app.include_router(scheduler.router)
 app.include_router(reactors.router)
@@ -190,7 +189,8 @@ async def startup_event():
     """Initialize catalog and metrics on startup."""
     import os
     catalog = get_catalog()
-    catalog_type = os.getenv("CATALOG_DB_BACKEND", "sqlite")
+    # Default to postgresql - Iceberg catalog always uses PostgreSQL
+    catalog_type = os.getenv("CATALOG_DB_BACKEND", "postgresql")
     init_app_info(version="0.1.0", catalog_type=catalog_type)
 
 

@@ -10,6 +10,8 @@ import {
   useImperativeHandle,
   useCallback,
   useState,
+  useRef,
+  useEffect,
 } from "react";
 import {
   DndContext,
@@ -22,8 +24,9 @@ import {
   closestCenter,
 } from "@dnd-kit/core";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertCircle, Wand2 } from "lucide-react";
+import { AlertCircle, Wand2, GripHorizontal } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import { getTables, saveToTable } from "@/lib/api";
 
 import { PipelineProvider, usePipeline } from "./context/pipeline-context";
@@ -64,6 +67,9 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
     const [loadingTables, setLoadingTables] = useState(false);
     const [saving, setSaving] = useState(false);
     const [draggedOperation, setDraggedOperation] = useState<OperationType | null>(null);
+    const [propertiesPanelHeight, setPropertiesPanelHeight] = useState(280);
+    const [isResizing, setIsResizing] = useState(false);
+    const rightPanelRef = useRef<HTMLDivElement>(null);
 
     // DnD sensors
     const sensors = useSensors(
@@ -170,6 +176,30 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       }
     }, [addNode, moveNode, state.nodes]);
 
+    // Resize handler for properties panel
+    const handleResizeStart = useCallback((e: React.MouseEvent) => {
+      e.preventDefault();
+      setIsResizing(true);
+
+      const startY = e.clientY;
+      const startHeight = propertiesPanelHeight;
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const deltaY = moveEvent.clientY - startY;
+        const newHeight = Math.max(150, Math.min(500, startHeight + deltaY));
+        setPropertiesPanelHeight(newHeight);
+      };
+
+      const handleMouseUp = () => {
+        setIsResizing(false);
+        document.removeEventListener("mousemove", handleMouseMove);
+        document.removeEventListener("mouseup", handleMouseUp);
+      };
+
+      document.addEventListener("mousemove", handleMouseMove);
+      document.addEventListener("mouseup", handleMouseUp);
+    }, [propertiesPanelHeight]);
+
     // Expose methods via ref
     useImperativeHandle(ref, () => ({
       getOperations: getOperationsForApi,
@@ -206,7 +236,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
           {/* Main content - Three panel layout */}
           <div className="flex-1 flex overflow-hidden">
             {/* Left panel: Palette */}
-            <Card className="w-56 flex-shrink-0 rounded-none border-0 border-r flex flex-col">
+            <Card className="w-64 flex-shrink-0 rounded-none border-0 border-r flex flex-col">
               <CardHeader className="py-2 px-3 flex-shrink-0">
                 <CardTitle className="text-sm flex items-center gap-2">
                   <Wand2 className="h-4 w-4" />
@@ -216,7 +246,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
               <div className="border-b">
                 <EngineToggle />
               </div>
-              <CardContent className="p-0 flex-1 overflow-hidden">
+              <CardContent className="p-0 flex-1 overflow-y-auto">
                 <OperationPalette
                   phase1Only={false}
                   disabled={!state.sourceTable}
@@ -250,17 +280,32 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
             </div>
 
             {/* Right panel: Properties + Preview */}
-            <div className="w-96 flex-shrink-0 flex flex-col border-l">
+            <div ref={rightPanelRef} className="w-[450px] flex-shrink-0 flex flex-col border-l">
               {/* Properties panel (when node selected) */}
               {selectedNode && (
-                <div className="h-64 flex-shrink-0 border-b p-2">
-                  <PropertiesPanel onClose={() => selectNode(null)} />
-                </div>
+                <>
+                  <div
+                    className="flex-shrink-0 p-2"
+                    style={{ height: propertiesPanelHeight }}
+                  >
+                    <PropertiesPanel onClose={() => selectNode(null)} />
+                  </div>
+                  {/* Resize handle */}
+                  <div
+                    className={cn(
+                      "h-2 flex-shrink-0 cursor-row-resize flex items-center justify-center border-y bg-muted/50 hover:bg-muted transition-colors",
+                      isResizing && "bg-primary/20"
+                    )}
+                    onMouseDown={handleResizeStart}
+                  >
+                    <GripHorizontal className="h-3 w-3 text-muted-foreground" />
+                  </div>
+                </>
               )}
 
               {/* Preview panel */}
               <div className="flex-1 p-2 min-h-0">
-                <PreviewPanel maxRows={100} />
+                <PreviewPanel maxRows={100} enablePopout />
               </div>
             </div>
           </div>

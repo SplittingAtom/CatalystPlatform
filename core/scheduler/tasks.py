@@ -8,10 +8,17 @@ to remote reactors based on their execution_mode setting.
 
 import asyncio
 import logging
+import os
 from typing import Optional
 from uuid import UUID
 
 from config.settings import get_app_db_uri
+
+
+def _get_default_callback_url() -> str:
+    """Get the default callback URL based on PLATFORM_URL."""
+    platform_url = os.getenv("PLATFORM_URL", "localhost")
+    return f"http://{platform_url}:8000"
 from core.scheduler.broker import get_broker
 from core.scheduler.executors import execute_job_by_type
 from core.scheduler_repository import SchedulerRepository
@@ -24,7 +31,7 @@ def execute_job(
     job_id: str,
     execution_id: Optional[str] = None,
     trigger_type: str = "scheduled",
-    callback_base_url: str = "http://localhost:8000",
+    callback_base_url: Optional[str] = None,
 ) -> dict:
     """Execute a scheduled job.
 
@@ -38,11 +45,12 @@ def execute_job(
         job_id: UUID of the job to execute
         execution_id: Optional UUID of existing execution record
         trigger_type: How the job was triggered (scheduled, manual, etc.)
-        callback_base_url: Base URL for reactor callbacks
+        callback_base_url: Base URL for reactor callbacks. Defaults to PLATFORM_URL:8000.
 
     Returns:
         Dict with execution result
     """
+    callback_base_url = callback_base_url or _get_default_callback_url()
     connection_string = get_app_db_uri()
     if not connection_string:
         raise RuntimeError("Database connection string not configured")

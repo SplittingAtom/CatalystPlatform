@@ -106,8 +106,8 @@ The Configuration Management System provides a centralized, database-backed solu
                                          │ psycopg2
                                          ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                         PostgreSQL Database                                 │
-│                     (iceberg_catalog database)                             │
+│                     Supabase PostgreSQL Database                            │
+│            (Application database - port 5433, NOT Iceberg catalog)         │
 │                                                                             │
 │  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────────────────┐│
 │  │   app_config    │  │ config_history  │  │       feature_flags        ││
@@ -402,20 +402,23 @@ POST /config/v2/reload?key=s3.endpoint
 
 ### 5.2 Key Mapping
 
-| Config Key | Environment Variable |
-|------------|---------------------|
-| `s3.endpoint` | `S3_ENDPOINT` |
-| `s3.access_key` | `S3_ACCESS_KEY` |
-| `s3.secret_key` | `S3_SECRET_KEY` |
-| `s3.bucket` | `S3_BUCKET` |
-| `s3.region` | `S3_REGION` |
-| `catalog.name` | `CATALOG_NAME` |
-| `catalog.db_backend` | `CATALOG_DB_BACKEND` |
-| `catalog.pg_host` | `CATALOG_PG_HOST` |
-| `catalog.pg_port` | `CATALOG_PG_PORT` |
-| `catalog.pg_database` | `CATALOG_PG_DATABASE` |
-| `catalog.pg_user` | `CATALOG_PG_USER` |
-| `catalog.pg_password` | `CATALOG_PG_PASSWORD` |
+| Config Key | Environment Variable | Notes |
+|------------|---------------------|-------|
+| `platform.url` | `PLATFORM_URL` | Base URL for platform (default: 192.168.1.18) |
+| `s3.endpoint` | `S3_ENDPOINT` | **Fallback only** - primary config in `storage_buckets` table |
+| `s3.access_key` | `S3_ACCESS_KEY` | **Fallback only** - primary config in database |
+| `s3.secret_key` | `S3_SECRET_KEY` | **Fallback only** - primary config in database |
+| `s3.bucket` | `S3_BUCKET` | **Fallback only** - primary config in database |
+| `s3.region` | `S3_REGION` | **Fallback only** - primary config in database |
+| `catalog.name` | `CATALOG_NAME` | Iceberg catalog name |
+| `catalog.db_backend` | `CATALOG_DB_BACKEND` | Default: postgresql |
+| `catalog.pg_host` | `CATALOG_PG_HOST` | Iceberg catalog DB host |
+| `catalog.pg_port` | `CATALOG_PG_PORT` | Iceberg catalog DB port (5432) |
+| `catalog.pg_database` | `CATALOG_PG_DATABASE` | Iceberg catalog DB name |
+| `catalog.pg_user` | `CATALOG_PG_USER` | Iceberg catalog DB user |
+| `catalog.pg_password` | `CATALOG_PG_PASSWORD` | Iceberg catalog DB password |
+
+**Note:** S3 bucket configuration should be managed via the `storage_buckets` table in the Supabase database. Environment variables are only used as fallback for initial setup.
 
 ### 5.3 Code Examples
 
@@ -482,12 +485,15 @@ await toggleFeatureFlag("maintenance_mode");
 | Flag Key | Default | Description |
 |----------|---------|-------------|
 | `auth_enabled` | `false` | Enable authentication (requires Supabase configuration) |
+| `functions_enabled` | `false` | Enable Functions module (playground, saved functions, code execution) |
 | `dark_mode` | `true` | Enable dark mode UI theme |
 | `experimental_features` | `false` | Enable experimental features |
 | `maintenance_mode` | `false` | Put application in maintenance mode |
 | `api_rate_limiting` | `true` | Enable API rate limiting |
 
 **Important**: The `auth_enabled` flag controls platform-wide authentication. When disabled (default), all endpoints are accessible anonymously with full permissions. When enabled, users must authenticate via Supabase and permissions are enforced based on their role and group memberships.
+
+**Important**: The `functions_enabled` flag must be enabled to use the Functions module. All `/functions/*` endpoints return 404 when disabled. See [docs/functions.md](functions.md) for setup instructions.
 
 ### 6.2 Usage Patterns
 
@@ -647,9 +653,11 @@ SUPABASE_ANON_KEY=your-anon-key
 # Supabase service role key for server-side operations
 SUPABASE_SERVICE_KEY=your-service-key
 
-# JWT secret for token validation (must be at least 32 characters)
-# Must match the JWT secret configured in Supabase
-SUPABASE_JWT_SECRET=your-super-secret-jwt-token-with-at-least-32-characters
+# JWT secret for token validation (REQUIRED when auth enabled)
+# Must be at least 32 characters and match Supabase config
+# Generate with: openssl rand -base64 32
+# WARNING: Do not use placeholder values in production!
+SUPABASE_JWT_SECRET=
 
 # CORS Configuration (comma-separated list of allowed origins)
 CORS_ALLOWED_ORIGINS=http://192.168.1.18:3000,http://localhost:3000
@@ -776,13 +784,15 @@ The UI should use the API proxy endpoints (`/auth/login`, `/auth/refresh`) inste
 **Symptom:** User not syncing to database
 
 ```bash
-# Check PostgreSQL connectivity
-psql -h localhost -U catalyst -d iceberg_catalog -c "SELECT * FROM users;"
+# Check Supabase PostgreSQL connectivity (port 5433, NOT 5432)
+psql -h localhost -p 5433 -U supabase -d supabase -c "SELECT * FROM users;"
 
-# Verify the auth tables exist
-psql -h localhost -U catalyst -d iceberg_catalog -c "\dt"
-# Should show: users, roles, groups, role_permissions, etc.
+# Verify the auth tables exist in Supabase database
+psql -h localhost -p 5433 -U supabase -d supabase -c "\dt"
+# Should show: users, roles, groups, role_permissions, storage_buckets, etc.
 ```
+
+**Note:** Application data (users, config, etc.) is in the Supabase database (port 5433), NOT the Iceberg catalog database (port 5432).
 
 ---
 
@@ -793,10 +803,10 @@ psql -h localhost -U catalyst -d iceberg_catalog -c "\dt"
 | File | Purpose |
 |------|---------|
 | `core/config_repository.py` | Database operations for configs, flags, audit |
-| `config/settings.py` | HybridConfigLoader and helper functions |
+| `config/settings.py` | HybridConfigLoader, PlatformConfig, and helper functions |
 | `api/routes/config_v2.py` | REST API endpoints |
 | `models/config.py` | Pydantic models for request/response |
-| `docker/postgres/init/02-config-schema.sql` | Database schema |
+| `docker/supabase/init/01-catalyst-app-schema.sql` | All application schemas (config, auth, BI, gists, etc.) |
 | `scripts/migrate_config_to_db.py` | Migration script |
 
 ### Authentication Files
@@ -809,7 +819,17 @@ psql -h localhost -U catalyst -d iceberg_catalog -c "\dt"
 | `core/supabase_client.py` | Supabase GoTrue client |
 | `core/permissions.py` | Permission constants and helpers |
 | `models/auth.py` | Auth-related Pydantic models |
-| `docker/postgres/init/04-auth-schema.sql` | Auth database schema |
+| `docker/supabase/init/01-catalyst-app-schema.sql` | Auth schema (part of consolidated app schema) |
+
+### Storage Files
+
+| File | Purpose |
+|------|---------|
+| `core/storage_repository.py` | S3 bucket database operations |
+| `api/routes/storage.py` | Storage API endpoints |
+| `docker/supabase/init/02-storage-schema.sql` | Multi-bucket storage schema |
+
+**Note:** Application schemas are consolidated in the Supabase database (port 5433). The Iceberg catalog database (port 5432) only contains `docker/postgres/init/01-init-catalog.sql` for PyIceberg metadata.
 
 ### Frontend Files
 
@@ -841,15 +861,22 @@ psql -h localhost -U catalyst -d iceberg_catalog -c "\dt"
 **Symptom:** `db_available: false` in status
 
 ```bash
-# Verify PostgreSQL is running
-docker ps | grep catalyst-postgres
+# Verify Supabase database is running (application data)
+docker ps | grep catalyst-supabase-db
 
-# Test connection
-psql -h localhost -U catalyst -d iceberg_catalog -c "SELECT 1"
+# Test Supabase connection (port 5433)
+psql -h localhost -p 5433 -U supabase -d supabase -c "SELECT 1"
 
 # Check environment variables
+cat .env | grep APP_DB
+
+# For Iceberg catalog issues (port 5432):
+docker ps | grep catalyst-postgres
+psql -h localhost -p 5432 -U catalyst -d iceberg_catalog -c "SELECT 1"
 cat .env | grep CATALOG_PG
 ```
+
+**Note:** Configuration and auth data are in Supabase (5433). Iceberg metadata is in PostgreSQL (5432).
 
 ### Cache Not Updating
 

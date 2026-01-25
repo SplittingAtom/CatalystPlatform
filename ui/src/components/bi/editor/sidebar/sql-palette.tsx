@@ -1,14 +1,28 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useDraggable } from "@dnd-kit/core";
-import { Database, Search, Star, Users, Globe, Lock, Loader2, FileCode2 } from "lucide-react";
+import {
+  Database,
+  Search,
+  Globe,
+  Lock,
+  Loader2,
+  FileCode2,
+  ChevronRight,
+  ChevronDown,
+  Folder,
+  User,
+  Users,
+} from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { listSqlGists } from "@/lib/gists-api";
-import type { GistSummary } from "@/types/gists";
+import type { GistSummary, GistScope } from "@/types/gists";
+import { FOLDER_TAG_PREFIX } from "@/types/gists";
 import type { DraggedGist } from "@/types/bi";
 
 // ============================================================================
@@ -41,6 +55,9 @@ function GistCard({ gist }: GistCardProps) {
   const VisibilityIcon =
     gist.visibility === "public" ? Globe : gist.visibility === "group" ? Users : Lock;
 
+  // Filter out folder tags for display
+  const displayTags = gist.tags.filter((t) => !t.name.startsWith(FOLDER_TAG_PREFIX));
+
   return (
     <div
       ref={setNodeRef}
@@ -48,7 +65,7 @@ function GistCard({ gist }: GistCardProps) {
       {...attributes}
       style={style}
       className={cn(
-        "p-3 rounded-lg border bg-card cursor-grab",
+        "p-2.5 rounded-lg border bg-card cursor-grab",
         "hover:bg-accent hover:border-accent-foreground/20 transition-colors",
         "active:cursor-grabbing",
         isDragging && "opacity-50 ring-2 ring-primary"
@@ -62,26 +79,67 @@ function GistCard({ gist }: GistCardProps) {
             <VisibilityIcon className="h-3 w-3 text-muted-foreground flex-shrink-0" />
           </div>
           {gist.description && (
-            <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
+            <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">
               {gist.description}
             </p>
           )}
-          {gist.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1 mt-1.5">
-              {gist.tags.slice(0, 3).map((tag) => (
+          {displayTags.length > 0 && (
+            <div className="flex flex-wrap gap-1 mt-1">
+              {displayTags.slice(0, 2).map((tag) => (
                 <Badge key={tag.id} variant="secondary" className="text-[10px] px-1.5 py-0">
                   {tag.name}
                 </Badge>
               ))}
-              {gist.tags.length > 3 && (
+              {displayTags.length > 2 && (
                 <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                  +{gist.tags.length - 3}
+                  +{displayTags.length - 2}
                 </Badge>
               )}
             </div>
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Folder Group
+// ============================================================================
+
+interface FolderGroupProps {
+  name: string;
+  gists: GistSummary[];
+  defaultExpanded?: boolean;
+}
+
+function FolderGroup({ name, gists, defaultExpanded = false }: FolderGroupProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  return (
+    <div className="space-y-1">
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent text-sm"
+      >
+        {expanded ? (
+          <ChevronDown className="h-4 w-4 text-muted-foreground" />
+        ) : (
+          <ChevronRight className="h-4 w-4 text-muted-foreground" />
+        )}
+        <Folder className="h-4 w-4 text-amber-500" />
+        <span className="font-medium truncate">{name}</span>
+        <Badge variant="secondary" className="ml-auto text-[10px] px-1.5 py-0">
+          {gists.length}
+        </Badge>
+      </button>
+      {expanded && (
+        <div className="ml-4 space-y-1.5">
+          {gists.map((gist) => (
+            <GistCard key={gist.id} gist={gist} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -95,14 +153,18 @@ export function SqlPalette() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [scope, setScope] = useState<"my" | "public">("my");
 
-  // Load SQL gists
+  // Load SQL gists based on scope
   useEffect(() => {
     async function loadGists() {
       setIsLoading(true);
       setError(null);
 
-      const result = await listSqlGists({ limit: 100 });
+      const result = await listSqlGists({
+        scope: scope as GistScope,
+        limit: 100
+      });
 
       if (result.error) {
         setError(result.error);
@@ -114,50 +176,70 @@ export function SqlPalette() {
     }
 
     loadGists();
-  }, []);
+  }, [scope]);
 
   // Filter gists by search
-  const filteredGists = searchQuery.trim()
-    ? gists.filter(
-        (g) =>
-          g.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          g.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          g.tags.some((t) => t.name.toLowerCase().includes(searchQuery.toLowerCase()))
-      )
-    : gists;
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-      </div>
+  const filteredGists = useMemo(() => {
+    if (!searchQuery.trim()) return gists;
+    const query = searchQuery.toLowerCase();
+    return gists.filter(
+      (g) =>
+        g.title.toLowerCase().includes(query) ||
+        g.description?.toLowerCase().includes(query) ||
+        g.tags.some((t) => t.name.toLowerCase().includes(query))
     );
-  }
+  }, [gists, searchQuery]);
 
-  if (error) {
-    return (
-      <div className="text-center py-8">
-        <p className="text-sm text-destructive">{error}</p>
-      </div>
-    );
-  }
+  // Group gists by folder
+  const groupedGists = useMemo(() => {
+    const folders: Record<string, GistSummary[]> = {};
+    const ungrouped: GistSummary[] = [];
 
-  if (gists.length === 0) {
-    return (
-      <div className="text-center py-8">
-        <FileCode2 className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
-        <p className="text-sm text-muted-foreground">No saved SQL queries</p>
-        <p className="text-xs text-muted-foreground mt-1">
-          Save queries from the Query tab to use here
-        </p>
-      </div>
-    );
-  }
+    for (const gist of filteredGists) {
+      // Find folder tag
+      const folderTag = gist.tags.find((t) => t.name.startsWith(FOLDER_TAG_PREFIX));
+
+      if (folderTag) {
+        const folderName = folderTag.name.slice(FOLDER_TAG_PREFIX.length);
+        // Convert kebab-case to Title Case
+        const displayName = folderName
+          .split("-")
+          .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+          .join(" ");
+
+        if (!folders[displayName]) {
+          folders[displayName] = [];
+        }
+        folders[displayName].push(gist);
+      } else {
+        ungrouped.push(gist);
+      }
+    }
+
+    // Sort folders alphabetically
+    const sortedFolders = Object.entries(folders).sort(([a], [b]) => a.localeCompare(b));
+
+    return { folders: sortedFolders, ungrouped };
+  }, [filteredGists]);
 
   return (
-    <div className="space-y-3">
+    <div className="h-full flex flex-col space-y-3">
+      {/* Scope Tabs */}
+      <Tabs value={scope} onValueChange={(v) => setScope(v as "my" | "public")} className="flex-shrink-0">
+        <TabsList className="w-full h-8">
+          <TabsTrigger value="my" className="flex-1 text-xs gap-1.5">
+            <User className="h-3 w-3" />
+            My Queries
+          </TabsTrigger>
+          <TabsTrigger value="public" className="flex-1 text-xs gap-1.5">
+            <Globe className="h-3 w-3" />
+            Public
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+
       {/* Search */}
-      <div className="relative">
+      <div className="relative flex-shrink-0">
         <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
         <Input
           placeholder="Search queries..."
@@ -167,18 +249,67 @@ export function SqlPalette() {
         />
       </div>
 
-      {/* Gist List */}
-      <ScrollArea className="h-[300px]">
-        <div className="space-y-2 pr-3">
-          {filteredGists.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-4">
-              No queries match &quot;{searchQuery}&quot;
+      {/* Content */}
+      {isLoading ? (
+        <div className="flex items-center justify-center py-8 flex-1">
+          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+        </div>
+      ) : error ? (
+        <div className="text-center py-8 flex-1">
+          <p className="text-sm text-destructive">{error}</p>
+        </div>
+      ) : gists.length === 0 ? (
+        <div className="text-center py-8 flex-1">
+          <FileCode2 className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+          <p className="text-sm text-muted-foreground">
+            {scope === "my" ? "No saved SQL queries" : "No public SQL queries"}
+          </p>
+          {scope === "my" && (
+            <p className="text-xs text-muted-foreground mt-1">
+              Save queries from the Query tab to use here
             </p>
-          ) : (
-            filteredGists.map((gist) => <GistCard key={gist.id} gist={gist} />)
           )}
         </div>
-      </ScrollArea>
+      ) : filteredGists.length === 0 ? (
+        <div className="text-center py-8 flex-1">
+          <p className="text-sm text-muted-foreground">
+            No queries match &quot;{searchQuery}&quot;
+          </p>
+        </div>
+      ) : (
+        <ScrollArea className="flex-1 min-h-0">
+          <div className="space-y-2 pr-3">
+            {/* Folders */}
+            {groupedGists.folders.map(([folderName, folderGists]) => (
+              <FolderGroup
+                key={folderName}
+                name={folderName}
+                gists={folderGists}
+                defaultExpanded={groupedGists.folders.length === 1}
+              />
+            ))}
+
+            {/* Ungrouped gists */}
+            {groupedGists.ungrouped.length > 0 && (
+              <>
+                {groupedGists.folders.length > 0 && (
+                  <div className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
+                    <span className="font-medium">Ungrouped</span>
+                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                      {groupedGists.ungrouped.length}
+                    </Badge>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  {groupedGists.ungrouped.map((gist) => (
+                    <GistCard key={gist.id} gist={gist} />
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </ScrollArea>
+      )}
     </div>
   );
 }

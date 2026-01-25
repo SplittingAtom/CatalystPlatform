@@ -16,33 +16,64 @@ Upload and ingest a single file with full preview capabilities:
 
 1. Drag and drop a file or click to select from your computer
 2. Preview the data before ingestion (schema and sample rows)
-3. Table name is auto-generated from the filename
-4. Enter domain (e.g., `sales`, `analytics`) and database (e.g., `bronze`, `silver`)
-5. Click "Ingest Data" to load the data
+3. Choose import mode:
+   - **Create New Table**: Creates a new table with the data
+   - **Append to Existing**: Adds data to an existing table
+4. For new tables: enter Database, Schema, and Table name
+5. For appending: select target table from the catalog tree
+6. Click "Create Table & Ingest" or "Append Data"
+
+**Import Modes:**
+- **Create New Table**: Table name is auto-generated from filename. Enter domain (e.g., `sales`) and schema (e.g., `bronze`)
+- **Append to Existing**: Browse and select from existing tables in the catalog. Schema must be compatible with the file being uploaded
 
 ### Bulk Upload
 
-Upload and ingest multiple files at once. Each file becomes a separate table:
+Upload and ingest multiple files at once with flexible import options:
 
 1. Drag and drop multiple files or click to select
 2. Files are automatically analyzed and previewed:
    - Table names derived from filenames
    - Schema detected for each file
    - Row counts displayed
-3. Configure the target location:
-   - **Domain**: Top-level business domain (e.g., `sales`, `analytics`)
-   - **Database**: Logical grouping (e.g., `imported`, `raw`)
+3. Choose import mode (when 2+ files selected):
+   - **Separate Tables**: Each file becomes its own table
+   - **Merge into One**: All files combined into a single table
+
+#### Separate Tables Mode
+
+Each file is imported as a separate table:
+
+1. Configure the target location:
+   - **Database**: Top-level business domain (e.g., `sales`, `analytics`)
+   - **Schema**: Logical grouping (e.g., `imported`, `raw`)
    - **Quality Tier**: Data quality level (Bronze/Silver/Gold)
-4. Click "Import X Tables" to ingest all files
-5. View import results with success/failure summary
+2. Click "Import X Tables" to ingest all files
+3. View import results with success/failure summary
+
+#### Merge into One Mode
+
+All files are concatenated and imported into a single table:
+
+1. Choose target mode:
+   - **Create New**: Creates a new table with merged data
+   - **Append to Existing**: Appends merged data to an existing table
+2. For new tables: enter Database, Schema, and Table name
+3. For appending: select target table from the catalog tree
+4. Click "Merge X Files into New Table" or "Append X Files to Table"
+
+**Note:** When merging files, schemas should be compatible. PyArrow will attempt to promote types when possible (e.g., int to float).
 
 **Features:**
 - Multi-file drag-and-drop support
 - Auto-preview with table names and schemas
 - Individual file removal before import
 - Progress tracking during import
+- Merge multiple files into one table
+- Append to existing tables
 - Detailed results showing:
   - Successfully imported tables with row/column counts
+  - Per-file row counts when merging
   - Failed imports with error messages
 
 ### Bulk Import (Server-side)
@@ -166,6 +197,47 @@ files: <file1>, <file2>, ...
 }
 ```
 
+### Bulk Merge (Browser)
+```
+POST /ingest/bulk/merge?domain={domain}&database={database}&table_name={table}&quality={quality}&mode={mode}
+Content-Type: multipart/form-data
+
+files: <file1>, <file2>, ...
+```
+
+Merges multiple files into a single table.
+
+**Query Parameters:**
+- `domain` (required): Target domain name
+- `database` (required): Target database/schema name
+- `table_name` (required): Target table name
+- `quality` (optional): Quality tier (bronze, silver, gold). Default: bronze
+- `mode` (optional): Write mode - `overwrite` (default) or `append`
+
+**Response:**
+```json
+{
+  "domain": "nyc",
+  "database": "taxi",
+  "table": "nyc.taxi.yellow_trips",
+  "quality": "gold",
+  "total_rows": 15000,
+  "total_columns": 20,
+  "files_merged": 3,
+  "file_details": [
+    {"file": "jan_2024.parquet", "rows": 5000},
+    {"file": "feb_2024.parquet", "rows": 5000},
+    {"file": "mar_2024.parquet", "rows": 5000}
+  ],
+  "errors": []
+}
+```
+
+**Notes:**
+- When `mode=overwrite`, the existing table is dropped and recreated with the merged data schema
+- When `mode=append`, data is appended to the existing table (schema must be compatible)
+- Files are concatenated using PyArrow with automatic type promotion where possible
+
 ### Bulk Import (Server-side)
 ```
 POST /ingest/bulk
@@ -236,8 +308,9 @@ Content-Type: application/json
 
 ## UI Components
 
-- `ui/src/components/ingestion/ingestion-tab.tsx` - Main ingestion interface with tab navigation
-- `ui/src/components/ingestion/bulk-upload.tsx` - Bulk upload component for multi-file ingestion
+- `ui/src/components/ingestion/ingestion-tab.tsx` - Main ingestion interface with tab navigation and single file upload
+- `ui/src/components/ingestion/bulk-upload.tsx` - Bulk upload component for multi-file ingestion with merge support
+- `ui/src/components/ingestion/table-selector.tsx` - Hierarchical catalog browser for selecting existing tables (used in append mode)
 
 ## Notes
 

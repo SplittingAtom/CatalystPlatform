@@ -21,7 +21,6 @@ class Module(str, Enum):
     WRANGLING = "wrangling"
     QUERY = "query"
     BI = "bi"
-    NOTEBOOK = "notebook"
     LOGS = "logs"
     SCHEDULER = "scheduler"
     CONFIGURATIONS = "configurations"
@@ -109,7 +108,6 @@ class PermissionMatrix(BaseModel):
     wrangling: AccessLevel = AccessLevel.NONE
     query: AccessLevel = AccessLevel.NONE
     bi: AccessLevel = AccessLevel.NONE
-    notebook: AccessLevel = AccessLevel.NONE
     logs: AccessLevel = AccessLevel.NONE
     scheduler: AccessLevel = AccessLevel.NONE
     configurations: AccessLevel = AccessLevel.NONE

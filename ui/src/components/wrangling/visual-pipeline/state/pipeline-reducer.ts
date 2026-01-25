@@ -29,6 +29,7 @@ export const initialPipelineState: PipelineState = {
 
 export type PipelineAction =
   | { type: "SET_SOURCE"; payload: { table: string; sessionId: string; schema: ColumnInfo[]; data: Record<string, unknown[]>; rowCount: number; engine: WranglingEngine } }
+  | { type: "RECOVER_SESSION"; payload: { sessionId: string; schema: ColumnInfo[]; data: Record<string, unknown[]>; rowCount: number } }
   | { type: "CLEAR_SOURCE" }
   | { type: "SET_ENGINE"; payload: { engine: WranglingEngine } }
   | { type: "ADD_NODE"; payload: { operationType: OperationType; afterNodeId?: string } }
@@ -62,6 +63,19 @@ export function pipelineReducer(state: PipelineState, action: PipelineAction): P
         previewRowCount: rowCount,
         nodes: [],
         selectedNodeId: null,
+        error: null,
+      };
+    }
+
+    case "RECOVER_SESSION": {
+      // Update session without clearing nodes (for session expiry recovery)
+      const { sessionId, schema, data, rowCount } = action.payload;
+      return {
+        ...state,
+        sessionId,
+        sourceSchema: schema,
+        previewData: data,
+        previewRowCount: rowCount,
         error: null,
       };
     }

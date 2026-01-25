@@ -8,6 +8,7 @@ import {
   Database,
   Download,
   Edit,
+  GripVertical,
   LineChart,
   Loader2,
   MoreVertical,
@@ -77,10 +78,99 @@ function getChartWidgetState(chart: Chart): ChartWidgetState {
     if (!gistId) return "empty";
   }
 
-  // Check if chart config has axis mappings
+  // Check if chart config has required mappings based on chart type
   const config = chart.chart_config;
-  if (!config?.x_axis?.field || !config?.y_axis?.field) {
-    return "pending"; // Has data source but needs config
+  const chartType = chart.chart_type;
+
+  // Chart-type-specific configuration checks
+  switch (chartType) {
+    case "funnel":
+      // Funnel needs name_field and value_field
+      if (!config?.name_field || !config?.value_field) {
+        return "pending";
+      }
+      break;
+    case "heatmap":
+      // Heatmap needs x_category_field, y_category_field, heat_value_field
+      if (!config?.x_category_field || !config?.y_category_field || !config?.heat_value_field) {
+        return "pending";
+      }
+      break;
+    case "radar":
+      // Radar needs series with indicators
+      if (!config?.series?.length) {
+        return "pending";
+      }
+      break;
+    case "sankey":
+      // Sankey needs source_field, target_field, link_value_field
+      if (!config?.source_field || !config?.target_field || !config?.link_value_field) {
+        return "pending";
+      }
+      break;
+    case "sunburst":
+      // Sunburst needs hierarchy_fields and value_field
+      if (!config?.hierarchy_fields?.length || !config?.value_field) {
+        return "pending";
+      }
+      break;
+    case "candlestick":
+      // Candlestick needs OHLC fields
+      if (!config?.date_field || !config?.open_field || !config?.high_field || !config?.low_field || !config?.close_field) {
+        return "pending";
+      }
+      break;
+    case "parallel":
+      // Parallel needs dimension_fields
+      if (!config?.dimension_fields?.length) {
+        return "pending";
+      }
+      break;
+    case "calendar":
+      // Calendar needs date and value fields
+      if (!config?.calendar_date_field || !config?.calendar_value_field) {
+        return "pending";
+      }
+      break;
+    case "boxplot":
+      // Boxplot needs category and values fields
+      if (!config?.category_field || !config?.values_field) {
+        return "pending";
+      }
+      break;
+    case "gauge":
+      // Gauge needs value_field
+      if (!config?.value_field) {
+        return "pending";
+      }
+      break;
+    case "kpi":
+      // KPI needs value_field
+      if (!config?.value_field) {
+        return "pending";
+      }
+      break;
+    case "treemap":
+      // Treemap needs value_field (name auto-detected)
+      if (!config?.value_field && !config?.y_axis?.field) {
+        return "pending";
+      }
+      break;
+    case "pie":
+    case "donut":
+      // Pie/donut use x_axis for labels, y_axis for values
+      if (!config?.x_axis?.field || !config?.y_axis?.field) {
+        return "pending";
+      }
+      break;
+    case "table":
+      // Table doesn't need specific config, just data
+      break;
+    default:
+      // Standard charts (bar, line, area, scatter, waterfall) need x and y axis
+      if (!config?.x_axis?.field || !config?.y_axis?.field) {
+        return "pending";
+      }
   }
 
   return "configured";
@@ -200,10 +290,6 @@ export function EditorChartWidget({
       ? (chart.data_source as { gist_title?: string }).gist_title
       : undefined;
 
-  // Calculate grid span
-  const colSpan = chart.layout_config?.w || 6;
-  const rowSpan = chart.layout_config?.h || 4;
-
   const handleRefresh = async () => {
     setIsRefreshing(true);
     const result = await executeChart(chart.id);
@@ -280,18 +366,18 @@ export function EditorChartWidget({
         ref={setNodeRef}
         onClick={onSelect}
         className={cn(
-          "overflow-hidden cursor-pointer transition-all",
+          "overflow-hidden cursor-pointer transition-all h-full",
           isSelected && "ring-2 ring-primary",
           isOver && "ring-2 ring-primary ring-dashed bg-primary/5"
         )}
-        style={{
-          gridColumn: `span ${colSpan}`,
-          gridRow: `span ${rowSpan}`,
-        }}
       >
         <CardHeader className="p-3 pb-0">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 min-w-0">
+              {/* Drag handle for repositioning */}
+              <div className="chart-drag-handle cursor-grab active:cursor-grabbing p-0.5 -ml-1 hover:bg-accent rounded">
+                <GripVertical className="h-4 w-4 text-muted-foreground" />
+              </div>
               <ChartIcon className="h-4 w-4 text-muted-foreground flex-shrink-0" />
               <CardTitle className="text-sm font-medium truncate">{chart.name}</CardTitle>
             </div>

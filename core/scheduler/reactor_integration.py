@@ -7,10 +7,17 @@ This module provides functionality to:
 """
 
 import logging
+import os
 from typing import Any, Optional
 from uuid import UUID
 
 from config.settings import get_app_db_uri
+
+
+def _get_default_callback_url() -> str:
+    """Get the default callback URL based on PLATFORM_URL."""
+    platform_url = os.getenv("PLATFORM_URL", "localhost")
+    return f"http://{platform_url}:8000"
 from core.dispatcher import DispatchError, NoReactorAvailableError, WorkloadDispatcher
 from core.reactor_repository import ReactorRepository
 from core.scheduler_repository import SchedulerRepository
@@ -110,14 +117,14 @@ def convert_job_to_workload(job: Job) -> WorkloadCreate:
 async def dispatch_job_to_reactor(
     job: Job,
     execution_id: UUID,
-    callback_base_url: str = "http://localhost:8000",
+    callback_base_url: Optional[str] = None,
 ) -> dict[str, Any]:
     """Dispatch a job to a remote reactor for execution.
 
     Args:
         job: The job to execute
         execution_id: The execution ID for tracking
-        callback_base_url: Base URL for reactor callbacks
+        callback_base_url: Base URL for reactor callbacks. Defaults to PLATFORM_URL:8000.
 
     Returns:
         Dict with workload_id and dispatch status
@@ -136,7 +143,7 @@ async def dispatch_job_to_reactor(
     reactor_repo = ReactorRepository(connection_string)
     dispatcher = WorkloadDispatcher(
         repository=reactor_repo,
-        callback_base_url=callback_base_url,
+        callback_base_url=callback_base_url or _get_default_callback_url(),
     )
 
     try:
@@ -186,8 +193,8 @@ def should_use_reactor(job: Job) -> bool:
 class ReactorJobExecutor:
     """Executor that routes jobs to reactors based on execution mode."""
 
-    def __init__(self, callback_base_url: str = "http://localhost:8000"):
-        self.callback_base_url = callback_base_url
+    def __init__(self, callback_base_url: Optional[str] = None):
+        self.callback_base_url = callback_base_url or _get_default_callback_url()
         self._scheduler_repo: Optional[SchedulerRepository] = None
         self._reactor_repo: Optional[ReactorRepository] = None
 

@@ -437,6 +437,19 @@ class FlattenConfig(BaseModel):
     column: str
 
 
+class SaveToExistingConfig(BaseModel):
+    """Save dataframe to existing Iceberg table."""
+
+    target_table: str
+    mode: Literal["append", "overwrite"] = "append"
+
+
+class SaveToNewConfig(BaseModel):
+    """Save dataframe to new Iceberg table."""
+
+    target_table: str
+
+
 # ============================================================================
 # Unified Operation Model
 # ============================================================================
@@ -503,6 +516,10 @@ class OperationType(str, Enum):
     EXPLODE = "explode"
     FLATTEN = "flatten"
 
+    # Datalake Operations
+    SAVE_TO_EXISTING = "save_to_existing"
+    SAVE_TO_NEW = "save_to_new"
+
 
 OPERATION_CONFIG_MAP = {
     OperationType.FILTER: FilterConfig,
@@ -543,6 +560,8 @@ OPERATION_CONFIG_MAP = {
     OperationType.ARITHMETIC: ArithmeticConfig,
     OperationType.EXPLODE: ExplodeConfig,
     OperationType.FLATTEN: FlattenConfig,
+    OperationType.SAVE_TO_EXISTING: SaveToExistingConfig,
+    OperationType.SAVE_TO_NEW: SaveToNewConfig,
 }
 
 
@@ -620,6 +639,8 @@ class CodeRequest(BaseModel):
     """Request for code generation."""
 
     operations: list[Operation]
+    format: Literal["inline", "function"] = "inline"
+    function_name: Optional[str] = "transform_data"
 
 
 class CodeResponse(BaseModel):

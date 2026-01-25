@@ -58,7 +58,13 @@ ui/src/
 │   │   │       ├── bar-option.ts     # Bar chart options
 │   │   │       └── line-option.ts    # Line chart options
 │   │   └── filters/         # Global filters
-│   ├── notebook/            # Jupyter notebook
+│   ├── functions/           # Python functions
+│   │   ├── functions-tab.tsx     # Main tab with list + editor/playground
+│   │   ├── function-playground.tsx # Playground mode for testing code
+│   │   ├── function-editor.tsx   # Code editor for saved functions
+│   │   ├── function-list.tsx     # Function list sidebar
+│   │   ├── function-tester.tsx   # Parameter form for testing
+│   │   └── function-result-dialog.tsx # Execution results dialog
 │   ├── gists/               # Code snippets
 │   ├── logs/                # Log viewer
 │   ├── theme-provider.tsx   # Theme management
@@ -68,7 +74,7 @@ ui/src/
 │   ├── utils.ts             # Utility functions
 │   ├── bi-api.ts            # Insights API client
 │   ├── bi-session.ts        # Anonymous session management
-│   ├── notebook-api.ts      # Notebook API client
+│   ├── functions-api.ts     # Functions API client
 │   ├── gists-api.ts         # Gists API client
 │   ├── supabase/client.ts   # Supabase client singleton
 │   └── echarts/             # ECharts configuration
@@ -78,6 +84,7 @@ ui/src/
     ├── index.ts             # TypeScript types
     ├── auth.ts              # Auth and permission types
     ├── bi.ts                # Insights module types
+    ├── functions.ts         # Functions module types
     └── gists.ts             # Gists types + FOLDER_TAG_PREFIX constant
 ```
 
@@ -85,14 +92,14 @@ ui/src/
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ [Menu] │ Ingestion │ Wrangling │ Query │ Insights │ Notebook │ │ Catalog │ Logs │ 💾 │ ● │ ☀ │
-│        └──────────────────────────────────────────────────┘ └────────────┘ └──┘└──┘└──┘
-│                       Workload Bar                            System Bar    Storage API Theme
+│ [Menu] │ Ingestion │ Wrangling │ Query │ Insights │ │ Catalog │ Logs │ 💾 │ ● │ ☀ │
+│        └────────────────────────────────────────────┘ └────────────┘ └──┘└──┘└──┘
+│                       Workload Bar                       System Bar    Storage API Theme
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Catalyst Logo**: Click to return to Home page
-- **Workload Bar**: Ingestion, Wrangling, Query, Insights, Notebook
+- **Workload Bar**: Ingestion, Wrangling, Query, Insights
 - **System Bar**: Catalog, Logs, Scheduler
 - **Storage**: Total storage across all buckets (clickable to view breakdown)
 - **API Status**: API connection (green=online, red=offline, yellow=checking)
@@ -536,6 +543,89 @@ type DraggedItem =
 | `pending` | Has data source, needs config | Settings icon, "Configure axes" |
 | `configured` | Ready to render | Chart visualization |
 | `error` | Query failed | Error message |
+
+## Functions Module (`components/functions/`)
+
+Python function editor with playground mode for testing code without saving.
+
+### Architecture
+
+```
+┌─────────────────┬──────────────────────────────────────┬─────────────────┐
+│  Function List  │              Editor                  │  Gists Palette  │
+│                 │                                      │                 │
+│  [+ New]        │  ┌─────────────────────────────────┐ │  [Tables]       │
+│                 │  │ Code Editor (CodeMirror)        │ │  [Python Gists] │
+│  my_function    │  │                                 │ │                 │
+│  get_stats      │  └─────────────────────────────────┘ │                 │
+│                 │  ┌─────────────────────────────────┐ │                 │
+│                 │  │ API Reference │ Test Parameters │ │                 │
+│                 │  └─────────────────────────────────┘ │                 │
+└─────────────────┴──────────────────────────────────────┴─────────────────┘
+```
+
+### Playground Mode
+
+When no function is selected, the editor shows a playground with:
+- Sample function pre-loaded
+- Auto-parsed parameters from function signature
+- API endpoint documentation
+- Test button for immediate execution
+
+### Key Components
+
+| Component | Purpose |
+|-----------|---------|
+| `functions-tab.tsx` | Main container with list, editor/playground, gists palette |
+| `function-playground.tsx` | Playground mode with sample code, API docs, param inputs |
+| `function-editor.tsx` | Code editor for saved functions with save button |
+| `function-list.tsx` | Left sidebar with function list and search |
+| `function-tester.tsx` | Parameter form for testing saved functions |
+| `function-result-dialog.tsx` | Dialog showing execution results |
+| `gists-palette.tsx` | Right sidebar with tables and Python gists |
+| `create-function-dialog.tsx` | Dialog for creating new functions |
+
+### State Management
+
+```typescript
+// Playground mode (no function selected)
+const [code, setCode] = useState(SAMPLE_FUNCTION);
+const [functionName, setFunctionName] = useState<string | null>("hello");
+const [parameters, setParameters] = useState<PlaygroundParameter[]>([...]);
+const [paramValues, setParamValues] = useState<Record<string, unknown>>({});
+
+// Saved function mode
+const [selectedFunction, setSelectedFunction] = useState<Function | null>(null);
+const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+```
+
+### Auto-Parse Parameters
+
+The playground parses function signatures to auto-generate parameter inputs:
+
+1. Code change triggers debounced (500ms) parse request
+2. Backend extracts function name, parameters, types, defaults
+3. UI generates appropriate input controls (text, number, boolean switch)
+4. Parameter values pre-filled from defaults
+
+### API Integration
+
+```typescript
+// Parse code to extract signature
+const result = await parsePlaygroundCode(code);
+// { function_name: "hello", parameters: [...], valid: true }
+
+// Execute playground code
+const result = await executePlaygroundCode(code, parameters);
+// { success: true, result_type: "value", data: {...} }
+```
+
+### Drag-and-Drop
+
+Tables can be dragged from the Gists Palette onto the editor:
+- Uses `@dnd-kit/core` for DnD
+- Inserts `load_table("table.path")` into code
+- Works in both playground and saved function modes
 
 ## Saved Queries (Gists Integration)
 

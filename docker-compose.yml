@@ -58,17 +58,19 @@ services:
       # API Settings
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
-      API_EXTERNAL_URL: ${SUPABASE_URL:-http://192.168.1.18:9999}
+      API_EXTERNAL_URL: ${SUPABASE_URL:-http://${PLATFORM_URL:-192.168.1.18}:9999}
 
       # Site URL (frontend)
-      GOTRUE_SITE_URL: ${CATALYST_UI_URL:-http://192.168.1.18:3000}
+      GOTRUE_SITE_URL: ${CATALYST_UI_URL:-http://${PLATFORM_URL:-192.168.1.18}:3000}
       GOTRUE_URI_ALLOW_LIST: "*"
 
       # CORS Configuration - allow requests from frontend
       GOTRUE_CORS_ALLOWED_HEADERS: "authorization,content-type,x-client-info,apikey"
 
       # JWT Configuration
-      GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-your-super-secret-jwt-key-at-least-32-chars}
+      # WARNING: SUPABASE_JWT_SECRET must be set in .env (min 32 chars)
+      # Generate with: openssl rand -base64 32
+      GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET:?SUPABASE_JWT_SECRET must be set in .env}
       GOTRUE_JWT_EXP: 3600
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
 
@@ -152,7 +154,6 @@ volumes:
   postgres_data:
   prometheus_data:
   grafana_data:
-  notebook_data:
   supabase_db_data:
 
 networks:

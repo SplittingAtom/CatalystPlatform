@@ -29,10 +29,28 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 └───────────────┘     └───────────────┘     └───────────────┘
 ```
 
-**Database Architecture:**
-- **Iceberg Catalog DB** (port 5432): PyIceberg metadata only. Can be user-provided or deployed by Catalyst.
-- **Supabase DB** (port 5433): All application data (config, auth, BI, gists). Required for Catalyst.
-- **Supabase Auth** (port 9999): JWT authentication via GoTrue.
+**Database Architecture (Two Separate Databases):**
+
+| Database | Port | Purpose | Required |
+|----------|------|---------|----------|
+| **Iceberg Catalog DB** | 5432 | Apache Iceberg metadata ONLY (table definitions, snapshots, partitions). No application data. | Optional (can use external) |
+| **Supabase App DB** | 5433 | ALL platform and application data (see below). This is where Catalyst stores everything except raw data files. | Required |
+| **Supabase Auth** | 9999 | JWT authentication via GoTrue | Required |
+
+**Supabase App DB stores:**
+- Storage: `storage_buckets` (S3 bucket configs with tier-based routing)
+- Configuration: `app_config`, `feature_flags`, `config_audit_log`
+- Authentication: `users`, `roles`, `groups`, `permissions`, `service_accounts`, `auth_audit_log`
+- BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
+- Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
+- Functions: `functions`, `function_versions`, `function_executions`, `function_group_access`
+- Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
+- Reactors: `reactors`, `workloads`
+
+**Iceberg Catalog DB stores ONLY:**
+- PyIceberg internal tables (catalog metadata)
+- Table schemas and partition specs
+- Snapshot metadata and manifest lists
 
 ## Data Model
 
@@ -61,7 +79,6 @@ Database → Schema → Table → Fields
 ├── api/                     # FastAPI backend (see api/CLAUDE.md)
 │   ├── main.py              # Application entry point
 │   ├── middleware/          # Auth, metrics, permissions
-│   ├── notebook/            # Jupyter kernel management
 │   └── routes/              # API endpoints
 ├── config/
 │   └── settings.py          # S3 and catalog configuration
@@ -103,7 +120,6 @@ POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --w
 
 **Notes**:
 - `POLARS_RTCOMPAT=1` required for CPU compatibility on some systems
-- `--workers 2` required for notebook functionality (kernel makes HTTP calls back to API)
 
 ### 3. Start the UI Development Server
 ```bash
@@ -128,8 +144,10 @@ This account is for AI/automated testing purposes only.
 |-------|-------------|
 | **Frontend** | Next.js 15, React 19, shadcn/ui, Tailwind, CodeMirror 6, ECharts |
 | **Backend** | FastAPI, PyIceberg, DuckDB, Polars, PyArrow |
-| **Storage** | MinIO (S3), PostgreSQL (catalog + app data) |
-| **Auth** | Supabase GoTrue, JWT, API keys |
+| **Data Storage** | MinIO (S3-compatible) for Parquet files. Bucket configs in `storage_buckets` table. |
+| **Iceberg Catalog** | PostgreSQL (port 5432) - Iceberg metadata only |
+| **App Database** | Supabase PostgreSQL (port 5433) - All platform/app data including S3 bucket configs |
+| **Auth** | Supabase GoTrue (port 9999), JWT, API keys |
 | **Monitoring** | Prometheus, Grafana, Node Exporter |
 
 ## Key Conventions
@@ -174,7 +192,7 @@ All data endpoints return JSON with columnar data:
 | [docs/wrangling.md](docs/wrangling.md) | Polars transformation operations |
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
-| [docs/notebook.md](docs/notebook.md) | Jupyter notebook integration |
+| [docs/functions.md](docs/functions.md) | Python functions and playground mode |
 | [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
 
 ## Subdirectory Instructions

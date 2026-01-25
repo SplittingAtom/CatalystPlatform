@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers } from "lucide-react";
+import { useState, useEffect, useCallback } from "react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -313,7 +313,7 @@ export function CatalogTab() {
           ) : selection.type === "database" && databaseInfo ? (
             <DatabasePanel info={databaseInfo} />
           ) : selection.type === "table" && tableInfo ? (
-            <TablePanel info={tableInfo} />
+            <TablePanel info={tableInfo} tablePath={`${selection.domain}.${selection.database}.${selection.table}`} />
           ) : (
             <div className="text-center py-12 text-muted-foreground">
               Failed to load metadata.
@@ -445,7 +445,32 @@ function DatabasePanel({ info }: { info: DatabaseInfo }) {
   );
 }
 
-function TablePanel({ info }: { info: FullTableInfo }) {
+function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyPath = useCallback(() => {
+    try {
+      // Try modern clipboard API first
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(tablePath);
+      } else {
+        // Fallback for non-HTTPS contexts
+        const textArea = document.createElement("textarea");
+        textArea.value = tablePath;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-9999px";
+        document.body.appendChild(textArea);
+        textArea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textArea);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy:", err);
+    }
+  }, [tablePath]);
+
   return (
     <Tabs defaultValue="schema" className="space-y-4">
       <TabsList>
@@ -464,6 +489,25 @@ function TablePanel({ info }: { info: FullTableInfo }) {
       </TabsList>
 
       <TabsContent value="schema">
+        <div className="mb-4">
+          <h4 className="text-sm font-medium text-muted-foreground mb-2">Table Path</h4>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleCopyPath}
+              className="p-2 hover:bg-accent rounded-md transition-colors"
+              title={copied ? "Copied!" : "Copy to clipboard"}
+            >
+              {copied ? (
+                <Check className="h-4 w-4 text-green-500" />
+              ) : (
+                <Copy className="h-4 w-4 text-muted-foreground" />
+              )}
+            </button>
+            <code className="flex-1 px-3 py-2 bg-muted rounded-md font-mono text-sm">
+              {tablePath}
+            </code>
+          </div>
+        </div>
         <div className="border rounded-md overflow-hidden">
           <table className="w-full text-sm">
             <thead className="bg-muted">

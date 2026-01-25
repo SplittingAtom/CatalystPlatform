@@ -73,7 +73,6 @@ Each workload entry contains:
 - **Ingestion** - File uploads, CSV/JSON/Parquet ingestion, bulk imports
 - **Query** - SQL queries, table queries
 - **Wrangling** - Session starts, save operations
-- **Notebook** - Code execution, JupyterLab start/stop
 
 ## API Endpoints
 

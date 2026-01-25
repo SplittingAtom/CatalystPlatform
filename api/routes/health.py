@@ -206,8 +206,8 @@ def get_storage_breakdown():
 
                     # Use bucket-specific credentials or fall back to env
                     import os
-                    access_key = bucket_with_creds.access_key_id if bucket_with_creds else os.getenv("S3_ACCESS_KEY", "")
-                    secret_key = bucket_with_creds.secret_access_key if bucket_with_creds else os.getenv("S3_SECRET_KEY", "")
+                    access_key = bucket_with_creds.access_key_id if bucket_with_creds and bucket_with_creds.access_key_id else os.getenv("S3_ACCESS_KEY", "")
+                    secret_key = bucket_with_creds.secret_access_key if bucket_with_creds and bucket_with_creds.secret_access_key else os.getenv("S3_SECRET_KEY", "")
 
                     bucket_info = _get_bucket_size(
                         bucket_name=bucket.bucket_name,

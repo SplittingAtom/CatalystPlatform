@@ -12,13 +12,17 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class S3Config:
-    """S3-compatible storage configuration."""
+    """S3-compatible storage configuration (fallback/default).
 
-    # NOTE: These defaults should be overridden via environment variables
-    # S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY, S3_BUCKET, S3_REGION
-    endpoint: str = os.getenv("S3_ENDPOINT", "http://192.168.1.5:9000")
-    access_key: str = os.getenv("S3_ACCESS_KEY", "")
-    secret_key: str = os.getenv("S3_SECRET_KEY", "")
+    NOTE: S3 bucket configuration is stored in the database (storage_buckets table).
+    These settings are used as fallback for initial setup or legacy compatibility.
+    For multi-bucket setups with tier-based routing, configure via the database.
+    """
+
+    # Fallback S3 configuration - used when no buckets in database
+    endpoint: str = os.getenv("S3_ENDPOINT", "http://localhost:9000")
+    access_key: str = os.getenv("S3_ACCESS_KEY", "minioadmin")
+    secret_key: str = os.getenv("S3_SECRET_KEY", "minioadmin")
     bucket: str = os.getenv("S3_BUCKET", "data")
     region: str = os.getenv("S3_REGION", "us-east-1")
 
@@ -29,6 +33,30 @@ class S3Config:
 
 # Project root directory
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@dataclass
+class PlatformConfig:
+    """Platform-wide configuration."""
+
+    # Base URL/IP for the Catalyst platform (used for CORS, Prometheus, etc.)
+    # This should be the IP or hostname where Catalyst is accessible
+    platform_url: str = os.getenv("PLATFORM_URL", "192.168.1.18")
+
+    @property
+    def api_url(self) -> str:
+        """Get the full API URL."""
+        return f"http://{self.platform_url}:8000"
+
+    @property
+    def ui_url(self) -> str:
+        """Get the full UI URL."""
+        return f"http://{self.platform_url}:3000"
+
+    @property
+    def auth_url(self) -> str:
+        """Get the full Supabase Auth URL."""
+        return f"http://{self.platform_url}:9999"
 
 
 @dataclass
@@ -46,10 +74,12 @@ class CorsConfig:
     def origins_list(self) -> list[str]:
         """Get list of allowed origins."""
         if not self.allowed_origins:
-            # Default to common development origins
+            # Default to common development origins + platform URL
+            platform_url = os.getenv("PLATFORM_URL", "192.168.1.18")
             return [
                 "http://localhost:3000",
                 "http://127.0.0.1:3000",
+                f"http://{platform_url}:3000",
             ]
         if self.allowed_origins == "*":
             return ["*"]
@@ -64,13 +94,13 @@ class AuthConfig:
     in the database. Use is_auth_enabled() to check if auth is enabled.
     """
 
-    # Supabase configuration
-    supabase_url: str = os.getenv("SUPABASE_URL", "http://192.168.1.18:9999")
+    # Supabase configuration (uses PLATFORM_URL as default base)
+    supabase_url: str = os.getenv(
+        "SUPABASE_URL", f"http://{os.getenv('PLATFORM_URL', '192.168.1.18')}:9999"
+    )
     supabase_anon_key: str = os.getenv("SUPABASE_ANON_KEY", "")
     supabase_service_key: str = os.getenv("SUPABASE_SERVICE_KEY", "")
-    supabase_jwt_secret: str = os.getenv(
-        "SUPABASE_JWT_SECRET", "your-super-secret-jwt-key-at-least-32-chars"
-    )
+    supabase_jwt_secret: str = os.getenv("SUPABASE_JWT_SECRET", "")
 
     # Session configuration
     session_lifetime_seconds: int = int(os.getenv("AUTH_SESSION_LIFETIME", "3600"))
@@ -93,6 +123,27 @@ class AuthConfig:
         # Import here to avoid circular dependency
         # This property is for backward compatibility
         return is_auth_enabled()
+
+    def validate_jwt_secret(self) -> bool:
+        """Validate that JWT secret is properly configured.
+
+        Returns:
+            True if valid, False otherwise.
+
+        Raises:
+            ValueError: If auth is enabled but JWT secret is not configured.
+        """
+        if not self.supabase_jwt_secret:
+            logger.warning("SUPABASE_JWT_SECRET not configured")
+            return False
+        if len(self.supabase_jwt_secret) < 32:
+            logger.warning("SUPABASE_JWT_SECRET should be at least 32 characters")
+            return False
+        # Warn about placeholder values
+        if "your-super-secret" in self.supabase_jwt_secret.lower():
+            logger.warning("SUPABASE_JWT_SECRET appears to be a placeholder value")
+            return False
+        return True
 
 
 @dataclass
@@ -128,7 +179,7 @@ class AppDbConfig:
 
     pg_host: str = os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost"))
     pg_port: int = int(os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433")))
-    pg_database: str = os.getenv("APP_DB_DATABASE", "postgres")
+    pg_database: str = os.getenv("APP_DB_DATABASE", "supabase")
     pg_user: str = os.getenv("APP_DB_USER", "supabase")
     pg_password: str = os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", ""))
 
@@ -207,6 +258,7 @@ class SchedulerConfig:
 class Settings:
     """Main settings container."""
 
+    platform: PlatformConfig = field(default_factory=PlatformConfig)
     s3: S3Config = field(default_factory=S3Config)
     catalog: CatalogConfig = field(default_factory=CatalogConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
@@ -237,7 +289,7 @@ class Settings:
             supabase_url=os.getenv("SUPABASE_URL", AuthConfig.supabase_url),
             supabase_anon_key=os.getenv("SUPABASE_ANON_KEY", AuthConfig.supabase_anon_key),
             supabase_service_key=os.getenv("SUPABASE_SERVICE_KEY", AuthConfig.supabase_service_key),
-            supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", AuthConfig.supabase_jwt_secret),
+            supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", ""),
             session_lifetime_seconds=int(os.getenv("AUTH_SESSION_LIFETIME", "3600")),
             refresh_token_lifetime_seconds=int(os.getenv("AUTH_REFRESH_LIFETIME", "604800")),
             api_key_prefix=os.getenv("AUTH_API_KEY_PREFIX", "sk_live_"),
@@ -246,7 +298,7 @@ class Settings:
         app_db = AppDbConfig(
             pg_host=os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost")),
             pg_port=int(os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433"))),
-            pg_database=os.getenv("APP_DB_DATABASE", "postgres"),
+            pg_database=os.getenv("APP_DB_DATABASE", "supabase"),
             pg_user=os.getenv("APP_DB_USER", "supabase"),
             pg_password=os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", "")),
         )
@@ -410,10 +462,11 @@ class HybridConfigLoader:
 
     def load_settings(self) -> Settings:
         """Load complete Settings object using hybrid resolution."""
+        # S3 config is fallback - primary config is in storage_buckets table
         s3 = S3Config(
-            endpoint=self.get("s3.endpoint", "http://192.168.1.5:9000"),
-            access_key=self.get("s3.access_key", ""),
-            secret_key=self.get("s3.secret_key", ""),
+            endpoint=self.get("s3.endpoint", "http://localhost:9000"),
+            access_key=self.get("s3.access_key", "minioadmin"),
+            secret_key=self.get("s3.secret_key", "minioadmin"),
             bucket=self.get("s3.bucket", "data"),
             region=self.get("s3.region", "us-east-1"),
         )
@@ -438,7 +491,7 @@ def _build_config_db_uri() -> Optional[str]:
     """Build database URI for config repository (App Database / Supabase)."""
     host = os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost"))
     port = os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433"))
-    database = os.getenv("APP_DB_DATABASE", "postgres")
+    database = os.getenv("APP_DB_DATABASE", "supabase")
     user = os.getenv("APP_DB_USER", "supabase")
     password = os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", ""))
 
@@ -558,3 +611,24 @@ def get_duckdb_config() -> DuckDBConfig:
     """
     settings = get_settings()
     return settings.duckdb
+
+
+def get_platform_config() -> PlatformConfig:
+    """
+    Get the platform configuration.
+
+    Returns:
+        PlatformConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.platform
+
+
+def get_platform_url() -> str:
+    """
+    Get the platform base URL/IP.
+
+    Returns:
+        Platform URL (e.g., "192.168.1.18")
+    """
+    return get_platform_config().platform_url

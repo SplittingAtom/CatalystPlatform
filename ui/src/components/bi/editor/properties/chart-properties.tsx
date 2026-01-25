@@ -240,59 +240,60 @@ export function ChartPropertiesPanel() {
 
           <Separator />
 
-          {/* Axes Mapping */}
-          <Section title="Axes Mapping" icon={BarChart3}>
+          {/* Chart-specific Configuration */}
+          <Section title="Data Mapping" icon={BarChart3}>
             {isLoadingSchema ? (
               <div className="flex items-center justify-center py-4">
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
               </div>
             ) : schema ? (
               <div className="space-y-4">
-                {/* X-Axis */}
-                <div className="space-y-2">
-                  <Label className="text-xs">X-Axis (Category)</Label>
-                  <Select
-                    value={localConfig.x_axis?.field || ""}
-                    onValueChange={(value) => updateAxisConfig("x_axis", "field", value)}
-                  >
-                    <SelectTrigger className="h-9">
-                      <SelectValue placeholder="Select column" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {schema.category_columns.map((col) => (
-                        <SelectItem key={col} value={col}>
-                          {col}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {/* Standard X/Y Axes for basic charts */}
+                {["bar", "line", "area", "scatter", "waterfall"].includes(selectedChart.chart_type) && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">X-Axis (Category)</Label>
+                      <Select
+                        value={localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("x_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                          {schema.date_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Y-Axis (Values)</Label>
+                      <Select
+                        value={localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("y_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
 
-                {/* Y-Axis */}
-                <div className="space-y-2">
-                  <Label className="text-xs">Y-Axis (Values)</Label>
-                  <Select
-                    value={localConfig.y_axis?.field || ""}
-                    onValueChange={(value) => updateAxisConfig("y_axis", "field", value)}
-                  >
-                    <SelectTrigger className="h-9">
-                      <SelectValue placeholder="Select column" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {schema.numeric_columns.map((col) => (
-                        <SelectItem key={col} value={col}>
-                          {col}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Multi-series (for bar/line) */}
+                {/* Multi-series for bar/line */}
                 {(selectedChart.chart_type === "bar" || selectedChart.chart_type === "line") &&
                   schema.numeric_columns.length > 1 && (
                     <div className="space-y-2">
-                      <Label className="text-xs">Additional Series (optional)</Label>
+                      <Label className="text-xs">Additional Series</Label>
                       <div className="space-y-1 max-h-32 overflow-auto">
                         {schema.numeric_columns
                           .filter((col) => col !== localConfig.y_axis?.field)
@@ -304,29 +305,608 @@ export function ChartPropertiesPanel() {
                                 onCheckedChange={(checked) => {
                                   const currentSeries = localConfig.series || [];
                                   if (checked) {
-                                    updateConfig("series", [
-                                      ...currentSeries,
-                                      { field: col },
-                                    ]);
+                                    updateConfig("series", [...currentSeries, { field: col }]);
                                   } else {
-                                    updateConfig(
-                                      "series",
-                                      currentSeries.filter((s) => s.field !== col)
-                                    );
+                                    updateConfig("series", currentSeries.filter((s) => s.field !== col));
                                   }
                                 }}
                               />
-                              <label
-                                htmlFor={`series-${col}`}
-                                className="text-sm cursor-pointer"
-                              >
-                                {col}
-                              </label>
+                              <label htmlFor={`series-${col}`} className="text-sm cursor-pointer">{col}</label>
                             </div>
                           ))}
                       </div>
                     </div>
                   )}
+
+                {/* Pie/Donut: name + value */}
+                {["pie", "donut"].includes(selectedChart.chart_type) && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Name Field (Slices)</Label>
+                      <Select
+                        value={localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("x_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value Field</Label>
+                      <Select
+                        value={localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("y_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Heatmap: x-category, y-category, value */}
+                {selectedChart.chart_type === "heatmap" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">X Category</Label>
+                      <Select
+                        value={localConfig.x_category_field || localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("x_category_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Y Category</Label>
+                      <Select
+                        value={localConfig.y_category_field || localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("y_category_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Heat Value</Label>
+                      <Select
+                        value={localConfig.heat_value_field || ""}
+                        onValueChange={(value) => updateConfig("heat_value_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Funnel: name + value */}
+                {selectedChart.chart_type === "funnel" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Stage Name</Label>
+                      <Select
+                        value={localConfig.name_field || localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("name_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value</Label>
+                      <Select
+                        value={localConfig.value_field || localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("value_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Radar: category + multiple numeric columns */}
+                {selectedChart.chart_type === "radar" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Series Name</Label>
+                      <Select
+                        value={localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("x_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Dimensions (select multiple)</Label>
+                      <div className="space-y-1 max-h-40 overflow-auto border rounded-md p-2">
+                        {schema.numeric_columns.map((col) => (
+                          <div key={col} className="flex items-center gap-2">
+                            <Checkbox
+                              id={`radar-${col}`}
+                              checked={localConfig.series?.some((s) => s.field === col)}
+                              onCheckedChange={(checked) => {
+                                const currentSeries = localConfig.series || [];
+                                if (checked) {
+                                  updateConfig("series", [...currentSeries, { field: col }]);
+                                } else {
+                                  updateConfig("series", currentSeries.filter((s) => s.field !== col));
+                                }
+                              }}
+                            />
+                            <label htmlFor={`radar-${col}`} className="text-sm cursor-pointer">{col}</label>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Boxplot: category + values */}
+                {selectedChart.chart_type === "boxplot" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Category</Label>
+                      <Select
+                        value={localConfig.category_field || localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("category_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Values</Label>
+                      <Select
+                        value={localConfig.values_field || localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("values_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Sankey: source, target, value */}
+                {selectedChart.chart_type === "sankey" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Source Node</Label>
+                      <Select
+                        value={localConfig.source_field || ""}
+                        onValueChange={(value) => updateConfig("source_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Target Node</Label>
+                      <Select
+                        value={localConfig.target_field || ""}
+                        onValueChange={(value) => updateConfig("target_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Link Value</Label>
+                      <Select
+                        value={localConfig.link_value_field || ""}
+                        onValueChange={(value) => updateConfig("link_value_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Sunburst: hierarchy fields + value */}
+                {selectedChart.chart_type === "sunburst" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Hierarchy Levels (select in order)</Label>
+                      <div className="space-y-1 max-h-40 overflow-auto border rounded-md p-2">
+                        {schema.category_columns.map((col) => (
+                          <div key={col} className="flex items-center gap-2">
+                            <Checkbox
+                              id={`hier-${col}`}
+                              checked={localConfig.hierarchy_fields?.includes(col)}
+                              onCheckedChange={(checked) => {
+                                const current = localConfig.hierarchy_fields || [];
+                                if (checked) {
+                                  updateConfig("hierarchy_fields", [...current, col]);
+                                } else {
+                                  updateConfig("hierarchy_fields", current.filter((f) => f !== col));
+                                }
+                              }}
+                            />
+                            <label htmlFor={`hier-${col}`} className="text-sm cursor-pointer">{col}</label>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value Field</Label>
+                      <Select
+                        value={localConfig.series?.[0]?.field || ""}
+                        onValueChange={(value) => updateConfig("series", [{ field: value }])}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Candlestick: date, OHLC */}
+                {selectedChart.chart_type === "candlestick" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Date Field</Label>
+                      <Select
+                        value={localConfig.date_field || ""}
+                        onValueChange={(value) => updateConfig("date_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.date_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Open</Label>
+                      <Select
+                        value={localConfig.open_field || ""}
+                        onValueChange={(value) => updateConfig("open_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">High</Label>
+                      <Select
+                        value={localConfig.high_field || ""}
+                        onValueChange={(value) => updateConfig("high_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Low</Label>
+                      <Select
+                        value={localConfig.low_field || ""}
+                        onValueChange={(value) => updateConfig("low_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Close</Label>
+                      <Select
+                        value={localConfig.close_field || ""}
+                        onValueChange={(value) => updateConfig("close_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Parallel: dimension fields */}
+                {selectedChart.chart_type === "parallel" && (
+                  <div className="space-y-2">
+                    <Label className="text-xs">Dimensions (select columns)</Label>
+                    <div className="space-y-1 max-h-48 overflow-auto border rounded-md p-2">
+                      {[...schema.numeric_columns, ...schema.category_columns].map((col) => (
+                        <div key={col} className="flex items-center gap-2">
+                          <Checkbox
+                            id={`parallel-${col}`}
+                            checked={localConfig.dimension_fields?.includes(col)}
+                            onCheckedChange={(checked) => {
+                              const current = localConfig.dimension_fields || [];
+                              if (checked) {
+                                updateConfig("dimension_fields", [...current, col]);
+                              } else {
+                                updateConfig("dimension_fields", current.filter((f) => f !== col));
+                              }
+                            }}
+                          />
+                          <label htmlFor={`parallel-${col}`} className="text-sm cursor-pointer">{col}</label>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Calendar: date + value */}
+                {selectedChart.chart_type === "calendar" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Date Field</Label>
+                      <Select
+                        value={localConfig.calendar_date_field || ""}
+                        onValueChange={(value) => updateConfig("calendar_date_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.date_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value Field</Label>
+                      <Select
+                        value={localConfig.calendar_value_field || ""}
+                        onValueChange={(value) => updateConfig("calendar_value_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Gauge: value field */}
+                {selectedChart.chart_type === "gauge" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value Field</Label>
+                      <Select
+                        value={localConfig.value_field || localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateConfig("value_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Min Value</Label>
+                      <Input
+                        type="number"
+                        value={localConfig.min_value ?? 0}
+                        onChange={(e) => updateConfig("min_value", parseFloat(e.target.value) || 0)}
+                        className="h-9"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Max Value</Label>
+                      <Input
+                        type="number"
+                        value={localConfig.max_value ?? 100}
+                        onChange={(e) => updateConfig("max_value", parseFloat(e.target.value) || 100)}
+                        className="h-9"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {/* KPI: value + comparison */}
+                {selectedChart.chart_type === "kpi" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value Field</Label>
+                      <Select
+                        value={localConfig.value_field || ""}
+                        onValueChange={(value) => updateConfig("value_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Comparison Field (optional)</Label>
+                      <Select
+                        value={localConfig.comparison_field || ""}
+                        onValueChange={(value) => updateConfig("comparison_field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="">None</SelectItem>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Treemap: hierarchy + value */}
+                {selectedChart.chart_type === "treemap" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Name Field</Label>
+                      <Select
+                        value={localConfig.x_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("x_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.category_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Value Field</Label>
+                      <Select
+                        value={localConfig.y_axis?.field || ""}
+                        onValueChange={(value) => updateAxisConfig("y_axis", "field", value)}
+                      >
+                        <SelectTrigger className="h-9">
+                          <SelectValue placeholder="Select column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {schema.numeric_columns.map((col) => (
+                            <SelectItem key={col} value={col}>{col}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+
+                {/* Table: all columns */}
+                {selectedChart.chart_type === "table" && (
+                  <p className="text-sm text-muted-foreground">
+                    Table displays all columns from the data source.
+                  </p>
+                )}
               </div>
             ) : (
               <p className="text-sm text-muted-foreground">Unable to load schema</p>

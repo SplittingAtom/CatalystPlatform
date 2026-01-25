@@ -9,6 +9,10 @@ import {
   X,
   FileText,
   Loader2,
+  Layers,
+  Files,
+  Plus,
+  TableIcon,
 } from "lucide-react";
 import {
   Card,
@@ -31,17 +35,24 @@ import {
 import {
   bulkPreview,
   bulkIngest,
+  bulkMergeIngest,
   BulkPreviewItem,
   BulkImportResult,
+  BulkMergeResult,
   logWorkload,
 } from "@/lib/api";
+import { TableSelector } from "./table-selector";
 
 export function BulkUpload() {
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<BulkPreviewItem[]>([]);
   const [domain, setDomain] = useState("");
   const [database, setDatabase] = useState("");
+  const [tableName, setTableName] = useState("");
   const [quality, setQuality] = useState("bronze");
+  const [mergeMode, setMergeMode] = useState(false);
+  const [appendMode, setAppendMode] = useState(false);
+  const [selectedTable, setSelectedTable] = useState("");
   const [loading, setLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +60,7 @@ export function BulkUpload() {
     imported: BulkImportResult[];
     errors: BulkImportResult[];
   } | null>(null);
+  const [mergeResult, setMergeResult] = useState<BulkMergeResult | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
   const handleFiles = useCallback(async (selectedFiles: FileList | File[]) => {
@@ -65,6 +77,7 @@ export function BulkUpload() {
     setFiles(fileArray);
     setError(null);
     setResults(null);
+    setMergeResult(null);
     setPreviews([]);
 
     setPreviewLoading(true);
@@ -113,35 +126,106 @@ export function BulkUpload() {
   }, []);
 
   const handleIngest = async () => {
-    if (files.length === 0 || !domain || !database) {
-      setError("Please select files and fill in domain and database");
+    if (files.length === 0) {
+      setError("Please select files");
       return;
+    }
+
+    // Validation based on mode
+    if (mergeMode) {
+      if (appendMode) {
+        if (!selectedTable) {
+          setError("Please select a table to append to");
+          return;
+        }
+      } else {
+        if (!domain || !database || !tableName) {
+          setError("Please fill in database, schema, and table name");
+          return;
+        }
+      }
+    } else {
+      if (!domain || !database) {
+        setError("Please fill in database and schema");
+        return;
+      }
     }
 
     setLoading(true);
     setError(null);
 
-    const result = await bulkIngest(files, domain, database, quality);
+    if (mergeMode) {
+      let targetDomain: string;
+      let targetDatabase: string;
+      let targetTable: string;
+      let writeMode: "append" | "overwrite";
 
-    setLoading(false);
+      if (appendMode) {
+        // Parse selected table identifier
+        const parts = selectedTable.split(".");
+        if (parts.length !== 3) {
+          setError("Invalid table identifier");
+          setLoading(false);
+          return;
+        }
+        targetDomain = parts[0];
+        targetDatabase = parts[1];
+        targetTable = parts[2];
+        writeMode = "append";
+      } else {
+        targetDomain = domain;
+        targetDatabase = database;
+        targetTable = tableName;
+        writeMode = "overwrite";
+      }
 
-    if (result.error) {
-      setError(result.error);
-      logWorkload("ingestion", "bulk_ingest_failed", { file_count: files.length, error: result.error });
-    } else if (result.data) {
-      setResults({
-        imported: result.data.imported,
-        errors: result.data.errors,
-      });
-      logWorkload("ingestion", "bulk_ingested", {
-        domain,
-        database,
-        files_imported: result.data.total_tables,
-        files_failed: result.data.total_errors,
-      });
-      if (result.data.total_errors === 0) {
-        setFiles([]);
-        setPreviews([]);
+      const result = await bulkMergeIngest(files, targetDomain, targetDatabase, targetTable, quality, writeMode);
+
+      setLoading(false);
+
+      if (result.error) {
+        setError(result.error);
+        logWorkload("ingestion", "bulk_merge_failed", { file_count: files.length, error: result.error });
+      } else if (result.data) {
+        setMergeResult(result.data);
+        setResults(null);
+        logWorkload("ingestion", "bulk_merged", {
+          domain: targetDomain,
+          database: targetDatabase,
+          table: result.data.table,
+          files_merged: result.data.files_merged,
+          total_rows: result.data.total_rows,
+          mode: writeMode,
+        });
+        if (result.data.errors.length === 0) {
+          setFiles([]);
+          setPreviews([]);
+        }
+      }
+    } else {
+      const result = await bulkIngest(files, domain, database, quality);
+
+      setLoading(false);
+
+      if (result.error) {
+        setError(result.error);
+        logWorkload("ingestion", "bulk_ingest_failed", { file_count: files.length, error: result.error });
+      } else if (result.data) {
+        setResults({
+          imported: result.data.imported,
+          errors: result.data.errors,
+        });
+        setMergeResult(null);
+        logWorkload("ingestion", "bulk_ingested", {
+          domain,
+          database,
+          files_imported: result.data.total_tables,
+          files_failed: result.data.total_errors,
+        });
+        if (result.data.total_errors === 0) {
+          setFiles([]);
+          setPreviews([]);
+        }
       }
     }
   };
@@ -231,43 +315,118 @@ export function BulkUpload() {
             </div>
           )}
 
+          {/* Import Mode Toggle */}
+          {files.length > 1 && (
+            <div className="flex gap-2">
+              <Button
+                variant={!mergeMode ? "default" : "outline"}
+                size="sm"
+                onClick={() => setMergeMode(false)}
+                className="flex-1"
+              >
+                <Files className="h-4 w-4 mr-1" />
+                Separate Tables
+              </Button>
+              <Button
+                variant={mergeMode ? "default" : "outline"}
+                size="sm"
+                onClick={() => setMergeMode(true)}
+                className="flex-1"
+              >
+                <Layers className="h-4 w-4 mr-1" />
+                Merge into One
+              </Button>
+            </div>
+          )}
+
+          {/* Create/Append Toggle for Merge Mode */}
+          {mergeMode && (
+            <div className="flex gap-2">
+              <Button
+                variant={!appendMode ? "default" : "outline"}
+                size="sm"
+                onClick={() => setAppendMode(false)}
+                className="flex-1"
+              >
+                <Plus className="h-4 w-4 mr-1" />
+                Create New
+              </Button>
+              <Button
+                variant={appendMode ? "default" : "outline"}
+                size="sm"
+                onClick={() => setAppendMode(true)}
+                className="flex-1"
+              >
+                <TableIcon className="h-4 w-4 mr-1" />
+                Append to Existing
+              </Button>
+            </div>
+          )}
+
           {/* Target Configuration */}
-          <div className="space-y-3">
-            <div>
-              <label className="text-sm font-medium">Database</label>
-              <Input
-                placeholder="e.g., sales, analytics"
-                value={domain}
-                onChange={(e) =>
-                  setDomain(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
-                }
+          {mergeMode && appendMode ? (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Select Table</label>
+              <TableSelector
+                value={selectedTable}
+                onChange={setSelectedTable}
+                placeholder="Select a table to append data to..."
               />
+              <p className="text-xs text-muted-foreground">
+                All files will be merged and appended to this table.
+              </p>
             </div>
-            <div>
-              <label className="text-sm font-medium">Schema</label>
-              <Input
-                placeholder="e.g., imported, raw"
-                value={database}
-                onChange={(e) =>
-                  setDatabase(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
-                }
-              />
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <label className="text-sm font-medium">Database</label>
+                <Input
+                  placeholder="e.g., sales, analytics"
+                  value={domain}
+                  onChange={(e) =>
+                    setDomain(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                  }
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Schema</label>
+                <Input
+                  placeholder="e.g., imported, raw"
+                  value={database}
+                  onChange={(e) =>
+                    setDatabase(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                  }
+                />
+              </div>
+              {mergeMode && (
+                <div>
+                  <label className="text-sm font-medium">Table Name</label>
+                  <Input
+                    placeholder="e.g., combined_data, all_records"
+                    value={tableName}
+                  onChange={(e) =>
+                    setTableName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                  }
+                />
+                <p className="text-xs text-muted-foreground mt-1">All files will be merged into this table</p>
+              </div>
+            )}
+              <div>
+                <label className="text-sm font-medium">Quality Tier</label>
+                <Select value={quality} onValueChange={setQuality}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="bronze">Bronze (Raw)</SelectItem>
+                    <SelectItem value="silver">Silver (Cleaned)</SelectItem>
+                    <SelectItem value="gold">Gold (Aggregated)</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground mt-1">Applied as schema metadata</p>
+              </div>
             </div>
-            <div>
-              <label className="text-sm font-medium">Quality Tier</label>
-              <Select value={quality} onValueChange={setQuality}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="bronze">Bronze (Raw)</SelectItem>
-                  <SelectItem value="silver">Silver (Cleaned)</SelectItem>
-                  <SelectItem value="gold">Gold (Aggregated)</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground mt-1">Applied as schema metadata</p>
-            </div>
-          </div>
+          )}
 
           {error && (
             <Alert variant="destructive">
@@ -278,14 +437,24 @@ export function BulkUpload() {
 
           <Button
             onClick={handleIngest}
-            disabled={files.length === 0 || !domain || !database || loading}
+            disabled={
+              files.length === 0 ||
+              loading ||
+              (mergeMode && appendMode && !selectedTable) ||
+              (mergeMode && !appendMode && (!domain || !database || !tableName)) ||
+              (!mergeMode && (!domain || !database))
+            }
             className="w-full"
           >
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                Importing...
+                {mergeMode ? (appendMode ? "Appending..." : "Merging...") : "Importing..."}
               </>
+            ) : mergeMode ? (
+              appendMode
+                ? `Append ${validFiles.length} File${validFiles.length !== 1 ? "s" : ""} to Table`
+                : `Merge ${validFiles.length} File${validFiles.length !== 1 ? "s" : ""} into New Table`
             ) : (
               `Import ${validFiles.length} Table${validFiles.length !== 1 ? "s" : ""}`
             )}
@@ -297,13 +466,17 @@ export function BulkUpload() {
       <Card className="flex-1 flex flex-col">
         <CardHeader className="flex-shrink-0">
           <CardTitle>
-            {results ? "Import Results" : "Preview"}
+            {mergeResult ? "Merge Results" : results ? "Import Results" : "Preview"}
           </CardTitle>
           <CardDescription>
-            {results
+            {mergeResult
+              ? `${mergeResult.files_merged} files merged into ${mergeResult.table}`
+              : results
               ? `${results.imported.length} succeeded, ${results.errors.length} failed`
               : previews.length > 0
-              ? `${validFiles.length} tables, ${totalRows.toLocaleString()} total rows`
+              ? mergeMode
+                ? `${validFiles.length} files, ${totalRows.toLocaleString()} total rows to merge`
+                : `${validFiles.length} tables, ${totalRows.toLocaleString()} total rows`
               : "Select files to preview"}
           </CardDescription>
         </CardHeader>
@@ -312,6 +485,66 @@ export function BulkUpload() {
             <div className="flex items-center justify-center py-12 text-muted-foreground">
               <Loader2 className="h-6 w-6 mr-2 animate-spin" />
               Analyzing files...
+            </div>
+          ) : mergeResult ? (
+            <div className="space-y-4">
+              {/* Merge Success */}
+              <div className="space-y-2">
+                <div className="text-sm font-medium text-green-600 flex items-center gap-1">
+                  <CheckCircle className="h-4 w-4" />
+                  Merged Successfully
+                </div>
+                <div className="px-3 py-3 bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-900 rounded text-sm">
+                  <div className="font-medium">{mergeResult.table}</div>
+                  <div className="text-xs text-muted-foreground mt-1">
+                    {mergeResult.total_rows.toLocaleString()} total rows, {mergeResult.total_columns} columns
+                  </div>
+                  <div className="mt-2 space-y-1">
+                    <div className="text-xs font-medium text-muted-foreground">Files merged:</div>
+                    {mergeResult.file_details.map((detail, idx) => (
+                      <div key={idx} className="text-xs text-muted-foreground flex justify-between">
+                        <span>{detail.file}</span>
+                        <span>{detail.rows.toLocaleString()} rows</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Merge Errors */}
+              {mergeResult.errors.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-sm font-medium text-red-600 flex items-center gap-1">
+                    <AlertCircle className="h-4 w-4" />
+                    Some files failed
+                  </div>
+                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                    {mergeResult.errors.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="px-3 py-2 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900 rounded text-sm"
+                      >
+                        <div className="font-medium">{item.file}</div>
+                        <div className="text-xs text-red-600 dark:text-red-400">
+                          {item.error}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setMergeResult(null);
+                  setFiles([]);
+                  setPreviews([]);
+                }}
+                className="w-full"
+              >
+                Upload More Files
+              </Button>
             </div>
           ) : results ? (
             <div className="space-y-4">

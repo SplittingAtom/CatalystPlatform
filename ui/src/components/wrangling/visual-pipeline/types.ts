@@ -55,7 +55,10 @@ export type OperationType =
   | "arithmetic"
   // Nested Data
   | "explode"
-  | "flatten";
+  | "flatten"
+  // Datalake Operations
+  | "save_to_existing"
+  | "save_to_new";
 
 // ============================================================================
 // Operation Category (for grouping in palette)
@@ -71,7 +74,8 @@ export type OperationCategory =
   | "datetime"     // dt_* operations
   | "null"         // fill_null, drop_nulls
   | "expression"   // when_then, window, rolling, arithmetic
-  | "nested";      // explode, flatten
+  | "nested"       // explode, flatten
+  | "datalake";    // save_to_existing, save_to_new
 
 // ============================================================================
 // Enums (aligned with backend)
@@ -345,6 +349,15 @@ export interface FlattenConfig {
   column: string;
 }
 
+export interface SaveToExistingConfig {
+  target_table: string;
+  mode: "append" | "overwrite";
+}
+
+export interface SaveToNewConfig {
+  target_table: string;
+}
+
 // Union type for all operation configs
 export type OperationConfig =
   | FilterConfig
@@ -384,7 +397,9 @@ export type OperationConfig =
   | RollingConfig
   | ArithmeticConfig
   | ExplodeConfig
-  | FlattenConfig;
+  | FlattenConfig
+  | SaveToExistingConfig
+  | SaveToNewConfig;
 
 // ============================================================================
 // Pipeline State

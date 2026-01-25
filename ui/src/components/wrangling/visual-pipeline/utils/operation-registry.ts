@@ -595,6 +595,35 @@ export const OPERATION_REGISTRY: Record<OperationType, OperationMeta> = {
     transformsSchema: true,
     requiresColumns: true,
   },
+
+  // -------------------------------------------------------------------------
+  // Datalake Operations (Phase 1)
+  // -------------------------------------------------------------------------
+  save_to_existing: {
+    type: "save_to_existing",
+    label: "Save to Existing Table",
+    description: "Save dataframe to existing Iceberg table",
+    icon: "Database",
+    category: "datalake",
+    phase: 1,
+    defaultConfig: {
+      target_table: "",
+      mode: "append",
+    },
+    transformsSchema: false,
+  },
+  save_to_new: {
+    type: "save_to_new",
+    label: "Save to New Table",
+    description: "Save dataframe to new Iceberg table",
+    icon: "DatabaseZap",
+    category: "datalake",
+    phase: 1,
+    defaultConfig: {
+      target_table: "",
+    },
+    transformsSchema: false,
+  },
 };
 
 // ============================================================================
@@ -637,6 +666,7 @@ export function getOperationsGroupedByCategory(): Record<OperationCategory, Oper
     null: [],
     expression: [],
     nested: [],
+    datalake: [],
   };
 
   for (const op of Object.values(OPERATION_REGISTRY)) {
@@ -660,6 +690,7 @@ export const CATEGORY_LABELS: Record<OperationCategory, string> = {
   null: "Null Handling",
   expression: "Expressions",
   nested: "Nested Data",
+  datalake: "Datalake Operations",
 };
 
 /**

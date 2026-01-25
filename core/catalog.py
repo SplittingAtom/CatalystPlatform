@@ -287,6 +287,7 @@ class Catalog:
         arrow_schema: pa.Schema,
         properties: Optional[dict[str, str]] = None,
         tier: Optional[StorageTier] = None,
+        force: bool = False,
     ) -> str:
         """Create an Iceberg table from an Arrow schema.
 
@@ -296,6 +297,7 @@ class Catalog:
             arrow_schema: PyArrow schema defining the table structure
             properties: Optional table properties
             tier: Optional quality tier for bucket routing (defaults to bronze)
+            force: Skip existence check (use after dropping a table)
         """
         # Determine tier from namespace or default to bronze
         if tier is None:
@@ -322,10 +324,11 @@ class Catalog:
 
         full_name = f"{namespace}.{table_name}"
 
-        # Check if table exists
-        existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
-        if table_name in existing_tables:
-            return full_name
+        # Check if table exists (skip if force=True)
+        if not force:
+            existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
+            if table_name in existing_tables:
+                return full_name
 
         # Convert Arrow schema to Iceberg schema
         fields = []

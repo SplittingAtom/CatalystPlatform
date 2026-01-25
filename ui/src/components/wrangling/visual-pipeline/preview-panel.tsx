@@ -5,20 +5,29 @@
  * Shows data preview with schema and table view
  */
 
-import { useMemo } from "react";
-import { Loader2, Table2 } from "lucide-react";
+import { useMemo, useCallback, useRef } from "react";
+import { Loader2, Table2, ExternalLink } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { usePipeline } from "./context/pipeline-context";
 import { ColumnInfo } from "./types";
 
 interface PreviewPanelProps {
   maxRows?: number;
+  enablePopout?: boolean;
 }
 
-export function PreviewPanel({ maxRows = 100 }: PreviewPanelProps) {
+export function PreviewPanel({ maxRows = 100, enablePopout = false }: PreviewPanelProps) {
   const { state, currentSchema } = usePipeline();
+  const popoutWindowRef = useRef<Window | null>(null);
 
   const { previewData, previewRowCount, loading, sourceTable } = state;
 
@@ -44,6 +53,116 @@ export function PreviewPanel({ maxRows = 100 }: PreviewPanelProps) {
     const dataArr = previewData[firstCol];
     return dataArr ? Math.min(dataArr.length, maxRows) : 0;
   }, [previewData, columns, maxRows]);
+
+  // Handle popout window
+  const handlePopout = useCallback(() => {
+    if (!previewData || columns.length === 0) return;
+
+    // Close existing popout if open
+    if (popoutWindowRef.current && !popoutWindowRef.current.closed) {
+      popoutWindowRef.current.focus();
+      return;
+    }
+
+    // Generate HTML content for the popout window
+    const tableRows = Array.from({ length: displayedRowCount })
+      .map((_, rowIdx) => {
+        const cells = columns
+          .map((col) => `<td>${escapeHtml(formatCellValue(previewData[col.name]?.[rowIdx]))}</td>`)
+          .join("");
+        return `<tr>${cells}</tr>`;
+      })
+      .join("");
+
+    const tableHeaders = columns
+      .map((col) => `<th>${escapeHtml(col.name)} <span class="dtype">${escapeHtml(col.dtype)}</span></th>`)
+      .join("");
+
+    const htmlContent = `
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Data Preview - ${sourceTable || "Wrangling"}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0a0a0a;
+      color: #e5e5e5;
+      padding: 16px;
+    }
+    .header {
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .stats { font-size: 12px; color: #a3a3a3; }
+    .table-container {
+      overflow: auto;
+      border: 1px solid #262626;
+      border-radius: 8px;
+      max-height: calc(100vh - 80px);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: #171717;
+      padding: 10px 12px;
+      text-align: left;
+      font-weight: 500;
+      border-bottom: 1px solid #262626;
+      white-space: nowrap;
+    }
+    th .dtype {
+      font-size: 10px;
+      color: #737373;
+      margin-left: 6px;
+      padding: 2px 6px;
+      background: #262626;
+      border-radius: 4px;
+    }
+    td {
+      padding: 8px 12px;
+      border-bottom: 1px solid #1f1f1f;
+      font-family: 'SF Mono', Monaco, monospace;
+      font-size: 12px;
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    tr:hover td { background: #1a1a1a; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>Data Preview: ${escapeHtml(sourceTable || "")}</h1>
+    <div class="stats">${previewRowCount.toLocaleString()} rows | ${columns.length} columns | showing ${displayedRowCount}</div>
+  </div>
+  <div class="table-container">
+    <table>
+      <thead><tr>${tableHeaders}</tr></thead>
+      <tbody>${tableRows}</tbody>
+    </table>
+  </div>
+</body>
+</html>`;
+
+    // Open popout window
+    const popout = window.open("", "preview-popout", "width=1200,height=700,menubar=no,toolbar=no,location=no,status=no");
+    if (popout) {
+      popout.document.write(htmlContent);
+      popout.document.close();
+      popoutWindowRef.current = popout;
+    }
+  }, [previewData, columns, displayedRowCount, previewRowCount, sourceTable]);
 
   if (!sourceTable) {
     return (
@@ -98,6 +217,23 @@ export function PreviewPanel({ maxRows = 100 }: PreviewPanelProps) {
                   showing {displayedRowCount}
                 </Badge>
               </>
+            )}
+            {enablePopout && previewData && columns.length > 0 && (
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 ml-1"
+                      onClick={handlePopout}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Open in new window</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
             )}
           </div>
         </div>
@@ -168,6 +304,24 @@ function formatCellValue(value: unknown): string {
     return JSON.stringify(value);
   }
   return String(value);
+}
+
+/**
+ * Escape HTML entities for safe rendering
+ */
+function escapeHtml(text: string): string {
+  const div = typeof document !== "undefined" ? document.createElement("div") : null;
+  if (div) {
+    div.textContent = text;
+    return div.innerHTML;
+  }
+  // Fallback for SSR
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
 }
 
 /**

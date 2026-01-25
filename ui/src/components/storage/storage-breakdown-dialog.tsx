@@ -85,9 +85,11 @@ export function StorageBreakdownDialog({
       setError(result.error);
     } else if (result.data) {
       // Sort buckets by size (largest first)
-      const sortedData = {
+      // Cast API response to expected types
+      const sortedData: StorageBreakdownResponse = {
         ...result.data,
-        buckets: [...result.data.buckets].sort((a, b) => b.total_bytes - a.total_bytes),
+        buckets: ([...result.data.buckets] as BucketBreakdown[])
+          .sort((a, b) => b.total_bytes - a.total_bytes),
       };
       setBreakdown(sortedData);
     }

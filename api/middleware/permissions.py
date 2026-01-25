@@ -115,16 +115,6 @@ def require_bi_contributor(request: Request) -> CurrentUser:
     return require_access(Module.BI, AccessLevel.CONTRIBUTOR)(request)
 
 
-def require_notebook_reader(request: Request) -> CurrentUser:
-    """Requires reader access to notebook module."""
-    return require_access(Module.NOTEBOOK, AccessLevel.READER)(request)
-
-
-def require_notebook_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to notebook module."""
-    return require_access(Module.NOTEBOOK, AccessLevel.CONTRIBUTOR)(request)
-
-
 def require_logs_reader(request: Request) -> CurrentUser:
     """Requires reader access to logs module."""
     return require_access(Module.LOGS, AccessLevel.READER)(request)
