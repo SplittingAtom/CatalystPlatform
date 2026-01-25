@@ -32,23 +32,23 @@ interface CreateFunctionDialogProps {
 
 // Generate sample code with the function name
 function getSampleCode(functionName: string): string {
-  return `def ${functionName}(param1: str = "default"):
+  return `def ${functionName}(table_name: str = "baseball.bronze.batting"):
     """
-    A sample function that returns data from an Iceberg table.
+    Returns the schema of the specified Iceberg table.
 
     Args:
-        param1: A string parameter
+        table_name: Full table path (e.g., "database.schema.table")
 
     Returns:
-        A filtered DataFrame
+        A list of column definitions with name and type
     """
-    import polars as pl
+    # Load the table using the Catalyst helper
+    df = load_table(table_name)
 
-    # Load a table using the Catalyst helper
-    # df = load_table("database.schema.table")
+    # Get schema as a list of {name, type} dictionaries
+    schema = [{"name": col, "type": str(dtype)} for col, dtype in df.schema.items()]
 
-    # Example: return a simple result
-    return {"message": f"Hello, {param1}!"}
+    return schema
 `;
 }
 
