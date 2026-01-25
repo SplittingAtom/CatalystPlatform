@@ -191,6 +191,8 @@ All data endpoints return JSON with columnar data:
 | Document | Description |
 |----------|-------------|
 | [docs/api-reference.md](docs/api-reference.md) | REST API endpoints |
+| [docs/architecture.md](docs/architecture.md) | System architecture overview |
+| [docs/databases.md](docs/databases.md) | PostgreSQL database architecture and monitoring |
 | [docs/authentication.md](docs/authentication.md) | Auth system and permissions |
 | [docs/personal-api-keys.md](docs/personal-api-keys.md) | Self-service API keys for automation |
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |

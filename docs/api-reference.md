@@ -138,6 +138,79 @@ Get storage breakdown by bucket.
 
 **Note:** The `multi_bucket_enabled` field is always `true` (kept for backward compatibility).
 
+## Databases
+
+### GET /databases/status
+Get health and metrics for all platform PostgreSQL databases.
+
+**Response:**
+```json
+{
+  "databases": [
+    {
+      "id": "iceberg_catalog",
+      "name": "Iceberg Catalog",
+      "role": "Apache Iceberg metadata storage",
+      "host": "localhost",
+      "port": 5432,
+      "database": "iceberg_catalog",
+      "status": "online",
+      "connection_time_ms": 8.51,
+      "metrics": {
+        "version": "PostgreSQL 16.1 on x86_64...",
+        "uptime_seconds": 86400,
+        "active_connections": 5,
+        "max_connections": 100,
+        "database_size_bytes": 7762403,
+        "database_size_formatted": "7.40 MB",
+        "tables_count": 2
+      },
+      "error": null
+    },
+    {
+      "id": "app_db",
+      "name": "Application DB",
+      "role": "Platform and application data",
+      "host": "localhost",
+      "port": 5433,
+      "database": "supabase",
+      "status": "online",
+      "connection_time_ms": 9.43,
+      "metrics": {
+        "version": "PostgreSQL 15.15 on x86_64...",
+        "uptime_seconds": 86400,
+        "active_connections": 3,
+        "max_connections": 100,
+        "database_size_bytes": 12407599,
+        "database_size_formatted": "11.83 MB",
+        "tables_count": 41
+      },
+      "error": null
+    }
+  ],
+  "overall_status": "healthy",
+  "checked_at": "2026-01-25T20:00:00Z"
+}
+```
+
+**Status Values:**
+| Field | Values | Description |
+|-------|--------|-------------|
+| `status` | `online`, `offline`, `degraded` | Individual database status |
+| `overall_status` | `healthy`, `degraded`, `unhealthy` | All online = healthy, some offline = degraded, all offline = unhealthy |
+
+**Metrics Collected:**
+| Metric | Source |
+|--------|--------|
+| `version` | `SELECT version()` |
+| `uptime_seconds` | `pg_postmaster_start_time()` |
+| `active_connections` | `pg_stat_activity` |
+| `max_connections` | `SHOW max_connections` |
+| `database_size_bytes` | `pg_database_size()` |
+| `tables_count` | `information_schema.tables` |
+
+See [Database Architecture](databases.md) for detailed documentation.
+
 ## Authentication
 
 ### GET /auth/me

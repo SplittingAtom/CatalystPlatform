@@ -29,7 +29,7 @@
 
 ## Database Architecture
 
-The platform uses **two separate PostgreSQL databases** with distinct purposes:
+The platform uses **two separate PostgreSQL databases** with distinct purposes. For comprehensive database documentation, see [Database Architecture](databases.md).
 
 ### Iceberg Catalog Database (Port 5432)
 
