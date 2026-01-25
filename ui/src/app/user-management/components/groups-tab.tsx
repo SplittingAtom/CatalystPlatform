@@ -1,0 +1,305 @@
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { Loader2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import {
+  listGroups,
+  createGroup,
+  updateGroup,
+  deleteGroup,
+  listRoles,
+} from "@/lib/api";
+import type { GroupSummary, Role, Permission } from "@/types/auth";
+import { PermissionMatrix } from "./permission-matrix";
+
+export function GroupsTab() {
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<GroupSummary | null>(null);
+  const [formData, setFormData] = useState({
+    name: "",
+    description: "",
+    role_id: "" as string | null,
+    permissions: [] as Permission[],
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [groupsRes, rolesRes] = await Promise.all([listGroups(), listRoles()]);
+      if (groupsRes.data) setGroups(groupsRes.data.groups);
+      if (rolesRes.data) setRoles(rolesRes.data.roles);
+    } catch {
+      setError("Failed to load groups");
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const openCreateDialog = () => {
+    setEditingGroup(null);
+    setFormData({ name: "", description: "", role_id: "", permissions: [] });
+    setDialogOpen(true);
+    setError(null);
+  };
+
+  const openEditDialog = (group: GroupSummary) => {
+    setEditingGroup(group);
+    setFormData({
+      name: group.name,
+      description: group.description || "",
+      role_id: group.role_id || "",
+      permissions: [],
+    });
+    setDialogOpen(true);
+    setError(null);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      if (editingGroup) {
+        await updateGroup(editingGroup.id, {
+          name: formData.name,
+          description: formData.description || undefined,
+          role_id: formData.role_id || null,
+          permissions: formData.permissions,
+        });
+      } else {
+        await createGroup({
+          name: formData.name,
+          description: formData.description || undefined,
+          role_id: formData.role_id || null,
+          permissions: formData.permissions,
+        });
+      }
+      setDialogOpen(false);
+      loadData();
+    } catch {
+      setError("Failed to save group");
+    }
+    setSaving(false);
+  };
+
+  const handleDelete = async (groupId: string) => {
+    if (!confirm("Are you sure you want to delete this group?")) return;
+    try {
+      await deleteGroup(groupId);
+      loadData();
+    } catch {
+      setError("Failed to delete group");
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h3 className="text-lg font-medium">Groups ({groups.length})</h3>
+        <Button onClick={openCreateDialog} size="sm">
+          <Plus className="h-4 w-4 mr-2" />
+          Add Group
+        </Button>
+      </div>
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="border rounded-lg">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Description</TableHead>
+              <TableHead>Created</TableHead>
+              <TableHead className="w-[50px]"></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {groups.map((group) => (
+              <TableRow key={group.id}>
+                <TableCell className="font-medium">{group.name}</TableCell>
+                <TableCell>
+                  {group.role_name ? (
+                    <Badge variant="secondary">{group.role_name}</Badge>
+                  ) : (
+                    <span className="text-muted-foreground">Custom permissions</span>
+                  )}
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {group.description || "-"}
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {new Date(group.created_at).toLocaleDateString()}
+                </TableCell>
+                <TableCell>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon">
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => openEditDialog(group)}>
+                        <Pencil className="h-4 w-4 mr-2" />
+                        Edit
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => handleDelete(group.id)}
+                        className="text-red-600"
+                      >
+                        <Trash2 className="h-4 w-4 mr-2" />
+                        Delete
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </TableCell>
+              </TableRow>
+            ))}
+            {groups.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                  No groups found
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{editingGroup ? "Edit Group" : "Add Group"}</DialogTitle>
+            <DialogDescription>
+              {editingGroup
+                ? "Update group details, role assignment, and permission overrides"
+                : "Create a new group. Assign a role for base permissions, or use custom permissions only."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="name">Name</Label>
+                <Input
+                  id="name"
+                  value={formData.name}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  placeholder="Analytics Team"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="description">Description</Label>
+                <Input
+                  id="description"
+                  value={formData.description}
+                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  placeholder="Team members working on analytics"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="role">Role Assignment</Label>
+              <p className="text-sm text-muted-foreground">
+                Members inherit permissions from the assigned role. Select "Custom permissions only" to define permissions manually.
+              </p>
+              <Select
+                value={formData.role_id || "_none"}
+                onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select a role" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="_none">Custom permissions only</SelectItem>
+                  {roles.map((role) => (
+                    <SelectItem key={role.id} value={role.id}>
+                      {role.name}
+                      {role.is_default && " (Default)"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Permission Overrides</Label>
+              <p className="text-sm text-muted-foreground">
+                {formData.role_id
+                  ? "Add permissions beyond the assigned role. These override permissions stack with the role."
+                  : "Define custom permissions for this group."}
+              </p>
+              <PermissionMatrix
+                permissions={formData.permissions}
+                onChange={(permissions) => setFormData({ ...formData, permissions })}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSave} disabled={saving || !formData.name}>
+              {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              {editingGroup ? "Save Changes" : "Create Group"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,297 @@
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { Loader2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import {
+  listUsers,
+  createUser,
+  updateUser,
+  deleteUser,
+  listRoles,
+} from "@/lib/api";
+import type { UserSummary, Role } from "@/types/auth";
+
+export function UsersTab() {
+  const [users, setUsers] = useState<UserSummary[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserSummary | null>(null);
+  const [formData, setFormData] = useState({
+    email: "",
+    display_name: "",
+    role_id: "",
+    is_super_admin: false,
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [usersRes, rolesRes] = await Promise.all([listUsers(), listRoles()]);
+      if (usersRes.data) setUsers(usersRes.data.users);
+      if (rolesRes.data) setRoles(rolesRes.data.roles);
+    } catch {
+      setError("Failed to load users");
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const openCreateDialog = () => {
+    setEditingUser(null);
+    setFormData({ email: "", display_name: "", role_id: "", is_super_admin: false });
+    setDialogOpen(true);
+    setError(null);
+  };
+
+  const openEditDialog = (user: UserSummary) => {
+    setEditingUser(user);
+    const userRole = roles.find((r) => r.name === user.role_name);
+    setFormData({
+      email: user.email,
+      display_name: user.display_name || "",
+      role_id: userRole?.id || "",
+      is_super_admin: user.is_super_admin,
+    });
+    setDialogOpen(true);
+    setError(null);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      if (editingUser) {
+        await updateUser(editingUser.id, {
+          display_name: formData.display_name || undefined,
+          role_id: formData.role_id || undefined,
+          is_super_admin: formData.is_super_admin,
+        });
+      } else {
+        await createUser({
+          email: formData.email,
+          display_name: formData.display_name || undefined,
+          role_id: formData.role_id || undefined,
+          is_super_admin: formData.is_super_admin,
+        });
+      }
+      setDialogOpen(false);
+      loadData();
+    } catch {
+      setError("Failed to save user");
+    }
+    setSaving(false);
+  };
+
+  const handleDelete = async (userId: string) => {
+    if (!confirm("Are you sure you want to delete this user?")) return;
+    try {
+      await deleteUser(userId);
+      loadData();
+    } catch {
+      setError("Failed to delete user");
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h3 className="text-lg font-medium">Users ({users.length})</h3>
+        <Button onClick={openCreateDialog} size="sm">
+          <Plus className="h-4 w-4 mr-2" />
+          Add User
+        </Button>
+      </div>
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="border rounded-lg">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Email</TableHead>
+              <TableHead>Display Name</TableHead>
+              <TableHead>Role</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="w-[50px]"></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {users.map((user) => (
+              <TableRow key={user.id}>
+                <TableCell className="font-medium">{user.email}</TableCell>
+                <TableCell>{user.display_name || "-"}</TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-2">
+                    {user.role_name || "No role"}
+                    {user.is_super_admin && (
+                      <Badge variant="secondary" className="text-xs">
+                        Super Admin
+                      </Badge>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <Badge variant={user.is_active ? "default" : "secondary"}>
+                    {user.is_active ? "Active" : "Inactive"}
+                  </Badge>
+                </TableCell>
+                <TableCell>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon">
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => openEditDialog(user)}>
+                        <Pencil className="h-4 w-4 mr-2" />
+                        Edit
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => handleDelete(user.id)}
+                        className="text-red-600"
+                      >
+                        <Trash2 className="h-4 w-4 mr-2" />
+                        Delete
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </TableCell>
+              </TableRow>
+            ))}
+            {users.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                  No users found
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingUser ? "Edit User" : "Add User"}</DialogTitle>
+            <DialogDescription>
+              {editingUser ? "Update user details" : "Create a new user account"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="email">Email</Label>
+              <Input
+                id="email"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                disabled={!!editingUser}
+                placeholder="user@example.com"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="display_name">Display Name</Label>
+              <Input
+                id="display_name"
+                value={formData.display_name}
+                onChange={(e) => setFormData({ ...formData, display_name: e.target.value })}
+                placeholder="John Doe"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="role">Role</Label>
+              <Select
+                value={formData.role_id || "_none"}
+                onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select a role" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="_none">No role</SelectItem>
+                  {roles.map((role) => (
+                    <SelectItem key={role.id} value={role.id}>
+                      {role.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center space-x-2">
+              <Checkbox
+                id="is_super_admin"
+                checked={formData.is_super_admin}
+                onCheckedChange={(checked) =>
+                  setFormData({ ...formData, is_super_admin: checked === true })
+                }
+              />
+              <Label htmlFor="is_super_admin">Super Admin</Label>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSave} disabled={saving || (!editingUser && !formData.email)}>
+              {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              {editingUser ? "Save Changes" : "Create User"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
