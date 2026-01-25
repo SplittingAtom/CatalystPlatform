@@ -4,6 +4,7 @@ from typing import Any, Callable, Optional
 
 import polars as pl
 
+from core.wrangling.base_executor import BaseExecutor
 from models.wrangling import (
     AggFunction,
     ArithmeticConfig,
@@ -56,18 +57,12 @@ from models.wrangling import (
 )
 
 
-class PolarsExecutor:
+class PolarsExecutor(BaseExecutor[pl.DataFrame]):
     """Executes Polars operations on DataFrames."""
 
-    def __init__(self, table_loader: Optional[Callable[[str], pl.DataFrame]] = None):
-        """
-        Initialize the executor.
-
-        Args:
-            table_loader: Optional function to load tables by identifier for joins/concat
-        """
-        self.table_loader = table_loader
-        self._operation_handlers: dict[OperationType, Callable] = {
+    def _build_operation_handlers(self) -> dict[OperationType, Callable[[pl.DataFrame, Any], pl.DataFrame]]:
+        """Build the mapping of operation types to handler methods."""
+        return {
             OperationType.FILTER: self._execute_filter,
             OperationType.SELECT: self._execute_select,
             OperationType.HEAD: self._execute_head,
@@ -107,30 +102,6 @@ class PolarsExecutor:
             OperationType.EXPLODE: self._execute_explode,
             OperationType.FLATTEN: self._execute_flatten,
         }
-
-    def execute_operation(self, df: pl.DataFrame, operation: Operation) -> pl.DataFrame:
-        """Execute a single operation on a DataFrame."""
-        if not operation.enabled:
-            return df
-
-        handler = self._operation_handlers.get(operation.type)
-        if not handler:
-            raise ValueError(f"Unknown operation type: {operation.type}")
-
-        config = operation.get_typed_config()
-        return handler(df, config)
-
-    def execute_pipeline(
-        self,
-        df: pl.DataFrame,
-        operations: list[Operation],
-    ) -> pl.DataFrame:
-        """Execute a pipeline of operations."""
-        result = df
-        for op in operations:
-            if op.enabled:
-                result = self.execute_operation(result, op)
-        return result
 
     # =========================================================================
     # Selection & Filtering

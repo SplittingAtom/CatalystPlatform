@@ -44,6 +44,19 @@ class BaseRepository:
         self._connection_string = connection_string
         self._logger = logging.getLogger(self.__class__.__name__)
 
+    def health_check(self) -> bool:
+        """Check if database is accessible.
+
+        Returns:
+            True if database connection is successful, False otherwise
+        """
+        try:
+            with self._get_cursor() as cursor:
+                cursor.execute("SELECT 1")
+                return True
+        except Exception:
+            return False
+
     @contextmanager
     def _get_cursor(self) -> Generator[RealDictCursor, None, None]:
         """Get a database cursor with automatic connection management.

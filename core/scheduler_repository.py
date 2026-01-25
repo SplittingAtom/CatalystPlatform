@@ -727,15 +727,6 @@ class SchedulerRepository(BaseRepository):
                 "executions_24h": dict(execution_stats),
             }
 
-    def health_check(self) -> bool:
-        """Check if database is accessible."""
-        try:
-            with self._get_cursor() as cursor:
-                cursor.execute("SELECT 1")
-                return True
-        except Exception:
-            return False
-
     # =========================================================================
     # Queue Operations (for Phase 3 background execution)
     # =========================================================================

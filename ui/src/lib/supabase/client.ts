@@ -28,12 +28,9 @@ function createProxyFetch() {
       const urlObj = new URL(url);
       const grantType = urlObj.searchParams.get("grant_type");
 
-      console.log("[Supabase] Proxying auth request, grant_type:", grantType);
-
       if (grantType === "password") {
         // Login request - proxy through /auth/login
         const body = init?.body ? JSON.parse(init.body as string) : {};
-        console.log("[Supabase] Proxying login for:", body.email);
 
         return fetch(`${API_URL}/auth/login`, {
           method: "POST",
@@ -48,7 +45,6 @@ function createProxyFetch() {
       } else if (grantType === "refresh_token") {
         // Refresh request - proxy through /auth/refresh
         const body = init?.body ? JSON.parse(init.body as string) : {};
-        console.log("[Supabase] Proxying token refresh");
 
         return fetch(`${API_URL}/auth/refresh`, {
           method: "POST",
@@ -64,7 +60,6 @@ function createProxyFetch() {
 
     // Proxy user info requests
     if (url.includes("/auth/v1/user")) {
-      console.log("[Supabase] Proxying user info request");
       return fetch(`${API_URL}/auth/user`, {
         method: "GET",
         headers: init?.headers as HeadersInit,
@@ -72,7 +67,6 @@ function createProxyFetch() {
     }
 
     // For other requests, use the original fetch
-    console.log("[Supabase] Direct fetch:", url);
     return fetch(url, init);
   };
 }
@@ -85,20 +79,12 @@ export function getSupabaseClient(): SupabaseClient | null {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-  // Debug logging
-  if (typeof window !== "undefined") {
-    console.log("[Supabase] URL:", supabaseUrl ? "configured" : "MISSING");
-    console.log("[Supabase] Anon Key:", supabaseAnonKey ? "configured" : "MISSING");
-    console.log("[Supabase] API URL:", API_URL);
-  }
-
   if (!supabaseUrl || !supabaseAnonKey) {
     console.error("[Supabase] Missing configuration:", { supabaseUrl: !!supabaseUrl, supabaseAnonKey: !!supabaseAnonKey });
     return null;
   }
 
   if (!supabaseClient) {
-    console.log("[Supabase] Creating client with API proxy");
     // Use custom fetch to proxy auth requests through the API
     supabaseClient = createBrowserClient(supabaseUrl, supabaseAnonKey, {
       global: {

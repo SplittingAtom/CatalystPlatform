@@ -254,7 +254,6 @@ export function PipelineProvider({
 
       // Auto-recover from session expiry (only if we haven't already retried)
       if (isSessionExpired && !sessionIdOverride && state.sourceTable) {
-        console.log("Session expired, recreating...");
 
         const newSession = await startSession(state.sourceTable, state.engine);
         if (newSession.data) {
@@ -420,7 +419,6 @@ export function PipelineProvider({
       error.includes("404");
 
     if (isSessionExpired && state.sourceTable) {
-      console.log("Session expired, recreating for code generation...");
       const newSession = await startSession(state.sourceTable, state.engine);
       if (newSession.data) {
         // Use RECOVER_SESSION to preserve nodes

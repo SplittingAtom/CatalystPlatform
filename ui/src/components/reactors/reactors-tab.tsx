@@ -126,9 +126,8 @@ export function ReactorsTab() {
     await loadWorkloads();
   };
 
-  const handleSelectReactor = (reactor: ReactorSummary) => {
+  const handleSelectReactor = (_reactor: ReactorSummary) => {
     // Future: could open a detail view
-    console.log("Selected reactor:", reactor);
   };
 
   const handleMaintenanceAction = async (action: string) => {

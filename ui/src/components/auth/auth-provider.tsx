@@ -77,7 +77,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
       // Listen for auth changes
       const { data: { subscription } } = supabase.auth.onAuthStateChange(
         async (event: AuthChangeEvent, newSession: Session | null) => {
-          console.log("Auth state changed:", event);
           setSession(newSession);
           setAuthToken(newSession?.access_token || null);
 
@@ -116,21 +115,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const login = useCallback(
     async (email: string, password: string): Promise<{ error?: string }> => {
-      console.log("[Auth] Login attempt for:", email);
       const supabase = getSupabaseClient();
       if (!supabase) {
         console.error("[Auth] Supabase client not available");
         return { error: "Authentication not configured. Check browser console for details." };
       }
 
-      console.log("[Auth] Calling signInWithPassword...");
       try {
         const { data, error } = await supabase.auth.signInWithPassword({
           email,
           password,
         });
-
-        console.log("[Auth] Sign in result:", { hasData: !!data, hasError: !!error });
 
         if (error) {
           console.error("[Auth] Sign in error:", error);
@@ -138,7 +133,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
 
         if (data.session) {
-          console.log("[Auth] Session received, syncing user...");
           setSession(data.session);
           setAuthToken(data.session.access_token);
           await fetchUserFromApi(data.session.access_token);
