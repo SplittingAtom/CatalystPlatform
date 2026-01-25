@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive } from "lucide-react";
+import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive, Archive } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import { StorageBuckets, NamespaceOverrides } from "@/components/storage";
 import { ReactorsTab } from "@/components/reactors/reactors-tab";
 import { DatabasesTab } from "@/components/databases";
 import { EndpointSecurity } from "@/components/security";
+import { CatalogBackupDialog } from "@/components/catalog/catalog-backup-dialog";
 import { getAuthToken } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
 
@@ -58,6 +59,9 @@ export default function ConfigurationsPage() {
 
   // Storage buckets state
   const [storageBucketsTab, setStorageBucketsTab] = useState<"buckets" | "overrides">("buckets");
+
+  // Catalog backup dialog state
+  const [backupDialogOpen, setBackupDialogOpen] = useState(false);
 
   // Wait for auth to be ready before loading config
   useEffect(() => {
@@ -241,13 +245,26 @@ export default function ConfigurationsPage() {
             <TabsContent value="catalog">
               <Card>
                 <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Database className="h-5 w-5" />
-                    Iceberg Catalog Configuration
-                  </CardTitle>
-                  <CardDescription>
-                    Configure the Apache Iceberg catalog for metadata management.
-                  </CardDescription>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <CardTitle className="flex items-center gap-2">
+                        <Database className="h-5 w-5" />
+                        Iceberg Catalog Configuration
+                      </CardTitle>
+                      <CardDescription>
+                        Configure the Apache Iceberg catalog for metadata management.
+                      </CardDescription>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setBackupDialogOpen(true)}
+                      className="flex items-center gap-2"
+                    >
+                      <Archive className="h-4 w-4" />
+                      Backup
+                    </Button>
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {loading ? (
@@ -481,6 +498,12 @@ export default function ConfigurationsPage() {
           </Tabs>
         </div>
       </main>
+
+      {/* Catalog Backup Dialog */}
+      <CatalogBackupDialog
+        open={backupDialogOpen}
+        onOpenChange={setBackupDialogOpen}
+      />
     </div>
   );
 }

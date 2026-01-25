@@ -28,6 +28,7 @@ from api.routes import (
     auth,
     bi,
     config,
+    config_backup,
     config_v2,
     data,
     databases,
@@ -123,6 +124,7 @@ app.include_router(groups.router)
 app.include_router(service_accounts.router)
 app.include_router(api_keys.router)
 app.include_router(config.router)
+app.include_router(config_backup.router)
 app.include_router(config_v2.router)
 app.include_router(endpoint_security.router)
 app.include_router(namespaces.router)
