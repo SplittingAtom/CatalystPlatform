@@ -188,17 +188,17 @@ export function UsersTab() {
             {users.map((user) => (
               <TableRow key={user.id}>
                 <TableCell className="font-medium">{user.email}</TableCell>
-                <TableCell>{user.display_name || "-"}</TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
-                    {user.role_name || "No role"}
+                    {user.display_name || "-"}
                     {user.is_super_admin && (
                       <Badge variant="secondary" className="text-xs">
-                        Super Admin
+                        SA
                       </Badge>
                     )}
                   </div>
                 </TableCell>
+                <TableCell>{user.role_name || "No role"}</TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
                     {user.group_names.length > 0 ? (

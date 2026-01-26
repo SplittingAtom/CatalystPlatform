@@ -65,6 +65,7 @@ export function GroupsTab() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadingMembers, setLoadingMembers] = useState(false);
+  const [membersOnly, setMembersOnly] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -89,13 +90,15 @@ export function GroupsTab() {
 
   const openCreateDialog = () => {
     setEditingGroup(null);
+    setMembersOnly(false);
     setFormData({ name: "", description: "", role_id: "", permissions: [], user_ids: [] });
     setDialogOpen(true);
     setError(null);
   };
 
-  const openEditDialog = async (group: GroupSummary) => {
+  const openEditDialog = async (group: GroupSummary, onlyMembers = false) => {
     setEditingGroup(group);
+    setMembersOnly(onlyMembers);
     setFormData({
       name: group.name,
       description: group.description || "",
@@ -129,13 +132,20 @@ export function GroupsTab() {
     setError(null);
     try {
       if (editingGroup) {
-        await updateGroup(editingGroup.id, {
-          name: formData.name,
-          description: formData.description || undefined,
-          role_id: formData.role_id || null,
-          permissions: formData.permissions,
-          user_ids: formData.user_ids,
-        });
+        if (membersOnly) {
+          // Only update members
+          await updateGroup(editingGroup.id, {
+            user_ids: formData.user_ids,
+          });
+        } else {
+          await updateGroup(editingGroup.id, {
+            name: formData.name,
+            description: formData.description || undefined,
+            role_id: formData.role_id || null,
+            permissions: formData.permissions,
+            user_ids: formData.user_ids,
+          });
+        }
       } else {
         await createGroup({
           name: formData.name,
@@ -194,32 +204,37 @@ export function GroupsTab() {
               <TableHead>Name</TableHead>
               <TableHead>Members</TableHead>
               <TableHead>Role</TableHead>
-              <TableHead>Description</TableHead>
               <TableHead>Created</TableHead>
               <TableHead className="w-[50px]"></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {groups.map((group) => (
-              <TableRow key={group.id}>
-                <TableCell className="font-medium">{group.name}</TableCell>
-                <TableCell>
+              <TableRow
+                key={group.id}
+                className="cursor-pointer hover:bg-muted/50"
+                onClick={() => openEditDialog(group, true)}
+              >
+                <TableCell className="py-2">
+                  <div className="font-medium">{group.name}</div>
+                  {group.description && (
+                    <div className="text-sm text-muted-foreground">{group.description}</div>
+                  )}
+                </TableCell>
+                <TableCell className="py-2">
                   <Badge variant="secondary">{group.member_count}</Badge>
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-2">
                   {group.role_name ? (
                     <Badge variant="secondary">{group.role_name}</Badge>
                   ) : (
                     <span className="text-muted-foreground">Custom permissions</span>
                   )}
                 </TableCell>
-                <TableCell className="text-muted-foreground">
-                  {group.description || "-"}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
+                <TableCell className="py-2 text-muted-foreground">
                   {new Date(group.created_at).toLocaleDateString()}
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-2" onClick={(e) => e.stopPropagation()}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon">
@@ -227,7 +242,7 @@ export function GroupsTab() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => openEditDialog(group)}>
+                      <DropdownMenuItem onClick={() => openEditDialog(group, false)}>
                         <Pencil className="h-4 w-4 mr-2" />
                         Edit
                       </DropdownMenuItem>
@@ -245,7 +260,7 @@ export function GroupsTab() {
             ))}
             {groups.length === 0 && (
               <TableRow>
-                <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
                   No groups found
                 </TableCell>
               </TableRow>
@@ -257,77 +272,89 @@ export function GroupsTab() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editingGroup ? "Edit Group" : "Add Group"}</DialogTitle>
+            <DialogTitle>
+              {membersOnly ? `Manage Members - ${editingGroup?.name}` : editingGroup ? "Edit Group" : "Add Group"}
+            </DialogTitle>
             <DialogDescription>
-              {editingGroup
+              {membersOnly
+                ? "Add or remove users from this group."
+                : editingGroup
                 ? "Update group details, role assignment, and permission overrides"
                 : "Create a new group. Assign a role for base permissions, or use custom permissions only."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="name">Name</Label>
-                <Input
-                  id="name"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder="Analytics Team"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="description">Description</Label>
-                <Input
-                  id="description"
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  placeholder="Team members working on analytics"
-                />
-              </div>
-            </div>
+            {!membersOnly && (
+              <>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="name">Name</Label>
+                    <Input
+                      id="name"
+                      value={formData.name}
+                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                      placeholder="Analytics Team"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="description">Description</Label>
+                    <Input
+                      id="description"
+                      value={formData.description}
+                      onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                      placeholder="Team members working on analytics"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="role">Role Assignment</Label>
+                  <p className="text-sm text-muted-foreground">
+                    Members inherit permissions from the assigned role. Select "Custom permissions only" to define permissions manually.
+                  </p>
+                  <Select
+                    value={formData.role_id || "_none"}
+                    onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select a role" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_none">Custom permissions only</SelectItem>
+                      {roles.map((role) => (
+                        <SelectItem key={role.id} value={role.id}>
+                          {role.name}
+                          {role.is_default && " (Default)"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Permission Overrides</Label>
+                  <p className="text-sm text-muted-foreground">
+                    {formData.role_id
+                      ? "Add permissions beyond the assigned role. These override permissions stack with the role."
+                      : "Define custom permissions for this group."}
+                  </p>
+                  <PermissionMatrix
+                    permissions={formData.permissions}
+                    onChange={(permissions) => setFormData({ ...formData, permissions })}
+                  />
+                </div>
+              </>
+            )}
 
             <div className="space-y-2">
-              <Label htmlFor="role">Role Assignment</Label>
-              <p className="text-sm text-muted-foreground">
-                Members inherit permissions from the assigned role. Select "Custom permissions only" to define permissions manually.
-              </p>
-              <Select
-                value={formData.role_id || "_none"}
-                onValueChange={(value) => setFormData({ ...formData, role_id: value === "_none" ? "" : value })}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select a role" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="_none">Custom permissions only</SelectItem>
-                  {roles.map((role) => (
-                    <SelectItem key={role.id} value={role.id}>
-                      {role.name}
-                      {role.is_default && " (Default)"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label>Permission Overrides</Label>
-              <p className="text-sm text-muted-foreground">
-                {formData.role_id
-                  ? "Add permissions beyond the assigned role. These override permissions stack with the role."
-                  : "Define custom permissions for this group."}
-              </p>
-              <PermissionMatrix
-                permissions={formData.permissions}
-                onChange={(permissions) => setFormData({ ...formData, permissions })}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label>Members</Label>
-              <p className="text-sm text-muted-foreground">
-                Add or remove users from this group.
-              </p>
+              {!membersOnly && (
+                <>
+                  <Label>Members</Label>
+                  <p className="text-sm text-muted-foreground">
+                    Add or remove users from this group.
+                  </p>
+                </>
+              )}
               {loadingMembers ? (
                 <div className="flex items-center justify-center py-4">
                   <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
@@ -392,9 +419,9 @@ export function GroupsTab() {
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleSave} disabled={saving || !formData.name}>
+            <Button onClick={handleSave} disabled={saving || (!membersOnly && !formData.name)}>
               {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              {editingGroup ? "Save Changes" : "Create Group"}
+              {membersOnly ? "Save Members" : editingGroup ? "Save Changes" : "Create Group"}
             </Button>
           </DialogFooter>
         </DialogContent>
