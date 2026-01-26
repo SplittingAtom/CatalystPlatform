@@ -17,15 +17,30 @@
 │                      /metrics (Prometheus)                      │
 └─────────────────────────────────────────────────────────────────┘
                               │
-        ┌─────────────────────┼─────────────────────┐
-        ▼                     ▼                     ▼
-┌───────────────┐     ┌───────────────┐     ┌───────────────┐
-│ PostgreSQL    │     │ MinIO S3      │     │ Supabase      │
-│ Iceberg       │     │ Data Files    │     │ PostgreSQL    │
-│ Catalog       │     │ (Parquet)     │     │ + GoTrue      │
-│ (5432)        │     │               │     │ (5433 + 9999) │
-└───────────────┘     └───────────────┘     └───────────────┘
+        ┌─────────────┬───────┼───────┬─────────────┐
+        ▼             ▼       ▼       ▼             ▼
+┌───────────────┐ ┌───────┐ ┌─────┐ ┌───────────────┐ ┌───────────────┐
+│ PostgreSQL    │ │Valkey │ │MinIO│ │ Supabase      │ │ Monitoring    │
+│ Iceberg       │ │       │ │ S3  │ │ PostgreSQL    │ │ Prometheus    │
+│ Catalog       │ │(6379) │ │     │ │ + GoTrue      │ │ Grafana       │
+│ (5432)        │ └───────┘ └─────┘ │ (5433 + 9999) │ │ (9090 + 3001) │
+└───────────────┘                   └───────────────┘ └───────────────┘
 ```
+
+## Services and Ports
+
+| Service | Container Name | Port | Description |
+|---------|---------------|------|-------------|
+| **Frontend** | - | 3000 | Next.js UI development server |
+| **API** | - | 8000 | FastAPI backend with Uvicorn |
+| **Iceberg Catalog DB** | catalyst-postgres | 5432 | PostgreSQL for Iceberg metadata |
+| **Application DB** | catalyst-supabase-db | 5433 | Supabase PostgreSQL for app data |
+| **Auth Service** | catalyst-supabase-auth | 9999 | GoTrue authentication service |
+| **Valkey** | catalyst-valkey | 6379 | Distributed state (rate limiting, circuit breakers) |
+| **Prometheus** | catalyst-prometheus | 9090 | Metrics collection |
+| **Grafana** | catalyst-grafana | 3001 | Metrics visualization |
+| **Node Exporter** | catalyst-node-exporter | 9100 | Host metrics exporter |
+| **MinIO** | - | 9000/9001 | S3-compatible storage (optional, external S3 supported) |
 
 ## Database Architecture
 
@@ -115,6 +130,13 @@ APP_DB_PASSWORD=supabase_secret
 | Supabase GoTrue (9999) | JWT authentication service |
 | Personal API Keys | Self-service keys (max 30 days) |
 | Service Accounts | Long-lived API keys for automation |
+
+### Distributed State
+| Technology | Purpose |
+|------------|---------|
+| Valkey (6379) | Redis-compatible distributed state management |
+| Rate Limiting | Sliding window rate limits shared across workers |
+| Circuit Breakers | Distributed circuit breaker state |
 
 ### Monitoring
 | Technology | Purpose |
@@ -287,14 +309,69 @@ SUPABASE_JWT_SECRET=your-secret-here
 
 ## Scalability Notes
 
-### Current Architecture
-- Single API server with multiple workers
-- In-memory query processing (DuckDB)
-- PostgreSQL catalog (supports concurrent access)
-- Supabase for auth and app data
+### Current Architecture (Phase 1 & 2 Improvements)
+
+**Connection Management:**
+- Thread-safe PostgreSQL connection pooling (`core/db_pool.py`)
+- Configurable pool sizes: `DB_POOL_MIN` (default: 2), `DB_POOL_MAX` (default: 10)
+- Connection health checks and automatic recovery
+- Separate pools for App DB and Catalog DB
+
+**Request Handling:**
+- Per-endpoint configurable request timeouts (`api/middleware/timeout.py`)
+- Default timeout: 30 seconds, Query timeout: 120 seconds
+- Async execution with thread pools for CPU-bound operations
+
+**Distributed State (Valkey):**
+- Rate limiting shared across all API workers
+- Circuit breakers with distributed state
+- Graceful degradation to in-memory when Valkey unavailable
+- Feature toggles: `VALKEY_RATE_LIMIT_ENABLED`, `VALKEY_CIRCUIT_BREAKER_ENABLED`
+
+**Rate Limiting:**
+- Sliding window algorithm (60 requests/minute, 1000 requests/hour per IP/user)
+- Atomic operations via Lua scripts in Valkey
+- Headers: `X-RateLimit-Limit-Minute`, `X-RateLimit-Remaining-Minute`, etc.
+
+**Circuit Breakers:**
+- Prevents cascade failures to downstream services
+- States: CLOSED → OPEN → HALF_OPEN → CLOSED
+- Configurable: `CIRCUIT_FAILURE_THRESHOLD` (default: 5), `CIRCUIT_RECOVERY_TIMEOUT` (default: 30s)
 
 ### Scaling Options
-- Multiple API replicas behind load balancer
+- Multiple API replicas behind load balancer (rate limits/circuits shared via Valkey)
 - Reactor system for distributed workloads
 - External S3 for data storage
 - Prometheus for metrics aggregation
+
+### Valkey Configuration
+
+```bash
+# Enable/disable Valkey integration
+VALKEY_ENABLED=true
+VALKEY_HOST=localhost
+VALKEY_PORT=6379
+VALKEY_DB=0
+VALKEY_PASSWORD=              # Optional
+VALKEY_MAX_CONNECTIONS=20
+
+# Feature toggles
+VALKEY_RATE_LIMIT_ENABLED=true
+VALKEY_CIRCUIT_BREAKER_ENABLED=true
+VALKEY_SESSION_ENABLED=false   # Future: distributed sessions
+VALKEY_CACHE_ENABLED=false     # Future: query caching
+```
+
+### Connection Pool Configuration
+
+```bash
+# Database connection pooling
+DB_POOL_ENABLED=true
+DB_POOL_MIN=2
+DB_POOL_MAX=10
+DB_POOL_TIMEOUT=30.0          # Acquisition timeout in seconds
+
+# Request timeouts
+REQUEST_TIMEOUT=30            # Default timeout in seconds
+QUERY_TIMEOUT=120             # SQL query timeout
+```

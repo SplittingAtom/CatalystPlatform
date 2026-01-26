@@ -7,12 +7,83 @@ Base URL: `http://192.168.1.18:8000`
 ## Health & Info
 
 ### GET /health
-Health check endpoint.
+Health check endpoint with comprehensive system status.
 
 **Response:**
 ```json
-{"status": "healthy"}
+{
+  "status": "healthy",
+  "checks": {
+    "app_db": {
+      "healthy": true,
+      "error": null
+    },
+    "catalog_db": {
+      "healthy": true,
+      "error": null
+    },
+    "valkey": {
+      "enabled": true,
+      "healthy": true,
+      "host": "localhost",
+      "port": 6379,
+      "version": "7.2.4",
+      "memory_used": "1.06M",
+      "error": null,
+      "features": {
+        "rate_limit": true,
+        "circuit_breaker": true,
+        "session": false,
+        "cache": false
+      }
+    }
+  },
+  "pool": {
+    "config": {
+      "min_connections": 2,
+      "max_connections": 10,
+      "acquisition_timeout": 30.0
+    },
+    "app_db": {
+      "initialized": true,
+      "stats": {
+        "acquired": 4,
+        "released": 4,
+        "errors": 0
+      }
+    },
+    "catalog_db": {
+      "initialized": true,
+      "stats": {
+        "acquired": 4,
+        "released": 4,
+        "errors": 0
+      }
+    }
+  },
+  "circuits": {
+    "database": {
+      "name": "database",
+      "state": "closed",
+      "failure_count": 0,
+      "retry_after": null,
+      "distributed": true
+    }
+  }
+}
 ```
+
+**Status Values:**
+| Field | Values | Description |
+|-------|--------|-------------|
+| `status` | `healthy`, `degraded`, `unhealthy` | Overall health status |
+| `checks.*.healthy` | boolean | Individual service health |
+| `circuits.*.state` | `closed`, `open`, `half_open` | Circuit breaker state |
+
+**Notes:**
+- `healthy`: All critical services operational
+- `degraded`: Non-critical services (Valkey) unavailable but system functional
+- `unhealthy`: Critical services (databases) unavailable
 
 ### GET /info
 Platform configuration info.
