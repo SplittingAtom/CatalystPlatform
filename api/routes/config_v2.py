@@ -1,11 +1,17 @@
 """Configuration V2 API routes with database-backed storage."""
 
 import logging
+import os
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from config.settings import get_app_db_uri
+from config.settings import (
+    CONFIG_KEY_MAPPING,
+    ConfigSource,
+    get_app_db_uri,
+    get_hybrid_loader,
+)
 from core.config_repository import ConfigRepository
 from models.config import (
     AuditLogListResponse,
@@ -126,6 +132,60 @@ def get_config_status():
             config_count=0,
             flag_count=0,
         )
+
+
+@router.get("/status/sources")
+def get_config_sources():
+    """
+    Get all configuration values with their sources.
+
+    Returns a dictionary showing where each config value was loaded from:
+    - database: Value came from app_config table
+    - environment: Value came from .env file or environment variable
+    - default: No value found, using hardcoded default
+    - cache: Value was served from cache (original source unknown)
+
+    Secret values (containing 'secret', 'password', or 'key') are masked.
+    """
+    try:
+        loader = get_hybrid_loader()
+        sources = loader.get_all_sources()
+
+        # Convert to API response format with masking
+        result = {}
+        for key, config_value in sources.items():
+            # Mask sensitive values
+            is_sensitive = any(
+                s in key.lower() for s in ["secret", "password", "key", "token"]
+            )
+            masked_value = "********" if is_sensitive and config_value.value else config_value.value
+
+            result[key] = {
+                "value": masked_value,
+                "source": config_value.source.value,
+                "env_var": config_value.env_var,
+                "cached": config_value.cached_at is not None,
+            }
+
+        # Add summary statistics
+        source_counts = {}
+        for cv in sources.values():
+            source_name = cv.source.value
+            source_counts[source_name] = source_counts.get(source_name, 0) + 1
+
+        return {
+            "sources": result,
+            "summary": {
+                "total_keys": len(sources),
+                "by_source": source_counts,
+                "db_available": loader.is_db_available(),
+                "cache_entries": loader.cache_entries,
+                "cache_ttl_seconds": loader.cache_ttl,
+            },
+        }
+    except Exception as e:
+        logger.error(f"Error getting config sources: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/reload", response_model=ReloadResponse)

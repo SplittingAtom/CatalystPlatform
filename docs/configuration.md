@@ -2,8 +2,8 @@
 
 ## Catalyst Data Platform - Technical Reference
 
-**Version:** 2.1
-**Last Updated:** 2026-01-25
+**Version:** 2.2
+**Last Updated:** 2026-01-26
 **Status:** Production Ready
 
 ---
@@ -348,6 +348,47 @@ GET /config/v2/audit?entity_type=config&entity_key=s3.endpoint&limit=100&offset=
 GET /config/v2/status
 ```
 
+#### Get Configuration Sources
+
+Shows where each configuration value was loaded from (database, environment, or default).
+
+```http
+GET /config/v2/status/sources
+```
+
+**Response:**
+```json
+{
+  "sources": {
+    "s3.endpoint": {
+      "value": "http://localhost:9000",
+      "source": "environment",
+      "env_var": "S3_ENDPOINT",
+      "cached": false
+    },
+    "catalog.pg_password": {
+      "value": "********",
+      "source": "environment",
+      "env_var": "CATALOG_PG_PASSWORD",
+      "cached": false
+    }
+  },
+  "summary": {
+    "total_keys": 11,
+    "by_source": {"environment": 6, "default": 5},
+    "db_available": true,
+    "cache_entries": 3,
+    "cache_ttl_seconds": 300
+  }
+}
+```
+
+**Source Values:**
+- `database` - Value loaded from `app_config` table
+- `environment` - Value loaded from `.env` file or environment variable
+- `default` - No value found, using hardcoded default
+- `cache` - Value served from cache (original source unknown)
+
 #### Reload Cache
 
 ```http
@@ -420,12 +461,14 @@ POST /config/v2/reload?key=s3.endpoint
 
 **Note:** S3 bucket configuration should be managed via the `storage_buckets` table in the Supabase database. Environment variables are only used as fallback for initial setup.
 
+**Important:** Storage operations (browsing, connectivity tests) require bucket-specific credentials configured in the database. Operations will fail with a clear error message if `access_key_id` and `secret_access_key` are not set for the bucket. There is no automatic fallback to environment variables for security reasons.
+
 ### 5.3 Code Examples
 
 #### Python Backend Usage
 
 ```python
-from config.settings import get_hybrid_loader, is_feature_enabled
+from config.settings import get_hybrid_loader, is_feature_enabled, ConfigSource
 
 # Get the hybrid loader
 loader = get_hybrid_loader()
@@ -435,6 +478,18 @@ endpoint = loader.get("s3.endpoint", default="http://localhost:9000")
 
 # Bypass cache for fresh value
 fresh_endpoint = loader.get("s3.endpoint", bypass_cache=True)
+
+# Get value with source information (for debugging/auditing)
+config_value = loader.get_with_source("s3.endpoint", default="http://localhost:9000")
+print(f"Value: {config_value.value}")
+print(f"Source: {config_value.source}")  # ConfigSource.DATABASE, ENVIRONMENT, DEFAULT, or CACHE
+print(f"Env var: {config_value.env_var}")  # e.g., "S3_ENDPOINT" if from environment
+
+# Get all configuration sources for auditing
+all_sources = loader.get_all_sources()
+for key, cv in all_sources.items():
+    if cv.source == ConfigSource.ENVIRONMENT:
+        print(f"Warning: {key} using env fallback")
 
 # Check if a feature is enabled
 if is_feature_enabled("new_dashboard"):
@@ -447,6 +502,19 @@ else:
 # Invalidate cache after programmatic update
 loader.invalidate_cache("s3.endpoint")
 ```
+
+#### Fallback Logging
+
+The configuration system automatically logs when fallback occurs:
+
+```
+DEBUG: Config 's3.endpoint' loaded from database
+WARNING: Config 'catalog.name' not found in database, using environment variable fallback
+WARNING: Config 'custom.setting' not found in database or environment, using default: None
+WARNING: Feature flag 'auth_enabled' loaded from environment (FEATURE_AUTH_ENABLED=False) because database is unavailable
+```
+
+Monitor these warnings to detect configuration drift between database and `.env` file.
 
 #### TypeScript Frontend Usage
 
@@ -510,6 +578,33 @@ def process_data():
     else:
         return stable_optimize(data)
 ```
+
+#### Backend: Strict Mode for Security-Critical Flags
+
+For security-critical flags where falling back to environment variables could be dangerous, use strict mode. This raises an error instead of silently falling back if the database is unavailable.
+
+```python
+from config.settings import is_feature_enabled, is_feature_enabled_strict
+
+# Non-strict (default) - falls back to env with warning logged
+auth_enabled = is_feature_enabled("auth_enabled")
+
+# Strict mode - raises RuntimeError if DB unavailable
+try:
+    auth_enabled = is_feature_enabled("auth_enabled", strict=True)
+except RuntimeError as e:
+    # Handle database unavailability
+    logger.critical(f"Cannot determine auth state: {e}")
+    raise
+
+# Convenience wrapper for strict mode
+auth_enabled = is_feature_enabled_strict("auth_enabled")
+```
+
+**When to Use Strict Mode:**
+- Security-critical flags (authentication, authorization)
+- Flags that control access to sensitive data
+- Production environments where env fallback could cause security issues
 
 #### Backend: Feature-Gated Endpoint
 
