@@ -11,6 +11,10 @@ import type {
   Workload,
   WorkloadListFilters,
   WorkloadListResponse,
+  WorkloadLogEntry,
+  WorkloadLogFilter,
+  WorkloadLogList,
+  WorkloadLogStats,
 } from "@/types/reactor";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -257,6 +261,131 @@ export async function dispatchPendingWorkloads(
 ): Promise<ApiResponse<{ dispatched: number; workload_ids: string[] }>> {
   return fetchReactorApi<{ dispatched: number; workload_ids: string[] }>(
     `/reactors/maintenance/dispatch-pending?max_dispatches=${maxDispatches}`,
+    { method: "POST" }
+  );
+}
+
+// ============================================================================
+// Workload Logs
+// ============================================================================
+
+/**
+ * List workload logs with filtering and pagination
+ */
+export async function listWorkloadLogs(
+  filters?: Partial<WorkloadLogFilter>,
+  page: number = 1,
+  pageSize: number = 50,
+  sortBy: string = "created_at",
+  sortOrder: "asc" | "desc" = "desc"
+): Promise<ApiResponse<WorkloadLogList>> {
+  const searchParams = new URLSearchParams();
+
+  if (filters?.user_id) {
+    searchParams.set("user_id", filters.user_id);
+  }
+  if (filters?.module) {
+    searchParams.set("module", filters.module);
+  }
+  if (filters?.workload_id) {
+    searchParams.set("workload_id", filters.workload_id);
+  }
+  if (filters?.event_types && filters.event_types.length > 0) {
+    searchParams.set("event_type", filters.event_types.join(","));
+  }
+  if (filters?.severities && filters.severities.length > 0) {
+    searchParams.set("severity", filters.severities.join(","));
+  }
+  if (filters?.from_date) {
+    searchParams.set("from_date", filters.from_date);
+  }
+  if (filters?.to_date) {
+    searchParams.set("to_date", filters.to_date);
+  }
+  if (filters?.search) {
+    searchParams.set("search", filters.search);
+  }
+
+  searchParams.set("page", String(page));
+  searchParams.set("page_size", String(pageSize));
+  searchParams.set("sort_by", sortBy);
+  searchParams.set("sort_order", sortOrder);
+
+  const query = searchParams.toString();
+  return fetchReactorApi<WorkloadLogList>(
+    `/reactors/workloads/logs${query ? `?${query}` : ""}`
+  );
+}
+
+/**
+ * Get logs for a specific workload
+ */
+export async function getWorkloadLogs(
+  workloadId: string,
+  limit: number = 100
+): Promise<ApiResponse<WorkloadLogEntry[]>> {
+  return fetchReactorApi<WorkloadLogEntry[]>(
+    `/reactors/workloads/${workloadId}/logs?limit=${limit}`
+  );
+}
+
+/**
+ * Get workload log statistics
+ */
+export async function getWorkloadLogStats(
+  filters?: Partial<WorkloadLogFilter>
+): Promise<ApiResponse<WorkloadLogStats>> {
+  const searchParams = new URLSearchParams();
+
+  if (filters?.user_id) {
+    searchParams.set("user_id", filters.user_id);
+  }
+  if (filters?.module) {
+    searchParams.set("module", filters.module);
+  }
+  if (filters?.workload_id) {
+    searchParams.set("workload_id", filters.workload_id);
+  }
+  if (filters?.event_types && filters.event_types.length > 0) {
+    searchParams.set("event_type", filters.event_types.join(","));
+  }
+  if (filters?.severities && filters.severities.length > 0) {
+    searchParams.set("severity", filters.severities.join(","));
+  }
+  if (filters?.from_date) {
+    searchParams.set("from_date", filters.from_date);
+  }
+  if (filters?.to_date) {
+    searchParams.set("to_date", filters.to_date);
+  }
+  if (filters?.search) {
+    searchParams.set("search", filters.search);
+  }
+
+  const query = searchParams.toString();
+  return fetchReactorApi<WorkloadLogStats>(
+    `/reactors/workloads/logs/stats${query ? `?${query}` : ""}`
+  );
+}
+
+/**
+ * Clean up old workload logs
+ */
+export async function cleanupWorkloadLogs(
+  retentionDays: number = 90
+): Promise<
+  ApiResponse<{
+    logs_deleted: number;
+    stats_created: number;
+    retention_days: number;
+  }>
+> {
+  return fetchReactorApi<{
+    logs_deleted: number;
+    stats_created: number;
+    retention_days: number;
+  }>(
+    `/reactors/maintenance/cleanup-logs?retention_days=${retentionDays}`,
     { method: "POST" }
   );
 }

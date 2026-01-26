@@ -169,3 +169,81 @@ export interface ReactorHealth {
   pending_workloads: number;
   running_workloads: number;
 }
+
+// ============================================================================
+// Workload Log Models
+// ============================================================================
+
+export type WorkloadLogEventType =
+  | "created"
+  | "dispatched"
+  | "started"
+  | "progress"
+  | "completed"
+  | "failed"
+  | "timeout"
+  | "cancelled"
+  | "retry_scheduled"
+  | "retry_started"
+  | "reactor_assigned"
+  | "reactor_reassigned"
+  | "reactor_unavailable"
+  | "validation_error"
+  | "dispatch_error"
+  | "callback_error";
+
+export type LogSeverity = "debug" | "info" | "warning" | "error" | "critical";
+
+export interface WorkloadLogEntry {
+  id: string;
+  workload_id: string;
+  user_id: string | null;
+  user_email: string | null;
+  service_account_id: string | null;
+  service_account_name: string | null;
+  module: string;
+  event_type: WorkloadLogEventType;
+  severity: LogSeverity;
+  message: string;
+  details: Record<string, unknown> | null;
+  ip_address: string | null;
+  request_id: string | null;
+  created_at: string;
+}
+
+export interface WorkloadLogFilter {
+  user_id?: string;
+  module?: string;
+  workload_id?: string;
+  event_types?: WorkloadLogEventType[];
+  severities?: LogSeverity[];
+  from_date?: string;
+  to_date?: string;
+  search?: string;
+}
+
+export interface WorkloadLogList {
+  items: WorkloadLogEntry[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface WorkloadLogUserStats {
+  user_id: string | null;
+  email: string | null;
+  count: number;
+}
+
+export interface WorkloadLogStats {
+  total_events: number;
+  by_event_type: Record<string, number>;
+  by_severity: Record<string, number>;
+  by_module: Record<string, number>;
+  by_user: WorkloadLogUserStats[];
+  time_range: {
+    from: string | null;
+    to: string | null;
+  };
+}

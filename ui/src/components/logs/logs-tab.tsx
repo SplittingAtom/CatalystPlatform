@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { FileText, RefreshCw, Download, ExternalLink, ArrowDown } from "lucide-react";
+import { FileText, RefreshCw, Download, ExternalLink, ArrowDown, Activity } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { getLogs } from "@/lib/api";
+import { WorkloadLogsViewer } from "./workload-logs-viewer";
 
 export function LogsTab() {
   const [apiLogs, setApiLogs] = useState<string[]>([]);
@@ -324,7 +325,11 @@ export function LogsTab() {
           <TabsList className="mb-4 flex-shrink-0">
             <TabsTrigger value="api">API Logs</TabsTrigger>
             <TabsTrigger value="ui">UI Logs</TabsTrigger>
-            <TabsTrigger value="workload">Workload</TabsTrigger>
+            <TabsTrigger value="workload-file">Workload File</TabsTrigger>
+            <TabsTrigger value="workload-db" className="flex items-center gap-1">
+              <Activity className="h-3 w-3" />
+              Workload Events
+            </TabsTrigger>
           </TabsList>
           <TabsContent value="api" className="flex-1 overflow-hidden mt-0 min-h-0">
             <LogViewer logs={apiLogs} source="api" />
@@ -332,8 +337,11 @@ export function LogsTab() {
           <TabsContent value="ui" className="flex-1 overflow-hidden mt-0 min-h-0">
             <LogViewer logs={uiLogs} source="ui" />
           </TabsContent>
-          <TabsContent value="workload" className="flex-1 overflow-hidden mt-0 min-h-0">
+          <TabsContent value="workload-file" className="flex-1 overflow-hidden mt-0 min-h-0">
             <LogViewer logs={workloadLogs} source="workload" />
+          </TabsContent>
+          <TabsContent value="workload-db" className="flex-1 overflow-hidden mt-0 min-h-0">
+            <WorkloadLogsViewer />
           </TabsContent>
         </Tabs>
       </CardContent>

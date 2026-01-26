@@ -1,15 +1,19 @@
 """API routes for Reactor management and workload dispatch."""
 
 import logging
+from datetime import datetime
 from typing import Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
 from config.settings import get_app_db_uri
 from core.dispatcher import DispatchError, NoReactorAvailableError, WorkloadDispatcher, get_dispatcher
 from core.reactor_repository import ReactorRepository
+from core.workload_log_repository import WorkloadLogRepository
+from core.workload_log_service import WorkloadLogService
 from models.reactor import (
+    LogSeverity,
     Reactor,
     ReactorHealth,
     ReactorHeartbeat,
@@ -19,12 +23,18 @@ from models.reactor import (
     ReactorRegistrationResponse,
     ReactorStatus,
     ReactorUpdate,
+    RequestContext,
     Workload,
     WorkloadCompleteCallback,
     WorkloadCreate,
     WorkloadInput,
     WorkloadListFilters,
     WorkloadListResponse,
+    WorkloadLogEntry,
+    WorkloadLogEventType,
+    WorkloadLogFilter,
+    WorkloadLogList,
+    WorkloadLogStats,
     WorkloadOutput,
     WorkloadPriority,
     WorkloadProgressCallback,
@@ -42,6 +52,36 @@ def get_repository() -> ReactorRepository:
     if not connection_string:
         raise HTTPException(status_code=500, detail="Database not configured")
     return ReactorRepository(connection_string)
+
+
+def get_log_service() -> WorkloadLogService:
+    """Get the workload log service."""
+    connection_string = get_app_db_uri()
+    if not connection_string:
+        raise HTTPException(status_code=500, detail="Database not configured")
+    return WorkloadLogService(WorkloadLogRepository(connection_string))
+
+
+def get_request_context(request: Request) -> RequestContext:
+    """Extract context from the current request for logging.
+
+    Args:
+        request: FastAPI Request object
+
+    Returns:
+        RequestContext with user/module info
+    """
+    user = getattr(request.state, "user", None) if request else None
+    is_service_account = getattr(user, "is_service_account", False) if user else False
+
+    return RequestContext(
+        user_id=user.id if user and not is_service_account else None,
+        service_account_id=user.id if user and is_service_account else None,
+        module="reactors",
+        ip_address=request.client.host if request and request.client else None,
+        user_agent=request.headers.get("user-agent") if request else None,
+        request_id=uuid4(),
+    )
 
 
 # ============================================================================
@@ -122,23 +162,47 @@ async def create_workload(
     dispatch: bool = Query(True, description="Immediately dispatch to a reactor"),
     request: Request = None,
     repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
 ):
     """Create a new workload and optionally dispatch it."""
+    context = get_request_context(request)
+
     try:
         # Create workload
         created = repo.create_workload(workload)
+
+        # Log creation
+        log_service.log_created(created, context)
 
         # Dispatch if requested
         if dispatch:
             base_url = str(request.base_url).rstrip("/") if request else "http://localhost:8000"
             dispatcher = get_dispatcher(callback_base_url=base_url)
             try:
-                created = await dispatcher.dispatch(created)
+                dispatched_workload = await dispatcher.dispatch(created)
+                # Log dispatch success
+                if dispatched_workload.reactor_id:
+                    reactor = repo.get_reactor_by_uuid(dispatched_workload.reactor_id)
+                    if reactor:
+                        log_service.log_dispatched(
+                            workload_id=created.id,
+                            workload_str_id=created.workload_id,
+                            reactor_id=reactor.reactor_id,
+                            reactor_name=reactor.name,
+                        )
+                created = dispatched_workload
             except NoReactorAvailableError as e:
                 logger.warning(f"Workload created but not dispatched: {e}")
-                # Return the pending workload - it can be dispatched later
+                log_service.log_reactor_unavailable(
+                    workload_id=created.id,
+                    workload_str_id=created.workload_id,
+                )
             except DispatchError as e:
                 logger.error(f"Dispatch failed: {e}")
+                log_service.log_dispatch_error(
+                    workload_id=created.id,
+                    error=str(e),
+                )
 
         return created
     except Exception as e:
@@ -184,6 +248,7 @@ async def dispatch_workload(
     reactor_id: Optional[str] = Query(None, description="Target specific reactor"),
     request: Request = None,
     repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
 ):
     """Dispatch a pending workload to a reactor."""
     workload = repo.get_workload(workload_id)
@@ -206,25 +271,57 @@ async def dispatch_workload(
             raise HTTPException(status_code=404, detail="Specified reactor not found")
 
     try:
-        return await dispatcher.dispatch(workload, reactor)
+        dispatched = await dispatcher.dispatch(workload, reactor)
+        # Log dispatch
+        if dispatched.reactor_id:
+            assigned_reactor = repo.get_reactor_by_uuid(dispatched.reactor_id)
+            if assigned_reactor:
+                log_service.log_dispatched(
+                    workload_id=workload.id,
+                    workload_str_id=workload.workload_id,
+                    reactor_id=assigned_reactor.reactor_id,
+                    reactor_name=assigned_reactor.name,
+                )
+        return dispatched
     except NoReactorAvailableError as e:
+        log_service.log_reactor_unavailable(
+            workload_id=workload.id,
+            workload_str_id=workload.workload_id,
+        )
         raise HTTPException(status_code=503, detail=str(e))
     except DispatchError as e:
+        log_service.log_dispatch_error(
+            workload_id=workload.id,
+            error=str(e),
+        )
         raise HTTPException(status_code=502, detail=str(e))
 
 
 @router.post("/workloads/{workload_id}/cancel")
 def cancel_workload(
     workload_id: str,
+    request: Request = None,
     repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
 ):
     """Cancel a pending or dispatched workload."""
+    context = get_request_context(request)
+
+    # Get workload first to get its UUID for logging
+    workload = repo.get_workload(workload_id)
+    if not workload:
+        raise HTTPException(status_code=404, detail="Workload not found")
+
     success = repo.cancel_workload(workload_id)
     if not success:
         raise HTTPException(
             status_code=400,
-            detail="Workload not found or cannot be cancelled",
+            detail="Workload cannot be cancelled (already completed or running)",
         )
+
+    # Log cancellation
+    log_service.log_cancelled(workload.id, context)
+
     return {"status": "cancelled", "workload_id": workload_id}
 
 
@@ -232,14 +329,28 @@ def cancel_workload(
 def retry_workload(
     workload_id: str,
     repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
 ):
     """Retry a failed workload."""
+    # Get the workload first to log the retry attempt
+    existing = repo.get_workload(workload_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Workload not found")
+
     workload = repo.retry_workload(workload_id)
     if not workload:
         raise HTTPException(
             status_code=400,
-            detail="Workload not found, not failed, or exceeded max retries",
+            detail="Workload is not failed or exceeded max retries",
         )
+
+    # Log retry scheduled
+    log_service.log_retry_scheduled(
+        workload_id=workload.id,
+        retry_count=workload.retry_count - 1,  # Already incremented in repo
+        max_retries=workload.max_retries,
+    )
+
     return workload
 
 
@@ -252,15 +363,35 @@ def retry_workload(
 def workload_progress_callback(
     callback: WorkloadProgressCallback,
     repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
 ):
     """Receive progress update from a reactor."""
     logger.debug(
         f"Progress callback for {callback.workload_id}: "
         f"{callback.progress_percent}% - {callback.current_operation}"
     )
+
+    # Get workload to retrieve UUID
+    workload = repo.get_workload(callback.workload_id)
+    if not workload:
+        raise HTTPException(status_code=404, detail="Workload not found")
+
     success = repo.update_workload_progress(callback)
     if not success:
         raise HTTPException(status_code=404, detail="Workload not found")
+
+    # Log start event if this is the first progress callback (status changing to running)
+    if callback.status == WorkloadStatus.RUNNING and callback.progress_percent == 0:
+        log_service.log_started(workload.id, callback.reactor_id)
+
+    # Log progress (at debug level to avoid flooding logs)
+    log_service.log_progress(
+        workload_id=workload.id,
+        progress_percent=callback.progress_percent,
+        rows_processed=callback.rows_processed,
+        current_operation=callback.current_operation,
+    )
+
     return {"status": "ok"}
 
 
@@ -268,6 +399,7 @@ def workload_progress_callback(
 def workload_complete_callback(
     callback: WorkloadCompleteCallback,
     repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
 ):
     """Receive completion callback from a reactor."""
     logger.info(
@@ -275,9 +407,36 @@ def workload_complete_callback(
         f"status={callback.status}, duration={callback.duration_ms}ms"
     )
 
+    # Get workload first to get the UUID
+    existing = repo.get_workload(callback.workload_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Workload not found")
+
     workload = repo.complete_workload(callback)
     if not workload:
         raise HTTPException(status_code=404, detail="Workload not found")
+
+    # Log completion based on status
+    if callback.status == WorkloadStatus.SUCCESS:
+        log_service.log_completed(
+            workload_id=existing.id,
+            duration_ms=callback.duration_ms,
+            rows_processed=callback.result.rows_processed if callback.result else None,
+            metrics=callback.metrics.model_dump() if callback.metrics else None,
+        )
+    elif callback.status == WorkloadStatus.TIMEOUT:
+        log_service.log_timeout(
+            workload_id=existing.id,
+            timeout_seconds=3600,  # TODO: Get actual timeout from workload
+        )
+    elif callback.status == WorkloadStatus.FAILED:
+        log_service.log_failed(
+            workload_id=existing.id,
+            error=callback.error.message if callback.error else "Unknown error",
+            error_code=callback.error.code if callback.error else None,
+            retry_count=existing.retry_count,
+            max_retries=existing.max_retries,
+        )
 
     # Update scheduler execution if this workload is tied to one
     if callback.execution_id:
@@ -382,6 +541,162 @@ async def dispatch_pending_workloads(
     return {
         "dispatched": len(dispatched),
         "workload_ids": [w.workload_id for w in dispatched],
+    }
+
+
+# ============================================================================
+# Workload Logs
+# ============================================================================
+
+
+@router.get("/workloads/logs", response_model=WorkloadLogList)
+def list_workload_logs(
+    user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
+    module: Optional[str] = Query(None, description="Filter by module name"),
+    workload_id: Optional[UUID] = Query(None, description="Filter by workload ID"),
+    event_type: Optional[str] = Query(None, description="Comma-separated event types"),
+    severity: Optional[str] = Query(None, description="Comma-separated severities"),
+    from_date: Optional[datetime] = Query(None, description="Start of time range"),
+    to_date: Optional[datetime] = Query(None, description="End of time range"),
+    search: Optional[str] = Query(None, max_length=200, description="Search in message/details"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    sort_by: str = Query("created_at", description="Sort field"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
+    log_service: WorkloadLogService = Depends(get_log_service),
+):
+    """List workload logs with filtering and pagination.
+
+    Query Parameters:
+        user_id: Filter by user UUID
+        module: Filter by module name (e.g., 'wrangling', 'query')
+        workload_id: Filter by specific workload UUID
+        event_type: Comma-separated list of event types (created, dispatched, completed, etc.)
+        severity: Comma-separated list of severities (debug, info, warning, error, critical)
+        from_date: Start of time range (ISO 8601)
+        to_date: End of time range (ISO 8601)
+        search: Full-text search in message and details
+        page: Page number (default: 1)
+        page_size: Items per page (default: 50, max: 500)
+        sort_by: Sort field (created_at, event_type, severity, module)
+        sort_order: asc or desc (default: desc)
+    """
+    # Parse comma-separated event types
+    event_types = None
+    if event_type:
+        try:
+            event_types = [WorkloadLogEventType(e.strip()) for e in event_type.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid event_type: {e}")
+
+    # Parse comma-separated severities
+    severities = None
+    if severity:
+        try:
+            severities = [LogSeverity(s.strip()) for s in severity.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid severity: {e}")
+
+    filters = WorkloadLogFilter(
+        user_id=user_id,
+        module=module,
+        workload_id=workload_id,
+        event_types=event_types,
+        severities=severities,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+    )
+
+    return log_service.list_logs(
+        filters=filters,
+        page=page,
+        page_size=page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+
+@router.get("/workloads/logs/stats", response_model=WorkloadLogStats)
+def get_workload_log_stats(
+    user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
+    module: Optional[str] = Query(None, description="Filter by module name"),
+    workload_id: Optional[UUID] = Query(None, description="Filter by workload ID"),
+    event_type: Optional[str] = Query(None, description="Comma-separated event types"),
+    severity: Optional[str] = Query(None, description="Comma-separated severities"),
+    from_date: Optional[datetime] = Query(None, description="Start of time range"),
+    to_date: Optional[datetime] = Query(None, description="End of time range"),
+    search: Optional[str] = Query(None, max_length=200),
+    log_service: WorkloadLogService = Depends(get_log_service),
+):
+    """Get aggregated statistics for workload logs.
+
+    Returns counts grouped by event type, severity, module, and user.
+    Supports the same filters as the list endpoint.
+    """
+    # Parse comma-separated event types
+    event_types = None
+    if event_type:
+        try:
+            event_types = [WorkloadLogEventType(e.strip()) for e in event_type.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid event_type: {e}")
+
+    # Parse comma-separated severities
+    severities = None
+    if severity:
+        try:
+            severities = [LogSeverity(s.strip()) for s in severity.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid severity: {e}")
+
+    filters = WorkloadLogFilter(
+        user_id=user_id,
+        module=module,
+        workload_id=workload_id,
+        event_types=event_types,
+        severities=severities,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+    )
+
+    return log_service.get_stats(filters)
+
+
+@router.get("/workloads/{workload_id}/logs", response_model=list[WorkloadLogEntry])
+def get_workload_logs(
+    workload_id: str,
+    limit: int = Query(100, ge=1, le=1000),
+    repo: ReactorRepository = Depends(get_repository),
+    log_service: WorkloadLogService = Depends(get_log_service),
+):
+    """Get all log entries for a specific workload.
+
+    Returns log entries sorted by creation time (oldest first).
+    """
+    # Get the workload to retrieve its UUID
+    workload = repo.get_workload(workload_id)
+    if not workload:
+        raise HTTPException(status_code=404, detail="Workload not found")
+
+    return log_service.get_logs_for_workload(workload.id, limit)
+
+
+@router.post("/maintenance/cleanup-logs")
+def cleanup_old_logs(
+    retention_days: int = Query(90, ge=1, le=365, description="Days to retain logs"),
+    log_service: WorkloadLogService = Depends(get_log_service),
+):
+    """Clean up workload logs older than retention period.
+
+    Aggregates old logs into daily statistics before deletion.
+    """
+    result = log_service.cleanup_old_logs(retention_days)
+    return {
+        "logs_deleted": result["logs_deleted"],
+        "stats_created": result["stats_created"],
+        "retention_days": retention_days,
     }
 
 

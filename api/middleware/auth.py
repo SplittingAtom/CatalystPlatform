@@ -35,6 +35,7 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/jobs": "scheduler",
     "/functions": "functions",
     "/gists": "gists",
+    "/reactors": "reactors",
     "/config": "configurations",
     "/endpoint-security": "configurations",
     "/users": "user_management",

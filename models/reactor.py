@@ -375,3 +375,163 @@ class ReactorHealth(BaseModel):
     current_load: int
     pending_workloads: int
     running_workloads: int
+
+
+# ============================================================================
+# Workload Logging Enums
+# ============================================================================
+
+
+class WorkloadLogEventType(str, Enum):
+    """Event types for workload logging."""
+
+    # Lifecycle events
+    CREATED = "created"
+    DISPATCHED = "dispatched"
+    STARTED = "started"
+    PROGRESS = "progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+
+    # Retry events
+    RETRY_SCHEDULED = "retry_scheduled"
+    RETRY_STARTED = "retry_started"
+
+    # Reactor events
+    REACTOR_ASSIGNED = "reactor_assigned"
+    REACTOR_REASSIGNED = "reactor_reassigned"
+    REACTOR_UNAVAILABLE = "reactor_unavailable"
+
+    # Error events
+    VALIDATION_ERROR = "validation_error"
+    DISPATCH_ERROR = "dispatch_error"
+    CALLBACK_ERROR = "callback_error"
+
+
+class LogSeverity(str, Enum):
+    """Severity levels for workload logs."""
+
+    DEBUG = "debug"
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
+# ============================================================================
+# Workload Log Filter Models
+# ============================================================================
+
+
+class WorkloadLogFilter(BaseModel):
+    """Filters for querying workload logs."""
+
+    user_id: Optional[UUID] = Field(default=None, description="Filter by user ID")
+    module: Optional[str] = Field(default=None, description="Filter by module name")
+    workload_id: Optional[UUID] = Field(default=None, description="Filter by workload ID")
+    event_types: Optional[list[WorkloadLogEventType]] = Field(
+        default=None, description="Filter by event types"
+    )
+    severities: Optional[list[LogSeverity]] = Field(
+        default=None, description="Filter by severity levels"
+    )
+    from_date: Optional[datetime] = Field(default=None, description="Start of time range")
+    to_date: Optional[datetime] = Field(default=None, description="End of time range")
+    search: Optional[str] = Field(
+        default=None, max_length=200, description="Full-text search in message/details"
+    )
+
+
+class WorkloadLogQuery(BaseModel):
+    """Query parameters for workload log listing."""
+
+    filters: WorkloadLogFilter = Field(default_factory=WorkloadLogFilter)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=500)
+    sort_by: str = Field(default="created_at")
+    sort_order: str = Field(default="desc", pattern="^(asc|desc)$")
+
+    @field_validator("sort_by")
+    @classmethod
+    def validate_sort_by(cls, v: str) -> str:
+        allowed = {"created_at", "event_type", "severity", "module"}
+        if v not in allowed:
+            raise ValueError(f"sort_by must be one of: {allowed}")
+        return v
+
+
+# ============================================================================
+# Workload Log Response Models
+# ============================================================================
+
+
+class WorkloadLogEntry(BaseModel):
+    """Single workload log entry."""
+
+    id: UUID
+    workload_id: UUID
+    user_id: Optional[UUID] = None
+    user_email: Optional[str] = None
+    service_account_id: Optional[UUID] = None
+    service_account_name: Optional[str] = None
+    module: str
+    event_type: WorkloadLogEventType
+    severity: LogSeverity
+    message: str
+    details: Optional[dict[str, Any]] = None
+    ip_address: Optional[str] = None
+    request_id: Optional[UUID] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class WorkloadLogList(BaseModel):
+    """Paginated list of workload logs."""
+
+    items: list[WorkloadLogEntry]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class WorkloadLogUserStats(BaseModel):
+    """User statistics for workload logs."""
+
+    user_id: Optional[UUID]
+    email: Optional[str]
+    count: int
+
+
+class WorkloadLogStats(BaseModel):
+    """Aggregated statistics for workload logs."""
+
+    total_events: int
+    by_event_type: dict[str, int]
+    by_severity: dict[str, int]
+    by_module: dict[str, int]
+    by_user: list[WorkloadLogUserStats]
+    time_range: dict[str, Optional[datetime]]
+
+
+# ============================================================================
+# Request Context for Logging
+# ============================================================================
+
+
+class RequestContext(BaseModel):
+    """Context extracted from a request for logging purposes."""
+
+    user_id: Optional[UUID] = None
+    service_account_id: Optional[UUID] = None
+    module: str = "unknown"
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    request_id: UUID
+
+    class Config:
+        from_attributes = True
