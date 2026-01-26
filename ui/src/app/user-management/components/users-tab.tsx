@@ -43,12 +43,14 @@ import {
   updateUser,
   deleteUser,
   listRoles,
+  listGroups,
 } from "@/lib/api";
-import type { UserSummary, Role } from "@/types/auth";
+import type { UserSummary, Role, GroupSummary } from "@/types/auth";
 
 export function UsersTab() {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserSummary | null>(null);
@@ -57,6 +59,7 @@ export function UsersTab() {
     display_name: "",
     role_id: "",
     is_super_admin: false,
+    group_ids: [] as string[],
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,9 +67,14 @@ export function UsersTab() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [usersRes, rolesRes] = await Promise.all([listUsers(), listRoles()]);
+      const [usersRes, rolesRes, groupsRes] = await Promise.all([
+        listUsers(),
+        listRoles(),
+        listGroups(),
+      ]);
       if (usersRes.data) setUsers(usersRes.data.users);
       if (rolesRes.data) setRoles(rolesRes.data.roles);
+      if (groupsRes.data) setGroups(groupsRes.data.groups);
     } catch {
       setError("Failed to load users");
     }
@@ -79,7 +87,7 @@ export function UsersTab() {
 
   const openCreateDialog = () => {
     setEditingUser(null);
-    setFormData({ email: "", display_name: "", role_id: "", is_super_admin: false });
+    setFormData({ email: "", display_name: "", role_id: "", is_super_admin: false, group_ids: [] });
     setDialogOpen(true);
     setError(null);
   };
@@ -87,11 +95,16 @@ export function UsersTab() {
   const openEditDialog = (user: UserSummary) => {
     setEditingUser(user);
     const userRole = roles.find((r) => r.name === user.role_name);
+    // Map group names back to group IDs
+    const userGroupIds = groups
+      .filter((g) => user.group_names.includes(g.name))
+      .map((g) => g.id);
     setFormData({
       email: user.email,
       display_name: user.display_name || "",
       role_id: userRole?.id || "",
       is_super_admin: user.is_super_admin,
+      group_ids: userGroupIds,
     });
     setDialogOpen(true);
     setError(null);
@@ -106,6 +119,7 @@ export function UsersTab() {
           display_name: formData.display_name || undefined,
           role_id: formData.role_id || undefined,
           is_super_admin: formData.is_super_admin,
+          group_ids: formData.group_ids,
         });
       } else {
         await createUser({
@@ -113,6 +127,7 @@ export function UsersTab() {
           display_name: formData.display_name || undefined,
           role_id: formData.role_id || undefined,
           is_super_admin: formData.is_super_admin,
+          group_ids: formData.group_ids,
         });
       }
       setDialogOpen(false);
@@ -281,6 +296,33 @@ export function UsersTab() {
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Groups</Label>
+              <div className="border rounded-md p-3 space-y-2 max-h-[150px] overflow-y-auto">
+                {groups.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No groups available</p>
+                ) : (
+                  groups.map((group) => (
+                    <div key={group.id} className="flex items-center space-x-2">
+                      <Checkbox
+                        id={`group-${group.id}`}
+                        checked={formData.group_ids.includes(group.id)}
+                        onCheckedChange={(checked) => {
+                          if (checked) {
+                            setFormData({ ...formData, group_ids: [...formData.group_ids, group.id] });
+                          } else {
+                            setFormData({ ...formData, group_ids: formData.group_ids.filter((id) => id !== group.id) });
+                          }
+                        }}
+                      />
+                      <Label htmlFor={`group-${group.id}`} className="font-normal">
+                        {group.name}
+                      </Label>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
             <div className="flex items-center space-x-2">
               <Checkbox

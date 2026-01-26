@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { Loader2, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,17 +38,20 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import {
   listGroups,
+  getGroup,
   createGroup,
   updateGroup,
   deleteGroup,
   listRoles,
+  listUsers,
 } from "@/lib/api";
-import type { GroupSummary, Role, Permission } from "@/types/auth";
+import type { GroupSummary, Role, Permission, UserSummary } from "@/types/auth";
 import { PermissionMatrix } from "./permission-matrix";
 
 export function GroupsTab() {
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
+  const [users, setUsers] = useState<UserSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<GroupSummary | null>(null);
@@ -57,16 +60,23 @@ export function GroupsTab() {
     description: "",
     role_id: "" as string | null,
     permissions: [] as Permission[],
+    user_ids: [] as string[],
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadingMembers, setLoadingMembers] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [groupsRes, rolesRes] = await Promise.all([listGroups(), listRoles()]);
+      const [groupsRes, rolesRes, usersRes] = await Promise.all([
+        listGroups(),
+        listRoles(),
+        listUsers(),
+      ]);
       if (groupsRes.data) setGroups(groupsRes.data.groups);
       if (rolesRes.data) setRoles(rolesRes.data.roles);
+      if (usersRes.data) setUsers(usersRes.data.users);
     } catch {
       setError("Failed to load groups");
     }
@@ -79,21 +89,39 @@ export function GroupsTab() {
 
   const openCreateDialog = () => {
     setEditingGroup(null);
-    setFormData({ name: "", description: "", role_id: "", permissions: [] });
+    setFormData({ name: "", description: "", role_id: "", permissions: [], user_ids: [] });
     setDialogOpen(true);
     setError(null);
   };
 
-  const openEditDialog = (group: GroupSummary) => {
+  const openEditDialog = async (group: GroupSummary) => {
     setEditingGroup(group);
     setFormData({
       name: group.name,
       description: group.description || "",
       role_id: group.role_id || "",
       permissions: [],
+      user_ids: [],
     });
     setDialogOpen(true);
     setError(null);
+
+    // Fetch full group details to get members
+    setLoadingMembers(true);
+    try {
+      const res = await getGroup(group.id);
+      if (res.data) {
+        const groupData = res.data;
+        setFormData((prev) => ({
+          ...prev,
+          permissions: groupData.permissions || [],
+          user_ids: groupData.members.map((m: UserSummary) => m.id),
+        }));
+      }
+    } catch {
+      setError("Failed to load group members");
+    }
+    setLoadingMembers(false);
   };
 
   const handleSave = async () => {
@@ -106,6 +134,7 @@ export function GroupsTab() {
           description: formData.description || undefined,
           role_id: formData.role_id || null,
           permissions: formData.permissions,
+          user_ids: formData.user_ids,
         });
       } else {
         await createGroup({
@@ -113,6 +142,7 @@ export function GroupsTab() {
           description: formData.description || undefined,
           role_id: formData.role_id || null,
           permissions: formData.permissions,
+          user_ids: formData.user_ids,
         });
       }
       setDialogOpen(false);
@@ -291,6 +321,71 @@ export function GroupsTab() {
                 permissions={formData.permissions}
                 onChange={(permissions) => setFormData({ ...formData, permissions })}
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label>Members</Label>
+              <p className="text-sm text-muted-foreground">
+                Add or remove users from this group.
+              </p>
+              {loadingMembers ? (
+                <div className="flex items-center justify-center py-4">
+                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {/* Current members */}
+                  <div className="border rounded-md p-3 space-y-2 max-h-[150px] overflow-y-auto">
+                    {formData.user_ids.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No members</p>
+                    ) : (
+                      formData.user_ids.map((userId) => {
+                        const user = users.find((u) => u.id === userId);
+                        return (
+                          <div key={userId} className="flex items-center justify-between">
+                            <span className="text-sm">
+                              {user?.display_name || user?.email || userId}
+                            </span>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-6 w-6"
+                              onClick={() => setFormData({
+                                ...formData,
+                                user_ids: formData.user_ids.filter((id) => id !== userId),
+                              })}
+                            >
+                              <X className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  {/* Add member dropdown */}
+                  <Select
+                    value=""
+                    onValueChange={(userId) => {
+                      if (userId && !formData.user_ids.includes(userId)) {
+                        setFormData({ ...formData, user_ids: [...formData.user_ids, userId] });
+                      }
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Add a member..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {users
+                        .filter((u) => u.is_active && !formData.user_ids.includes(u.id))
+                        .map((user) => (
+                          <SelectItem key={user.id} value={user.id}>
+                            {user.display_name || user.email}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
           </div>
           <DialogFooter>
