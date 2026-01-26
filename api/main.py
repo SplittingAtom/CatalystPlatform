@@ -227,9 +227,14 @@ async def shutdown_event():
     import logging
     from core.db_pool import close_pool_manager
     from core.valkey_client import close_valkey_client
+    from api.routes.query import shutdown_executor
 
     logger = logging.getLogger(__name__)
     logger.info("Shutting down API server...")
+
+    # Close query thread pool executor
+    logger.info("Closing query thread pool executor...")
+    shutdown_executor()
 
     # Close database connection pools
     logger.info("Closing database connection pools...")

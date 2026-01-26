@@ -5,6 +5,7 @@ This allows the server to handle more concurrent requests efficiently.
 """
 
 import asyncio
+import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,8 @@ from core.query import (
     query_table,
     sanitize_for_json,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/query", tags=["Query"])
 
@@ -40,6 +43,14 @@ def _get_executor() -> ThreadPoolExecutor:
             thread_name_prefix="query_"
         )
     return _query_executor
+
+
+def shutdown_executor() -> None:
+    """Shutdown the query thread pool executor."""
+    global _query_executor
+    if _query_executor is not None:
+        _query_executor.shutdown(wait=True)
+        _query_executor = None
 
 
 def get_catalog() -> Catalog:
@@ -71,19 +82,27 @@ class QueryRequest(BaseModel):
 
 def _execute_sql_sync(catalog: Catalog, sql: str) -> dict:
     """Execute SQL query synchronously (runs in thread pool)."""
+    logger.info(f"Executing SQL query: {sql[:100]}{'...' if len(sql) > 100 else ''}")
     start_time = time.perf_counter()
-    result = query_sql(catalog, sql)
-    execution_time_ms = (time.perf_counter() - start_time) * 1000
 
-    schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
-    data = sanitize_for_json(result.to_pydict())
+    try:
+        result = query_sql(catalog, sql)
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
 
-    return {
-        "schema": schema,
-        "data": data,
-        "row_count": result.num_rows,
-        "execution_time_ms": round(execution_time_ms, 2),
-    }
+        schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
+        data = sanitize_for_json(result.to_pydict())
+
+        logger.info(f"Query completed: {result.num_rows} rows in {execution_time_ms:.1f}ms")
+        return {
+            "schema": schema,
+            "data": data,
+            "row_count": result.num_rows,
+            "execution_time_ms": round(execution_time_ms, 2),
+        }
+    except Exception as e:
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
+        logger.error(f"Query failed after {execution_time_ms:.1f}ms: {e}")
+        raise
 
 
 def _execute_table_query_sync(
@@ -132,7 +151,12 @@ async def execute_sql_query(request: SQLQueryRequest):
             request.sql
         )
         return result
+    except RuntimeError as e:
+        # Table loading errors
+        logger.error(f"Table loading error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     except Exception as e:
+        logger.error(f"Query error: {e}")
         raise HTTPException(status_code=400, detail=str(e))
 
 

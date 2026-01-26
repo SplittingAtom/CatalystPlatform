@@ -277,94 +277,115 @@ def query_sql(
         Memory Limits: DuckDB is configured with memory limits from settings
         to prevent out-of-memory issues. See DUCKDB_MEMORY_LIMIT env var.
     """
+    import logging
     import duckdb
     from config.settings import get_duckdb_config
+
+    logger = logging.getLogger(__name__)
 
     # Get DuckDB configuration
     duckdb_config = get_duckdb_config()
 
-    # Build set of all available tables
-    available_tables: set[str] = set()
-    for namespace in catalog.list_namespaces():
-        for table_name in catalog.list_tables(namespace):
-            available_tables.add(f"{namespace}.{table_name}".lower())
-
-    # Extract only the tables referenced in the SQL
-    referenced_tables = _extract_table_references(sql, available_tables)
-
-    if not referenced_tables:
-        # If no tables detected, try executing anyway (might be a simple query)
-        # Fall back to loading all tables only if regex extraction fails
-        referenced_tables = available_tables
-
-    # Create DuckDB connection with configuration
+    # Create DuckDB connection with configuration FIRST (before any catalog operations)
+    # This allows simple queries like "SELECT 1" to work without loading tables
     con = duckdb.connect()
 
-    # Configure DuckDB memory and performance settings
-    con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-    if duckdb_config.threads > 0:
-        con.execute(f"SET threads={duckdb_config.threads}")
-    con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
-    created_databases: set[str] = set()
-    created_schemas: set[str] = set()
+    try:
+        # Configure DuckDB memory and performance settings
+        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
+        if duckdb_config.threads > 0:
+            con.execute(f"SET threads={duckdb_config.threads}")
+        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
 
-    # Load only referenced tables
-    for full_table_name in referenced_tables:
-        parts = full_table_name.split(".")
-        if len(parts) != 3:
-            continue
+        # Check if SQL appears to reference any tables (has FROM/JOIN/INTO keywords)
+        sql_upper = sql.upper()
+        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
 
-        db_name, schema_name, table_name = parts
+        referenced_tables: set[str] = set()
 
-        # Create/attach database if not exists
-        if db_name not in created_databases:
-            con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
-            created_databases.add(db_name)
+        if has_table_refs:
+            # Only enumerate catalog tables if SQL appears to reference them
+            try:
+                available_tables: set[str] = set()
+                for namespace in catalog.list_namespaces():
+                    for table_name in catalog.list_tables(namespace):
+                        available_tables.add(f"{namespace}.{table_name}".lower())
 
-        # Create schema within database if not exists
-        schema_key = f"{db_name}.{schema_name}"
-        if schema_key not in created_schemas:
-            con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
-            created_schemas.add(schema_key)
+                # Extract only the tables referenced in the SQL
+                referenced_tables = _extract_table_references(sql, available_tables)
+                logger.debug(f"Found {len(referenced_tables)} table references in SQL")
+            except Exception as e:
+                logger.warning(f"Error enumerating catalog tables: {e}")
+                # Continue anyway - SQL might still work if tables aren't needed
 
-        # Load the table from Iceberg
-        try:
-            iceberg_table = catalog.get_table(full_table_name)
+        created_databases: set[str] = set()
+        created_schemas: set[str] = set()
 
-            # Extract timestamp filters for partition pruning
-            schema = iceberg_table.schema()
-            column_names = {field.name for field in schema.fields}
-            row_filter = _extract_timestamp_filters(sql, column_names)
+        # Load only referenced tables (empty set means no tables to load)
+        for full_table_name in referenced_tables:
+            parts = full_table_name.split(".")
+            if len(parts) != 3:
+                continue
 
-            # Apply filter during scan if available (enables partition pruning)
-            if row_filter is not None:
-                scan = iceberg_table.scan(row_filter=row_filter)
-            else:
-                scan = iceberg_table.scan()
+            db_name, schema_name, table_name = parts
 
-            arrow_table = scan.to_arrow()
+            # Create/attach database if not exists
+            if db_name not in created_databases:
+                con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
+                created_databases.add(db_name)
 
-            # Register Arrow table as temp view, then create table in target schema
-            temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-            con.register(temp_name, arrow_table)
-            con.execute(
-                f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
-                f"AS SELECT * FROM {temp_name}"
-            )
-            con.execute(f"DROP VIEW {temp_name}")
-        except Exception as e:
-            # Log but continue - table might not exist or have issues
-            pass
+            # Create schema within database if not exists
+            schema_key = f"{db_name}.{schema_name}"
+            if schema_key not in created_schemas:
+                con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
+                created_schemas.add(schema_key)
 
-    # Execute SQL directly - users reference tables as database.schema.table
-    result = con.execute(sql).fetch_arrow_table()
+            # Load the table from Iceberg
+            try:
+                logger.info(f"Loading table: {full_table_name}")
+                iceberg_table = catalog.get_table(full_table_name)
 
-    # Apply max result rows limit if configured
-    if duckdb_config.max_result_rows > 0 and result.num_rows > duckdb_config.max_result_rows:
-        result = result.slice(0, duckdb_config.max_result_rows)
+                # Extract timestamp filters for partition pruning
+                schema = iceberg_table.schema()
+                column_names = {field.name for field in schema.fields}
+                row_filter = _extract_timestamp_filters(sql, column_names)
 
-    con.close()
-    return result
+                # Apply filter during scan if available (enables partition pruning)
+                if row_filter is not None:
+                    logger.debug(f"Applying partition filter to {full_table_name}")
+                    scan = iceberg_table.scan(row_filter=row_filter)
+                else:
+                    scan = iceberg_table.scan()
+
+                # Load table data - this is the memory-intensive operation
+                logger.debug(f"Scanning table {full_table_name} to Arrow...")
+                arrow_table = scan.to_arrow()
+                logger.info(f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows")
+
+                # Register Arrow table as temp view, then create table in target schema
+                temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
+                con.register(temp_name, arrow_table)
+                con.execute(
+                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
+                    f"AS SELECT * FROM {temp_name}"
+                )
+                con.execute(f"DROP VIEW {temp_name}")
+                logger.debug(f"Registered {full_table_name} with DuckDB")
+            except Exception as e:
+                # Log the error - table might not exist or have issues
+                logger.error(f"Failed to load table {full_table_name}: {e}")
+                raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
+
+        # Execute SQL directly - users reference tables as database.schema.table
+        result = con.execute(sql).fetch_arrow_table()
+
+        # Apply max result rows limit if configured
+        if duckdb_config.max_result_rows > 0 and result.num_rows > duckdb_config.max_result_rows:
+            result = result.slice(0, duckdb_config.max_result_rows)
+
+        return result
+    finally:
+        con.close()
 
 
 def get_table_schema(
