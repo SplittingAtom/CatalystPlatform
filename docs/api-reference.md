@@ -846,6 +846,125 @@ Drop a table (admin only).
 {"status": "dropped"}
 ```
 
+## Catalog
+
+Catalog endpoints provide metadata about domains, databases, and tables. These endpoints automatically resolve the correct S3 bucket credentials based on the namespace's quality tier (bronze/silver/gold).
+
+### GET /catalog/tree
+Get full catalog hierarchy as a tree structure.
+
+**Response:**
+```json
+{
+  "baseball": {
+    "databases": {
+      "mlb": {
+        "tables": ["batting", "pitching", "people"],
+        "quality": "silver"
+      }
+    }
+  }
+}
+```
+
+### GET /catalog/domain/{domain}
+Get information about a domain.
+
+**Response:**
+```json
+{
+  "domain": "baseball",
+  "database_count": 1,
+  "table_count": 27,
+  "databases": [
+    {"name": "mlb", "table_count": 27}
+  ]
+}
+```
+
+### GET /catalog/database/{domain}/{database}
+Get information about a database namespace.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| include_snapshots | bool | false | If true, load full table metadata (slower). If false, return table names only (fast). |
+
+**Response (include_snapshots=false, default):**
+```json
+{
+  "namespace": "baseball.mlb",
+  "domain": "baseball",
+  "database": "mlb",
+  "properties": {"domain": "baseball", "quality": "silver"},
+  "table_count": 27,
+  "tables": [
+    {"name": "batting"},
+    {"name": "pitching"}
+  ]
+}
+```
+
+**Response (include_snapshots=true):**
+```json
+{
+  "namespace": "baseball.mlb",
+  "domain": "baseball",
+  "database": "mlb",
+  "properties": {"domain": "baseball", "quality": "silver"},
+  "table_count": 27,
+  "tables": [
+    {
+      "name": "batting",
+      "location": "s3://catalystsilver/warehouse/baseball.mlb/batting",
+      "current_snapshot_id": 4974755005658001309,
+      "last_updated_ms": 1769385335314
+    }
+  ]
+}
+```
+
+**Performance:**
+- Fast path (default): ~0.08s for 27 tables
+- With snapshots: ~1.7s for 27 tables
+
+### GET /catalog/table/{domain}/{database}/{table_name}
+Get comprehensive table metadata including schema and snapshots.
+
+**Response:**
+```json
+{
+  "identifier": "baseball.mlb.batting",
+  "domain": "baseball",
+  "database": "mlb",
+  "table": "batting",
+  "location": "s3://catalystsilver/warehouse/baseball.mlb/batting",
+  "properties": {
+    "quality": "silver",
+    "storage.bucket": "catalystsilver",
+    "storage.resolution_method": "tier"
+  },
+  "schema": [
+    {"field_id": 1, "name": "player_id", "type": "string", "nullable": true},
+    {"field_id": 2, "name": "year_id", "type": "long", "nullable": true}
+  ],
+  "current_snapshot_id": 4974755005658001309,
+  "last_updated_ms": 1769385335314,
+  "snapshot_count": 1,
+  "snapshots": [
+    {
+      "snapshot_id": 4974755005658001309,
+      "parent_snapshot_id": null,
+      "timestamp_ms": 1769385335314,
+      "operation": "append",
+      "summary": {"added-records": "128598", "total-records": "128598"}
+    }
+  ]
+}
+```
+
+**Note:** Table loading automatically uses the correct S3 bucket credentials based on the namespace's quality tier. The `storage.bucket` and `storage.resolution_method` properties indicate which bucket was used.
+
 ## Ingestion
 
 ### POST /ingest/preview

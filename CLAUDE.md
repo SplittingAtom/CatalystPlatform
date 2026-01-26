@@ -170,6 +170,14 @@ SELECT * FROM baseball.bronze.batting LIMIT 10
 - **Per-module authentication**: When auth is enabled, individual modules can be configured for public access
 - See [docs/authentication.md](docs/authentication.md) and [docs/personal-api-keys.md](docs/personal-api-keys.md)
 
+### Multi-Bucket Storage
+Tables are stored in different S3 buckets based on their quality tier:
+- `catalystbronze` - Bronze tier (raw data)
+- `catalystsilver` - Silver tier (cleaned data)
+- `catalyst` - Gold tier (aggregated data)
+
+Each bucket has its own credentials stored in the `storage_buckets` table. When loading tables via the catalog API, credentials are automatically resolved based on the namespace's `quality` property.
+
 ### Configuration
 - Environment variables in `.env` (use `.env.example` as template)
 - Database-backed config via `/config/v2/*` endpoints
