@@ -18,6 +18,7 @@ from core.ingestion import (
     ingest_dataframe,
     normalize_column_name,
 )
+from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
 from core.query import sanitize_for_json
 from models import Database, Domain, Quality, Table
 from models.storage import BucketResolution, StorageTier
@@ -239,12 +240,18 @@ async def ingest_csv(
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
 
-    content = await file.read()
-    parse_options = pcsv.ParseOptions(delimiter=delimiter)
-    df = pcsv.read_csv(io.BytesIO(content), parse_options=parse_options)
+    try:
+        content = await file.read()
+        parse_options = pcsv.ParseOptions(delimiter=delimiter)
+        df = pcsv.read_csv(io.BytesIO(content), parse_options=parse_options)
 
-    rows = ingest_dataframe(catalog, table_identifier, df, mode)
-    return {"rows_ingested": rows, "table": table_identifier}
+        rows = ingest_dataframe(catalog, table_identifier, df, mode)
+        INGESTION_TOTAL.labels(source_type="csv", status="success").inc()
+        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+        return {"rows_ingested": rows, "table": table_identifier}
+    except Exception as e:
+        INGESTION_TOTAL.labels(source_type="csv", status="error").inc()
+        raise
 
 
 @router.post("/{namespace:path}/{table_name}/json")
@@ -258,11 +265,17 @@ async def ingest_json(
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
 
-    content = await file.read()
-    df = pjson.read_json(io.BytesIO(content))
+    try:
+        content = await file.read()
+        df = pjson.read_json(io.BytesIO(content))
 
-    rows = ingest_dataframe(catalog, table_identifier, df, mode)
-    return {"rows_ingested": rows, "table": table_identifier}
+        rows = ingest_dataframe(catalog, table_identifier, df, mode)
+        INGESTION_TOTAL.labels(source_type="json", status="success").inc()
+        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+        return {"rows_ingested": rows, "table": table_identifier}
+    except Exception as e:
+        INGESTION_TOTAL.labels(source_type="json", status="error").inc()
+        raise
 
 
 @router.post("/{namespace:path}/{table_name}/parquet")
@@ -276,11 +289,17 @@ async def ingest_parquet(
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
 
-    content = await file.read()
-    df = pq.read_table(io.BytesIO(content))
+    try:
+        content = await file.read()
+        df = pq.read_table(io.BytesIO(content))
 
-    rows = ingest_dataframe(catalog, table_identifier, df, mode)
-    return {"rows_ingested": rows, "table": table_identifier}
+        rows = ingest_dataframe(catalog, table_identifier, df, mode)
+        INGESTION_TOTAL.labels(source_type="parquet", status="success").inc()
+        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+        return {"rows_ingested": rows, "table": table_identifier}
+    except Exception as e:
+        INGESTION_TOTAL.labels(source_type="parquet", status="error").inc()
+        raise
 
 
 @router.post("/bulk")
@@ -682,4 +701,6 @@ async def ingest_from_api(
         df = df.rename_columns(new_names)
 
     rows = ingest_dataframe(catalog, table_identifier, df, request.mode)
+    INGESTION_TOTAL.labels(source_type="api", status="success").inc()
+    INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
     return {"rows_ingested": rows, "table": table_identifier}

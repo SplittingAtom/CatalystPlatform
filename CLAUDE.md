@@ -205,6 +205,7 @@ All data endpoints return JSON with columnar data:
 | [docs/authentication.md](docs/authentication.md) | Auth system and permissions |
 | [docs/personal-api-keys.md](docs/personal-api-keys.md) | Self-service API keys for automation |
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
+| [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/wrangling.md](docs/wrangling.md) | Polars transformation operations |
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |

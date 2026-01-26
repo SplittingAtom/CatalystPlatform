@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from core.catalog import Catalog
+from core.metrics import QUERY_EXECUTION_TOTAL
 from core.query import (
     count_rows,
     query_sql,
@@ -93,6 +94,7 @@ def _execute_sql_sync(catalog: Catalog, sql: str) -> dict:
         data = sanitize_for_json(result.to_pydict())
 
         logger.info(f"Query completed: {result.num_rows} rows in {execution_time_ms:.1f}ms")
+        QUERY_EXECUTION_TOTAL.labels(status="success").inc()
         return {
             "schema": schema,
             "data": data,
@@ -102,6 +104,7 @@ def _execute_sql_sync(catalog: Catalog, sql: str) -> dict:
     except Exception as e:
         execution_time_ms = (time.perf_counter() - start_time) * 1000
         logger.error(f"Query failed after {execution_time_ms:.1f}ms: {e}")
+        QUERY_EXECUTION_TOTAL.labels(status="error").inc()
         raise
 
 
