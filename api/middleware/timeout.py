@@ -1,0 +1,155 @@
+"""Request timeout middleware for Catalyst Data Platform.
+
+This middleware enforces request timeouts to prevent slow requests from
+blocking worker threads indefinitely. Different endpoints can have
+different timeout configurations based on their expected execution time.
+"""
+
+import asyncio
+import logging
+import os
+from typing import Callable, Optional
+
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+logger = logging.getLogger(__name__)
+
+
+class TimeoutConfig:
+    """Configuration for request timeouts."""
+
+    def __init__(self):
+        # Default timeout for most requests (seconds)
+        self.default_timeout = float(os.getenv("REQUEST_TIMEOUT", "30.0"))
+
+        # Timeout for SQL query execution
+        self.query_timeout = float(os.getenv("QUERY_TIMEOUT", "120.0"))
+
+        # Timeout for data ingestion operations
+        self.ingestion_timeout = float(os.getenv("INGESTION_TIMEOUT", "300.0"))
+
+        # Timeout for function execution
+        self.function_timeout = float(os.getenv("FUNCTION_TIMEOUT", "60.0"))
+
+        # Timeout for polars wrangling operations
+        self.wrangling_timeout = float(os.getenv("WRANGLING_TIMEOUT", "120.0"))
+
+        # Endpoints that should never timeout (streaming, websockets, etc.)
+        self.exempt_paths: set[str] = {
+            "/health",
+            "/metrics",
+            "/docs",
+            "/openapi.json",
+            "/redoc",
+        }
+
+        # Path prefix to timeout mapping
+        self.path_timeouts: dict[str, float] = {
+            "/query/sql": self.query_timeout,
+            "/query": self.query_timeout,
+            "/ingest": self.ingestion_timeout,
+            "/functions": self.function_timeout,
+            "/polars": self.wrangling_timeout,
+            "/scheduler/jobs": self.function_timeout,
+        }
+
+    def get_timeout_for_path(self, path: str) -> Optional[float]:
+        """Get the timeout for a specific path.
+
+        Args:
+            path: The request path.
+
+        Returns:
+            Timeout in seconds, or None if the path is exempt.
+        """
+        # Check exempt paths
+        if path in self.exempt_paths:
+            return None
+
+        # Check path prefix timeouts
+        for prefix, timeout in self.path_timeouts.items():
+            if path.startswith(prefix):
+                return timeout
+
+        return self.default_timeout
+
+
+class TimeoutMiddleware(BaseHTTPMiddleware):
+    """Middleware that enforces request timeouts.
+
+    This middleware wraps request handling in an asyncio timeout.
+    If the request takes longer than the configured timeout, it
+    returns a 504 Gateway Timeout response.
+
+    Note: This only works reliably with async route handlers.
+    Sync route handlers run in a thread pool and cannot be easily
+    cancelled - they will continue running but the client will
+    receive the timeout response.
+    """
+
+    def __init__(self, app, config: Optional[TimeoutConfig] = None):
+        """Initialize the middleware.
+
+        Args:
+            app: The ASGI application.
+            config: Timeout configuration. If None, uses defaults.
+        """
+        super().__init__(app)
+        self.config = config or TimeoutConfig()
+        self._enabled = os.getenv("REQUEST_TIMEOUT_ENABLED", "true").lower() == "true"
+
+    async def dispatch(
+        self, request: Request, call_next: Callable
+    ) -> Response:
+        """Process the request with timeout enforcement.
+
+        Args:
+            request: The incoming request.
+            call_next: The next middleware/handler in the chain.
+
+        Returns:
+            The response, or a 504 if timeout occurred.
+        """
+        if not self._enabled:
+            return await call_next(request)
+
+        timeout = self.config.get_timeout_for_path(request.url.path)
+
+        # No timeout for exempt paths
+        if timeout is None:
+            return await call_next(request)
+
+        try:
+            response = await asyncio.wait_for(
+                call_next(request),
+                timeout=timeout
+            )
+            return response
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"Request timeout after {timeout}s: "
+                f"{request.method} {request.url.path}"
+            )
+            return JSONResponse(
+                status_code=504,
+                content={
+                    "detail": f"Request timed out after {timeout} seconds",
+                    "error": "gateway_timeout",
+                    "path": request.url.path,
+                    "timeout_seconds": timeout,
+                },
+            )
+        except Exception as e:
+            # Let other exceptions propagate normally
+            raise
+
+
+def get_timeout_config() -> TimeoutConfig:
+    """Get the timeout configuration singleton.
+
+    Returns:
+        TimeoutConfig instance.
+    """
+    return TimeoutConfig()

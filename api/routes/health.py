@@ -25,7 +25,51 @@ class WorkloadLogEntry(BaseModel):
 
 @router.get("/health")
 def health_check():
-    """Health check endpoint."""
+    """Health check endpoint with connection pool status."""
+    from core.db_pool import get_pool_manager
+
+    try:
+        pool_manager = get_pool_manager()
+        pool_health = pool_manager.health_check()
+        pool_stats = pool_manager.get_stats()
+
+        # Determine overall health based on database connectivity
+        app_db_healthy = pool_health.get("app_db", {}).get("healthy", False)
+        catalog_db_healthy = pool_health.get("catalog_db", {}).get("healthy", False)
+
+        # Overall status is healthy if at least app_db is working
+        overall_status = "healthy" if app_db_healthy else "degraded"
+
+        return {
+            "status": overall_status,
+            "checks": {
+                "app_db": {
+                    "healthy": app_db_healthy,
+                    "error": pool_health.get("app_db", {}).get("error"),
+                },
+                "catalog_db": {
+                    "healthy": catalog_db_healthy,
+                    "error": pool_health.get("catalog_db", {}).get("error"),
+                },
+            },
+            "pool": {
+                "config": pool_stats.get("config", {}),
+                "app_db": pool_stats.get("pools", {}).get("app_db", {}),
+                "catalog_db": pool_stats.get("pools", {}).get("catalog_db", {}),
+            },
+        }
+    except Exception as e:
+        return {
+            "status": "unhealthy",
+            "error": str(e),
+            "checks": {},
+            "pool": {},
+        }
+
+
+@router.get("/health/simple")
+def health_check_simple():
+    """Simple health check endpoint for load balancers."""
     return {"status": "healthy"}
 
 
@@ -198,9 +242,22 @@ def get_storage_breakdown():
             # Get bucket with credentials
             bucket_with_creds = repo.get_bucket_with_credentials(bucket.id)
 
-            # Use bucket-specific credentials or fall back to env
-            access_key = bucket_with_creds.access_key_id if bucket_with_creds and bucket_with_creds.access_key_id else os.getenv("S3_ACCESS_KEY", "")
-            secret_key = bucket_with_creds.secret_access_key if bucket_with_creds and bucket_with_creds.secret_access_key else os.getenv("S3_SECRET_KEY", "")
+            # Require bucket-specific credentials - no env fallback
+            if not bucket_with_creds or not bucket_with_creds.access_key_id or not bucket_with_creds.secret_access_key:
+                bucket_breakdowns.append({
+                    "bucket_id": str(bucket.id),
+                    "name": bucket.name,
+                    "tiers": bucket.tiers,
+                    "is_default": bucket.is_default,
+                    "status": bucket.status,
+                    "error": "Bucket credentials not configured",
+                    "total_bytes": 0,
+                    "object_count": 0,
+                })
+                continue
+
+            access_key = bucket_with_creds.access_key_id
+            secret_key = bucket_with_creds.secret_access_key
 
             bucket_info = _get_bucket_size(
                 bucket_name=bucket.bucket_name,

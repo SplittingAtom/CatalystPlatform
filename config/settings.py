@@ -4,10 +4,41 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
+from enum import Enum
 from functools import lru_cache
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+
+class ConfigSource(Enum):
+    """Indicates where a configuration value was loaded from."""
+
+    DATABASE = "database"
+    ENVIRONMENT = "environment"
+    DEFAULT = "default"
+    CACHE = "cache"
+
+
+@dataclass
+class ConfigValue:
+    """Configuration value with source tracking."""
+
+    value: Any
+    source: ConfigSource
+    key: str
+    env_var: Optional[str] = None
+    cached_at: Optional[float] = None
+
+    def to_dict(self) -> dict:
+        """Convert to dictionary for API responses."""
+        return {
+            "value": self.value,
+            "source": self.source.value,
+            "key": self.key,
+            "env_var": self.env_var,
+            "cached": self.cached_at is not None,
+        }
 
 
 @dataclass
@@ -226,6 +257,33 @@ class DuckDBConfig:
 
 
 @dataclass
+class WorkerConfig:
+    """Worker and connection pool configuration for scalability.
+
+    These settings control how the API server handles concurrent requests
+    and manages database connections.
+    """
+
+    # Connection pool settings
+    pool_enabled: bool = os.getenv("DB_POOL_ENABLED", "true").lower() == "true"
+    pool_min_connections: int = int(os.getenv("DB_POOL_MIN", "2"))
+    pool_max_connections: int = int(os.getenv("DB_POOL_MAX", "10"))
+    pool_acquisition_timeout: float = float(os.getenv("DB_POOL_TIMEOUT", "30.0"))
+
+    # Request timeout settings (seconds)
+    timeout_enabled: bool = os.getenv("REQUEST_TIMEOUT_ENABLED", "true").lower() == "true"
+    default_timeout: float = float(os.getenv("REQUEST_TIMEOUT", "30.0"))
+    query_timeout: float = float(os.getenv("QUERY_TIMEOUT", "120.0"))
+    ingestion_timeout: float = float(os.getenv("INGESTION_TIMEOUT", "300.0"))
+    function_timeout: float = float(os.getenv("FUNCTION_TIMEOUT", "60.0"))
+    wrangling_timeout: float = float(os.getenv("WRANGLING_TIMEOUT", "120.0"))
+
+    # Thread pool settings for async operations
+    query_thread_pool_size: int = int(os.getenv("QUERY_THREAD_POOL_SIZE", "4"))
+    catalog_thread_pool_size: int = int(os.getenv("CATALOG_THREAD_POOL_SIZE", "4"))
+
+
+@dataclass
 class SchedulerConfig:
     """Scheduler background execution configuration."""
 
@@ -265,6 +323,7 @@ class Settings:
     cors: CorsConfig = field(default_factory=CorsConfig)
     app_db: AppDbConfig = field(default_factory=AppDbConfig)
     duckdb: DuckDBConfig = field(default_factory=DuckDBConfig)
+    worker: WorkerConfig = field(default_factory=WorkerConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
 
     @classmethod
@@ -417,14 +476,88 @@ class HybridConfigLoader:
         # Try database first
         value = self._get_from_db(key)
         if value is not None:
+            logger.debug(f"Config '{key}' loaded from database")
             self._cache[cache_key] = (value, time.time())
             return value
 
         # Fallback to environment
         value = self._get_from_env(key, default)
         if value is not None:
+            logger.warning(
+                f"Config '{key}' not found in database, using environment variable fallback"
+            )
             self._cache[cache_key] = (value, time.time())
+        else:
+            logger.warning(
+                f"Config '{key}' not found in database or environment, using default: {default}"
+            )
         return value
+
+    def get_with_source(self, key: str, default: Any = None) -> ConfigValue:
+        """
+        Get configuration value with source information.
+
+        Args:
+            key: Configuration key in dot notation (e.g., 's3.endpoint')
+            default: Default value if not found
+
+        Returns:
+            ConfigValue with value and source information
+        """
+        cache_key = f"{key}:{self._environment}"
+
+        # Check cache first
+        if cache_key in self._cache:
+            value, timestamp = self._cache[cache_key]
+            if time.time() - timestamp < self._cache_ttl:
+                # Note: We don't know original source from cache, mark as cached
+                return ConfigValue(
+                    value=value,
+                    source=ConfigSource.CACHE,
+                    key=key,
+                    cached_at=timestamp,
+                )
+
+        # Try database first
+        db_value = self._get_from_db(key)
+        if db_value is not None:
+            self._cache[cache_key] = (db_value, time.time())
+            return ConfigValue(
+                value=db_value,
+                source=ConfigSource.DATABASE,
+                key=key,
+            )
+
+        # Try environment variable
+        env_key = CONFIG_KEY_MAPPING.get(key, key.upper().replace(".", "_"))
+        env_value = os.getenv(env_key)
+        if env_value is not None:
+            self._cache[cache_key] = (env_value, time.time())
+            return ConfigValue(
+                value=env_value,
+                source=ConfigSource.ENVIRONMENT,
+                key=key,
+                env_var=env_key,
+            )
+
+        # Return default
+        return ConfigValue(
+            value=default,
+            source=ConfigSource.DEFAULT,
+            key=key,
+        )
+
+    def get_all_sources(self) -> dict[str, ConfigValue]:
+        """
+        Get all known configuration keys with their sources.
+
+        Returns:
+            Dictionary mapping config keys to ConfigValue objects
+        """
+        sources = {}
+        for key in CONFIG_KEY_MAPPING.keys():
+            sources[key] = self.get_with_source(key)
+        return sources
 
     def invalidate_cache(self, key: Optional[str] = None) -> list[str]:
         """
@@ -537,32 +670,84 @@ def invalidate_settings_cache() -> list[str]:
     return []
 
 
-def is_feature_enabled(flag_key: str) -> bool:
+def is_feature_enabled(flag_key: str, strict: bool = False) -> bool:
     """
     Check if a feature flag is enabled.
 
     Args:
         flag_key: Feature flag key
+        strict: If True, raise error instead of falling back to environment.
+                Use for security-critical flags where env fallback could be dangerous.
 
     Returns:
         True if enabled, False otherwise
+
+    Raises:
+        RuntimeError: If strict=True and database is unavailable or flag not found
     """
     loader = get_hybrid_loader()
 
     if loader.is_db_available() and loader._repository:
         try:
             return loader._repository.is_flag_enabled(flag_key)
-        except Exception:
-            pass
+        except Exception as e:
+            if strict:
+                raise RuntimeError(
+                    f"Cannot load feature flag '{flag_key}' from database: {e}. "
+                    "Strict mode is enabled - environment fallback is not allowed."
+                )
+            logger.warning(
+                f"Database error checking feature flag '{flag_key}': {e}, "
+                "falling back to environment variable"
+            )
+
+    # Database unavailable
+    if strict:
+        raise RuntimeError(
+            f"Feature flag '{flag_key}' cannot be loaded - database is unavailable. "
+            "Strict mode is enabled - environment fallback is not allowed. "
+            "Ensure the database is accessible or disable strict mode."
+        )
 
     # Fallback to environment variable
     env_key = f"FEATURE_{flag_key.upper()}"
-    return os.getenv(env_key, "false").lower() == "true"
+    env_value = os.getenv(env_key, "false").lower() == "true"
+
+    if not loader.is_db_available():
+        logger.warning(
+            f"Feature flag '{flag_key}' loaded from environment ({env_key}={env_value}) "
+            "because database is unavailable"
+        )
+
+    return env_value
+
+
+def is_feature_enabled_strict(flag_key: str) -> bool:
+    """
+    Check if a feature flag is enabled (strict mode).
+
+    Use this for security-critical flags where falling back to environment
+    variables could be dangerous (e.g., auth_enabled in high-security environments).
+
+    Args:
+        flag_key: Feature flag key
+
+    Returns:
+        True if enabled, False otherwise
+
+    Raises:
+        RuntimeError: If database is unavailable or flag cannot be loaded
+    """
+    return is_feature_enabled(flag_key, strict=True)
 
 
 def is_auth_enabled() -> bool:
     """
     Check if authentication is enabled.
+
+    Note: This uses non-strict mode for backwards compatibility.
+    For high-security environments, consider using:
+        is_feature_enabled("auth_enabled", strict=True)
 
     Returns:
         True if FEATURE_AUTH_ENABLED is true, False otherwise
@@ -611,6 +796,17 @@ def get_duckdb_config() -> DuckDBConfig:
     """
     settings = get_settings()
     return settings.duckdb
+
+
+def get_worker_config() -> WorkerConfig:
+    """
+    Get the worker configuration.
+
+    Returns:
+        WorkerConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.worker
 
 
 def get_platform_config() -> PlatformConfig:

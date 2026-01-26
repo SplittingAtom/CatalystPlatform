@@ -1,5 +1,12 @@
-"""Table management endpoints."""
+"""Table management endpoints with async execution for improved scalability.
 
+Catalog operations that may be slow (tree building, metadata loading) run in
+a thread pool to prevent blocking the async event loop.
+"""
+
+import asyncio
+import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -9,6 +16,21 @@ from core.catalog import Catalog
 from models import Database, Domain, Quality, Table
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
+
+# Thread pool for catalog operations
+_catalog_executor: Optional[ThreadPoolExecutor] = None
+
+
+def _get_executor() -> ThreadPoolExecutor:
+    """Get or create the catalog thread pool executor."""
+    global _catalog_executor
+    if _catalog_executor is None:
+        max_workers = int(os.getenv("CATALOG_THREAD_POOL_SIZE", "4"))
+        _catalog_executor = ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix="catalog_"
+        )
+    return _catalog_executor
 
 # Global catalog instance
 _catalog: Optional[Catalog] = None
@@ -64,25 +86,52 @@ class CreateTableRequest(BaseModel):
 
 
 @router.get("")
-def list_all_tables():
-    """List all tables across all namespaces."""
+async def list_all_tables():
+    """List all tables across all namespaces.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
-    return {"tables": catalog.list_all_tables()}
+    loop = asyncio.get_event_loop()
+
+    tables = await loop.run_in_executor(
+        _get_executor(),
+        catalog.list_all_tables
+    )
+    return {"tables": tables}
 
 
 @router.get("/catalog/tree")
-def get_catalog_tree():
-    """Get full catalog hierarchy as a tree."""
+async def get_catalog_tree():
+    """Get full catalog hierarchy as a tree.
+
+    Runs in thread pool as this can be slow for large catalogs.
+    """
     catalog = get_catalog()
-    return {"tree": catalog.get_catalog_tree()}
+    loop = asyncio.get_event_loop()
+
+    tree = await loop.run_in_executor(
+        _get_executor(),
+        catalog.get_catalog_tree
+    )
+    return {"tree": tree}
 
 
 @router.get("/catalog/domain/{domain}")
-def get_domain_info(domain: str):
-    """Get information about a domain."""
+async def get_domain_info(domain: str):
+    """Get information about a domain.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
     try:
-        info = catalog.get_domain_info(domain)
+        info = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_domain_info,
+            domain
+        )
         if info["database_count"] == 0:
             raise HTTPException(status_code=404, detail=f"Domain not found: {domain}")
         return info
@@ -93,23 +142,47 @@ def get_domain_info(domain: str):
 
 
 @router.get("/catalog/database/{domain}/{database}")
-def get_database_info(domain: str, database: str):
-    """Get information about a database namespace."""
+async def get_database_info(domain: str, database: str, include_snapshots: bool = False):
+    """Get information about a database namespace.
+
+    Args:
+        domain: The domain name
+        database: The database name
+        include_snapshots: If True, load full table metadata including snapshots (slower).
+                          If False (default), only return table names for fast listing.
+
+    Runs in thread pool as metadata loading can be slow.
+    """
     catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
     try:
-        info = catalog.get_database_info(domain, database)
+        info = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.get_database_info(domain, database, include_snapshots=include_snapshots)
+        )
         return info
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
 
 
 @router.get("/catalog/table/{domain}/{database}/{table_name}")
-def get_full_table_info(domain: str, database: str, table_name: str):
-    """Get comprehensive table metadata."""
+async def get_full_table_info(domain: str, database: str, table_name: str):
+    """Get comprehensive table metadata.
+
+    Runs in thread pool as loading full metadata can be slow.
+    """
     catalog = get_catalog()
     table_identifier = f"{domain}.{database}.{table_name}"
+    loop = asyncio.get_event_loop()
+
     try:
-        return catalog.get_full_table_metadata(table_identifier)
+        metadata = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_full_table_metadata,
+            table_identifier
+        )
+        return metadata
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
@@ -144,52 +217,84 @@ def create_table(request: CreateTableRequest):
 
 
 @router.get("/{namespace:path}/{table_name}/schema")
-def get_table_schema(namespace: str, table_name: str):
-    """Get table schema."""
+async def get_table_schema(namespace: str, table_name: str):
+    """Get table schema.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
 
     try:
-        schema = catalog.get_table_schema(table_identifier)
+        schema = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_table_schema,
+            table_identifier
+        )
         return {"schema": schema, "table": table_identifier}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
 @router.get("/{namespace:path}/{table_name}/metadata")
-def get_table_metadata(namespace: str, table_name: str):
-    """Get table metadata."""
+async def get_table_metadata(namespace: str, table_name: str):
+    """Get table metadata.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
 
     try:
-        metadata = catalog.get_table_metadata(table_identifier)
+        metadata = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_table_metadata,
+            table_identifier
+        )
         return metadata
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
 @router.get("/{namespace:path}/{table_name}/snapshots")
-def get_table_snapshots(namespace: str, table_name: str):
-    """Get table snapshot history."""
+async def get_table_snapshots(namespace: str, table_name: str):
+    """Get table snapshot history.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
 
     try:
-        snapshots = catalog.get_table_snapshots(table_identifier)
+        snapshots = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_table_snapshots,
+            table_identifier
+        )
         return {"snapshots": snapshots, "table": table_identifier}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
 @router.delete("/{namespace:path}/{table_name}")
-def drop_table(namespace: str, table_name: str):
-    """Drop a table."""
+async def drop_table(namespace: str, table_name: str):
+    """Drop a table.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
 
     try:
-        catalog.drop_table(table_identifier)
+        await loop.run_in_executor(
+            _get_executor(),
+            catalog.drop_table,
+            table_identifier
+        )
         return {"status": "deleted", "table": table_identifier}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
@@ -197,11 +302,20 @@ def drop_table(namespace: str, table_name: str):
 
 # NOTE: This catch-all route MUST be last as it matches any path
 @router.get("/{namespace:path}")
-def list_tables_in_namespace(namespace: str):
-    """List tables in a specific namespace."""
+async def list_tables_in_namespace(namespace: str):
+    """List tables in a specific namespace.
+
+    Runs in thread pool to avoid blocking.
+    """
     catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
     try:
-        tables = catalog.list_tables(namespace)
+        tables = await loop.run_in_executor(
+            _get_executor(),
+            catalog.list_tables,
+            namespace
+        )
         return {"tables": tables, "namespace": namespace}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Namespace not found: {namespace}")

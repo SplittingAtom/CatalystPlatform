@@ -63,6 +63,7 @@ from api.routes import (
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
 from api.middleware.rate_limit import RateLimitMiddleware
+from api.middleware.timeout import TimeoutMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
 from config.settings import get_settings
@@ -100,6 +101,9 @@ app.add_middleware(PrometheusMiddleware)
 
 # Add rate limiting middleware (applied after auth, so we can rate limit by user)
 app.add_middleware(RateLimitMiddleware, requests_per_minute=60, requests_per_hour=1000)
+
+# Add timeout middleware (prevents slow requests from blocking workers indefinitely)
+app.add_middleware(TimeoutMiddleware)
 
 # Add authentication middleware
 app.add_middleware(AuthMiddleware)
@@ -215,6 +219,18 @@ async def startup_event():
     # Default to postgresql - Iceberg catalog always uses PostgreSQL
     catalog_type = os.getenv("CATALOG_DB_BACKEND", "postgresql")
     init_app_info(version="0.1.0", catalog_type=catalog_type)
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Cleanup resources on shutdown."""
+    import logging
+    from core.db_pool import close_pool_manager
+
+    logger = logging.getLogger(__name__)
+    logger.info("Shutting down API server, closing connection pools...")
+    close_pool_manager()
+    logger.info("Connection pools closed")
 
 
 if __name__ == "__main__":
