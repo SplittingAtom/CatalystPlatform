@@ -230,6 +230,103 @@ def list_workloads(
     return repo.list_workloads(filters)
 
 
+# Workload logs endpoints - MUST come before /workloads/{workload_id}
+@router.get("/workloads/logs", response_model=WorkloadLogList)
+def list_workload_logs(
+    user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
+    module: Optional[str] = Query(None, description="Filter by module name"),
+    workload_id: Optional[UUID] = Query(None, description="Filter by workload ID"),
+    event_type: Optional[str] = Query(None, description="Comma-separated event types"),
+    severity: Optional[str] = Query(None, description="Comma-separated severities"),
+    from_date: Optional[datetime] = Query(None, description="Start of time range"),
+    to_date: Optional[datetime] = Query(None, description="End of time range"),
+    search: Optional[str] = Query(None, max_length=200, description="Search in message/details"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    sort_by: str = Query("created_at", description="Sort field"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
+    log_service: WorkloadLogService = Depends(get_log_service),
+):
+    """List workload logs with filtering and pagination."""
+    # Parse comma-separated event types
+    event_types = None
+    if event_type:
+        try:
+            event_types = [WorkloadLogEventType(e.strip()) for e in event_type.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid event_type: {e}")
+
+    # Parse comma-separated severities
+    severities = None
+    if severity:
+        try:
+            severities = [LogSeverity(s.strip()) for s in severity.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid severity: {e}")
+
+    filters = WorkloadLogFilter(
+        user_id=user_id,
+        module=module,
+        workload_id=workload_id,
+        event_types=event_types,
+        severities=severities,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+    )
+
+    return log_service.list_logs(
+        filters=filters,
+        page=page,
+        page_size=page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+
+@router.get("/workloads/logs/stats", response_model=WorkloadLogStats)
+def get_workload_log_stats(
+    user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
+    module: Optional[str] = Query(None, description="Filter by module name"),
+    workload_id: Optional[UUID] = Query(None, description="Filter by workload ID"),
+    event_type: Optional[str] = Query(None, description="Comma-separated event types"),
+    severity: Optional[str] = Query(None, description="Comma-separated severities"),
+    from_date: Optional[datetime] = Query(None, description="Start of time range"),
+    to_date: Optional[datetime] = Query(None, description="End of time range"),
+    search: Optional[str] = Query(None, max_length=200),
+    log_service: WorkloadLogService = Depends(get_log_service),
+):
+    """Get aggregated statistics for workload logs."""
+    # Parse comma-separated event types
+    event_types = None
+    if event_type:
+        try:
+            event_types = [WorkloadLogEventType(e.strip()) for e in event_type.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid event_type: {e}")
+
+    # Parse comma-separated severities
+    severities = None
+    if severity:
+        try:
+            severities = [LogSeverity(s.strip()) for s in severity.split(",")]
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid severity: {e}")
+
+    filters = WorkloadLogFilter(
+        user_id=user_id,
+        module=module,
+        workload_id=workload_id,
+        event_types=event_types,
+        severities=severities,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+    )
+
+    return log_service.get_stats(filters)
+
+
 @router.get("/workloads/{workload_id}", response_model=Workload)
 def get_workload(
     workload_id: str,
@@ -542,126 +639,6 @@ async def dispatch_pending_workloads(
         "dispatched": len(dispatched),
         "workload_ids": [w.workload_id for w in dispatched],
     }
-
-
-# ============================================================================
-# Workload Logs
-# ============================================================================
-
-
-@router.get("/workloads/logs", response_model=WorkloadLogList)
-def list_workload_logs(
-    user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
-    module: Optional[str] = Query(None, description="Filter by module name"),
-    workload_id: Optional[UUID] = Query(None, description="Filter by workload ID"),
-    event_type: Optional[str] = Query(None, description="Comma-separated event types"),
-    severity: Optional[str] = Query(None, description="Comma-separated severities"),
-    from_date: Optional[datetime] = Query(None, description="Start of time range"),
-    to_date: Optional[datetime] = Query(None, description="End of time range"),
-    search: Optional[str] = Query(None, max_length=200, description="Search in message/details"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=500),
-    sort_by: str = Query("created_at", description="Sort field"),
-    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
-    log_service: WorkloadLogService = Depends(get_log_service),
-):
-    """List workload logs with filtering and pagination.
-
-    Query Parameters:
-        user_id: Filter by user UUID
-        module: Filter by module name (e.g., 'wrangling', 'query')
-        workload_id: Filter by specific workload UUID
-        event_type: Comma-separated list of event types (created, dispatched, completed, etc.)
-        severity: Comma-separated list of severities (debug, info, warning, error, critical)
-        from_date: Start of time range (ISO 8601)
-        to_date: End of time range (ISO 8601)
-        search: Full-text search in message and details
-        page: Page number (default: 1)
-        page_size: Items per page (default: 50, max: 500)
-        sort_by: Sort field (created_at, event_type, severity, module)
-        sort_order: asc or desc (default: desc)
-    """
-    # Parse comma-separated event types
-    event_types = None
-    if event_type:
-        try:
-            event_types = [WorkloadLogEventType(e.strip()) for e in event_type.split(",")]
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid event_type: {e}")
-
-    # Parse comma-separated severities
-    severities = None
-    if severity:
-        try:
-            severities = [LogSeverity(s.strip()) for s in severity.split(",")]
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid severity: {e}")
-
-    filters = WorkloadLogFilter(
-        user_id=user_id,
-        module=module,
-        workload_id=workload_id,
-        event_types=event_types,
-        severities=severities,
-        from_date=from_date,
-        to_date=to_date,
-        search=search,
-    )
-
-    return log_service.list_logs(
-        filters=filters,
-        page=page,
-        page_size=page_size,
-        sort_by=sort_by,
-        sort_order=sort_order,
-    )
-
-
-@router.get("/workloads/logs/stats", response_model=WorkloadLogStats)
-def get_workload_log_stats(
-    user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
-    module: Optional[str] = Query(None, description="Filter by module name"),
-    workload_id: Optional[UUID] = Query(None, description="Filter by workload ID"),
-    event_type: Optional[str] = Query(None, description="Comma-separated event types"),
-    severity: Optional[str] = Query(None, description="Comma-separated severities"),
-    from_date: Optional[datetime] = Query(None, description="Start of time range"),
-    to_date: Optional[datetime] = Query(None, description="End of time range"),
-    search: Optional[str] = Query(None, max_length=200),
-    log_service: WorkloadLogService = Depends(get_log_service),
-):
-    """Get aggregated statistics for workload logs.
-
-    Returns counts grouped by event type, severity, module, and user.
-    Supports the same filters as the list endpoint.
-    """
-    # Parse comma-separated event types
-    event_types = None
-    if event_type:
-        try:
-            event_types = [WorkloadLogEventType(e.strip()) for e in event_type.split(",")]
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid event_type: {e}")
-
-    # Parse comma-separated severities
-    severities = None
-    if severity:
-        try:
-            severities = [LogSeverity(s.strip()) for s in severity.split(",")]
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid severity: {e}")
-
-    filters = WorkloadLogFilter(
-        user_id=user_id,
-        module=module,
-        workload_id=workload_id,
-        event_types=event_types,
-        severities=severities,
-        from_date=from_date,
-        to_date=to_date,
-        search=search,
-    )
-
-    return log_service.get_stats(filters)
 
 
 @router.get("/workloads/{workload_id}/logs", response_model=list[WorkloadLogEntry])
