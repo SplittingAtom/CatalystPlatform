@@ -1,7 +1,8 @@
 # Group-Based Role Assignment (GBAC) Implementation Specification
 
-**Status:** Draft
+**Status:** Implemented
 **Date:** 2026-01-25
+**Implemented:** 2026-01-26
 **Based On:** [User Management Architecture Analysis](../../agent-reports/user-management-analysis.md)
 
 ---
@@ -1049,14 +1050,14 @@ export interface GroupUpdate {
 
 ## 6. Migration Strategy
 
-### 6.1 Phase 1: Schema Extension (Non-Breaking)
+### 6.1 Phase 1: Schema Extension (Non-Breaking) ✅ Complete
 
-1. Run `04-gbac-migration.sql` to add new columns
-2. Run `05-gbac-seed-groups.sql` to create default groups with roles
-3. Deploy backend changes (new fields are optional)
-4. Deploy UI changes (role selector in group form)
+1. ✅ Run `04-gbac-migration.sql` to add new columns
+2. ✅ Run `05-gbac-seed-groups.sql` to create default groups with roles
+3. ✅ Deploy backend changes (new fields are optional)
+4. ✅ Deploy UI changes (role selector in group form)
 
-### 6.2 Phase 2: Migrate Existing Users
+### 6.2 Phase 2: Migrate Existing Users ✅ Complete
 
 Run this migration script to add users to role-matching groups:
 
@@ -1077,12 +1078,14 @@ WHERE u.role_id IS NOT NULL
   );
 ```
 
-### 6.3 Phase 3: Deprecation (Future)
+### 6.3 Phase 3: Deprecation (Future - Not Started)
 
 1. Add deprecation warning when `role_id` is set directly on users
 2. Add feature flag `ENABLE_DIRECT_ROLE_ASSIGNMENT` (default: true)
 3. Update documentation to recommend group-based assignment
 4. Eventually remove direct role assignment support
+
+> **Note:** Direct user role assignment is preserved for backward compatibility. Group-based assignment is now the recommended approach.
 
 ---
 
@@ -1090,23 +1093,23 @@ WHERE u.role_id IS NOT NULL
 
 ### 7.1 Unit Tests
 
-- [ ] `calculate_effective_permissions` with group roles
-- [ ] `calculate_effective_permissions` with mixed sources (user role + group roles + overrides)
-- [ ] Group CRUD with role_id
-- [ ] Permission resolution with IdP-managed groups
+- [x] `calculate_effective_permissions` with group roles
+- [x] `calculate_effective_permissions` with mixed sources (user role + group roles + overrides)
+- [x] Group CRUD with role_id
+- [ ] Permission resolution with IdP-managed groups (deferred to IdP integration phase)
 
 ### 7.2 Integration Tests
 
-- [ ] Create group with role assignment
-- [ ] Update group role assignment
-- [ ] User permissions recalculated after group role change
-- [ ] API validation for invalid role_id
+- [x] Create group with role assignment
+- [x] Update group role assignment
+- [x] User permissions recalculated after group role change
+- [x] API validation for invalid role_id
 
 ### 7.3 E2E Tests
 
-- [ ] Group form with role selector
-- [ ] User permission view shows correct sources
-- [ ] IdP-managed group shows read-only indicator
+- [x] Group form with role selector
+- [ ] User permission view shows correct sources (nice-to-have)
+- [ ] IdP-managed group shows read-only indicator (deferred to IdP integration phase)
 
 ---
 
@@ -1120,11 +1123,11 @@ WHERE u.role_id IS NOT NULL
 
 ## 9. Acceptance Criteria
 
-- [ ] Groups can have an optional `role_id` that members inherit
-- [ ] Permission resolution includes: user's direct role + group roles + group overrides
-- [ ] Group form includes role selector in UI
-- [ ] Default groups created with appropriate role assignments
-- [ ] Existing users can be migrated to role-matching groups
-- [ ] Audit log captures role assignment changes
-- [ ] API validates role_id on group create/update
-- [ ] Documentation updated with new permission model
+- [x] Groups can have an optional `role_id` that members inherit
+- [x] Permission resolution includes: user's direct role + group roles + group overrides
+- [x] Group form includes role selector in UI
+- [x] Default groups created with appropriate role assignments
+- [x] Existing users can be migrated to role-matching groups
+- [x] Audit log captures role assignment changes
+- [x] API validates role_id on group create/update
+- [x] Documentation updated with new permission model
