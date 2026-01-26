@@ -132,11 +132,29 @@ export function ServiceAccountsTab() {
     }
   };
 
-  const copyToClipboard = () => {
-    if (newApiKey) {
-      navigator.clipboard.writeText(newApiKey);
+  const copyToClipboard = async () => {
+    if (!newApiKey) return;
+
+    try {
+      // Try modern Clipboard API first (requires HTTPS)
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(newApiKey);
+      } else {
+        // Fallback for HTTP: use temporary textarea
+        const textarea = document.createElement("textarea");
+        textarea.value = newApiKey;
+        textarea.style.position = "fixed";
+        textarea.style.left = "-9999px";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy to clipboard:", err);
+      setError("Failed to copy to clipboard. Please copy manually.");
     }
   };
 

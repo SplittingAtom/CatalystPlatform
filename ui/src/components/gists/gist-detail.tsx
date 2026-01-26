@@ -69,8 +69,23 @@ export function GistDetail({
   const [versions, setVersions] = useState<GistVersion[]>([]);
   const [isLoadingVersions, setIsLoadingVersions] = useState(false);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(gist.content);
+  const handleCopy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(gist.content);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = gist.content;
+        textarea.style.position = "fixed";
+        textarea.style.left = "-9999px";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+    } catch (err) {
+      console.error("Failed to copy:", err);
+    }
   };
 
   const handleShowHistory = async () => {
