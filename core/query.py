@@ -2,10 +2,20 @@
 
 import math
 import re
+from datetime import datetime
 from typing import Any, Optional
 
 import pyarrow as pa
 import pyarrow.compute as pc
+from pyiceberg.expressions import (
+    AlwaysTrue,
+    And,
+    GreaterThan,
+    GreaterThanOrEqual,
+    LessThan,
+    LessThanOrEqual,
+    EqualTo,
+)
 
 from core.catalog import Catalog
 
@@ -53,6 +63,119 @@ def query_table(
         scan_kwargs["limit"] = limit
     scan = table.scan(**scan_kwargs)
     return scan.to_arrow()
+
+
+def _extract_timestamp_filters(sql: str, column_names: set[str]) -> Optional[Any]:
+    """
+    Extract timestamp/date filters from SQL WHERE clause for partition pruning.
+
+    Supports common patterns like:
+    - column >= '2024-01-01'
+    - column < '2024-02-01'
+    - column BETWEEN '2024-01-01' AND '2024-02-01'
+
+    Args:
+        sql: SQL query string
+        column_names: Set of column names in the table
+
+    Returns:
+        PyIceberg filter expression or None
+    """
+    # Normalize SQL
+    normalized = sql.lower()
+
+    # Common timestamp column patterns
+    timestamp_cols = {col for col in column_names if any(
+        pattern in col.lower()
+        for pattern in ['datetime', 'timestamp', 'date', 'time', '_at', '_on']
+    )}
+
+    if not timestamp_cols:
+        return None
+
+    filters = []
+
+    # Pattern for date comparisons: column >= 'YYYY-MM-DD' or column >= 'YYYY-MM-DD HH:MM:SS'
+    date_pattern = r"(\w+)\s*(>=|>|<=|<|=)\s*'(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)'?"
+
+    for match in re.finditer(date_pattern, normalized):
+        col_name = match.group(1)
+        operator = match.group(2)
+        date_str = match.group(3)
+
+        # Check if column exists
+        matching_col = None
+        for tc in timestamp_cols:
+            if tc.lower() == col_name:
+                matching_col = tc
+                break
+
+        if not matching_col:
+            continue
+
+        try:
+            # Parse date
+            if ' ' in date_str:
+                date_val = datetime.strptime(date_str, '%Y-%m-%d %H:%M:%S')
+            else:
+                date_val = datetime.strptime(date_str, '%Y-%m-%d')
+
+            # Create filter expression
+            if operator == '>=':
+                filters.append(GreaterThanOrEqual(matching_col, date_val))
+            elif operator == '>':
+                filters.append(GreaterThan(matching_col, date_val))
+            elif operator == '<=':
+                filters.append(LessThanOrEqual(matching_col, date_val))
+            elif operator == '<':
+                filters.append(LessThan(matching_col, date_val))
+            elif operator == '=':
+                filters.append(EqualTo(matching_col, date_val))
+        except ValueError:
+            continue
+
+    # Also check for BETWEEN pattern
+    between_pattern = r"(\w+)\s+between\s+'(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)'\s+and\s+'(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)'"
+
+    for match in re.finditer(between_pattern, normalized):
+        col_name = match.group(1)
+        start_str = match.group(2)
+        end_str = match.group(3)
+
+        matching_col = None
+        for tc in timestamp_cols:
+            if tc.lower() == col_name:
+                matching_col = tc
+                break
+
+        if not matching_col:
+            continue
+
+        try:
+            if ' ' in start_str:
+                start_val = datetime.strptime(start_str, '%Y-%m-%d %H:%M:%S')
+            else:
+                start_val = datetime.strptime(start_str, '%Y-%m-%d')
+
+            if ' ' in end_str:
+                end_val = datetime.strptime(end_str, '%Y-%m-%d %H:%M:%S')
+            else:
+                end_val = datetime.strptime(end_str, '%Y-%m-%d')
+
+            filters.append(GreaterThanOrEqual(matching_col, start_val))
+            filters.append(LessThanOrEqual(matching_col, end_val))
+        except ValueError:
+            continue
+
+    # Combine filters with AND
+    if not filters:
+        return None
+
+    result = filters[0]
+    for f in filters[1:]:
+        result = And(result, f)
+
+    return result
 
 
 def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
@@ -207,7 +330,19 @@ def query_sql(
         # Load the table from Iceberg
         try:
             iceberg_table = catalog.get_table(full_table_name)
-            arrow_table = iceberg_table.scan().to_arrow()
+
+            # Extract timestamp filters for partition pruning
+            schema = iceberg_table.schema()
+            column_names = {field.name for field in schema.fields}
+            row_filter = _extract_timestamp_filters(sql, column_names)
+
+            # Apply filter during scan if available (enables partition pruning)
+            if row_filter is not None:
+                scan = iceberg_table.scan(row_filter=row_filter)
+            else:
+                scan = iceberg_table.scan()
+
+            arrow_table = scan.to_arrow()
 
             # Register Arrow table as temp view, then create table in target schema
             temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
