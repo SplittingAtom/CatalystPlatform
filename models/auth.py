@@ -206,6 +206,7 @@ class UserSummary(UserBase):
     is_active: bool
     is_super_admin: bool
     role_name: Optional[str] = None
+    group_names: list[str] = []
     created_at: datetime
 
     class Config:
@@ -267,6 +268,7 @@ class GroupSummary(GroupBase):
     id: UUID
     role_id: Optional[UUID] = None
     role_name: Optional[str] = None
+    member_count: int = 0
     created_at: datetime
 
     class Config:

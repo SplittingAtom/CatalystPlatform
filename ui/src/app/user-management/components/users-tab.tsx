@@ -164,6 +164,7 @@ export function UsersTab() {
               <TableHead>Email</TableHead>
               <TableHead>Display Name</TableHead>
               <TableHead>Role</TableHead>
+              <TableHead>Groups</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="w-[50px]"></TableHead>
             </TableRow>
@@ -180,6 +181,17 @@ export function UsersTab() {
                       <Badge variant="secondary" className="text-xs">
                         Super Admin
                       </Badge>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap gap-1">
+                    {user.group_names.length > 0 ? (
+                      user.group_names.map((name) => (
+                        <Badge key={name} variant="outline">{name}</Badge>
+                      ))
+                    ) : (
+                      <span className="text-muted-foreground">-</span>
                     )}
                   </div>
                 </TableCell>
@@ -214,7 +226,7 @@ export function UsersTab() {
             ))}
             {users.length === 0 && (
               <TableRow>
-                <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
                   No users found
                 </TableCell>
               </TableRow>

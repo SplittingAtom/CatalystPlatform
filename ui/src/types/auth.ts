@@ -54,6 +54,7 @@ export interface GroupSummary {
   description: string | null;
   role_id: string | null;
   role_name: string | null;
+  member_count: number;
   created_at: string;
 }
 
@@ -65,6 +66,7 @@ export interface UserSummary {
   is_active: boolean;
   is_super_admin: boolean;
   role_name: string | null;
+  group_names: string[];
   created_at: string;
 }
 

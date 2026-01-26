@@ -437,7 +437,14 @@ class AuthRepository(BaseRepository):
             cursor.execute(
                 f"""
                 SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
-                       u.created_at, r.name as role_name
+                       u.created_at, r.name as role_name,
+                       COALESCE(
+                         (SELECT array_agg(g.name ORDER BY g.name)
+                          FROM public.groups g
+                          JOIN public.user_groups ug ON ug.group_id = g.id
+                          WHERE ug.user_id = u.id),
+                         ARRAY[]::text[]
+                       ) as group_names
                 FROM public.users u
                 LEFT JOIN public.roles r ON r.id = u.role_id
                 {where_clause}
@@ -455,6 +462,7 @@ class AuthRepository(BaseRepository):
                     is_active=row["is_active"],
                     is_super_admin=row["is_super_admin"],
                     role_name=row["role_name"],
+                    group_names=row["group_names"] or [],
                     created_at=row["created_at"],
                 )
                 for row in cursor.fetchall()
@@ -702,7 +710,8 @@ class AuthRepository(BaseRepository):
             cursor.execute(
                 """
                 SELECT g.id, g.name, g.description, g.role_id, g.created_at,
-                       r.name as role_name
+                       r.name as role_name,
+                       (SELECT COUNT(*) FROM public.user_groups ug WHERE ug.group_id = g.id) as member_count
                 FROM public.groups g
                 LEFT JOIN public.roles r ON r.id = g.role_id
                 ORDER BY g.name
@@ -715,6 +724,7 @@ class AuthRepository(BaseRepository):
                     description=row["description"],
                     role_id=row["role_id"],
                     role_name=row["role_name"],
+                    member_count=row["member_count"],
                     created_at=row["created_at"],
                 )
                 for row in cursor.fetchall()

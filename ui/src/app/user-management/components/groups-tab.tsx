@@ -162,6 +162,7 @@ export function GroupsTab() {
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
+              <TableHead>Members</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>Description</TableHead>
               <TableHead>Created</TableHead>
@@ -172,6 +173,9 @@ export function GroupsTab() {
             {groups.map((group) => (
               <TableRow key={group.id}>
                 <TableCell className="font-medium">{group.name}</TableCell>
+                <TableCell>
+                  <Badge variant="secondary">{group.member_count}</Badge>
+                </TableCell>
                 <TableCell>
                   {group.role_name ? (
                     <Badge variant="secondary">{group.role_name}</Badge>
@@ -211,7 +215,7 @@ export function GroupsTab() {
             ))}
             {groups.length === 0 && (
               <TableRow>
-                <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
                   No groups found
                 </TableCell>
               </TableRow>
