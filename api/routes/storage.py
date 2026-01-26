@@ -9,8 +9,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from config.settings import get_app_db_uri
 from core.storage_repository import StorageRepository
 from models.storage import (
+    BrowseBucketResponse,
     BucketConnectivityTestResult,
     BucketResolution,
+    ConnectionTestRequest,
     NamespaceBucketOverride,
     NamespaceBucketOverrideCreate,
     NamespaceOverrideListResponse,
@@ -180,6 +182,67 @@ def delete_bucket(bucket_id: UUID, request: Request):
 
 
 # ============================================================================
+# S3 File Browser
+# ============================================================================
+
+
+@router.get("/buckets/{bucket_id}/browse", response_model=BrowseBucketResponse)
+def browse_bucket(
+    bucket_id: UUID,
+    prefix: str = Query(default="", description="S3 prefix (folder path) to list"),
+    delimiter: str = Query(default="/", description="Hierarchy delimiter"),
+    max_keys: int = Query(default=100, ge=1, le=1000, description="Items per page"),
+    continuation_token: Optional[str] = Query(
+        default=None, description="Pagination token from previous response"
+    ),
+):
+    """Browse contents of an S3 bucket.
+
+    Navigate the folder hierarchy within a bucket's warehouse prefix.
+    Returns folders (common prefixes) and objects with metadata.
+
+    **Path Handling:**
+    - Paths are relative to the bucket's `warehouse_prefix`
+    - Use empty prefix ("") to list the root
+    - Use folder prefix from response to navigate into folders
+
+    **Pagination:**
+    - Default page size is 100 items (max 1000)
+    - If `is_truncated` is true, use `next_continuation_token` for next page
+
+    **Example:**
+    ```
+    GET /storage/buckets/{id}/browse                    # List root
+    GET /storage/buckets/{id}/browse?prefix=bronze/     # List bronze folder
+    GET /storage/buckets/{id}/browse?prefix=bronze/customers/2024/
+    ```
+    """
+    try:
+        repo = get_repository()
+        result = repo.browse_bucket(
+            bucket_id=bucket_id,
+            prefix=prefix,
+            delimiter=delimiter,
+            max_keys=max_keys,
+            continuation_token=continuation_token,
+        )
+        if not result:
+            raise HTTPException(status_code=404, detail=f"Bucket not found: {bucket_id}")
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error browsing bucket {bucket_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
 # Bucket Testing
 # ============================================================================
 
@@ -196,6 +259,200 @@ def test_bucket_connectivity(bucket_id: UUID):
     except Exception as e:
         logger.error(f"Error testing bucket {bucket_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/test-connection", response_model=BucketConnectivityTestResult)
+def test_connection(request: ConnectionTestRequest):
+    """Test S3 connectivity without creating a bucket.
+
+    This endpoint allows testing connection settings before adding a bucket.
+    Useful for validating endpoint, credentials, and bucket existence.
+    """
+    import os
+    import time
+
+    try:
+        import boto3
+        from botocore.config import Config as BotoConfig
+        from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
+
+        # Use provided credentials or fall back to environment
+        access_key = request.access_key_id or os.getenv("S3_ACCESS_KEY", "")
+        secret_key = request.secret_access_key or os.getenv("S3_SECRET_KEY", "")
+
+        if not access_key or not secret_key:
+            return BucketConnectivityTestResult(
+                success=False,
+                message="No credentials provided and no default credentials configured in environment",
+            )
+
+        start_time = time.time()
+
+        try:
+            s3_client = boto3.client(
+                "s3",
+                endpoint_url=request.endpoint,
+                aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key,
+                region_name=request.region,
+                config=BotoConfig(
+                    connect_timeout=5,
+                    read_timeout=10,
+                    retries={"max_attempts": 1},
+                ),
+            )
+        except Exception as e:
+            return BucketConnectivityTestResult(
+                success=False,
+                message=f"Failed to create S3 client: {str(e)}",
+            )
+
+        # Test if bucket exists
+        bucket_exists = False
+        try:
+            s3_client.head_bucket(Bucket=request.bucket_name)
+            bucket_exists = True
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "")
+            error_message = e.response.get("Error", {}).get("Message", "")
+            http_status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+
+            # Check for 404 / bucket not found
+            if error_code in ("404", "NoSuchBucket") or http_status == 404:
+                return BucketConnectivityTestResult(
+                    success=False,
+                    message=f"Bucket '{request.bucket_name}' does not exist. Create the bucket first or check the bucket name.",
+                    latency_ms=round((time.time() - start_time) * 1000, 2),
+                    bucket_exists=False,
+                    can_read=False,
+                    can_write=False,
+                )
+            # Check for 403 / access denied
+            elif error_code in ("403", "AccessDenied", "Forbidden") or http_status == 403:
+                return BucketConnectivityTestResult(
+                    success=False,
+                    message=(
+                        f"Access denied to bucket '{request.bucket_name}'. "
+                        "Possible causes:\n"
+                        "• The bucket exists but your credentials don't have access\n"
+                        "• The bucket policy blocks access from this location\n"
+                        "• Check that the Access Key has s3:GetBucketLocation and s3:ListBucket permissions"
+                    ),
+                    latency_ms=round((time.time() - start_time) * 1000, 2),
+                    bucket_exists=None,  # Can't determine - bucket may exist but no access
+                    can_read=False,
+                    can_write=False,
+                )
+            elif error_code == "InvalidAccessKeyId":
+                return BucketConnectivityTestResult(
+                    success=False,
+                    message="Invalid access key ID. The Access Key ID does not exist. Check your credentials.",
+                    latency_ms=round((time.time() - start_time) * 1000, 2),
+                    bucket_exists=None,
+                    can_read=False,
+                    can_write=False,
+                )
+            elif error_code == "SignatureDoesNotMatch":
+                return BucketConnectivityTestResult(
+                    success=False,
+                    message="Invalid secret access key. The signature does not match - check your Secret Access Key.",
+                    latency_ms=round((time.time() - start_time) * 1000, 2),
+                    bucket_exists=None,
+                    can_read=False,
+                    can_write=False,
+                )
+            else:
+                return BucketConnectivityTestResult(
+                    success=False,
+                    message=f"S3 error: {error_code} - {error_message}",
+                    latency_ms=round((time.time() - start_time) * 1000, 2),
+                    bucket_exists=None,
+                    can_read=False,
+                    can_write=False,
+                )
+        except EndpointConnectionError:
+            return BucketConnectivityTestResult(
+                success=False,
+                message=f"Cannot connect to endpoint '{request.endpoint}'. Check the URL and network connectivity.",
+                bucket_exists=None,
+                can_read=False,
+                can_write=False,
+            )
+        except NoCredentialsError:
+            return BucketConnectivityTestResult(
+                success=False,
+                message="No credentials provided. Provide access key and secret key.",
+                bucket_exists=None,
+                can_read=False,
+                can_write=False,
+            )
+
+        latency_ms = round((time.time() - start_time) * 1000, 2)
+
+        # Test read access (list objects)
+        can_read = False
+        if bucket_exists:
+            try:
+                s3_client.list_objects_v2(Bucket=request.bucket_name, MaxKeys=1)
+                can_read = True
+            except ClientError as e:
+                error_code = e.response.get("Error", {}).get("Code", "")
+                if error_code == "AccessDenied":
+                    pass  # No read permission, but bucket exists
+                else:
+                    logger.warning(f"Read test error: {e}")
+
+        # Test write access (only if bucket exists)
+        can_write = False
+        if bucket_exists:
+            try:
+                test_key = f"{request.warehouse_prefix}/.catalyst-connection-test"
+                s3_client.put_object(
+                    Bucket=request.bucket_name,
+                    Key=test_key,
+                    Body=b"connection-test",
+                )
+                s3_client.delete_object(Bucket=request.bucket_name, Key=test_key)
+                can_write = True
+            except ClientError as e:
+                error_code = e.response.get("Error", {}).get("Code", "")
+                if error_code == "AccessDenied":
+                    pass  # No write permission
+                else:
+                    logger.warning(f"Write test error: {e}")
+
+        # Build result message
+        if bucket_exists and can_read and can_write:
+            message = "Connection successful! Bucket exists with full read/write access."
+        elif bucket_exists and can_read:
+            message = "Connection successful! Bucket exists with read access (no write permission)."
+        elif bucket_exists:
+            message = "Connection successful! Bucket exists but no read/write permissions."
+        else:
+            message = "Bucket does not exist."
+
+        return BucketConnectivityTestResult(
+            success=bucket_exists and can_read,
+            message=message,
+            latency_ms=latency_ms,
+            bucket_exists=bucket_exists,
+            can_read=can_read,
+            can_write=can_write,
+        )
+
+    except Exception as e:
+        # Sanitize error message to prevent credential leaks
+        error_msg = str(e)
+        if request.access_key_id and request.access_key_id in error_msg:
+            error_msg = error_msg.replace(request.access_key_id, "[REDACTED]")
+        if request.secret_access_key and request.secret_access_key in error_msg:
+            error_msg = error_msg.replace(request.secret_access_key, "[REDACTED]")
+
+        logger.error(f"Error testing connection: {error_msg}")
+        return BucketConnectivityTestResult(
+            success=False,
+            message=f"Connection test failed: {error_msg}",
+        )
 
 
 # ============================================================================

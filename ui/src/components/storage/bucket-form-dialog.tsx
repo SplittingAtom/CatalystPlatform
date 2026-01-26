@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, CheckCircle2, XCircle, AlertCircle, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Dialog,
   DialogContent,
@@ -28,7 +29,9 @@ import type {
   StorageBucketUpdate,
   StorageTier,
   BucketStatus,
+  BucketConnectivityTestResult,
 } from "@/types/storage";
+import { testConnection } from "@/lib/api";
 
 const ALL_TIERS: StorageTier[] = ["sandbox", "bronze", "silver", "gold"];
 const ALL_STATUSES: BucketStatus[] = ["active", "readonly", "disabled"];
@@ -64,6 +67,8 @@ export function BucketFormDialog({
   const [changeReason, setChangeReason] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<BucketConnectivityTestResult | null>(null);
 
   // Reset form when dialog opens/closes or bucket changes
   useEffect(() => {
@@ -96,9 +101,52 @@ export function BucketFormDialog({
         setAccessKeyId("");
         setSecretAccessKey("");
         setChangeReason("");
+        setTestResult(null);
       }
     }
   }, [open, bucket]);
+
+  const handleTestConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const response = await testConnection({
+        bucket_name: bucketName,
+        endpoint,
+        region,
+        warehouse_prefix: warehousePrefix,
+        access_key_id: accessKeyId || undefined,
+        secret_access_key: secretAccessKey || undefined,
+      });
+      if (response.error) {
+        setTestResult({
+          success: false,
+          message: response.error,
+          latency_ms: null,
+          bucket_exists: null,
+          can_read: null,
+          can_write: null,
+        });
+      } else if (response.data) {
+        setTestResult(response.data);
+      }
+    } catch (error) {
+      setTestResult({
+        success: false,
+        message: error instanceof Error ? error.message : "Connection test failed",
+        latency_ms: null,
+        bucket_exists: null,
+        can_read: null,
+        can_write: null,
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const canTestConnection = () => {
+    return bucketName.trim() !== "" && endpoint.trim() !== "";
+  };
 
   const handleTierToggle = (tier: StorageTier) => {
     setTiers((prev) =>
@@ -344,6 +392,63 @@ export function BucketFormDialog({
                   />
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Test Connection (create only) */}
+          {!isEditing && (
+            <div className="space-y-3 pt-2 border-t">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-medium">Test Connection</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestConnection}
+                  disabled={testing || !canTestConnection()}
+                >
+                  {testing ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Zap className="mr-2 h-4 w-4" />
+                  )}
+                  {testing ? "Testing..." : "Test Connection"}
+                </Button>
+              </div>
+
+              {testResult && (
+                <Alert variant={testResult.success ? "default" : "destructive"}>
+                  {testResult.success ? (
+                    <CheckCircle2 className="h-4 w-4" />
+                  ) : (
+                    <XCircle className="h-4 w-4" />
+                  )}
+                  <AlertTitle>
+                    {testResult.success ? "Connection Successful" : "Connection Failed"}
+                  </AlertTitle>
+                  <AlertDescription className="mt-2">
+                    <p>{testResult.message}</p>
+                    {testResult.latency_ms !== null && (
+                      <p className="text-xs mt-1 opacity-70">
+                        Latency: {testResult.latency_ms}ms
+                      </p>
+                    )}
+                    {testResult.bucket_exists !== null && (
+                      <div className="flex gap-4 mt-2 text-xs">
+                        <span className={testResult.bucket_exists ? "text-green-600" : "text-red-600"}>
+                          {testResult.bucket_exists ? "✓" : "✗"} Bucket exists
+                        </span>
+                        <span className={testResult.can_read ? "text-green-600" : "text-red-600"}>
+                          {testResult.can_read ? "✓" : "✗"} Read access
+                        </span>
+                        <span className={testResult.can_write ? "text-green-600" : "text-red-600"}>
+                          {testResult.can_write ? "✓" : "✗"} Write access
+                        </span>
+                      </div>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
             </div>
           )}
 

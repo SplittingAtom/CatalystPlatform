@@ -134,9 +134,70 @@ export interface BucketConnectivityTestResult {
   can_write: boolean | null;
 }
 
+export interface ConnectionTestRequest {
+  bucket_name: string;
+  endpoint: string;
+  region?: string;
+  warehouse_prefix?: string;
+  access_key_id?: string;
+  secret_access_key?: string;
+}
+
 export interface StorageStatusResponse {
   multi_bucket_enabled: boolean;
   bucket_count: number;
   default_bucket: string | null;
   tier_coverage: Record<StorageTier, boolean>;
+}
+
+// ============================================================================
+// S3 File Browser Models
+// ============================================================================
+
+export interface FormattedSize {
+  value: number;
+  unit: string; // B, KB, MB, GB, TB
+  formatted: string; // e.g., "1.23 GB"
+}
+
+export interface BucketFolder {
+  name: string; // Display name (last segment)
+  prefix: string; // Full prefix for navigation
+}
+
+export interface BucketObject {
+  key: string; // Full object key
+  name: string; // Display name (last segment)
+  size: number; // Size in bytes
+  size_formatted: FormattedSize;
+  last_modified: string; // ISO timestamp
+  etag: string; // Content hash
+  storage_class: string; // STANDARD, GLACIER, etc.
+}
+
+export interface BucketMetrics {
+  total_bytes: number;
+  total_objects: number;
+  size: FormattedSize;
+  tiers: StorageTier[];
+  status: BucketStatus;
+}
+
+export interface BrowseBucketResponse {
+  bucket_id: string;
+  bucket_name: string; // S3 bucket name
+  display_name: string; // Human-friendly name
+  prefix: string; // Current prefix being viewed
+
+  // Bucket-level metrics
+  metrics: BucketMetrics;
+
+  // Directory contents
+  folders: BucketFolder[];
+  objects: BucketObject[];
+
+  // Pagination
+  is_truncated: boolean;
+  next_continuation_token: string | null;
+  key_count: number;
 }

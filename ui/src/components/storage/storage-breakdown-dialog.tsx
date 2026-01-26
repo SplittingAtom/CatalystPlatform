@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   Database,
+  FolderOpen,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -28,8 +29,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { TierBadge } from "./tier-badge";
+import { S3BrowserDialog } from "./s3-file-browser";
 import { getStorageBreakdown } from "@/lib/api";
-import type { StorageTier, BucketStatus } from "@/types/storage";
+import type { StorageTier, BucketStatus, StorageBucket } from "@/types/storage";
 
 interface BucketBreakdown {
   bucket_id?: string;
@@ -76,6 +78,7 @@ export function StorageBreakdownDialog({
   const [breakdown, setBreakdown] = useState<StorageBreakdownResponse | null>(
     null
   );
+  const [browseBucket, setBrowseBucket] = useState<StorageBucket | null>(null);
 
   const loadBreakdown = async () => {
     setLoading(true);
@@ -196,6 +199,7 @@ export function StorageBreakdownDialog({
                           <TableHead>S3 Bucket</TableHead>
                           <TableHead className="text-right">Objects</TableHead>
                           <TableHead className="text-right">Size</TableHead>
+                          <TableHead className="w-[80px]"></TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -252,6 +256,39 @@ export function StorageBreakdownDialog({
                                 bucket.size.formatted
                               )}
                             </TableCell>
+                            <TableCell>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 w-8 p-0"
+                                onClick={() => {
+                                  // Convert BucketBreakdown to StorageBucket for the dialog
+                                  if (bucket.bucket_id) {
+                                    setBrowseBucket({
+                                      id: bucket.bucket_id,
+                                      name: bucket.name || bucket.bucket,
+                                      bucket_name: bucket.bucket,
+                                      endpoint: "", // Not needed for browse
+                                      region: "us-east-1",
+                                      tiers: bucket.tiers || [],
+                                      priority: 100,
+                                      warehouse_prefix: "warehouse",
+                                      description: null,
+                                      metadata: {},
+                                      status: bucket.status || "active",
+                                      is_default: bucket.is_default || false,
+                                      has_custom_credentials: false,
+                                      created_at: "",
+                                      updated_at: "",
+                                    });
+                                  }
+                                }}
+                                disabled={!bucket.bucket_id || !!bucket.error}
+                                title="Browse bucket contents"
+                              >
+                                <FolderOpen className="h-4 w-4" />
+                              </Button>
+                            </TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -263,6 +300,17 @@ export function StorageBreakdownDialog({
           ) : null}
         </div>
       </DialogContent>
+
+      {/* S3 File Browser Dialog */}
+      {browseBucket && (
+        <S3BrowserDialog
+          open={!!browseBucket}
+          onOpenChange={(open) => {
+            if (!open) setBrowseBucket(null);
+          }}
+          bucket={browseBucket}
+        />
+      )}
     </Dialog>
   );
 }

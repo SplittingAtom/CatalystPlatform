@@ -240,6 +240,21 @@ class BucketConnectivityTestResult(BaseModel):
     can_write: Optional[bool] = None
 
 
+class ConnectionTestRequest(BaseModel):
+    """Request model for testing S3 connection without creating a bucket."""
+
+    bucket_name: str = Field(..., min_length=1, max_length=255, description="S3 bucket name")
+    endpoint: str = Field(..., description="S3 endpoint URL")
+    region: str = Field(default="us-east-1", description="S3 region")
+    warehouse_prefix: str = Field(default="warehouse", description="Path prefix within bucket")
+    access_key_id: Optional[str] = Field(
+        default=None, description="S3 access key (null = use default from environment)"
+    )
+    secret_access_key: Optional[str] = Field(
+        default=None, description="S3 secret key (null = use default from environment)"
+    )
+
+
 class StorageStatusResponse(BaseModel):
     """Storage system status response."""
 
@@ -247,3 +262,66 @@ class StorageStatusResponse(BaseModel):
     bucket_count: int
     default_bucket: Optional[str] = None
     tier_coverage: dict[str, bool]  # Which tiers have buckets configured
+
+
+# ============================================================================
+# S3 File Browser Models
+# ============================================================================
+
+
+class FormattedSize(BaseModel):
+    """Human-readable size representation."""
+
+    value: float
+    unit: str  # B, KB, MB, GB, TB
+    formatted: str  # e.g., "1.23 GB"
+
+
+class BucketFolder(BaseModel):
+    """Virtual folder in S3 (common prefix)."""
+
+    name: str  # Display name (last segment)
+    prefix: str  # Full prefix for navigation
+
+
+class BucketObject(BaseModel):
+    """S3 object metadata."""
+
+    key: str  # Full object key
+    name: str  # Display name (last segment)
+    size: int  # Size in bytes
+    size_formatted: FormattedSize
+    last_modified: datetime
+    etag: str  # Content hash
+    storage_class: str  # STANDARD, GLACIER, etc.
+
+
+class BucketMetrics(BaseModel):
+    """Bucket-level metrics for browser display."""
+
+    total_bytes: int
+    total_objects: int
+    size: FormattedSize
+    tiers: list[StorageTier]
+    status: BucketStatus
+
+
+class BrowseBucketResponse(BaseModel):
+    """Response for browsing S3 bucket contents."""
+
+    bucket_id: str
+    bucket_name: str  # S3 bucket name
+    display_name: str  # Human-friendly name
+    prefix: str  # Current prefix being viewed
+
+    # Bucket-level metrics
+    metrics: BucketMetrics
+
+    # Directory contents
+    folders: list[BucketFolder]  # Common prefixes (virtual folders)
+    objects: list[BucketObject]  # Actual S3 objects
+
+    # Pagination
+    is_truncated: bool
+    next_continuation_token: Optional[str] = None
+    key_count: int  # Items in this response

@@ -1049,6 +1049,7 @@ import type {
   BucketConnectivityTestResult,
   ConnectionTestRequest,
   StorageStatusResponse,
+  BrowseBucketResponse,
 } from "@/types/storage";
 
 // Storage Status
@@ -1137,4 +1138,26 @@ export async function deleteNamespaceOverride(overrideId: number) {
     return { error: error || `HTTP ${response.status}` };
   }
   return { data: { success: true } };
+}
+
+// S3 File Browser
+export async function browseBucket(
+  bucketId: string,
+  params?: {
+    prefix?: string;
+    max_keys?: number;
+    continuation_token?: string;
+  }
+) {
+  const searchParams = new URLSearchParams();
+  if (params?.prefix) searchParams.set("prefix", params.prefix);
+  if (params?.max_keys) searchParams.set("max_keys", params.max_keys.toString());
+  if (params?.continuation_token) {
+    searchParams.set("continuation_token", params.continuation_token);
+  }
+
+  const query = searchParams.toString();
+  return fetchApi<BrowseBucketResponse>(
+    `/storage/buckets/${bucketId}/browse${query ? `?${query}` : ""}`
+  );
 }
