@@ -1,5 +1,9 @@
 # S3 File Browser Specification
 
+**Status**: Implemented
+**Completed**: 2026-01-26
+**Documentation**: [Datalake Storage](../datalake-storage.md#44-browse-bucket-contents)
+
 ## Overview
 
 This specification defines an S3 file browser feature accessible from the Storage Breakdown dialog. Users can browse the contents of configured S3 buckets, navigate folder hierarchies, and view object metadata with bucket-level metrics.

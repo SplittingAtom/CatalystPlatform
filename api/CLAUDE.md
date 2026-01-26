@@ -21,6 +21,7 @@ api/
     ├── polars.py        # Polars wrangling sessions
     ├── config.py        # Legacy configuration
     ├── config_v2.py     # Database-backed configuration
+    ├── storage.py       # S3 bucket management and file browser
     ├── auth.py          # Auth proxy to GoTrue
     ├── users.py         # User management
     ├── roles.py         # Role management
@@ -152,6 +153,61 @@ POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000
 ```
 
 - `POLARS_RTCOMPAT=1` - CPU compatibility for Polars
+
+### Storage Routes (`routes/storage.py`)
+
+S3 bucket management and file browser:
+
+**Bucket Management:**
+- `GET /storage/status` - Storage system status
+- `GET /storage/buckets` - List all buckets
+- `POST /storage/buckets` - Create bucket
+- `PUT /storage/buckets/{id}` - Update bucket
+- `DELETE /storage/buckets/{id}` - Delete (disable) bucket
+
+**S3 File Browser:**
+- `GET /storage/buckets/{id}/browse` - Browse bucket contents with folder navigation
+
+**Connectivity Testing:**
+- `POST /storage/buckets/{id}/test` - Test existing bucket connectivity
+- `POST /storage/test-connection` - Test connection before creating bucket
+
+**Bucket Resolution:**
+- `GET /storage/resolve` - Resolve bucket for namespace/tier
+- `GET /storage/tier/{tier}` - Get bucket for specific tier
+
+**Namespace Overrides:**
+- `GET /storage/overrides` - List namespace overrides
+- `POST /storage/overrides` - Create override
+- `DELETE /storage/overrides/{id}` - Delete override
+
+### Configuration V2 Routes (`routes/config_v2.py`)
+
+Database-backed configuration with version history:
+
+**Configuration CRUD:**
+- `GET /config/v2` - List all configurations
+- `POST /config/v2` - Create configuration
+- `GET /config/v2/{key}` - Get configuration
+- `PUT /config/v2/{key}` - Update configuration
+- `DELETE /config/v2/{key}` - Delete configuration
+
+**Status & Debugging:**
+- `GET /config/v2/status` - System status (DB health, cache stats)
+- `GET /config/v2/status/sources` - Show where each config value was loaded from (database/environment/default)
+- `POST /config/v2/reload` - Invalidate cache
+
+**History & Rollback:**
+- `GET /config/v2/{key}/history` - Version history
+- `POST /config/v2/{key}/rollback` - Rollback to version
+
+**Feature Flags:**
+- `GET /config/v2/flags` - List all flags
+- `POST /config/v2/flags` - Create flag
+- `GET /config/v2/flags/{key}` - Get flag
+- `PUT /config/v2/flags/{key}` - Update flag
+- `POST /config/v2/flags/{key}/toggle` - Toggle flag
+- `DELETE /config/v2/flags/{key}` - Delete flag
 
 ## API Documentation
 

@@ -4,21 +4,21 @@ Welcome to the Catalyst documentation.
 
 ## Quick Start
 
-1. Start Supabase (authentication):
+1. Start Infrastructure:
    ```bash
-   cd /home/ansible/projects/explorer/docker
-   docker-compose -f docker-compose.supabase.yml up -d
+   cd /home/ansible/projects/catalyst
+   docker compose up -d
    ```
 
 2. Start the API server:
    ```bash
-   cd /home/ansible/projects/explorer
-   python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 > /tmp/api.log 2>&1 &
+   cd /home/ansible/projects/catalyst
+   POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2 > /tmp/api.log 2>&1 &
    ```
 
 3. Start the UI:
    ```bash
-   cd /home/ansible/projects/explorer/ui
+   cd /home/ansible/projects/catalyst/ui
    npm run dev > /tmp/ui.log 2>&1 &
    ```
 
@@ -56,6 +56,7 @@ Welcome to the Catalyst documentation.
 | **Wrangling** | Filter, sort, select, rename, drop columns with Polars |
 | **Query** | Visual query builder and SQL editor with DuckDB |
 | **Functions** | Python functions with playground mode for data processing |
+| **Storage** | Multi-bucket S3 management with tier-based routing and file browser |
 | **Logs** | Real-time API, UI, and Workload log viewer |
 
 ## Key Concepts
@@ -145,7 +146,7 @@ tail -f /tmp/ui.log
 
 # Restart
 pkill -f "next dev"
-cd /home/ansible/projects/explorer/ui
+cd /home/ansible/projects/catalyst/ui
 npm run dev > /tmp/ui.log 2>&1 &
 ```
 
