@@ -1,6 +1,7 @@
 """Iceberg catalog management with multi-bucket support."""
 
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Optional
 
 import pyarrow as pa
@@ -354,7 +355,33 @@ class Catalog:
         return full_name
 
     def get_table(self, table_identifier: str):
-        """Get an Iceberg table by its full identifier (domain.database.table)."""
+        """Get an Iceberg table by its full identifier (domain.database.table).
+
+        Uses the appropriate catalog with correct S3 credentials based on the
+        table's namespace quality tier (bronze/silver/gold).
+        """
+        # Parse identifier to get namespace
+        parts = table_identifier.split(".")
+        if len(parts) >= 2:
+            namespace = f"{parts[0]}.{parts[1]}"
+
+            # Get namespace properties to determine quality tier
+            props = self.get_namespace_properties(namespace)
+            tier_name = props.get("quality", "bronze").lower()
+
+            try:
+                tier = StorageTier(tier_name)
+                # Use bucket-specific catalog with correct credentials
+                bucket = self.resolve_bucket_for_tier(tier, namespace)
+                if bucket:
+                    logger.debug(f"Loading table {table_identifier} from bucket {bucket.bucket_name}")
+                    target_catalog = self._get_catalog_for_bucket(bucket)
+                    return target_catalog.load_table(table_identifier)
+            except ValueError:
+                # Not a recognized tier, fall back to default catalog
+                logger.debug(f"Unknown tier '{tier_name}' for {table_identifier}, using default catalog")
+
+        # Fall back to default catalog
         return self.catalog.load_table(table_identifier)
 
     def get_table_schema(self, table_identifier: str) -> list[dict[str, Any]]:
@@ -484,26 +511,46 @@ class Catalog:
             "databases": databases,
         }
 
-    def get_database_info(self, domain: str, database: str) -> dict[str, Any]:
-        """Get information about a database namespace."""
+    def _load_table_info(self, namespace: str, table_name: str) -> dict[str, Any]:
+        """Load full info for a single table including snapshot."""
+        try:
+            table = self.get_table(f"{namespace}.{table_name}")
+            snapshot = table.current_snapshot()
+            return {
+                "name": table_name,
+                "location": table.location(),
+                "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+                "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
+            }
+        except Exception as e:
+            logger.warning(f"Failed to load table {namespace}.{table_name}: {e}")
+            return {"name": table_name, "error": "Failed to load"}
+
+    def get_database_info(
+        self, domain: str, database: str, include_snapshots: bool = False
+    ) -> dict[str, Any]:
+        """Get information about a database namespace.
+
+        Args:
+            domain: The domain name
+            database: The database name
+            include_snapshots: If True, load full table metadata including snapshots.
+                              If False (default), only return table names for fast listing.
+        """
         namespace = f"{domain}.{database}"
         props = self.get_namespace_properties(namespace)
         tables = self.list_tables(namespace)
 
-        # Get summary info for each table
-        table_info = []
-        for table_name in tables:
-            try:
-                table = self.get_table(f"{namespace}.{table_name}")
-                snapshot = table.current_snapshot()
-                table_info.append({
-                    "name": table_name,
-                    "location": table.location(),
-                    "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
-                    "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
-                })
-            except Exception:
-                table_info.append({"name": table_name, "error": "Failed to load"})
+        if include_snapshots and tables:
+            # Load table info sequentially to avoid thread-safety issues with PyIceberg
+            # Each table load requires catalog database access which isn't thread-safe
+            table_info = []
+            for table_name in sorted(tables):
+                table_info.append(self._load_table_info(namespace, table_name))
+        else:
+            # Fast path: just return table names without loading full metadata
+            # This is the default and recommended for listing views
+            table_info = [{"name": name} for name in sorted(tables)]
 
         return {
             "namespace": namespace,

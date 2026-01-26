@@ -11,6 +11,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Load environment variables from .env file
 def load_env_file():
+    """Load environment variables from .env file.
+
+    Values from .env are applied if:
+    - The key is not set in the environment, OR
+    - The key is set but empty (to allow .env to provide defaults)
+    """
     env_path = Path(__file__).parent.parent / ".env"
     if env_path.exists():
         import os
@@ -19,7 +25,11 @@ def load_env_file():
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     key, _, value = line.partition("=")
-                    os.environ.setdefault(key.strip(), value.strip())
+                    key = key.strip()
+                    value = value.strip()
+                    # Set if not present OR if present but empty
+                    if key not in os.environ or not os.environ[key]:
+                        os.environ[key] = value
 
 load_env_file()
 
@@ -167,12 +177,19 @@ def get_domain_info(domain: str):
 
 
 @app.get("/catalog/database/{domain}/{database}", tags=["Catalog"])
-def get_database_info(domain: str, database: str):
-    """Get information about a database namespace."""
+def get_database_info(domain: str, database: str, include_snapshots: bool = False):
+    """Get information about a database namespace.
+
+    Args:
+        domain: The domain name
+        database: The database name
+        include_snapshots: If True, load full table metadata including snapshots (slower).
+                          If False (default), only return table names for fast listing.
+    """
     from fastapi import HTTPException
     catalog = get_catalog()
     try:
-        info = catalog.get_database_info(domain, database)
+        info = catalog.get_database_info(domain, database, include_snapshots=include_snapshots)
         return info
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
