@@ -25,20 +25,56 @@ class WorkloadLogEntry(BaseModel):
 
 @router.get("/health")
 def health_check():
-    """Health check endpoint with connection pool status."""
+    """Health check endpoint with connection pool, Valkey, and circuit breaker status."""
     from core.db_pool import get_pool_manager
+    from core.valkey_client import get_valkey_client
+    from core.circuit_breaker import get_all_circuit_statuses
+    from config.settings import get_valkey_config
 
     try:
+        # Database pool health
         pool_manager = get_pool_manager()
         pool_health = pool_manager.health_check()
         pool_stats = pool_manager.get_stats()
 
-        # Determine overall health based on database connectivity
         app_db_healthy = pool_health.get("app_db", {}).get("healthy", False)
         catalog_db_healthy = pool_health.get("catalog_db", {}).get("healthy", False)
 
-        # Overall status is healthy if at least app_db is working
+        # Valkey health
+        valkey_config = get_valkey_config()
+        valkey_health = {"enabled": valkey_config.enabled, "healthy": False}
+
+        if valkey_config.enabled:
+            valkey_client = get_valkey_client()
+            valkey_status = valkey_client.health_check()
+            valkey_health = {
+                "enabled": True,
+                "healthy": valkey_status.get("healthy", False),
+                "host": valkey_status.get("host"),
+                "port": valkey_status.get("port"),
+                "version": valkey_status.get("version"),
+                "memory_used": valkey_status.get("memory_used"),
+                "error": valkey_status.get("error"),
+                "features": {
+                    "rate_limit": valkey_config.rate_limit_enabled,
+                    "circuit_breaker": valkey_config.circuit_breaker_enabled,
+                    "session": valkey_config.session_enabled,
+                    "cache": valkey_config.cache_enabled,
+                },
+            }
+
+        # Circuit breaker status
+        circuit_statuses = get_all_circuit_statuses()
+
+        # Determine overall health
+        # Healthy if app_db works (Valkey is optional, gracefully degrades)
         overall_status = "healthy" if app_db_healthy else "degraded"
+
+        # Check if any circuit is open (indicates problems)
+        for circuit in circuit_statuses.values():
+            if circuit.get("state") == "open":
+                overall_status = "degraded"
+                break
 
         return {
             "status": overall_status,
@@ -51,12 +87,14 @@ def health_check():
                     "healthy": catalog_db_healthy,
                     "error": pool_health.get("catalog_db", {}).get("error"),
                 },
+                "valkey": valkey_health,
             },
             "pool": {
                 "config": pool_stats.get("config", {}),
                 "app_db": pool_stats.get("pools", {}).get("app_db", {}),
                 "catalog_db": pool_stats.get("pools", {}).get("catalog_db", {}),
             },
+            "circuits": circuit_statuses,
         }
     except Exception as e:
         return {
@@ -64,6 +102,7 @@ def health_check():
             "error": str(e),
             "checks": {},
             "pool": {},
+            "circuits": {},
         }
 
 

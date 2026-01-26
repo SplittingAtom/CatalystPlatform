@@ -100,6 +100,31 @@ services:
       - catalyst-network
     restart: unless-stopped
 
+  # Valkey (Redis-compatible) for distributed state management
+  # Used for: rate limiting, session storage, caching, circuit breakers
+  valkey:
+    image: valkey/valkey:7.2-alpine
+    container_name: catalyst-valkey
+    command: >
+      valkey-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save 60 1000
+      --save 300 100
+    volumes:
+      - valkey_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v2.48.0
     container_name: catalyst-prometheus
@@ -155,6 +180,7 @@ volumes:
   prometheus_data:
   grafana_data:
   supabase_db_data:
+  valkey_data:
 
 networks:
   catalyst-network:

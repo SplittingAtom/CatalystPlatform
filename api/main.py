@@ -226,11 +226,20 @@ async def shutdown_event():
     """Cleanup resources on shutdown."""
     import logging
     from core.db_pool import close_pool_manager
+    from core.valkey_client import close_valkey_client
 
     logger = logging.getLogger(__name__)
-    logger.info("Shutting down API server, closing connection pools...")
+    logger.info("Shutting down API server...")
+
+    # Close database connection pools
+    logger.info("Closing database connection pools...")
     close_pool_manager()
-    logger.info("Connection pools closed")
+
+    # Close Valkey connection
+    logger.info("Closing Valkey connection...")
+    close_valkey_client()
+
+    logger.info("Shutdown complete")
 
 
 if __name__ == "__main__":

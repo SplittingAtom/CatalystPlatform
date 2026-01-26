@@ -284,6 +284,34 @@ class WorkerConfig:
 
 
 @dataclass
+class ValkeyConfig:
+    """Valkey (Redis-compatible) configuration for distributed state.
+
+    Valkey is used for rate limiting, session storage, caching, and circuit breakers.
+    It's protocol-compatible with Redis, so redis-py library is used.
+    """
+
+    # Connection settings
+    host: str = os.getenv("VALKEY_HOST", "localhost")
+    port: int = int(os.getenv("VALKEY_PORT", "6379"))
+    db: int = int(os.getenv("VALKEY_DB", "0"))
+    password: str = os.getenv("VALKEY_PASSWORD", "")
+    max_connections: int = int(os.getenv("VALKEY_MAX_CONNECTIONS", "20"))
+
+    # Feature toggles (allows gradual rollout)
+    enabled: bool = os.getenv("VALKEY_ENABLED", "true").lower() == "true"
+    rate_limit_enabled: bool = os.getenv("VALKEY_RATE_LIMIT_ENABLED", "true").lower() == "true"
+    session_enabled: bool = os.getenv("VALKEY_SESSION_ENABLED", "false").lower() == "true"
+    cache_enabled: bool = os.getenv("VALKEY_CACHE_ENABLED", "false").lower() == "true"
+    circuit_breaker_enabled: bool = os.getenv("VALKEY_CIRCUIT_BREAKER_ENABLED", "true").lower() == "true"
+
+    # TTL settings (seconds)
+    session_ttl: int = int(os.getenv("VALKEY_SESSION_TTL", "1800"))  # 30 minutes
+    cache_ttl: int = int(os.getenv("VALKEY_CACHE_TTL", "300"))  # 5 minutes
+    rate_limit_window: int = int(os.getenv("VALKEY_RATE_LIMIT_WINDOW", "60"))  # 1 minute
+
+
+@dataclass
 class SchedulerConfig:
     """Scheduler background execution configuration."""
 
@@ -324,6 +352,7 @@ class Settings:
     app_db: AppDbConfig = field(default_factory=AppDbConfig)
     duckdb: DuckDBConfig = field(default_factory=DuckDBConfig)
     worker: WorkerConfig = field(default_factory=WorkerConfig)
+    valkey: ValkeyConfig = field(default_factory=ValkeyConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
 
     @classmethod
@@ -828,3 +857,24 @@ def get_platform_url() -> str:
         Platform URL (e.g., "192.168.1.18")
     """
     return get_platform_config().platform_url
+
+
+def get_valkey_config() -> ValkeyConfig:
+    """
+    Get the Valkey configuration.
+
+    Returns:
+        ValkeyConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.valkey
+
+
+def is_valkey_enabled() -> bool:
+    """
+    Check if Valkey is enabled.
+
+    Returns:
+        True if VALKEY_ENABLED is true, False otherwise
+    """
+    return get_valkey_config().enabled

@@ -1,15 +1,33 @@
-"""Rate limiting middleware for Catalyst Data Platform."""
+"""Rate limiting middleware for Catalyst Data Platform.
+
+Supports both in-memory and distributed (Valkey-backed) rate limiting.
+When Valkey is available and enabled, rate limits are shared across all
+workers. Falls back to in-memory rate limiting when Valkey is unavailable.
+"""
 
 import logging
+import os
 import time
 from collections import defaultdict
-from typing import Optional
+from typing import Optional, Protocol
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 logger = logging.getLogger(__name__)
+
+
+class RateLimiterProtocol(Protocol):
+    """Protocol for rate limiter implementations."""
+
+    def is_allowed(self, key: str) -> tuple[bool, Optional[int]]:
+        """Check if request is allowed."""
+        ...
+
+    def get_remaining(self, key: str) -> tuple[int, int]:
+        """Get remaining requests."""
+        ...
 
 
 class SlidingWindowRateLimiter:
@@ -136,21 +154,226 @@ class SlidingWindowRateLimiter:
         )
 
 
-# Global rate limiter instance
-_rate_limiter: Optional[SlidingWindowRateLimiter] = None
+class ValkeyRateLimiter:
+    """
+    Distributed sliding window rate limiter using Valkey.
+
+    Uses sorted sets with timestamps for efficient sliding window tracking.
+    Falls back to in-memory limiting if Valkey is unavailable.
+    """
+
+    KEY_PREFIX = "ratelimit:"
+
+    # Lua script for atomic check-and-add operation
+    RATE_LIMIT_SCRIPT = """
+    local key = KEYS[1]
+    local now = tonumber(ARGV[1])
+    local window = tonumber(ARGV[2])
+    local limit = tonumber(ARGV[3])
+
+    -- Remove old entries outside the window
+    redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+
+    -- Count current entries
+    local count = redis.call('ZCARD', key)
+
+    if count < limit then
+        -- Add new entry with current timestamp
+        local member = now .. ':' .. math.random(1, 1000000)
+        redis.call('ZADD', key, now, member)
+        redis.call('EXPIRE', key, window + 10)
+        return {1, limit - count - 1}  -- allowed=true, remaining
+    else
+        -- Get oldest entry for retry-after calculation
+        local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+        local retry_after = 1
+        if oldest and #oldest >= 2 then
+            retry_after = math.ceil(window - (now - oldest[2]))
+            if retry_after < 1 then retry_after = 1 end
+        end
+        return {0, retry_after}  -- allowed=false, retry_after
+    end
+    """
+
+    def __init__(
+        self,
+        requests_per_minute: int = 60,
+        requests_per_hour: int = 1000,
+    ):
+        """
+        Initialize the distributed rate limiter.
+
+        Args:
+            requests_per_minute: Max requests per minute per key
+            requests_per_hour: Max requests per hour per key
+        """
+        self.requests_per_minute = requests_per_minute
+        self.requests_per_hour = requests_per_hour
+        self._script = None
+        self._fallback = SlidingWindowRateLimiter(
+            requests_per_minute=requests_per_minute,
+            requests_per_hour=requests_per_hour,
+        )
+
+    def _get_client(self):
+        """Get the Valkey client."""
+        from core.valkey_client import get_valkey_client
+        return get_valkey_client()
+
+    def _get_script(self):
+        """Get or create the registered Lua script."""
+        if self._script is None:
+            client = self._get_client()
+            if client.client:
+                self._script = client.register_script(self.RATE_LIMIT_SCRIPT)
+        return self._script
+
+    def is_allowed(self, key: str) -> tuple[bool, Optional[int]]:
+        """
+        Check if a request is allowed for the given key.
+
+        Uses Valkey for distributed rate limiting when available,
+        falls back to in-memory when Valkey is unavailable.
+
+        Args:
+            key: Identifier for rate limiting (e.g., user_id or IP)
+
+        Returns:
+            Tuple of (is_allowed, retry_after_seconds)
+        """
+        client = self._get_client()
+        if not client.is_available():
+            return self._fallback.is_allowed(key)
+
+        now = time.time()
+
+        try:
+            # Check minute limit
+            minute_key = f"{self.KEY_PREFIX}minute:{key}"
+            result = client.eval(
+                self.RATE_LIMIT_SCRIPT,
+                1,  # numkeys
+                minute_key,
+                now,
+                60,  # window
+                self.requests_per_minute
+            )
+
+            if result and not result[0]:
+                return False, max(1, int(result[1]))
+
+            # Check hour limit
+            hour_key = f"{self.KEY_PREFIX}hour:{key}"
+            result = client.eval(
+                self.RATE_LIMIT_SCRIPT,
+                1,  # numkeys
+                hour_key,
+                now,
+                3600,  # window
+                self.requests_per_hour
+            )
+
+            if result and not result[0]:
+                return False, max(1, int(result[1]))
+
+            return True, None
+
+        except Exception as e:
+            logger.warning(f"Valkey rate limit error, falling back to memory: {e}")
+            return self._fallback.is_allowed(key)
+
+    def get_remaining(self, key: str) -> tuple[int, int]:
+        """
+        Get remaining requests for the given key.
+
+        Args:
+            key: Identifier for rate limiting
+
+        Returns:
+            Tuple of (remaining_per_minute, remaining_per_hour)
+        """
+        client = self._get_client()
+        if not client.is_available():
+            return self._fallback.get_remaining(key)
+
+        now = time.time()
+
+        try:
+            # Count minute entries
+            minute_key = f"{self.KEY_PREFIX}minute:{key}"
+            client.client.zremrangebyscore(minute_key, 0, now - 60)
+            minute_count = client.zcard(minute_key)
+
+            # Count hour entries
+            hour_key = f"{self.KEY_PREFIX}hour:{key}"
+            client.client.zremrangebyscore(hour_key, 0, now - 3600)
+            hour_count = client.zcard(hour_key)
+
+            return (
+                max(0, self.requests_per_minute - minute_count),
+                max(0, self.requests_per_hour - hour_count),
+            )
+
+        except Exception as e:
+            logger.warning(f"Valkey get_remaining error, falling back to memory: {e}")
+            return self._fallback.get_remaining(key)
+
+
+# Global rate limiter instance (can be in-memory or Valkey-backed)
+_rate_limiter: Optional[RateLimiterProtocol] = None
 
 
 def get_rate_limiter(
     requests_per_minute: int = 60,
     requests_per_hour: int = 1000,
-) -> SlidingWindowRateLimiter:
-    """Get or create the global rate limiter instance."""
+    use_valkey: Optional[bool] = None,
+) -> RateLimiterProtocol:
+    """Get or create the global rate limiter instance.
+
+    Args:
+        requests_per_minute: Max requests per minute per key
+        requests_per_hour: Max requests per hour per key
+        use_valkey: Whether to use Valkey for distributed rate limiting.
+            If None, uses VALKEY_RATE_LIMIT_ENABLED setting.
+
+    Returns:
+        A rate limiter instance (in-memory or Valkey-backed).
+    """
     global _rate_limiter
+
     if _rate_limiter is None:
-        _rate_limiter = SlidingWindowRateLimiter(
-            requests_per_minute=requests_per_minute,
-            requests_per_hour=requests_per_hour,
-        )
+        # Determine whether to use Valkey
+        if use_valkey is None:
+            from config.settings import get_valkey_config
+            valkey_config = get_valkey_config()
+            use_valkey = valkey_config.enabled and valkey_config.rate_limit_enabled
+
+        if use_valkey:
+            # Check if Valkey is actually available
+            from core.valkey_client import get_valkey_client
+            client = get_valkey_client()
+            if client.is_available():
+                _rate_limiter = ValkeyRateLimiter(
+                    requests_per_minute=requests_per_minute,
+                    requests_per_hour=requests_per_hour,
+                )
+                logger.info("Using Valkey-backed distributed rate limiter")
+            else:
+                logger.warning(
+                    "Valkey not available, using in-memory rate limiter "
+                    "(limits are per-worker, not shared)"
+                )
+                _rate_limiter = SlidingWindowRateLimiter(
+                    requests_per_minute=requests_per_minute,
+                    requests_per_hour=requests_per_hour,
+                )
+        else:
+            _rate_limiter = SlidingWindowRateLimiter(
+                requests_per_minute=requests_per_minute,
+                requests_per_hour=requests_per_hour,
+            )
+            logger.info("Using in-memory rate limiter")
+
     return _rate_limiter
 
 
