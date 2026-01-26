@@ -95,9 +95,11 @@ class BaseRepository:
             Exception: Re-raises any database errors after logging and rollback
         """
         if self._use_pool:
-            yield from self._get_cursor_pooled()
+            with self._get_cursor_pooled() as cursor:
+                yield cursor
         else:
-            yield from self._get_cursor_direct()
+            with self._get_cursor_direct() as cursor:
+                yield cursor
 
     @contextmanager
     def _get_cursor_pooled(self) -> Generator[RealDictCursor, None, None]:
