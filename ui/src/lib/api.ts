@@ -237,6 +237,7 @@ export interface QueryResult {
   schema: Array<{ name: string; type: string }>;
   data: Record<string, unknown[]>;
   row_count: number;
+  execution_time_ms?: number;
 }
 
 export async function executeSql(sql: string) {
@@ -1046,6 +1047,7 @@ import type {
   NamespaceBucketOverrideCreate,
   NamespaceOverrideListResponse,
   BucketConnectivityTestResult,
+  ConnectionTestRequest,
   StorageStatusResponse,
 } from "@/types/storage";
 
@@ -1095,6 +1097,13 @@ export async function deleteStorageBucket(bucketId: string) {
 export async function testBucketConnectivity(bucketId: string) {
   return fetchApi<BucketConnectivityTestResult>(`/storage/buckets/${bucketId}/test`, {
     method: "POST",
+  });
+}
+
+export async function testConnection(request: ConnectionTestRequest) {
+  return fetchApi<BucketConnectivityTestResult>("/storage/test-connection", {
+    method: "POST",
+    body: JSON.stringify(request),
   });
 }
 

@@ -1,5 +1,6 @@
 """Query endpoints."""
 
+import time
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -51,7 +52,10 @@ def execute_sql_query(request: SQLQueryRequest):
     catalog = get_catalog()
 
     try:
+        start_time = time.perf_counter()
         result = query_sql(catalog, request.sql)
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
+
         schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
         data = sanitize_for_json(result.to_pydict())
 
@@ -59,6 +63,7 @@ def execute_sql_query(request: SQLQueryRequest):
             "schema": schema,
             "data": data,
             "row_count": result.num_rows,
+            "execution_time_ms": round(execution_time_ms, 2),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -70,6 +75,7 @@ def execute_query(request: QueryRequest):
     catalog = get_catalog()
 
     try:
+        start_time = time.perf_counter()
         result = query_table(
             catalog,
             request.table_identifier,
@@ -77,6 +83,7 @@ def execute_query(request: QueryRequest):
             row_filter=request.row_filter,
             limit=request.limit,
         )
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
 
         schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
         data = sanitize_for_json(result.to_pydict())
@@ -85,6 +92,7 @@ def execute_query(request: QueryRequest):
             "schema": schema,
             "data": data,
             "row_count": result.num_rows,
+            "execution_time_ms": round(execution_time_ms, 2),
         }
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Query failed: {str(e)}")
@@ -102,8 +110,10 @@ def query_table_get(
     table_identifier = f"{namespace}.{table_name}"
 
     try:
+        start_time = time.perf_counter()
         cols = columns.split(",") if columns else None
         result = query_table(catalog, table_identifier, columns=cols, limit=limit)
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
 
         schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
         data = sanitize_for_json(result.to_pydict())
@@ -112,6 +122,7 @@ def query_table_get(
             "schema": schema,
             "data": data,
             "row_count": result.num_rows,
+            "execution_time_ms": round(execution_time_ms, 2),
         }
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")

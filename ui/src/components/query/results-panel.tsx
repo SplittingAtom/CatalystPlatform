@@ -16,6 +16,7 @@ import {
   FileSpreadsheet,
   Minimize2,
   Maximize2,
+  Loader2,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -222,9 +223,25 @@ export function ResultsPanel({
       rows.push(row.join("\t"));
     }
 
-    await navigator.clipboard.writeText(rows.join("\n"));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const text = rows.join("\n");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.style.position = "fixed";
+        textarea.style.left = "-9999px";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy:", err);
+    }
   }
 
   // Handle page size change
@@ -260,8 +277,19 @@ export function ResultsPanel({
           </CardTitle>
           {result && !collapsed && (
             <div className="flex items-center gap-3">
+              {/* Server execution time (from API response) */}
+              {result.execution_time_ms !== undefined && (
+                <span className="text-sm text-muted-foreground">
+                  Server: {result.execution_time_ms < 1000
+                    ? `${Math.round(result.execution_time_ms)}ms`
+                    : `${(result.execution_time_ms / 1000).toFixed(2)}s`}
+                </span>
+              )}
+              {/* Total time including network */}
               {queryTime !== null && queryTime !== undefined && (
-                <span className="text-sm text-muted-foreground">{queryTime}ms</span>
+                <span className="text-sm text-muted-foreground">
+                  Total: {queryTime < 1000 ? `${queryTime}ms` : `${(queryTime / 1000).toFixed(2)}s`}
+                </span>
               )}
 
               {/* Export dropdown */}
@@ -300,8 +328,9 @@ export function ResultsPanel({
       {!collapsed && (
       <CardContent className="flex-1 overflow-hidden flex flex-col">
         {loading ? (
-          <div className="text-center py-8 text-muted-foreground">
-            Executing query...
+          <div className="flex flex-col items-center justify-center py-8 gap-3">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            <span className="text-muted-foreground">Executing query...</span>
           </div>
         ) : result && paginatedData ? (
           <>

@@ -14,6 +14,7 @@ import {
   Maximize2,
   History,
   Bookmark,
+  Loader2,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -89,6 +90,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
     const [showCode, setShowCode] = useState(false);
     const [zoom, setZoom] = useState(100);
     const [canvasCollapsed, setCanvasCollapsed] = useState(false);
+    const [elapsedTime, setElapsedTime] = useState<number>(0);
+    const elapsedTimerRef = useRef<NodeJS.Timeout | null>(null);
 
     // Join dialog state
     const [joinDialogOpen, setJoinDialogOpen] = useState(false);
@@ -119,6 +122,24 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
     useEffect(() => {
       stateRef.current = state;
     }, [state]);
+
+    // Elapsed timer during query execution
+    useEffect(() => {
+      if (loading) {
+        setElapsedTime(0);
+        elapsedTimerRef.current = setInterval(() => {
+          setElapsedTime(prev => prev + 100);
+        }, 100);
+      } else {
+        if (elapsedTimerRef.current) {
+          clearInterval(elapsedTimerRef.current);
+          elapsedTimerRef.current = null;
+        }
+      }
+      return () => {
+        if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+      };
+    }, [loading]);
 
     // Generate SQL from current state
     const { sql: generatedSql, warnings } = generateSqlWithLimit(state, 1000);
@@ -616,9 +637,24 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
 
     // Copy SQL
     async function handleCopySql() {
-      await navigator.clipboard.writeText(generatedSql);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(generatedSql);
+        } else {
+          const textarea = document.createElement("textarea");
+          textarea.value = generatedSql;
+          textarea.style.position = "fixed";
+          textarea.style.left = "-9999px";
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand("copy");
+          document.body.removeChild(textarea);
+        }
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      } catch (err) {
+        console.error("Failed to copy:", err);
+      }
     }
 
     return (
@@ -693,8 +729,17 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                     disabled={state.tables.length === 0 || loading || validationErrors.length > 0}
                     size="sm"
                   >
-                    <Play className="h-4 w-4 mr-1" />
-                    {loading ? "Running..." : "Execute"}
+                    {loading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                        Running... {(elapsedTime / 1000).toFixed(1)}s
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-4 w-4 mr-1" />
+                        Execute
+                      </>
+                    )}
                   </Button>
                 </div>
               </div>

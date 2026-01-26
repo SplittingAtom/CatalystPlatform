@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark } from "lucide-react";
+import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -44,8 +44,28 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const [queryTime, setQueryTime] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [tableNames, setTableNames] = useState<string[]>([]);
+  const [elapsedTime, setElapsedTime] = useState<number>(0);
+  const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { resolvedTheme } = useTheme();
   const editorRef = useRef<EditorView | null>(null);
+
+  // Elapsed timer during query execution
+  useEffect(() => {
+    if (loading) {
+      setElapsedTime(0);
+      timerRef.current = setInterval(() => {
+        setElapsedTime(prev => prev + 100);
+      }, 100);
+    } else {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [loading]);
 
   // Sync with parent
   useEffect(() => {
@@ -194,9 +214,24 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   }
 
   async function handleCopySql() {
-    await navigator.clipboard.writeText(sqlValue);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(sqlValue);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = sqlValue;
+        textarea.style.position = "fixed";
+        textarea.style.left = "-9999px";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy:", err);
+    }
   }
 
   // Custom keymap for execute
@@ -300,8 +335,17 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
                 disabled={!sqlValue.trim() || loading}
                 size="sm"
               >
-                <Play className="h-4 w-4 mr-1" />
-                {loading ? "Running..." : "Execute"}
+                {loading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                    Running... {(elapsedTime / 1000).toFixed(1)}s
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4 mr-1" />
+                    Execute
+                  </>
+                )}
               </Button>
             </div>
           </div>
