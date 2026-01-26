@@ -113,8 +113,85 @@ Click the storage indicator to view a detailed breakdown by bucket. The dialog s
 - Individual bucket details (name, S3 bucket, tiers, size, object count)
 - Storage mode (single-bucket vs multi-bucket)
 - Sorted by size (largest first)
+- **Browse button** on each bucket row to open the S3 File Browser
 
 Component: `components/storage/storage-breakdown-dialog.tsx`
+
+### S3 File Browser (`components/storage/s3-file-browser/`)
+
+Browse S3 bucket contents directly from the UI. Accessible via the "Browse" button in the Storage Breakdown Dialog.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  Browse: Production Data Lake                                         [X]  │
+│  Explore files and folders in catalyst-prod-data                           │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ Total Size: 1.23 GB  |  Objects: 1,234  |  Tiers: bronze, silver     │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│                                                                             │
+│  [<] [^] [Home] [Refresh]  │  catalyst-prod-data > bronze > customers >    │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  Name                              │  Size      │  Modified      │  Type   │
+│ ─────────────────────────────────────────────────────────────────────────── │
+│  [Folder] 2024/                    │     —      │      —         │ Folder  │
+│  [Folder] 2023/                    │     —      │      —         │ Folder  │
+│  [Parquet] data-001.parquet        │  45.2 MB   │ Jan 15, 2026   │ Parquet │
+│  [Parquet] data-002.parquet        │  42.8 MB   │ Jan 14, 2026   │ Parquet │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  4 folders, 12 files (more available)                    [Load More]       │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Features:**
+- Hierarchical folder navigation
+- Breadcrumb path with clickable segments
+- Navigation buttons: Back, Up, Home, Refresh
+- File type icons based on extension
+- File size and modification date
+- Loading skeletons during navigation
+- Pagination with "Load More"
+- Contextual error messages (access denied, not found, credentials, timeout)
+
+**Key Components:**
+
+| File | Purpose |
+|------|---------|
+| `s3-browser-dialog.tsx` | Main dialog with error handling and layout |
+| `breadcrumb-nav.tsx` | Path navigation with Back/Up/Home/Refresh buttons |
+| `bucket-metrics-card.tsx` | Displays total size, object count, tiers |
+| `file-list-table.tsx` | File/folder table with loading skeletons |
+| `file-icon.tsx` | File type icons (folder, parquet, csv, json, etc.) |
+| `use-s3-browser.ts` | State management hook with navigation history |
+| `index.tsx` | Public exports |
+
+**State Management (`use-s3-browser.ts`):**
+
+```typescript
+interface UseS3BrowserState {
+  data: BrowseBucketResponse | null;
+  isLoading: boolean;
+  error: string | null;
+  currentPrefix: string;
+  history: string[]; // Stack for back navigation
+}
+
+// Navigation methods
+navigateTo(prefix)   // Navigate to specific folder
+navigateUp()         // Go up one level
+navigateHome()       // Return to root
+navigateBack()       // Go to previous location
+refresh()            // Reload current view
+loadMore()           // Load next page
+```
+
+**Error Handling:**
+
+The dialog displays contextual error alerts based on error type:
+- Access Denied (403) - Permission issues
+- Not Found (404) - Bucket doesn't exist
+- Invalid Credentials - Authentication failure
+- Connection Error - Network/endpoint issues
 
 ## Themes
 

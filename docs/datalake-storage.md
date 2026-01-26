@@ -2,8 +2,8 @@
 
 ## Catalyst Data Platform - Technical Reference
 
-**Version:** 1.1
-**Last Updated:** 2026-01-25
+**Version:** 1.2
+**Last Updated:** 2026-01-26
 **Status:** Production Ready
 
 ---
@@ -30,6 +30,7 @@ The Datalake Storage system provides multi-bucket S3 storage management for the 
 | **Priority-Based Resolution** | Control bucket selection order with priority values |
 | **Audit Trail** | Complete history of all bucket configuration changes |
 | **Connectivity Testing** | Verify S3 access before using a bucket |
+| **S3 File Browser** | Browse bucket contents with folder navigation and pagination |
 
 ### 1.3 Architecture
 
@@ -335,7 +336,7 @@ DELETE /storage/buckets/{bucket_id}
 
 ### 4.3 Connectivity Testing
 
-#### Test Bucket Connection
+#### Test Bucket Connection (Existing Bucket)
 
 ```http
 POST /storage/buckets/{bucket_id}/test
@@ -353,7 +354,187 @@ POST /storage/buckets/{bucket_id}/test
 }
 ```
 
-### 4.4 Bucket History
+#### Test Connection (Before Creating Bucket)
+
+Test S3 connectivity without creating a bucket first. Useful for validating connection settings in the "Add Storage Bucket" dialog.
+
+```http
+POST /storage/test-connection
+Content-Type: application/json
+
+{
+  "bucket_name": "my-bucket",
+  "endpoint": "http://minio:9000",
+  "region": "us-east-1",
+  "warehouse_prefix": "warehouse",
+  "access_key_id": "optional-key",
+  "secret_access_key": "optional-secret"
+}
+```
+
+**Response (Success):**
+```json
+{
+  "success": true,
+  "message": "Connection successful! Bucket exists with full read/write access.",
+  "latency_ms": 45.2,
+  "bucket_exists": true,
+  "can_read": true,
+  "can_write": true
+}
+```
+
+**Response (Failure - Bucket Not Found):**
+```json
+{
+  "success": false,
+  "message": "Bucket 'my-bucket' does not exist",
+  "latency_ms": 32.1,
+  "bucket_exists": false,
+  "can_read": false,
+  "can_write": false
+}
+```
+
+**Response (Failure - Access Denied):**
+```json
+{
+  "success": false,
+  "message": "Access denied to bucket 'my-bucket'. Check credentials and bucket permissions.",
+  "latency_ms": 28.5,
+  "bucket_exists": null,
+  "can_read": false,
+  "can_write": false
+}
+```
+
+**Response (Failure - Invalid Credentials):**
+```json
+{
+  "success": false,
+  "message": "Invalid access key ID. Check your credentials.",
+  "latency_ms": 15.3,
+  "bucket_exists": null,
+  "can_read": false,
+  "can_write": false
+}
+```
+
+**Response (Failure - Connection Error):**
+```json
+{
+  "success": false,
+  "message": "Cannot connect to endpoint 'http://minio:9000'. Check the URL and network connectivity.",
+  "bucket_exists": null,
+  "can_read": false,
+  "can_write": false
+}
+```
+
+**Notes:**
+- If `access_key_id` and `secret_access_key` are omitted, the API uses default credentials from environment variables (`S3_ACCESS_KEY`, `S3_SECRET_KEY`)
+- The test creates a temporary file in the bucket to verify write access, then immediately deletes it
+- Credentials are never logged or exposed in error messages
+
+### 4.4 Browse Bucket Contents
+
+Browse files and folders within an S3 bucket. Navigate the folder hierarchy within a bucket's warehouse prefix.
+
+#### Browse Bucket
+
+```http
+GET /storage/buckets/{bucket_id}/browse?prefix=&max_keys=100
+```
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| prefix | string | "" | Folder path to list (relative to warehouse_prefix) |
+| delimiter | string | "/" | Hierarchy delimiter |
+| max_keys | int | 100 | Items per page (1-1000) |
+| continuation_token | string | null | Pagination token from previous response |
+
+**Response:**
+```json
+{
+  "bucket_id": "550e8400-e29b-41d4-a716-446655440000",
+  "bucket_name": "catalyst-prod-data",
+  "display_name": "Production Data Lake",
+  "prefix": "bronze/customers/",
+  "metrics": {
+    "total_bytes": 1073741824,
+    "total_objects": 1234,
+    "size": {
+      "value": 1.0,
+      "unit": "GB",
+      "formatted": "1.00 GB"
+    },
+    "tiers": ["bronze", "silver"],
+    "status": "active"
+  },
+  "folders": [
+    {
+      "name": "2024",
+      "prefix": "bronze/customers/2024/"
+    },
+    {
+      "name": "2023",
+      "prefix": "bronze/customers/2023/"
+    }
+  ],
+  "objects": [
+    {
+      "key": "bronze/customers/data-001.parquet",
+      "name": "data-001.parquet",
+      "size": 47395635,
+      "size_formatted": {
+        "value": 45.2,
+        "unit": "MB",
+        "formatted": "45.20 MB"
+      },
+      "last_modified": "2026-01-15T10:30:00Z",
+      "etag": "\"d41d8cd98f00b204e9800998ecf8427e\"",
+      "storage_class": "STANDARD"
+    }
+  ],
+  "is_truncated": true,
+  "next_continuation_token": "abc123...",
+  "key_count": 100
+}
+```
+
+**Path Handling:**
+- Paths are relative to the bucket's `warehouse_prefix`
+- Use empty prefix (`""`) to list the root
+- Use the `prefix` from a folder object to navigate into it
+
+**Pagination:**
+- Default page size is 100 items (max 1000)
+- If `is_truncated` is `true`, use `next_continuation_token` for the next page
+
+**Examples:**
+```bash
+# List root
+GET /storage/buckets/{id}/browse
+
+# List bronze folder
+GET /storage/buckets/{id}/browse?prefix=bronze/
+
+# Navigate deeper
+GET /storage/buckets/{id}/browse?prefix=bronze/customers/2024/
+
+# Load more items
+GET /storage/buckets/{id}/browse?prefix=bronze/&continuation_token=abc123...
+```
+
+**Errors:**
+- `403` - Access denied to bucket (check credentials/policy)
+- `404` - Bucket not found or does not exist
+
+---
+
+### 4.5 Bucket History
 
 #### Get Change History
 
@@ -476,10 +657,26 @@ DELETE /storage/overrides/{override_id}
 3. Select quality tiers this bucket should serve
 4. Set priority (lower = higher priority)
 5. Optionally add custom credentials
-6. Click **Create Bucket**
+6. **Test Connection** (recommended): Click the "Test Connection" button to verify:
+   - The endpoint is reachable
+   - The bucket exists
+   - Credentials have read/write access
+7. Click **Create Bucket**
+
+**Test Connection Results:**
+- ✓ **Bucket exists** - The S3 bucket was found
+- ✓ **Read access** - Can list objects in the bucket
+- ✓ **Write access** - Can create and delete test objects
+- Shows latency in milliseconds for performance verification
 
 ### 5.3 Testing Connectivity
 
+**Before Creating (in the Add Bucket dialog):**
+1. Fill in the S3 bucket details
+2. Click **Test Connection**
+3. Review results and fix any issues before creating
+
+**After Creating (from the bucket list):**
 1. Find the bucket in the list
 2. Click the **⋮** menu
 3. Select **Test Connection**
@@ -499,6 +696,73 @@ DELETE /storage/overrides/{override_id}
 4. Select the target bucket
 5. Set priority (higher = checked first)
 6. Click **Create Override**
+
+### 5.6 Browsing Bucket Contents
+
+The S3 File Browser lets you explore files and folders within any configured bucket.
+
+**Accessing the Browser:**
+1. Click the **Storage** indicator in the header bar (shows total storage size)
+2. In the Storage Breakdown Dialog, find the bucket you want to browse
+3. Click the **Browse** button on the bucket row
+
+**Browser Interface:**
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  Browse: Production Data Lake                                         [X]  │
+│  Explore files and folders in catalyst-prod-data                           │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ Total Size: 1.23 GB  |  Objects: 1,234  |  Tiers: bronze, silver     │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│                                                                             │
+│  [<] [^] [Home] [Refresh]  │  catalyst-prod-data > bronze > customers >    │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  Name                              │  Size      │  Modified      │  Type   │
+│ ─────────────────────────────────────────────────────────────────────────── │
+│  [Folder] 2024/                    │     —      │      —         │ Folder  │
+│  [Folder] 2023/                    │     —      │      —         │ Folder  │
+│  [Parquet] data-001.parquet        │  45.2 MB   │ Jan 15, 2026   │ Parquet │
+│  [Parquet] data-002.parquet        │  42.8 MB   │ Jan 14, 2026   │ Parquet │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  4 folders, 12 files (more available)                    [Load More]       │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Navigation Controls:**
+| Button | Action |
+|--------|--------|
+| **Back** (`<`) | Return to previous location |
+| **Up** (`^`) | Go up one folder level |
+| **Home** | Return to bucket root |
+| **Refresh** | Reload current folder |
+
+**Breadcrumb Navigation:**
+- Click any folder segment in the breadcrumb to jump directly to it
+- The current folder is displayed (not clickable)
+
+**File List Features:**
+- Folders are listed first, then files
+- Click a folder row to navigate into it
+- Files show size (formatted), modification date, and type
+- File types: Parquet, CSV, JSON, Avro, ORC, and generic files
+
+**Pagination:**
+- Default page size is 100 items
+- If more items exist, "(more available)" is shown
+- Click **Load More** to fetch additional items
+
+**Error Handling:**
+
+The browser displays contextual error messages:
+
+| Error | Icon | Description |
+|-------|------|-------------|
+| Access Denied | Shield | Check S3 credentials and bucket policy |
+| Not Found | Server | Bucket may have been deleted or renamed |
+| Invalid Credentials | Key | Update credentials in bucket configuration |
+| Connection Error | Server | Check network connectivity to endpoint |
 
 ---
 
@@ -780,6 +1044,19 @@ curl -X PUT http://localhost:8000/storage/buckets/{bucket_id} \
 | `ui/src/components/storage/bucket-form-dialog.tsx` | Create/edit bucket form |
 | `ui/src/components/storage/bucket-history-dialog.tsx` | Audit history viewer |
 | `ui/src/components/storage/tier-badge.tsx` | Tier/status badges |
+| `ui/src/components/storage/storage-breakdown-dialog.tsx` | Storage breakdown with browse buttons |
+
+### S3 File Browser Files
+
+| File | Purpose |
+|------|---------|
+| `ui/src/components/storage/s3-file-browser/index.tsx` | Public exports |
+| `ui/src/components/storage/s3-file-browser/s3-browser-dialog.tsx` | Main dialog with error handling |
+| `ui/src/components/storage/s3-file-browser/breadcrumb-nav.tsx` | Path navigation with Back/Up/Home/Refresh |
+| `ui/src/components/storage/s3-file-browser/bucket-metrics-card.tsx` | Bucket metrics display |
+| `ui/src/components/storage/s3-file-browser/file-list-table.tsx` | File/folder table with skeletons |
+| `ui/src/components/storage/s3-file-browser/file-icon.tsx` | File type icons |
+| `ui/src/components/storage/s3-file-browser/use-s3-browser.ts` | State management hook |
 
 ---
 

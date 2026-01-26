@@ -138,6 +138,52 @@ Get storage breakdown by bucket.
 
 **Note:** The `multi_bucket_enabled` field is always `true` (kept for backward compatibility).
 
+### GET /storage/buckets/{bucket_id}/browse
+Browse files and folders within an S3 bucket.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| prefix | string | "" | Folder path to list (relative to warehouse_prefix) |
+| max_keys | int | 100 | Items per page (1-1000) |
+| continuation_token | string | null | Pagination token from previous response |
+
+**Response:**
+```json
+{
+  "bucket_id": "uuid",
+  "bucket_name": "catalyst-prod-data",
+  "display_name": "Production Data Lake",
+  "prefix": "bronze/customers/",
+  "metrics": {
+    "total_bytes": 1073741824,
+    "total_objects": 1234,
+    "size": {"value": 1.0, "unit": "GB", "formatted": "1.00 GB"},
+    "tiers": ["bronze", "silver"],
+    "status": "active"
+  },
+  "folders": [
+    {"name": "2024", "prefix": "bronze/customers/2024/"}
+  ],
+  "objects": [
+    {
+      "key": "bronze/customers/data-001.parquet",
+      "name": "data-001.parquet",
+      "size": 47395635,
+      "size_formatted": {"value": 45.2, "unit": "MB", "formatted": "45.20 MB"},
+      "last_modified": "2026-01-15T10:30:00Z",
+      "etag": "\"d41d8cd98f00b204e9800998ecf8427e\"",
+      "storage_class": "STANDARD"
+    }
+  ],
+  "is_truncated": true,
+  "next_continuation_token": "abc123...",
+  "key_count": 100
+}
+```
+
+See [Datalake Storage Documentation](datalake-storage.md#44-browse-bucket-contents) for detailed usage.
+
 ## Databases
 
 ### GET /databases/status
