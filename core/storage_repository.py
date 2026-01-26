@@ -27,10 +27,16 @@ from uuid import UUID
 from psycopg2.extras import RealDictCursor
 
 from core.base_repository import BaseRepository
+from core.valkey_client import get_valkey_client
 from models.storage import (
+    BrowseBucketResponse,
     BucketConnectivityTestResult,
+    BucketFolder,
+    BucketMetrics,
+    BucketObject,
     BucketResolution,
     BucketStatus,
+    FormattedSize,
     NamespaceBucketOverride,
     NamespaceBucketOverrideCreate,
     StorageBucket,
@@ -42,6 +48,10 @@ from models.storage import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Cache key prefixes and TTL
+CACHE_PREFIX = "storage:bucket"
+CACHE_TTL_SECONDS = 300  # 5 minutes
 
 
 class StorageRepository(BaseRepository):
@@ -101,6 +111,93 @@ class StorageRepository(BaseRepository):
         except Exception as e:
             logger.warning(f"Failed to decrypt secret (may be unencrypted): {e}")
             return encrypted  # Return as-is, might be unencrypted
+
+    # =========================================================================
+    # Cache Helpers
+    # =========================================================================
+
+    def _cache_key_resolve(self, namespace: str, tier: str) -> str:
+        """Generate cache key for bucket resolution."""
+        return f"{CACHE_PREFIX}:resolve:{namespace}:{tier}"
+
+    def _cache_key_tier(self, tier: str) -> str:
+        """Generate cache key for tier-based bucket lookup."""
+        return f"{CACHE_PREFIX}:tier:{tier}"
+
+    def _get_cached_resolution(self, cache_key: str) -> Optional[BucketResolution]:
+        """Retrieve cached bucket resolution from Valkey.
+
+        Returns None if cache miss or Valkey unavailable (graceful degradation).
+        """
+        try:
+            valkey = get_valkey_client()
+            if not valkey.is_available():
+                return None
+
+            cached = valkey.get(cache_key)
+            if cached:
+                data = json.loads(cached)
+                logger.debug(f"Cache hit for {cache_key}")
+                return BucketResolution(**data)
+        except Exception as e:
+            logger.warning(f"Cache read error for {cache_key}: {e}")
+        return None
+
+    def _cache_resolution(
+        self,
+        cache_key: str,
+        resolution: BucketResolution,
+        ttl: int = CACHE_TTL_SECONDS,
+    ) -> None:
+        """Cache bucket resolution in Valkey.
+
+        Silently fails if Valkey unavailable (graceful degradation).
+        """
+        try:
+            valkey = get_valkey_client()
+            if not valkey.is_available():
+                return
+
+            # Serialize to JSON, converting UUID to string
+            data = resolution.model_dump()
+            data["bucket_id"] = str(data["bucket_id"])
+            valkey.set(cache_key, json.dumps(data), ex=ttl)
+            logger.debug(f"Cached resolution for {cache_key} (TTL={ttl}s)")
+        except Exception as e:
+            logger.warning(f"Cache write error for {cache_key}: {e}")
+
+    def _invalidate_bucket_cache(self) -> None:
+        """Invalidate all bucket-related cache entries.
+
+        Called after any bucket CRUD operation to ensure cache consistency.
+        Uses pattern matching to clear all storage:bucket:* keys.
+        """
+        try:
+            valkey = get_valkey_client()
+            if not valkey.is_available():
+                return
+
+            client = valkey.client
+            if client is None:
+                return
+
+            # Find and delete all bucket cache keys
+            # Using SCAN to avoid blocking on large keyspaces
+            cursor = 0
+            deleted_count = 0
+            pattern = f"{CACHE_PREFIX}:*"
+
+            while True:
+                cursor, keys = client.scan(cursor=cursor, match=pattern, count=100)
+                if keys:
+                    deleted_count += client.delete(*keys)
+                if cursor == 0:
+                    break
+
+            if deleted_count > 0:
+                logger.info(f"Invalidated {deleted_count} bucket cache entries")
+        except Exception as e:
+            logger.warning(f"Cache invalidation error: {e}")
 
     def _log_audit(
         self,
@@ -366,6 +463,9 @@ class StorageRepository(BaseRepository):
                 actor_ip=actor_ip,
             )
 
+            # Invalidate bucket cache
+            self._invalidate_bucket_cache()
+
             return created_bucket
 
     def update_bucket(
@@ -464,6 +564,9 @@ class StorageRepository(BaseRepository):
                 metadata={"reason": update.change_reason} if update.change_reason else None,
             )
 
+            # Invalidate bucket cache
+            self._invalidate_bucket_cache()
+
             return updated_bucket
 
     def delete_bucket(
@@ -530,6 +633,9 @@ class StorageRepository(BaseRepository):
                 actor_ip=actor_ip,
             )
 
+            # Invalidate bucket cache
+            self._invalidate_bucket_cache()
+
             return True
 
     # =========================================================================
@@ -541,7 +647,17 @@ class StorageRepository(BaseRepository):
         namespace: str,
         tier: StorageTier,
     ) -> Optional[BucketResolution]:
-        """Resolve the appropriate bucket for a namespace and tier."""
+        """Resolve the appropriate bucket for a namespace and tier.
+
+        Uses Valkey cache with graceful degradation to database if cache unavailable.
+        """
+        # Check cache first
+        cache_key = self._cache_key_resolve(namespace, tier.value)
+        cached = self._get_cached_resolution(cache_key)
+        if cached:
+            return cached
+
+        # Cache miss - query database
         with self._get_cursor() as cursor:
             cursor.execute(
                 "SELECT * FROM resolve_bucket_for_namespace(%s, %s::storage_tier)",
@@ -551,7 +667,7 @@ class StorageRepository(BaseRepository):
             if row and row["bucket_id"]:
                 # Get credentials if needed
                 creds = self.get_bucket_with_credentials(row["bucket_id"])
-                return BucketResolution(
+                resolution = BucketResolution(
                     bucket_id=row["bucket_id"],
                     bucket_name=row["bucket_name"],
                     endpoint=row["endpoint"],
@@ -562,10 +678,23 @@ class StorageRepository(BaseRepository):
                     access_key_id=creds.access_key_id if creds else None,
                     secret_access_key=creds.secret_access_key if creds else None,
                 )
+                # Cache the result
+                self._cache_resolution(cache_key, resolution)
+                return resolution
             return None
 
     def get_bucket_for_tier(self, tier: StorageTier) -> Optional[BucketResolution]:
-        """Get the primary bucket for a specific tier."""
+        """Get the primary bucket for a specific tier.
+
+        Uses Valkey cache with graceful degradation to database if cache unavailable.
+        """
+        # Check cache first
+        cache_key = self._cache_key_tier(tier.value)
+        cached = self._get_cached_resolution(cache_key)
+        if cached:
+            return cached
+
+        # Cache miss - query database
         with self._get_cursor() as cursor:
             cursor.execute(
                 "SELECT * FROM get_bucket_for_tier(%s::storage_tier)",
@@ -574,7 +703,7 @@ class StorageRepository(BaseRepository):
             row = cursor.fetchone()
             if row and row["bucket_id"]:
                 creds = self.get_bucket_with_credentials(row["bucket_id"])
-                return BucketResolution(
+                resolution = BucketResolution(
                     bucket_id=row["bucket_id"],
                     bucket_name=row["bucket_name"],
                     endpoint=row["endpoint"],
@@ -585,6 +714,9 @@ class StorageRepository(BaseRepository):
                     access_key_id=creds.access_key_id if creds else None,
                     secret_access_key=creds.secret_access_key if creds else None,
                 )
+                # Cache the result
+                self._cache_resolution(cache_key, resolution)
+                return resolution
             return None
 
     def get_default_bucket(self) -> Optional[StorageBucket]:
@@ -681,6 +813,9 @@ class StorageRepository(BaseRepository):
                 metadata={"entity_type": "namespace_override"},
             )
 
+            # Invalidate bucket cache (overrides affect resolution)
+            self._invalidate_bucket_cache()
+
             return NamespaceBucketOverride(
                 id=row["id"],
                 namespace_pattern=row["namespace_pattern"],
@@ -727,6 +862,9 @@ class StorageRepository(BaseRepository):
                 actor_ip=actor_ip,
                 metadata={"entity_type": "namespace_override"},
             )
+
+            # Invalidate bucket cache (overrides affect resolution)
+            self._invalidate_bucket_cache()
 
             return True
 
@@ -786,11 +924,19 @@ class StorageRepository(BaseRepository):
             from botocore.config import Config as BotoConfig
             from botocore.exceptions import ClientError
 
-            # Get credentials (use bucket-specific or fall back to env)
-            import os
+            # Require bucket-specific credentials - no env fallback
+            access_key = bucket.access_key_id
+            secret_key = bucket.secret_access_key
 
-            access_key = bucket.access_key_id or os.getenv("S3_ACCESS_KEY", "")
-            secret_key = bucket.secret_access_key or os.getenv("S3_SECRET_KEY", "")
+            if not access_key or not secret_key:
+                logger.warning(
+                    f"Bucket '{bucket.name}' (id={bucket_id}) has no credentials configured. "
+                    "Set access_key_id and secret_access_key in the bucket configuration."
+                )
+                return BucketConnectivityTestResult(
+                    success=False,
+                    message="Bucket credentials not configured. Please set access_key_id and secret_access_key.",
+                )
 
             start_time = time.time()
 
@@ -885,4 +1031,210 @@ class StorageRepository(BaseRepository):
                 result[row["tier"]] = True
 
             return result
+
+    # =========================================================================
+    # S3 File Browser
+    # =========================================================================
+
+    @staticmethod
+    def _format_bytes(size_bytes: int) -> FormattedSize:
+        """Convert bytes to human-readable format."""
+        if size_bytes == 0:
+            return FormattedSize(value=0, unit="B", formatted="0 B")
+
+        units = ["B", "KB", "MB", "GB", "TB", "PB"]
+        unit_index = 0
+        size = float(size_bytes)
+
+        while size >= 1024 and unit_index < len(units) - 1:
+            size /= 1024
+            unit_index += 1
+
+        # Format with appropriate precision
+        if unit_index == 0:
+            formatted = f"{int(size)} {units[unit_index]}"
+        else:
+            formatted = f"{size:.2f} {units[unit_index]}"
+
+        return FormattedSize(value=round(size, 2), unit=units[unit_index], formatted=formatted)
+
+    @staticmethod
+    def _build_full_prefix(warehouse_prefix: str, user_prefix: str) -> str:
+        """Combine warehouse prefix with user navigation prefix."""
+        if not warehouse_prefix:
+            return user_prefix
+        base = warehouse_prefix.rstrip("/")
+        if not user_prefix:
+            return f"{base}/"
+        return f"{base}/{user_prefix.lstrip('/')}"
+
+    @staticmethod
+    def _strip_warehouse_prefix(full_prefix: str, warehouse_prefix: str) -> str:
+        """Remove warehouse prefix from a full S3 prefix to get user-visible path."""
+        if not warehouse_prefix:
+            return full_prefix
+        base = warehouse_prefix.rstrip("/") + "/"
+        if full_prefix.startswith(base):
+            return full_prefix[len(base) :]
+        return full_prefix
+
+    def _parse_common_prefixes(
+        self,
+        response: dict,
+        warehouse_prefix: str,
+    ) -> list[BucketFolder]:
+        """Extract folder names from S3 CommonPrefixes."""
+        folders = []
+        for cp in response.get("CommonPrefixes", []):
+            full_prefix = cp["Prefix"]
+            # Remove warehouse prefix to get user-visible prefix
+            visible_prefix = self._strip_warehouse_prefix(full_prefix, warehouse_prefix)
+            # Extract display name (last folder segment)
+            name = visible_prefix.rstrip("/").split("/")[-1]
+            if name:  # Skip empty names
+                folders.append(BucketFolder(name=name, prefix=visible_prefix))
+        return folders
+
+    def _parse_contents(
+        self,
+        response: dict,
+        warehouse_prefix: str,
+    ) -> list[BucketObject]:
+        """Extract object details from S3 Contents."""
+        objects = []
+        for obj in response.get("Contents", []):
+            full_key = obj["Key"]
+            # Remove warehouse prefix from key for display
+            visible_key = self._strip_warehouse_prefix(full_key, warehouse_prefix)
+            name = visible_key.split("/")[-1]
+            # Skip "folder" objects (zero-byte keys ending in / or empty names)
+            if not name or full_key.endswith("/"):
+                continue
+            objects.append(
+                BucketObject(
+                    key=visible_key,
+                    name=name,
+                    size=obj["Size"],
+                    size_formatted=self._format_bytes(obj["Size"]),
+                    last_modified=obj["LastModified"],
+                    etag=obj["ETag"].strip('"'),
+                    storage_class=obj.get("StorageClass", "STANDARD"),
+                )
+            )
+        return objects
+
+    def _get_bucket_metrics_quick(self, bucket: StorageBucketWithCredentials) -> BucketMetrics:
+        """Get bucket metrics without full enumeration (uses cached/quick stats)."""
+        # For now, return placeholder metrics
+        # A full implementation would cache these or use S3 inventory
+        return BucketMetrics(
+            total_bytes=0,
+            total_objects=0,
+            size=self._format_bytes(0),
+            tiers=bucket.tiers,
+            status=bucket.status,
+        )
+
+    def browse_bucket(
+        self,
+        bucket_id: UUID,
+        prefix: str = "",
+        delimiter: str = "/",
+        max_keys: int = 100,
+        continuation_token: Optional[str] = None,
+    ) -> Optional[BrowseBucketResponse]:
+        """Browse contents of an S3 bucket.
+
+        Args:
+            bucket_id: The storage bucket configuration ID
+            prefix: S3 prefix to list (folder path), relative to warehouse_prefix
+            delimiter: Hierarchy delimiter (default: "/")
+            max_keys: Items per page (1-1000)
+            continuation_token: Pagination token from previous response
+
+        Returns:
+            BrowseBucketResponse with folders and objects, or None if bucket not found
+        """
+        import boto3
+        from botocore.config import Config as BotoConfig
+        from botocore.exceptions import ClientError
+
+        # Get bucket with credentials
+        bucket = self.get_bucket_with_credentials(bucket_id)
+        if not bucket:
+            return None
+
+        # Require bucket-specific credentials - no env fallback
+        access_key = bucket.access_key_id
+        secret_key = bucket.secret_access_key
+
+        if not access_key or not secret_key:
+            logger.warning(
+                f"Bucket '{bucket.name}' (id={bucket_id}) has no credentials configured. "
+                "Set access_key_id and secret_access_key in the bucket configuration."
+            )
+            raise ValueError(
+                f"Bucket '{bucket.name}' has no credentials configured. "
+                "Please set access_key_id and secret_access_key in the bucket configuration."
+            )
+
+        # Create S3 client
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=bucket.endpoint,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            region_name=bucket.region,
+            config=BotoConfig(
+                connect_timeout=5,
+                read_timeout=30,
+                retries={"max_attempts": 2},
+            ),
+        )
+
+        # Build full prefix including warehouse prefix
+        full_prefix = self._build_full_prefix(bucket.warehouse_prefix, prefix)
+
+        # Validate prefix doesn't try path traversal
+        if ".." in prefix:
+            raise ValueError("Invalid prefix: path traversal not allowed")
+
+        # Build request parameters
+        params = {
+            "Bucket": bucket.bucket_name,
+            "Prefix": full_prefix,
+            "Delimiter": delimiter,
+            "MaxKeys": max_keys,
+        }
+        if continuation_token:
+            params["ContinuationToken"] = continuation_token
+
+        try:
+            response = s3_client.list_objects_v2(**params)
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "")
+            error_message = e.response.get("Error", {}).get("Message", str(e))
+            if error_code == "AccessDenied":
+                raise PermissionError(f"Access denied to bucket: {error_message}")
+            raise RuntimeError(f"S3 error: {error_code} - {error_message}")
+
+        # Parse folders and objects
+        folders = self._parse_common_prefixes(response, bucket.warehouse_prefix)
+        objects = self._parse_contents(response, bucket.warehouse_prefix)
+
+        # Get bucket metrics (quick version)
+        metrics = self._get_bucket_metrics_quick(bucket)
+
+        return BrowseBucketResponse(
+            bucket_id=str(bucket_id),
+            bucket_name=bucket.bucket_name,
+            display_name=bucket.name,
+            prefix=prefix,
+            metrics=metrics,
+            folders=folders,
+            objects=objects,
+            is_truncated=response.get("IsTruncated", False),
+            next_continuation_token=response.get("NextContinuationToken"),
+            key_count=response.get("KeyCount", 0),
+        )
 
