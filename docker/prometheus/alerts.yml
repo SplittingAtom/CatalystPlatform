@@ -116,13 +116,69 @@ groups:
     rules:
       # Postgres (Iceberg catalog) down
       - alert: IcebergCatalogDBDown
-        expr: pg_up{job="postgres"} == 0
+        expr: pg_up{job="postgres-catalog"} == 0
         for: 30s
         labels:
           severity: critical
         annotations:
           summary: "Iceberg catalog database is down"
           description: "PostgreSQL for Iceberg catalog is unreachable."
+
+      # Postgres (App database) down
+      - alert: AppDBDown
+        expr: pg_up{job="postgres-app"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Application database is down"
+          description: "PostgreSQL for application data (Supabase) is unreachable."
+
+      # High connection count on Catalog DB
+      - alert: CatalogDBHighConnections
+        expr: pg_stat_activity_count{job="postgres-catalog",datname="iceberg_catalog"} > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High connection count on Catalog DB"
+          description: "Iceberg catalog database has {{ $value }} active connections."
+
+      # High connection count on App DB
+      - alert: AppDBHighConnections
+        expr: pg_stat_activity_count{job="postgres-app",datname="supabase"} > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High connection count on App DB"
+          description: "Application database has {{ $value }} active connections."
+
+      # Low cache hit ratio on Catalog DB
+      - alert: CatalogDBLowCacheHit
+        expr: |
+          (pg_stat_database_blks_hit{job="postgres-catalog",datname="iceberg_catalog"} /
+           (pg_stat_database_blks_hit{job="postgres-catalog",datname="iceberg_catalog"} +
+            pg_stat_database_blks_read{job="postgres-catalog",datname="iceberg_catalog"})) < 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low cache hit ratio on Catalog DB"
+          description: "Iceberg catalog database cache hit ratio is below 90%."
+
+      # Low cache hit ratio on App DB
+      - alert: AppDBLowCacheHit
+        expr: |
+          (pg_stat_database_blks_hit{job="postgres-app",datname="supabase"} /
+           (pg_stat_database_blks_hit{job="postgres-app",datname="supabase"} +
+            pg_stat_database_blks_read{job="postgres-app",datname="supabase"})) < 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low cache hit ratio on App DB"
+          description: "Application database cache hit ratio is below 90%."
 
       # Valkey/Redis down
       - alert: ValkeyDown

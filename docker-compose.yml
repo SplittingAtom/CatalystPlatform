@@ -175,6 +175,38 @@ services:
     restart: unless-stopped
     pid: host
 
+  # PostgreSQL Exporter for Iceberg Catalog DB
+  postgres_exporter_catalog:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: catalyst-postgres-exporter-catalog
+    environment:
+      DATA_SOURCE_NAME: "postgresql://catalyst:${POSTGRES_PASSWORD:-catalyst_secret}@postgres:5432/iceberg_catalog?sslmode=disable"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "9187:9187"
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+
+  # PostgreSQL Exporter for App DB (Supabase)
+  postgres_exporter_app:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: catalyst-postgres-exporter-app
+    environment:
+      DATA_SOURCE_NAME: "postgresql://supabase:${SUPABASE_DB_PASSWORD:-supabase_secret}@supabase-db:5432/supabase?sslmode=disable"
+    command:
+      - '--web.listen-address=:9188'
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    ports:
+      - "9188:9188"
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+
   grafana:
     image: grafana/grafana:10.2.2
     container_name: catalyst-grafana

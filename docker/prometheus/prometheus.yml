@@ -40,3 +40,19 @@ scrape_configs:
   - job_name: 'alertmanager'
     static_configs:
       - targets: ['alertmanager:9093']
+
+  # PostgreSQL - Iceberg Catalog Database
+  - job_name: 'postgres-catalog'
+    static_configs:
+      - targets: ['postgres_exporter_catalog:9187']
+        labels:
+          database: 'iceberg_catalog'
+          role: 'catalog'
+
+  # PostgreSQL - App Database (Supabase)
+  - job_name: 'postgres-app'
+    static_configs:
+      - targets: ['postgres_exporter_app:9188']
+        labels:
+          database: 'supabase'
+          role: 'app'
