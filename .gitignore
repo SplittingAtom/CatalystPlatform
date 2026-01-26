@@ -62,3 +62,5 @@ backups/*.sql
 
 # Catalog backups (encrypted config backups)
 backups/catalog/
+screenshot.mjs
+ui/screenshot.mjs
