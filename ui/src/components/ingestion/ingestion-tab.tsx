@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon } from "lucide-react";
+import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon, Server } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { previewFile, ingestFile, logWorkload } from "@/lib/api";
 import { BulkUpload } from "./bulk-upload";
 import { TableSelector } from "./table-selector";
+import { ServerSourceIngestion } from "./server-source-ingestion";
 
 function SingleFileUpload() {
   const [file, setFile] = useState<File | null>(null);
@@ -358,7 +359,7 @@ export function IngestionTab() {
   return (
     <div className="h-full flex flex-col">
       <Tabs defaultValue="single" className="w-full h-full flex flex-col">
-        <TabsList className="grid w-full max-w-md grid-cols-2 flex-shrink-0">
+        <TabsList className="grid w-full max-w-lg grid-cols-3 flex-shrink-0">
           <TabsTrigger value="single" className="flex items-center gap-2">
             <Upload className="h-4 w-4" />
             Single File
@@ -367,12 +368,19 @@ export function IngestionTab() {
             <Files className="h-4 w-4" />
             Bulk Upload
           </TabsTrigger>
+          <TabsTrigger value="server" className="flex items-center gap-2">
+            <Server className="h-4 w-4" />
+            Server Source
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="single" className="mt-4 flex-1 overflow-auto">
           <SingleFileUpload />
         </TabsContent>
         <TabsContent value="bulk" className="mt-4 flex-1 overflow-auto">
           <BulkUpload />
+        </TabsContent>
+        <TabsContent value="server" className="mt-4 flex-1 overflow-auto">
+          <ServerSourceIngestion />
         </TabsContent>
       </Tabs>
     </div>

@@ -604,6 +604,93 @@ export async function bulkMergeIngest(
 }
 
 // ============================================================================
+// Server-Side Source Ingestion (file paths, directories, APIs)
+// ============================================================================
+
+export type ServerSourceType = "file" | "directory" | "api";
+
+export interface ServerSourceConfig {
+  source_type: ServerSourceType;
+  // File/directory source
+  source_path?: string;
+  file_pattern?: string;
+  recursive?: boolean;
+  // API source
+  source_url?: string;
+  headers?: Record<string, string>;
+  json_path?: string;
+  timeout?: number;
+  // Options
+  normalize_columns?: boolean;
+}
+
+export interface ServerSourcePreviewResult {
+  schema: Array<{ name: string; type: string }>;
+  data: Record<string, unknown[]>;
+  total_rows: number;
+  preview_rows: number;
+  source_type: ServerSourceType;
+  path?: string;
+  url?: string;
+  file_pattern?: string;
+  files_found?: string[];
+}
+
+export interface ServerSourceIngestResult {
+  rows_ingested: number;
+  table: string;
+  source_type: ServerSourceType;
+}
+
+export interface AllowedPathsResult {
+  allowed_paths: string[];
+  note: string;
+}
+
+/**
+ * Get list of allowed paths for server-side file ingestion.
+ */
+export async function getServerAllowedPaths(): Promise<ApiResponse<AllowedPathsResult>> {
+  return fetchApi<AllowedPathsResult>("/ingest/server/allowed-paths");
+}
+
+/**
+ * Preview data from a server-side source (file, directory, or API).
+ */
+export async function previewServerSource(
+  config: ServerSourceConfig,
+  limit: number = 100
+): Promise<ApiResponse<ServerSourcePreviewResult>> {
+  return fetchApi<ServerSourcePreviewResult>("/ingest/server/preview", {
+    method: "POST",
+    body: JSON.stringify({ ...config, limit }),
+  });
+}
+
+/**
+ * Ingest data from a server-side source into an Iceberg table.
+ */
+export async function ingestFromServerSource(
+  namespace: string,
+  tableName: string,
+  config: ServerSourceConfig,
+  mode: "append" | "overwrite" = "append",
+  createTable: boolean = false
+): Promise<ApiResponse<ServerSourceIngestResult>> {
+  return fetchApi<ServerSourceIngestResult>(
+    `/ingest/server/${namespace}/${tableName}`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        ...config,
+        mode,
+        create_table: createTable,
+      }),
+    }
+  );
+}
+
+// ============================================================================
 // Configuration V2 API
 // ============================================================================
 

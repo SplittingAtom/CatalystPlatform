@@ -2,17 +2,27 @@
 
 import io
 import json
-from typing import Optional
+from typing import Literal, Optional
 
 import httpx
+import polars as pl
 import pyarrow as pa
 import pyarrow.csv as pcsv
 import pyarrow.json as pjson
 import pyarrow.parquet as pq
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
+from core.scheduler.executors import (
+    JobExecutionError,
+    validate_source_path,
+    validate_source_url,
+    _read_single_file,
+    _ingest_from_directory,
+    _normalize_dataframe_columns,
+    ALLOWED_INGESTION_PATHS,
+)
 from core.ingestion import (
     arrow_to_iceberg_type,
     ingest_dataframe,
@@ -132,6 +142,41 @@ class APIIngestRequest(BaseModel):
     json_path: Optional[str] = None
     mode: str = "append"
     create_table: bool = False
+
+
+class ServerSourcePreviewRequest(BaseModel):
+    """Request to preview data from a server-side path."""
+    source_type: Literal["file", "directory", "api"] = "file"
+    # File/directory source
+    source_path: Optional[str] = None
+    file_pattern: Optional[str] = Field(default="*", description="Glob pattern for directory scanning")
+    recursive: bool = Field(default=False, description="Scan subdirectories")
+    # API source
+    source_url: Optional[str] = None
+    headers: Optional[dict[str, str]] = None
+    json_path: Optional[str] = None
+    timeout: int = Field(default=30, ge=5, le=300)
+    # Preview options
+    limit: int = Field(default=100, ge=1, le=1000)
+    normalize_columns: bool = True
+
+
+class ServerSourceIngestRequest(BaseModel):
+    """Request to ingest data from a server-side source."""
+    source_type: Literal["file", "directory", "api"] = "file"
+    # File/directory source
+    source_path: Optional[str] = None
+    file_pattern: Optional[str] = Field(default="*", description="Glob pattern for directory scanning")
+    recursive: bool = Field(default=False, description="Scan subdirectories")
+    # API source
+    source_url: Optional[str] = None
+    headers: Optional[dict[str, str]] = None
+    json_path: Optional[str] = None
+    timeout: int = Field(default=30, ge=5, le=300)
+    # Target options
+    mode: Literal["append", "overwrite"] = "append"
+    create_table: bool = False
+    normalize_columns: bool = True
 
 
 def _extract_json_path(data: dict | list, json_path: Optional[str]) -> list:
@@ -704,3 +749,315 @@ async def ingest_from_api(
     INGESTION_TOTAL.labels(source_type="api", status="success").inc()
     INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
     return {"rows_ingested": rows, "table": table_identifier}
+
+
+# =============================================================================
+# Server-Side Ingestion (file paths, directories, APIs)
+# =============================================================================
+
+
+@router.get("/server/allowed-paths")
+async def get_allowed_paths():
+    """Get list of allowed paths for server-side file ingestion.
+
+    Returns the configured paths that can be used for file/directory ingestion.
+    Configure via CATALYST_ALLOWED_INGESTION_PATHS environment variable.
+    """
+    return {
+        "allowed_paths": [p.strip() for p in ALLOWED_INGESTION_PATHS],
+        "note": "Files and directories must be within these paths for security",
+    }
+
+
+@router.post("/server/preview")
+async def preview_server_source(request: ServerSourcePreviewRequest):
+    """Preview data from a server-side source (file, directory, or API).
+
+    This endpoint reads data from server-side sources for preview before ingestion.
+    For security, file paths are validated against allowed directories.
+
+    **Source Types:**
+    - `file`: Single file on the server filesystem
+    - `directory`: Directory with glob pattern matching
+    - `api`: External HTTP API endpoint
+
+    **Security:**
+    - File/directory paths must be within CATALYST_ALLOWED_INGESTION_PATHS
+    - API URLs are validated to prevent SSRF attacks (internal networks blocked)
+    """
+    try:
+        if request.source_type == "api":
+            df = _fetch_from_api_to_polars(
+                source_url=request.source_url,
+                headers=request.headers,
+                json_path=request.json_path,
+                timeout=request.timeout,
+            )
+            source_info = {"url": request.source_url}
+        elif request.source_type == "file":
+            if not request.source_path:
+                raise HTTPException(status_code=400, detail="source_path required for file source")
+            validated_path = validate_source_path(request.source_path)
+            df = pl.from_arrow(_read_single_file_to_arrow(validated_path))
+            source_info = {"path": validated_path}
+        elif request.source_type == "directory":
+            if not request.source_path:
+                raise HTTPException(status_code=400, detail="source_path required for directory source")
+            df, files_found = _read_directory_to_polars(
+                source_path=request.source_path,
+                file_pattern=request.file_pattern or "*",
+                recursive=request.recursive,
+            )
+            source_info = {
+                "path": request.source_path,
+                "file_pattern": request.file_pattern,
+                "files_found": files_found,
+            }
+        else:
+            raise HTTPException(status_code=400, detail=f"Unknown source_type: {request.source_type}")
+
+        # Normalize columns if requested
+        if request.normalize_columns:
+            df = _normalize_dataframe_columns(df)
+
+        total_rows = len(df)
+        if len(df) > request.limit:
+            df = df.head(request.limit)
+
+        # Convert to response format
+        schema = [{"name": col, "type": str(df[col].dtype)} for col in df.columns]
+        data = sanitize_for_json(df.to_dict())
+
+        return {
+            "schema": schema,
+            "data": data,
+            "total_rows": total_rows,
+            "preview_rows": len(df),
+            "source_type": request.source_type,
+            **source_info,
+        }
+
+    except JobExecutionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+
+
+@router.post("/server/{namespace:path}/{table_name}")
+async def ingest_from_server(
+    namespace: str,
+    table_name: str,
+    request: ServerSourceIngestRequest,
+):
+    """Ingest data from a server-side source into an Iceberg table.
+
+    **Source Types:**
+    - `file`: Single file on the server filesystem (CSV, JSON, Parquet, NDJSON)
+    - `directory`: Directory with glob pattern matching (combines all matching files)
+    - `api`: External HTTP API endpoint
+
+    **Write Modes:**
+    - `append`: Add rows to existing table
+    - `overwrite`: Replace all table data
+
+    **Security:**
+    - File/directory paths must be within CATALYST_ALLOWED_INGESTION_PATHS
+    - API URLs are validated to prevent SSRF attacks
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+
+    try:
+        if request.source_type == "api":
+            df = _fetch_from_api_to_polars(
+                source_url=request.source_url,
+                headers=request.headers,
+                json_path=request.json_path,
+                timeout=request.timeout,
+            )
+        elif request.source_type == "file":
+            if not request.source_path:
+                raise HTTPException(status_code=400, detail="source_path required for file source")
+            validated_path = validate_source_path(request.source_path)
+            df = pl.from_arrow(_read_single_file_to_arrow(validated_path))
+        elif request.source_type == "directory":
+            if not request.source_path:
+                raise HTTPException(status_code=400, detail="source_path required for directory source")
+            df, _ = _read_directory_to_polars(
+                source_path=request.source_path,
+                file_pattern=request.file_pattern or "*",
+                recursive=request.recursive,
+            )
+        else:
+            raise HTTPException(status_code=400, detail=f"Unknown source_type: {request.source_type}")
+
+        # Normalize columns if requested
+        if request.normalize_columns:
+            df = _normalize_dataframe_columns(df)
+
+        # Convert to PyArrow for ingestion
+        arrow_table = df.to_arrow()
+
+        # Create table if requested and doesn't exist
+        if request.create_table and not catalog.table_exists(table_identifier):
+            ns_parts = namespace.split(".")
+            if len(ns_parts) != 2:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid namespace format: {namespace}. Expected 'domain.database'",
+                )
+            domain_name, database_name = ns_parts
+
+            # Validate bucket is configured before creating table
+            tier = StorageTier.BRONZE
+            validate_bucket_configured(catalog, tier, namespace)
+
+            domain = Domain(name=domain_name)
+            database = Database(name=database_name, quality=Quality.BRONZE)
+            table = Table(name=table_name)
+
+            for field in arrow_table.schema:
+                table.add_field(
+                    name=normalize_column_name(field.name),
+                    data_type=arrow_to_iceberg_type(str(field.type)),
+                    nullable=True,
+                )
+
+            catalog.create_table(domain, database, table)
+
+        rows = ingest_dataframe(catalog, table_identifier, arrow_table, request.mode)
+        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="success").inc()
+        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+
+        return {
+            "rows_ingested": rows,
+            "table": table_identifier,
+            "source_type": request.source_type,
+        }
+
+    except JobExecutionError as e:
+        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="error").inc()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="error").inc()
+        raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
+
+
+# =============================================================================
+# Helper Functions for Server-Side Ingestion
+# =============================================================================
+
+
+def _read_single_file_to_arrow(file_path: str) -> pa.Table:
+    """Read a single file to PyArrow Table.
+
+    Supports: CSV, JSON, Parquet, NDJSON/JSONL
+    """
+    if file_path.endswith(".csv"):
+        return pcsv.read_csv(file_path)
+    elif file_path.endswith(".parquet"):
+        return pq.read_table(file_path)
+    elif file_path.endswith(".json"):
+        return pjson.read_json(file_path)
+    elif file_path.endswith(".ndjson") or file_path.endswith(".jsonl"):
+        # Use Polars for NDJSON then convert
+        return pl.read_ndjson(file_path).to_arrow()
+    else:
+        raise JobExecutionError(f"Unsupported file format: {file_path}")
+
+
+def _read_directory_to_polars(
+    source_path: str,
+    file_pattern: str,
+    recursive: bool,
+) -> tuple[pl.DataFrame, list[str]]:
+    """Read all matching files from a directory into a Polars DataFrame.
+
+    Returns:
+        Tuple of (DataFrame, list of matched file paths)
+    """
+    from pathlib import Path
+
+    # Validate path
+    validated_path = validate_source_path(source_path)
+    path = Path(validated_path)
+
+    if not path.exists():
+        raise JobExecutionError(f"Directory not found: {source_path}")
+
+    if not path.is_dir():
+        raise JobExecutionError(f"Not a directory: {source_path}")
+
+    # Build glob pattern
+    pattern = f"**/{file_pattern}" if recursive else file_pattern
+    files = sorted(str(f) for f in path.glob(pattern) if f.is_file())
+
+    if not files:
+        raise JobExecutionError(
+            f"No files matching '{file_pattern}' found in {source_path}"
+        )
+
+    # Read and concatenate all files
+    dataframes = []
+    for file_path in files:
+        try:
+            df = _read_single_file(file_path)
+            dataframes.append(df)
+        except Exception as e:
+            # Log warning but continue with other files
+            continue
+
+    if not dataframes:
+        raise JobExecutionError("No files could be read successfully")
+
+    # Use diagonal concat to handle schema differences
+    result = pl.concat(dataframes, how="diagonal")
+
+    return result, files
+
+
+def _fetch_from_api_to_polars(
+    source_url: Optional[str],
+    headers: Optional[dict[str, str]],
+    json_path: Optional[str],
+    timeout: int,
+) -> pl.DataFrame:
+    """Fetch data from an API endpoint and return as Polars DataFrame."""
+    if not source_url:
+        raise JobExecutionError("source_url required for API source")
+
+    # Validate URL for SSRF protection
+    validated_url = validate_source_url(source_url)
+
+    with httpx.Client(timeout=timeout) as client:
+        response = client.get(validated_url, headers=headers or {})
+        response.raise_for_status()
+
+    data = response.json()
+
+    # Extract data using json_path if provided
+    if json_path:
+        for key in json_path.split("."):
+            if isinstance(data, dict):
+                data = data.get(key)
+            elif isinstance(data, list) and key.isdigit():
+                data = data[int(key)]
+            else:
+                break
+
+    # Auto-detect common array keys
+    if not isinstance(data, list):
+        if isinstance(data, dict):
+            for key in ["data", "results", "items", "records", "rows"]:
+                if key in data and isinstance(data[key], list):
+                    data = data[key]
+                    break
+            else:
+                data = [data]
+        else:
+            data = [data]
+
+    # Flatten nested values for table storage
+    flattened = _flatten_nested_values(data)
+
+    return pl.DataFrame(flattened)
