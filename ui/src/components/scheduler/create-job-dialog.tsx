@@ -21,8 +21,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { CronBuilder } from "./cron-builder";
+import { IngestionConfigForm } from "./ingestion-config-form";
 import { GitBranch, Upload, Search, Code, Loader2 } from "lucide-react";
-import type { JobCreate, JobType } from "@/types/scheduler";
+import type { JobCreate, JobType, IngestionJobConfig } from "@/types/scheduler";
 
 interface CreateJobDialogProps {
   open: boolean;
@@ -74,6 +75,12 @@ export function CreateJobDialog({
   const [cronExpression, setCronExpression] = useState("0 * * * *");
   const [timezone, setTimezone] = useState("UTC");
   const [tags, setTags] = useState("");
+  const [ingestionConfig, setIngestionConfig] = useState<Partial<IngestionJobConfig>>({
+    source_type: "api",
+    target_table: "",
+  });
+  const [queryConfig, setQueryConfig] = useState({ sql: "", target_table: "" });
+  const [scriptConfig, setScriptConfig] = useState({ language: "sql", code: "" });
 
   const resetForm = () => {
     setName("");
@@ -82,6 +89,9 @@ export function CreateJobDialog({
     setCronExpression("0 * * * *");
     setTimezone("UTC");
     setTags("");
+    setIngestionConfig({ source_type: "api", target_table: "" });
+    setQueryConfig({ sql: "", target_table: "" });
+    setScriptConfig({ language: "sql", code: "" });
   };
 
   const handleSubmit = async () => {
@@ -99,7 +109,7 @@ export function CreateJobDialog({
               .map((t) => t.trim())
               .filter(Boolean)
           : undefined,
-        config: getDefaultConfig(jobType),
+        config: getJobConfig(),
       };
 
       await onSubmit(job);
@@ -110,25 +120,40 @@ export function CreateJobDialog({
     }
   };
 
-  const getDefaultConfig = (type: JobType): Record<string, unknown> => {
-    switch (type) {
+  const getJobConfig = (): Record<string, unknown> => {
+    switch (jobType) {
       case "query":
-        return { sql: "SELECT 1" };
+        return queryConfig;
       case "pipeline":
         return { pipeline: [] };
       case "ingestion":
-        return { source_type: "file", target_table: "" };
+        return ingestionConfig as Record<string, unknown>;
       case "script":
-        return { language: "python", code: "" };
+        return scriptConfig;
       default:
         return {};
     }
   };
 
+  const isIngestionConfigValid = () => {
+    if (jobType !== "ingestion") return true;
+    if (!ingestionConfig.target_table || ingestionConfig.target_table.split(".").length !== 3) {
+      return false;
+    }
+    if (ingestionConfig.source_type === "api" && !ingestionConfig.source_url) {
+      return false;
+    }
+    if ((ingestionConfig.source_type === "file" || ingestionConfig.source_type === "directory") && !ingestionConfig.source_path) {
+      return false;
+    }
+    return true;
+  };
+
   const isValid =
     name.trim().length > 0 &&
     cronExpression.trim().length >= 9 &&
-    cronExpression.split(" ").length >= 5;
+    cronExpression.split(" ").length >= 5 &&
+    isIngestionConfigValid();
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -206,6 +231,86 @@ export function CreateJobDialog({
               })}
             </div>
           </div>
+
+          {/* Job Configuration */}
+          {jobType === "ingestion" && (
+            <div className="space-y-2">
+              <Label>Ingestion Configuration</Label>
+              <div className="border rounded-lg p-4">
+                <IngestionConfigForm
+                  config={ingestionConfig}
+                  onChange={setIngestionConfig}
+                />
+              </div>
+            </div>
+          )}
+
+          {jobType === "query" && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="create-sql">SQL Query</Label>
+                <textarea
+                  id="create-sql"
+                  className="w-full h-32 p-3 font-mono text-sm border rounded-md bg-background"
+                  value={queryConfig.sql}
+                  onChange={(e) => setQueryConfig({ ...queryConfig, sql: e.target.value })}
+                  placeholder="SELECT * FROM database.schema.table LIMIT 100"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="create-query-target">Target Table (optional)</Label>
+                <Input
+                  id="create-query-target"
+                  value={queryConfig.target_table}
+                  onChange={(e) => setQueryConfig({ ...queryConfig, target_table: e.target.value })}
+                  placeholder="database.schema.table"
+                />
+              </div>
+            </div>
+          )}
+
+          {jobType === "script" && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="create-script-language">Language</Label>
+                <Select
+                  value={scriptConfig.language}
+                  onValueChange={(value) => setScriptConfig({ ...scriptConfig, language: value })}
+                >
+                  <SelectTrigger id="create-script-language">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="sql">SQL</SelectItem>
+                    <SelectItem value="python">Python</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="create-script-code">Code</Label>
+                <textarea
+                  id="create-script-code"
+                  className="w-full h-48 p-3 font-mono text-sm border rounded-md bg-background"
+                  value={scriptConfig.code}
+                  onChange={(e) => setScriptConfig({ ...scriptConfig, code: e.target.value })}
+                  placeholder={
+                    scriptConfig.language === "python"
+                      ? "# Python script\nimport polars as pl\n\ndf = load_table('database.schema.table')"
+                      : "-- SQL script\nSELECT * FROM database.schema.table;"
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {jobType === "pipeline" && (
+            <div className="p-4 bg-muted rounded-md">
+              <p className="text-sm text-muted-foreground">
+                Pipeline operations can be configured after creating the job.
+                Use the Wrangling module to build your pipeline, then configure it here.
+              </p>
+            </div>
+          )}
 
           {/* Schedule */}
           <div className="space-y-2">
