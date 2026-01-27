@@ -1,12 +1,19 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,6 +27,7 @@ import {
 import { CronBuilder } from "./cron-builder";
 import { JobStatusBadge } from "./job-status-badge";
 import { ExecutionHistory } from "./execution-history";
+import { IngestionConfigForm } from "./ingestion-config-form";
 import {
   ArrowLeft,
   Save,
@@ -27,10 +35,12 @@ import {
   Pause,
   Trash2,
   Settings,
+  Sliders,
   Clock,
   History,
   Loader2,
 } from "lucide-react";
+import type { IngestionJobConfig } from "@/types/scheduler";
 import type { Job, JobUpdate, JobExecution } from "@/types/scheduler";
 import {
   updateJob,
@@ -59,6 +69,7 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
   const [retryCount, setRetryCount] = useState(job.retry_count);
   const [retryDelay, setRetryDelay] = useState(job.retry_delay_seconds);
   const [timeout, setTimeout] = useState(job.timeout_seconds);
+  const [jobConfig, setJobConfig] = useState<Record<string, unknown>>(job.config || {});
 
   const [executions, setExecutions] = useState<JobExecution[]>([]);
   const [loadingExecutions, setLoadingExecutions] = useState(true);
@@ -69,6 +80,9 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // Check if config has changed
+  const configChanged = JSON.stringify(jobConfig) !== JSON.stringify(job.config || {});
+
   const hasChanges =
     name !== job.name ||
     description !== (job.description || "") ||
@@ -78,20 +92,21 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
     maxRuntime !== job.max_runtime_seconds ||
     retryCount !== job.retry_count ||
     retryDelay !== job.retry_delay_seconds ||
-    timeout !== job.timeout_seconds;
+    timeout !== job.timeout_seconds ||
+    configChanged;
 
-  useEffect(() => {
-    loadExecutions();
-  }, [job.id]);
-
-  const loadExecutions = async () => {
+  const loadExecutions = useCallback(async () => {
     setLoadingExecutions(true);
     const result = await getJobExecutions(job.id, 20);
     if (result.data) {
       setExecutions(result.data);
     }
     setLoadingExecutions(false);
-  };
+  }, [job.id]);
+
+  useEffect(() => {
+    loadExecutions();
+  }, [loadExecutions]);
 
   const handleSave = async () => {
     setIsSaving(true);
@@ -110,11 +125,14 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
       retry_count: retryCount,
       retry_delay_seconds: retryDelay,
       timeout_seconds: timeout,
+      config: jobConfig,
     };
 
     const result = await updateJob(job.id, update);
     if (result.data) {
       onUpdate(result.data);
+      // Update local config state to reflect saved value
+      setJobConfig(result.data.config || {});
     }
     setIsSaving(false);
   };
@@ -227,6 +245,10 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
             <Settings className="h-4 w-4" />
             Settings
           </TabsTrigger>
+          <TabsTrigger value="config" className="flex items-center gap-1">
+            <Sliders className="h-4 w-4" />
+            Configuration
+          </TabsTrigger>
           <TabsTrigger value="schedule" className="flex items-center gap-1">
             <Clock className="h-4 w-4" />
             Schedule
@@ -325,6 +347,102 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                 </div>
               </div>
             </div>
+          </TabsContent>
+
+          <TabsContent value="config" className="space-y-6 pr-4">
+            {job.job_type === "ingestion" && (
+              <IngestionConfigForm
+                config={jobConfig as Partial<IngestionJobConfig>}
+                onChange={(newConfig) => setJobConfig(newConfig as Record<string, unknown>)}
+              />
+            )}
+            {job.job_type === "query" && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="sql">SQL Query</Label>
+                  <textarea
+                    id="sql"
+                    className="w-full h-48 p-3 font-mono text-sm border rounded-md bg-background"
+                    value={(jobConfig.sql as string) || ""}
+                    onChange={(e) => setJobConfig({ ...jobConfig, sql: e.target.value })}
+                    placeholder="SELECT * FROM database.schema.table LIMIT 100"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="query-target-table">Target Table (optional)</Label>
+                  <Input
+                    id="query-target-table"
+                    value={(jobConfig.target_table as string) || ""}
+                    onChange={(e) => setJobConfig({ ...jobConfig, target_table: e.target.value })}
+                    placeholder="database.schema.table"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Leave empty to execute query without saving results
+                  </p>
+                </div>
+              </div>
+            )}
+            {job.job_type === "pipeline" && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="source-table">Source Table</Label>
+                  <Input
+                    id="source-table"
+                    value={(jobConfig.source_table as string) || ""}
+                    onChange={(e) => setJobConfig({ ...jobConfig, source_table: e.target.value })}
+                    placeholder="database.schema.table"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="pipeline-target-table">Target Table (optional)</Label>
+                  <Input
+                    id="pipeline-target-table"
+                    value={(jobConfig.target_table as string) || ""}
+                    onChange={(e) => setJobConfig({ ...jobConfig, target_table: e.target.value })}
+                    placeholder="database.schema.table"
+                  />
+                </div>
+                <div className="p-4 bg-muted rounded-md">
+                  <p className="text-sm text-muted-foreground">
+                    Pipeline operations can be configured in the Wrangling module.
+                    Save the pipeline configuration and reference it here.
+                  </p>
+                </div>
+              </div>
+            )}
+            {job.job_type === "script" && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="script-language">Language</Label>
+                  <Select
+                    value={(jobConfig.language as string) || "sql"}
+                    onValueChange={(value) => setJobConfig({ ...jobConfig, language: value })}
+                  >
+                    <SelectTrigger id="script-language">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="sql">SQL</SelectItem>
+                      <SelectItem value="python">Python</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="script-code">Code</Label>
+                  <textarea
+                    id="script-code"
+                    className="w-full h-64 p-3 font-mono text-sm border rounded-md bg-background"
+                    value={(jobConfig.code as string) || ""}
+                    onChange={(e) => setJobConfig({ ...jobConfig, code: e.target.value })}
+                    placeholder={
+                      (jobConfig.language as string) === "python"
+                        ? "# Python script\nimport polars as pl\n\ndf = load_table('database.schema.table')\nresult = df.filter(pl.col('status') == 'active')\nset_output('count', len(result))"
+                        : "-- SQL script\nSELECT * FROM database.schema.table;\nINSERT INTO target SELECT * FROM source;"
+                    }
+                  />
+                </div>
+              </div>
+            )}
           </TabsContent>
 
           <TabsContent value="schedule" className="space-y-6 pr-4">

@@ -167,6 +167,9 @@ export interface SchedulerHealth {
   total_jobs: number;
   enabled_jobs: number;
   pending_executions: number;
+  queue_depth: number;
+  active_workers: number;
+  jobs_last_hour: number;
 }
 
 // ============================================================================
@@ -197,12 +200,41 @@ export interface PipelineJobConfig {
 }
 
 export interface IngestionJobConfig {
-  source_type: "file" | "api";
+  source_type: "api" | "file" | "directory";
+  // API source fields
   source_url?: string;
-  source_path?: string;
-  target_table: string;
   headers?: Record<string, string>;
   json_path?: string;
+  timeout?: number;
+  // File/directory source fields
+  source_path?: string;
+  file_pattern?: string;
+  recursive?: boolean;
+  // Target configuration
+  target_table: string;
+  write_mode?: "append" | "overwrite";
+  create_table?: boolean;
+  normalize_columns?: boolean;
+}
+
+export interface IngestionConfigValidation {
+  valid: boolean;
+  config?: IngestionJobConfig;
+  errors?: Array<{
+    loc: (string | number)[];
+    msg: string;
+    type: string;
+  }>;
+}
+
+export interface IngestionTestResult {
+  success: boolean;
+  source_type: string;
+  row_count: number;
+  columns: string[];
+  preview_data?: Record<string, unknown[]>;
+  files_found?: string[];
+  error?: string;
 }
 
 export interface QueryJobConfig {

@@ -15,6 +15,9 @@ from models.scheduler import (
     ExecutionListFilters,
     ExecutionListResponse,
     ExecutionStatus,
+    IngestionConfigValidation,
+    IngestionJobConfig,
+    IngestionTestResult,
     Job,
     JobCreate,
     JobExecution,
@@ -253,6 +256,247 @@ def get_cron_next_runs(
         timezone=timezone,
         next_runs=next_runs,
     )
+
+
+# ============================================================================
+# Ingestion Job Config Endpoints
+# ============================================================================
+
+
+@router.post("/jobs/ingestion/validate", response_model=IngestionConfigValidation)
+def validate_ingestion_config(
+    config: dict,
+    _: None = Depends(require_scheduler_enabled),
+):
+    """Validate an ingestion job configuration.
+
+    Validates source type, required fields, and target table format.
+    Returns the validated configuration or validation errors.
+    """
+    from pydantic import ValidationError
+
+    try:
+        validated = IngestionJobConfig(**config)
+        return IngestionConfigValidation(
+            valid=True,
+            config=validated.model_dump(),
+            errors=None,
+        )
+    except ValidationError as e:
+        return IngestionConfigValidation(
+            valid=False,
+            config=None,
+            errors=e.errors(),
+        )
+
+
+@router.post("/jobs/ingestion/test", response_model=IngestionTestResult)
+async def test_ingestion_source(
+    config: dict,
+    limit: int = Query(10, ge=1, le=100, description="Number of rows to preview"),
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_scheduler_enabled),
+):
+    """Test an ingestion source and preview data without saving.
+
+    For API sources: Fetches data and returns preview rows
+    For file sources: Reads file and returns preview rows
+    For directory sources: Lists matching files and returns combined preview
+    """
+    import logging
+    from pathlib import Path
+
+    import httpx
+    import polars as pl
+    from pydantic import ValidationError
+
+    from core.scheduler.executors import (
+        validate_source_path,
+        validate_source_url,
+        JobExecutionError,
+    )
+
+    logger = logging.getLogger(__name__)
+
+    # Validate config first
+    try:
+        validated = IngestionJobConfig(**config)
+    except ValidationError as e:
+        return IngestionTestResult(
+            success=False,
+            source_type=config.get("source_type", "unknown"),
+            error=str(e.errors()),
+        )
+
+    try:
+        if validated.source_type == "api":
+            # Security: Validate URL to prevent SSRF
+            try:
+                validated_url = validate_source_url(validated.source_url)
+            except JobExecutionError as e:
+                return IngestionTestResult(
+                    success=False,
+                    source_type="api",
+                    error=str(e),
+                )
+
+            # Fetch from API
+            async with httpx.AsyncClient(timeout=validated.timeout) as client:
+                response = await client.get(
+                    validated_url,
+                    headers=validated.headers or {},
+                )
+                response.raise_for_status()
+
+            data = response.json()
+
+            # Extract data using json_path if provided
+            if validated.json_path:
+                for key in validated.json_path.split("."):
+                    if isinstance(data, dict):
+                        data = data.get(key)
+                    elif isinstance(data, list) and key.isdigit():
+                        data = data[int(key)]
+                    else:
+                        break
+
+            if not isinstance(data, list):
+                data = [data]
+
+            df = pl.DataFrame(data[:limit])
+            return IngestionTestResult(
+                success=True,
+                source_type="api",
+                row_count=len(data),
+                columns=df.columns,
+                preview_data=df.to_dict(as_series=False),
+            )
+
+        elif validated.source_type == "file":
+            # Security: Validate path to prevent path traversal
+            try:
+                source_path = validate_source_path(validated.source_path)
+            except JobExecutionError as e:
+                return IngestionTestResult(
+                    success=False,
+                    source_type="file",
+                    error=str(e),
+                )
+
+            if source_path.endswith(".csv"):
+                df = pl.read_csv(source_path, n_rows=limit)
+            elif source_path.endswith(".parquet"):
+                df = pl.read_parquet(source_path).head(limit)
+            elif source_path.endswith(".json"):
+                df = pl.read_json(source_path).head(limit)
+            elif source_path.endswith((".ndjson", ".jsonl")):
+                df = pl.read_ndjson(source_path, n_rows=limit)
+            else:
+                return IngestionTestResult(
+                    success=False,
+                    source_type="file",
+                    error="Unsupported file format",
+                )
+
+            return IngestionTestResult(
+                success=True,
+                source_type="file",
+                row_count=len(df),
+                columns=df.columns,
+                preview_data=df.to_dict(as_series=False),
+            )
+
+        elif validated.source_type == "directory":
+            # Security: Validate path to prevent path traversal
+            try:
+                validated_path = validate_source_path(validated.source_path)
+            except JobExecutionError as e:
+                return IngestionTestResult(
+                    success=False,
+                    source_type="directory",
+                    error=str(e),
+                )
+
+            source_path = Path(validated_path)
+            file_pattern = validated.file_pattern or "*"
+            recursive = validated.recursive
+
+            if not source_path.exists():
+                return IngestionTestResult(
+                    success=False,
+                    source_type="directory",
+                    error="Directory not found",
+                )
+
+            if not source_path.is_dir():
+                return IngestionTestResult(
+                    success=False,
+                    source_type="directory",
+                    error="Path is not a directory",
+                )
+
+            pattern = f"**/{file_pattern}" if recursive else file_pattern
+            files = sorted(str(f) for f in source_path.glob(pattern) if f.is_file())
+
+            if not files:
+                return IngestionTestResult(
+                    success=False,
+                    source_type="directory",
+                    files_found=[],
+                    error=f"No files matching '{file_pattern}' found",
+                )
+
+            # Read first file for preview
+            first_file = files[0]
+            if first_file.endswith(".csv"):
+                df = pl.read_csv(first_file, n_rows=limit)
+            elif first_file.endswith(".parquet"):
+                df = pl.read_parquet(first_file).head(limit)
+            elif first_file.endswith(".json"):
+                df = pl.read_json(first_file).head(limit)
+            elif first_file.endswith((".ndjson", ".jsonl")):
+                df = pl.read_ndjson(first_file, n_rows=limit)
+            else:
+                df = pl.DataFrame()
+
+            return IngestionTestResult(
+                success=True,
+                source_type="directory",
+                row_count=len(df),
+                columns=df.columns if len(df) > 0 else [],
+                preview_data=df.to_dict(as_series=False) if len(df) > 0 else None,
+                files_found=files[:20],  # Limit file list to 20
+            )
+
+        else:
+            return IngestionTestResult(
+                success=False,
+                source_type=validated.source_type,
+                error=f"Unknown source type: {validated.source_type}",
+            )
+
+    except httpx.HTTPStatusError as e:
+        logger.warning(f"Ingestion test HTTP error: {e}")
+        return IngestionTestResult(
+            success=False,
+            source_type=validated.source_type,
+            error=f"HTTP error {e.response.status_code}",
+        )
+    except JobExecutionError as e:
+        # Security-related errors can be passed through
+        return IngestionTestResult(
+            success=False,
+            source_type=validated.source_type,
+            error=str(e),
+        )
+    except Exception as e:
+        # Log the full error but return generic message
+        logger.error(f"Ingestion test failed: {e}", exc_info=True)
+        return IngestionTestResult(
+            success=False,
+            source_type=validated.source_type,
+            error="Failed to test ingestion source. Please check configuration.",
+        )
 
 
 # ============================================================================

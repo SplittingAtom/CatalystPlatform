@@ -16,6 +16,9 @@ import type {
   SchedulerHealth,
   CronValidation,
   CronNextRuns,
+  IngestionJobConfig,
+  IngestionConfigValidation,
+  IngestionTestResult,
 } from "@/types/scheduler";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -347,5 +350,40 @@ export async function cancelExecution(
   return fetchSchedulerApi<JobExecution>(
     `/scheduler/executions/${executionId}/cancel`,
     { method: "POST" }
+  );
+}
+
+// ============================================================================
+// Ingestion Config Validation
+// ============================================================================
+
+/**
+ * Validate an ingestion job configuration
+ */
+export async function validateIngestionConfig(
+  config: Partial<IngestionJobConfig>
+): Promise<ApiResponse<IngestionConfigValidation>> {
+  return fetchSchedulerApi<IngestionConfigValidation>(
+    "/scheduler/jobs/ingestion/validate",
+    {
+      method: "POST",
+      body: JSON.stringify(config),
+    }
+  );
+}
+
+/**
+ * Test an ingestion source and preview data without saving
+ */
+export async function testIngestionSource(
+  config: Partial<IngestionJobConfig>,
+  limit: number = 10
+): Promise<ApiResponse<IngestionTestResult>> {
+  return fetchSchedulerApi<IngestionTestResult>(
+    `/scheduler/jobs/ingestion/test?limit=${limit}`,
+    {
+      method: "POST",
+      body: JSON.stringify(config),
+    }
   );
 }

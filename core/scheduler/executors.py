@@ -7,15 +7,104 @@ This module provides executors for different job types:
 - Script: Execute Python or SQL scripts (sandboxed)
 """
 
+import ipaddress
 import logging
+import os
 import time
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import pyarrow as pa
 
 from models.scheduler import Job, JobType
 
 logger = logging.getLogger(__name__)
+
+# Security: Allowed base directories for file/directory ingestion
+# Configure via environment variable: CATALYST_ALLOWED_INGESTION_PATHS
+DEFAULT_ALLOWED_PATHS = ["/data", "/var/catalyst/data", "/tmp"]
+ALLOWED_INGESTION_PATHS = os.environ.get(
+    "CATALYST_ALLOWED_INGESTION_PATHS",
+    ",".join(DEFAULT_ALLOWED_PATHS)
+).split(",")
+
+# Security: Blocked networks for SSRF protection
+BLOCKED_NETWORKS = [
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),  # AWS metadata
+]
+BLOCKED_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "169.254.169.254"}
+
+
+def validate_source_path(source_path: str) -> str:
+    """Validate and sanitize source path to prevent path traversal.
+
+    Args:
+        source_path: User-provided file or directory path
+
+    Returns:
+        Resolved absolute path
+
+    Raises:
+        JobExecutionError: If path is not within allowed directories
+    """
+    resolved = Path(source_path).resolve()
+
+    for allowed_dir in ALLOWED_INGESTION_PATHS:
+        allowed_resolved = Path(allowed_dir.strip()).resolve()
+        try:
+            resolved.relative_to(allowed_resolved)
+            return str(resolved)
+        except ValueError:
+            continue
+
+    raise JobExecutionError(
+        f"Access denied: path must be within allowed directories "
+        f"({', '.join(ALLOWED_INGESTION_PATHS)})"
+    )
+
+
+def validate_source_url(url: str) -> str:
+    """Validate URL to prevent SSRF attacks.
+
+    Args:
+        url: User-provided URL
+
+    Returns:
+        Validated URL
+
+    Raises:
+        JobExecutionError: If URL points to internal/blocked network
+    """
+    parsed = urlparse(url)
+
+    if not parsed.scheme or parsed.scheme not in ("http", "https"):
+        raise JobExecutionError(f"Invalid URL scheme: {parsed.scheme}")
+
+    hostname = parsed.hostname
+    if not hostname:
+        raise JobExecutionError("Invalid URL: missing hostname")
+
+    if hostname.lower() in BLOCKED_HOSTS:
+        raise JobExecutionError(f"URL host not allowed: {hostname}")
+
+    # Check if hostname is an IP address in blocked networks
+    try:
+        ip = ipaddress.ip_address(hostname)
+        for network in BLOCKED_NETWORKS:
+            if ip in network:
+                raise JobExecutionError(
+                    f"URL points to internal network: {hostname}"
+                )
+    except ValueError:
+        # Not an IP address, hostname will be resolved by httpx
+        pass
+
+    return url
 
 
 class JobExecutionError(Exception):
@@ -198,17 +287,19 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     """Execute an ingestion job.
 
     Config fields:
-        - source_type: 'api' or 'file' (required)
+        - source_type: 'api', 'file', or 'directory' (required)
         - source_url: URL for API ingestion
-        - source_path: File path for file ingestion
+        - source_path: File/directory path for file/directory ingestion
         - headers: Optional HTTP headers for API
         - json_path: JSON path for extracting data from API response
+        - file_pattern: Glob pattern for directory ingestion (e.g., '*.csv')
+        - recursive: Whether to scan subdirectories (default: False)
         - target_table: Table to write results to (required)
+        - normalize_columns: Whether to normalize column names to snake_case (default: True)
 
     Returns:
         JobExecutionResult with row count and target table
     """
-    import httpx
     import polars as pl
 
     from core.catalog import Catalog
@@ -216,6 +307,7 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     config = job.config
     source_type = config.get("source_type", "api")
     target_table = config.get("target_table")
+    normalize_columns = config.get("normalize_columns", True)
 
     if not target_table:
         raise JobExecutionError("Ingestion job requires 'target_table' in config")
@@ -226,8 +318,14 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         result_df = _ingest_from_api(config)
     elif source_type == "file":
         result_df = _ingest_from_file(config)
+    elif source_type == "directory":
+        result_df = _ingest_from_directory(config)
     else:
         raise JobExecutionError(f"Unknown source_type: {source_type}")
+
+    # Normalize column names if requested
+    if normalize_columns:
+        result_df = _normalize_dataframe_columns(result_df)
 
     catalog = Catalog()
     result_arrow = result_df.to_arrow()
@@ -334,6 +432,9 @@ def _ingest_from_api(config: dict[str, Any]):
     if not source_url:
         raise JobExecutionError("API ingestion requires 'source_url' in config")
 
+    # Security: Validate URL to prevent SSRF
+    source_url = validate_source_url(source_url)
+
     headers = config.get("headers", {})
     json_path = config.get("json_path")
     timeout = config.get("timeout", 30)
@@ -377,19 +478,121 @@ def _ingest_from_file(config: dict[str, Any]):
     if not source_path:
         raise JobExecutionError("File ingestion requires 'source_path' in config")
 
+    # Security: Validate path to prevent path traversal
+    source_path = validate_source_path(source_path)
+
     logger.info(f"Reading data from file: {source_path}")
 
+    return _read_single_file(source_path)
+
+
+def _read_single_file(file_path: str):
+    """Read a single file into a Polars DataFrame.
+
+    Args:
+        file_path: Path to the file
+
+    Returns:
+        Polars DataFrame with file data
+    """
+    import polars as pl
+
     # Detect format from extension
-    if source_path.endswith(".csv"):
-        return pl.read_csv(source_path)
-    elif source_path.endswith(".parquet"):
-        return pl.read_parquet(source_path)
-    elif source_path.endswith(".json"):
-        return pl.read_json(source_path)
-    elif source_path.endswith(".ndjson") or source_path.endswith(".jsonl"):
-        return pl.read_ndjson(source_path)
+    if file_path.endswith(".csv"):
+        return pl.read_csv(file_path)
+    elif file_path.endswith(".parquet"):
+        return pl.read_parquet(file_path)
+    elif file_path.endswith(".json"):
+        return pl.read_json(file_path)
+    elif file_path.endswith(".ndjson") or file_path.endswith(".jsonl"):
+        return pl.read_ndjson(file_path)
     else:
-        raise JobExecutionError(f"Unsupported file format: {source_path}")
+        raise JobExecutionError(f"Unsupported file format: {file_path}")
+
+
+def _ingest_from_directory(config: dict[str, Any]):
+    """Ingest all matching files from a directory.
+
+    Args:
+        config: Job config with source_path, file_pattern, recursive
+
+    Returns:
+        Polars DataFrame with concatenated data from all matching files
+    """
+    import polars as pl
+
+    raw_path = config.get("source_path", "")
+    if not raw_path:
+        raise JobExecutionError("Directory ingestion requires 'source_path' in config")
+
+    # Security: Validate path to prevent path traversal
+    validated_path = validate_source_path(raw_path)
+    source_path = Path(validated_path)
+
+    file_pattern = config.get("file_pattern", "*")
+    recursive = config.get("recursive", False)
+
+    if not source_path.exists():
+        raise JobExecutionError(f"Directory not found: {source_path}")
+
+    if not source_path.is_dir():
+        raise JobExecutionError(f"Not a directory: {source_path}")
+
+    # Build glob pattern
+    pattern = f"**/{file_pattern}" if recursive else file_pattern
+    files = sorted(f for f in source_path.glob(pattern) if f.is_file())
+
+    if not files:
+        raise JobExecutionError(
+            f"No files matching '{file_pattern}' found in {source_path}"
+        )
+
+    logger.info(f"Found {len(files)} files matching '{file_pattern}' in {source_path}")
+
+    # Read and concatenate all files
+    dataframes = []
+    for file_path in files:
+        try:
+            df = _read_single_file(str(file_path))
+            dataframes.append(df)
+            logger.debug(f"Read {len(df)} rows from {file_path}")
+        except Exception as e:
+            logger.warning(f"Failed to read {file_path}: {e}")
+            continue
+
+    if not dataframes:
+        raise JobExecutionError("No files could be read successfully")
+
+    # Use diagonal concat to handle schema differences
+    result = pl.concat(dataframes, how="diagonal")
+    logger.info(f"Concatenated {len(dataframes)} files into {len(result)} rows")
+
+    return result
+
+
+def _normalize_dataframe_columns(df):
+    """Normalize column names to lowercase snake_case.
+
+    Args:
+        df: Polars DataFrame
+
+    Returns:
+        DataFrame with normalized column names
+    """
+    from core.ingestion import normalize_column_name
+
+    # Build rename mapping
+    rename_map = {}
+    for col in df.columns:
+        normalized = normalize_column_name(col)
+        if normalized != col:
+            rename_map[col] = normalized
+
+    if rename_map:
+        logger.debug(f"Normalizing columns: {rename_map}")
+        return df.rename(rename_map)
+
+    return df
 
 
 def _execute_sql_script(code: str, config: dict[str, Any]) -> JobExecutionResult:

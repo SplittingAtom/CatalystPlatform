@@ -2,10 +2,10 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ============================================================================
@@ -479,3 +479,82 @@ class CronNextRuns(BaseModel):
     expression: str
     timezone: str
     next_runs: list[datetime]
+
+
+# ============================================================================
+# Job Configuration Models
+# ============================================================================
+
+
+class IngestionJobConfig(BaseModel):
+    """Validated configuration for ingestion jobs."""
+
+    source_type: Literal["api", "file", "directory"] = "api"
+
+    # API source fields
+    source_url: Optional[str] = Field(default=None, description="URL for API ingestion")
+    headers: Optional[dict[str, str]] = Field(default=None, description="HTTP headers for API requests")
+    json_path: Optional[str] = Field(default=None, description="JSON path for extracting data from API response")
+    timeout: int = Field(default=30, ge=5, le=300, description="Request timeout in seconds")
+
+    # File/directory source fields
+    source_path: Optional[str] = Field(default=None, description="File or directory path")
+    file_pattern: Optional[str] = Field(default=None, description="Glob pattern for directory (e.g., '*.csv')")
+    recursive: bool = Field(default=False, description="Recursively scan subdirectories")
+
+    # Target configuration
+    target_table: str = Field(..., min_length=5, description="Target table in 'database.schema.table' format")
+    write_mode: Literal["append", "overwrite"] = Field(default="append", description="How to write to target table")
+    create_table: bool = Field(default=False, description="Create table if it doesn't exist")
+    normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
+
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, v: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        """Validate HTTP headers for security."""
+        if v is None:
+            return v
+
+        blocked_headers = {"host", "content-length", "transfer-encoding"}
+        for key, value in v.items():
+            if key.lower() in blocked_headers:
+                raise ValueError(f"Header '{key}' is not allowed")
+            # Check for header injection (newlines)
+            if "\n" in key or "\r" in key or "\n" in value or "\r" in value:
+                raise ValueError(f"Invalid characters in header: {key}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "IngestionJobConfig":
+        """Validate source configuration based on source type."""
+        if self.source_type == "api" and not self.source_url:
+            raise ValueError("source_url is required for API ingestion")
+        if self.source_type in ("file", "directory") and not self.source_path:
+            raise ValueError("source_path is required for file/directory ingestion")
+
+        # Validate target table format
+        parts = self.target_table.split(".")
+        if len(parts) != 3:
+            raise ValueError("target_table must be in 'database.schema.table' format")
+
+        return self
+
+
+class IngestionConfigValidation(BaseModel):
+    """Response model for ingestion config validation."""
+
+    valid: bool
+    config: Optional[dict[str, Any]] = None
+    errors: Optional[list[dict[str, Any]]] = None
+
+
+class IngestionTestResult(BaseModel):
+    """Response model for ingestion source test/preview."""
+
+    success: bool
+    source_type: str
+    row_count: int = 0
+    columns: list[str] = Field(default_factory=list)
+    preview_data: Optional[dict[str, list[Any]]] = None
+    files_found: Optional[list[str]] = None  # For directory source
+    error: Optional[str] = None
