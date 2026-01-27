@@ -1,6 +1,6 @@
 # Data Ingestion
 
-The Ingestion tab allows you to upload and import data files into Iceberg tables. The interface provides two modes accessible via tabs: **Single File** and **Bulk Upload**.
+The Ingestion tab allows you to upload and import data files into Iceberg tables. The interface provides three modes accessible via tabs: **Single File**, **Bulk Upload**, and **Server Source**.
 
 ## Supported File Formats
 
@@ -75,6 +75,73 @@ All files are concatenated and imported into a single table:
   - Successfully imported tables with row/column counts
   - Per-file row counts when merging
   - Failed imports with error messages
+
+### Server Source
+
+Ingest data directly from server-side sources without uploading through the browser. Supports three source types:
+
+#### File Source
+
+Ingest a single file from the server filesystem:
+
+1. Select **File** source type
+2. Enter the full file path (e.g., `/data/sales/2024/report.csv`)
+3. Click **Preview Data** to see the data
+4. Configure target table (create new or append to existing)
+5. Click **Create Table & Ingest** or **Append Data**
+
+**Supported formats:** CSV, JSON, Parquet, NDJSON/JSONL
+
+#### Directory Source
+
+Ingest multiple files matching a glob pattern:
+
+1. Select **Directory** source type
+2. Enter the directory path (e.g., `/data/sales/2024`)
+3. Set the file pattern (e.g., `*.csv`, `data_*.json`, `report*.parquet`)
+4. Optionally enable **Scan Subdirectories** for recursive search
+5. Click **Preview Data** to see matched files and combined data
+6. Configure target table
+7. Click **Create Table & Ingest** or **Append Data**
+
+**Features:**
+- Glob patterns for flexible file matching
+- Recursive subdirectory scanning
+- Files with different schemas are merged using diagonal concatenation
+- Preview shows list of matched files
+
+#### API Source
+
+Fetch and ingest JSON data from external REST APIs:
+
+1. Select **API** source type
+2. Enter the API URL (e.g., `https://api.example.com/data`)
+3. Optionally add HTTP headers for authentication
+4. Optionally specify JSON path for nested data (e.g., `data.items`)
+5. Set timeout (5-300 seconds)
+6. Click **Preview Data** to see the data
+7. Configure target table
+8. Click **Create Table & Ingest** or **Append Data**
+
+**Features:**
+- Custom HTTP headers (one per line in `Key: Value` format)
+- JSON path extraction for nested responses
+- Auto-detection of common data array keys
+- SSRF protection (internal networks blocked)
+
+#### Options
+
+- **Normalize Columns**: Convert column names to snake_case (enabled by default)
+
+#### Security
+
+Server Source ingestion includes security protections:
+
+- **Path Validation**: File/directory paths must be within allowed directories (configured via `CATALYST_ALLOWED_INGESTION_PATHS` environment variable)
+- **SSRF Protection**: API URLs pointing to localhost, internal networks (10.x, 172.16.x, 192.168.x), or cloud metadata endpoints are blocked
+- **Header Validation**: Dangerous HTTP headers (Host, etc.) and header injection attempts are blocked
+
+**Default allowed paths:** `/data`, `/var/catalyst/data`, `/tmp`
 
 ### Bulk Import (Server-side)
 
@@ -256,7 +323,95 @@ Merges multiple files into a single table.
 - When `mode=append`, data is appended to the existing table (schema must be compatible)
 - Files are concatenated using PyArrow with automatic type promotion where possible
 
-### Bulk Import (Server-side)
+### Server Source - Get Allowed Paths
+```
+GET /ingest/server/allowed-paths
+```
+
+Returns the configured paths that can be used for file/directory ingestion.
+
+**Response:**
+```json
+{
+  "allowed_paths": ["/data", "/var/catalyst/data", "/tmp"],
+  "note": "Files and directories must be within these paths for security"
+}
+```
+
+### Server Source - Preview
+```
+POST /ingest/server/preview
+Content-Type: application/json
+
+{
+  "source_type": "file",
+  "source_path": "/data/sales/report.csv",
+  "normalize_columns": true,
+  "limit": 100
+}
+```
+
+**Parameters:**
+- `source_type` (required): `file`, `directory`, or `api`
+- `source_path` (for file/directory): Server filesystem path
+- `file_pattern` (for directory): Glob pattern (default: `*`)
+- `recursive` (for directory): Scan subdirectories (default: false)
+- `source_url` (for api): HTTP endpoint URL
+- `headers` (for api): HTTP headers object
+- `json_path` (for api): Dot-notation path to data array
+- `timeout` (for api): Request timeout in seconds (5-300)
+- `normalize_columns` (optional): Convert to snake_case (default: true)
+- `limit` (optional): Max preview rows (default: 100)
+
+**Response:**
+```json
+{
+  "schema": [{"name": "id", "type": "Int64"}, {"name": "amount", "type": "Float64"}],
+  "data": {"id": [1, 2], "amount": [100.5, 200.0]},
+  "total_rows": 1500,
+  "preview_rows": 100,
+  "source_type": "file",
+  "path": "/data/sales/report.csv"
+}
+```
+
+For directory sources, includes `files_found` array listing matched files.
+
+### Server Source - Ingest
+```
+POST /ingest/server/{namespace}/{table_name}
+Content-Type: application/json
+
+{
+  "source_type": "directory",
+  "source_path": "/data/sales/2024",
+  "file_pattern": "*.csv",
+  "recursive": true,
+  "normalize_columns": true,
+  "mode": "append",
+  "create_table": false
+}
+```
+
+**Path Parameters:**
+- `namespace`: Target namespace (e.g., `sales.bronze`)
+- `table_name`: Target table name
+
+**Body Parameters:**
+- Same as preview endpoint, plus:
+- `mode`: `append` or `overwrite` (default: append)
+- `create_table`: Create table if doesn't exist (default: false)
+
+**Response:**
+```json
+{
+  "rows_ingested": 15000,
+  "table": "sales.bronze.daily_reports",
+  "source_type": "directory"
+}
+```
+
+### Bulk Import (Server-side) [Legacy]
 ```
 POST /ingest/bulk
 Content-Type: application/json
@@ -268,7 +423,7 @@ Content-Type: application/json
 }
 ```
 
-### Bulk Preview (Server-side)
+### Bulk Preview (Server-side) [Legacy]
 ```
 POST /ingest/bulk/preview
 Content-Type: application/json
@@ -330,8 +485,9 @@ Content-Type: application/json
 
 ## UI Components
 
-- `ui/src/components/ingestion/ingestion-tab.tsx` - Main ingestion interface with tab navigation and single file upload
+- `ui/src/components/ingestion/ingestion-tab.tsx` - Main ingestion interface with tab navigation (Single File, Bulk Upload, Server Source)
 - `ui/src/components/ingestion/bulk-upload.tsx` - Bulk upload component for multi-file ingestion with merge support
+- `ui/src/components/ingestion/server-source-ingestion.tsx` - Server-side source ingestion (file paths, directories, APIs)
 - `ui/src/components/ingestion/table-selector.tsx` - Hierarchical catalog browser for selecting existing tables (used in append mode)
 
 ## Storage Bucket Requirements
