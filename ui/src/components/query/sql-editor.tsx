@@ -5,12 +5,13 @@ import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2 } fro
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { executeSql, QueryResult, logWorkload, getCatalogTree } from "@/lib/api";
+import { executeSql, QueryResult, logWorkload, getCatalogTree, getFullTableInfo } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
 import { CreateViewDialog } from "./create-view-dialog";
+import { SelectFieldsDialog } from "./select-fields-dialog";
 import { addToQueryHistory } from "./query-history";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
@@ -49,9 +50,14 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const [queryTime, setQueryTime] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [tableNames, setTableNames] = useState<string[]>([]);
+  const [tableSchemas, setTableSchemas] = useState<Map<string, Array<{ name: string; type: string }>>>(new Map());
+  const [loadingSchemas, setLoadingSchemas] = useState<Set<string>>(new Set());
   const [elapsedTime, setElapsedTime] = useState<number>(0);
   const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
   const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
+  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
+  const [columnPickerTable, setColumnPickerTable] = useState<string | null>(null);
+  const [columnPickerColumns, setColumnPickerColumns] = useState<Array<{ name: string; type: string }>>([]);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { resolvedTheme } = useTheme();
   const editorRef = useRef<EditorView | null>(null);
@@ -120,11 +126,106 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     loadTablesAndViews();
   }, [user?.id, authLoading]);
 
+  // Fetch table schema for column completion
+  const fetchTableSchema = async (tableName: string) => {
+    // Already cached or loading
+    if (tableSchemas.has(tableName) || loadingSchemas.has(tableName)) {
+      return;
+    }
+
+    // Parse the table identifier (catalog.namespace.table)
+    const parts = tableName.split(".");
+    if (parts.length !== 3) {
+      return;
+    }
+
+    const [catalog, namespace, table] = parts;
+
+    // Mark as loading
+    setLoadingSchemas((prev) => new Set(prev).add(tableName));
+
+    const result = await getFullTableInfo(catalog, namespace, table);
+
+    if (result.data?.schema) {
+      setTableSchemas((prev) => {
+        const next = new Map(prev);
+        next.set(
+          tableName,
+          result.data!.schema.map((col) => ({ name: col.name, type: col.type }))
+        );
+        return next;
+      });
+    }
+
+    setLoadingSchemas((prev) => {
+      const next = new Set(prev);
+      next.delete(tableName);
+      return next;
+    });
+  };
+
+  // Check if text before cursor matches a known table followed by a dot
+  const findTableBeforeDot = (doc: string, pos: number): string | null => {
+    // Look backwards from cursor position to find table.column pattern
+    // Match patterns like: baseball.bronze.batting. or t.column where t is an alias
+    const textBefore = doc.slice(0, pos);
+
+    // Match full table identifier followed by dot: catalog.namespace.table.
+    const fullTableMatch = textBefore.match(/(\w+\.\w+\.\w+)\.(\w*)$/);
+    if (fullTableMatch) {
+      const tableName = fullTableMatch[1];
+      if (tableNames.includes(tableName)) {
+        return tableName;
+      }
+    }
+
+    return null;
+  };
+
   // Custom autocomplete function
   const customAutocompletion = useMemo(() => {
     return autocompletion({
       override: [
         (context: CompletionContext): CompletionResult | null => {
+          const doc = context.state.doc.toString();
+          const pos = context.pos;
+
+          // Check for column completion (after table.)
+          const tableName = findTableBeforeDot(doc, pos);
+          if (tableName) {
+            // Trigger schema fetch if not cached
+            if (!tableSchemas.has(tableName) && !loadingSchemas.has(tableName)) {
+              fetchTableSchema(tableName);
+            }
+
+            const schema = tableSchemas.get(tableName);
+            if (schema && schema.length > 0) {
+              // Match the partial column name after the dot
+              const columnWord = context.matchBefore(/\w*/);
+              const from = columnWord ? columnWord.from : pos;
+              const partialColumn = columnWord ? columnWord.text : "";
+
+              const columnOptions = schema.map((col) => ({
+                label: col.name,
+                type: "property" as const,
+                detail: col.type,
+                boost: col.name.toLowerCase().startsWith(partialColumn.toLowerCase()) ? 3 : 0,
+              }));
+
+              return {
+                from,
+                options: columnOptions,
+                validFor: /^\w*$/,
+              };
+            }
+
+            // Schema loading or not found - return null to avoid blocking
+            if (loadingSchemas.has(tableName)) {
+              return null;
+            }
+          }
+
+          // Default: keyword and table completion
           const word = context.matchBefore(/\w*/);
           if (!word || (word.from === word.to && !context.explicit)) {
             return null;
@@ -154,7 +255,8 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         },
       ],
     });
-  }, [tableNames]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableNames, tableSchemas, loadingSchemas]);
 
   function handleSqlChange(value: string, viewUpdate: ViewUpdate) {
     setSqlValue(value);
@@ -259,6 +361,69 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     }
   }
 
+  // Open column picker for table at cursor
+  async function handleOpenColumnPicker() {
+    if (!editorRef.current) return false;
+
+    const view = editorRef.current;
+    const pos = view.state.selection.main.head;
+    const doc = view.state.doc.toString();
+
+    // Find table name before cursor (look for catalog.namespace.table pattern)
+    const textBefore = doc.slice(0, pos);
+
+    // Match full table identifier: catalog.namespace.table
+    const fullTableMatch = textBefore.match(/(\w+\.\w+\.\w+)\.?\s*$/);
+    if (fullTableMatch) {
+      const tableName = fullTableMatch[1];
+      if (tableNames.includes(tableName)) {
+        // Check if we already have the schema cached
+        let schema = tableSchemas.get(tableName);
+
+        if (!schema) {
+          // Fetch the schema
+          const parts = tableName.split(".");
+          const result = await getFullTableInfo(parts[0], parts[1], parts[2]);
+          if (result.data?.schema) {
+            schema = result.data.schema.map((col) => ({ name: col.name, type: col.type }));
+            setTableSchemas((prev) => {
+              const next = new Map(prev);
+              next.set(tableName, schema!);
+              return next;
+            });
+          }
+        }
+
+        if (schema && schema.length > 0) {
+          setColumnPickerTable(tableName);
+          setColumnPickerColumns(schema);
+          setColumnPickerOpen(true);
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  // Insert selected columns at cursor position
+  function handleInsertColumns(columnsText: string) {
+    if (!editorRef.current) return;
+
+    const view = editorRef.current;
+    const pos = view.state.selection.main.head;
+
+    view.dispatch({
+      changes: { from: pos, to: pos, insert: columnsText },
+      selection: { anchor: pos + columnsText.length },
+    });
+
+    // Update the SQL value state
+    const newValue = view.state.doc.toString();
+    setSqlValue(newValue);
+    onSqlChange?.(newValue);
+  }
+
   // Custom keymap for execute
   const customKeymap = useMemo(() => {
     return keymap.of([
@@ -285,9 +450,17 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
           return true;
         },
       },
+      {
+        key: "Ctrl-Shift-.",
+        mac: "Cmd-Shift-.",
+        run: () => {
+          handleOpenColumnPicker();
+          return true;
+        },
+      },
     ]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sqlValue]);
+  }, [sqlValue, tableNames, tableSchemas]);
 
   // Editor extensions
   const extensions = useMemo(() => [
@@ -405,7 +578,8 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
           <p className="text-xs text-muted-foreground mt-2">
             Press <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Enter</kbd> to execute,{" "}
             <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+F</kbd> to format,{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Space</kbd> for autocomplete
+            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Space</kbd> for autocomplete,{" "}
+            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+.</kbd> for column picker
           </p>
         </CardContent>
       </Card>
@@ -455,6 +629,16 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
             identifier,
           });
         }}
+      />
+
+      {/* Column Picker Dialog */}
+      <SelectFieldsDialog
+        open={columnPickerOpen}
+        onOpenChange={setColumnPickerOpen}
+        tableName={columnPickerTable || ""}
+        columns={columnPickerColumns}
+        onInsert={handleInsertColumns}
+        mode="columns-only"
       />
     </div>
   );

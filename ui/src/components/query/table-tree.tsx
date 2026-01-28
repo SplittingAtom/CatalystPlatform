@@ -43,6 +43,7 @@ import type { ViewSummary } from "@/types/views";
 import { useDraggable } from "@dnd-kit/core";
 import { CatalogTree, DRAG_TYPES, DragTableData, QueryMode } from "./types";
 import { useAuth } from "@/components/auth/auth-provider";
+import { SelectFieldsDialog } from "./select-fields-dialog";
 
 interface TableTreeProps {
   onTableClick?: (domain: string, database: string, table: string) => void;
@@ -115,6 +116,7 @@ function DraggableTableItem({
   onTableClick,
   onTableDoubleClick,
   onGenerateQuery,
+  onSelectFields,
   draggable,
   tableMeta,
 }: {
@@ -124,6 +126,7 @@ function DraggableTableItem({
   onTableClick?: (domain: string, database: string, table: string) => void;
   onTableDoubleClick?: (domain: string, database: string, table: string) => void;
   onGenerateQuery?: (query: string) => void;
+  onSelectFields?: (identifier: string, columns: Array<{ name: string; type: string }>) => void;
   draggable?: boolean;
   tableMeta?: TableMetaCache[string];
 }) {
@@ -249,6 +252,17 @@ function DraggableTableItem({
         >
           SELECT with GROUP BY template
         </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          onClick={() => {
+            if (tableMeta?.columns && tableMeta.columns.length > 0) {
+              onSelectFields?.(tableIdentifier, tableMeta.columns);
+            }
+          }}
+          disabled={!tableMeta?.columns || tableMeta.columns.length === 0}
+        >
+          Select Fields...
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -352,6 +366,13 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
   const [expandedDatabases, setExpandedDatabases] = useState<Set<string>>(new Set());
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
   const [tableMeta, setTableMeta] = useState<TableMetaCache>({});
+
+  // Select Fields dialog state
+  const [selectFieldsOpen, setSelectFieldsOpen] = useState(false);
+  const [selectFieldsTarget, setSelectFieldsTarget] = useState<{
+    identifier: string;
+    columns: Array<{ name: string; type: string }>;
+  } | null>(null);
 
   // Reload catalog when auth state changes (user logs in/out)
   useEffect(() => {
@@ -459,6 +480,12 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
       }));
     }
   }, [tableMeta]);
+
+  // Handler for opening Select Fields dialog
+  const handleSelectFields = useCallback((identifier: string, columns: Array<{ name: string; type: string }>) => {
+    setSelectFieldsTarget({ identifier, columns });
+    setSelectFieldsOpen(true);
+  }, []);
 
   function toggleDomain(domain: string, e: React.MouseEvent) {
     e.stopPropagation();
@@ -696,6 +723,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
                                               onTableClick={onTableClick}
                                               onTableDoubleClick={onTableDoubleClick}
                                               onGenerateQuery={onGenerateQuery}
+                                              onSelectFields={handleSelectFields}
                                               draggable={true}
                                               tableMeta={tableMeta[tableKey]}
                                             />
@@ -756,6 +784,17 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
           </ScrollArea>
         </CardContent>
       </Card>
+
+      {/* Select Fields Dialog */}
+      {selectFieldsTarget && (
+        <SelectFieldsDialog
+          open={selectFieldsOpen}
+          onOpenChange={setSelectFieldsOpen}
+          tableName={selectFieldsTarget.identifier}
+          columns={selectFieldsTarget.columns}
+          onInsert={(sql) => onGenerateQuery?.(sql)}
+        />
+      )}
     </TooltipProvider>
   );
 }
