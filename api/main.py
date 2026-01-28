@@ -59,6 +59,7 @@ from api.routes import (
     storage,
     tables,
     users,
+    views,
 )
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
@@ -151,6 +152,7 @@ app.include_router(data.router)
 app.include_router(polars.router)
 app.include_router(bi.router)
 app.include_router(gists.router)
+app.include_router(views.router)
 app.include_router(functions.router)
 app.include_router(storage.router)
 app.include_router(databases.router)
