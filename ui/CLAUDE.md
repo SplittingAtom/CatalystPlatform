@@ -24,7 +24,7 @@ ui/src/
 │   ├── ingestion/           # Data ingestion
 │   │   ├── ingestion-tab.tsx    # Main ingestion with Single/Bulk tabs
 │   │   ├── bulk-upload.tsx      # Multi-file upload with merge support
-│   │   └── table-selector.tsx   # Catalog tree for selecting tables
+│   │   └── table-selector.tsx   # Catalog tree for selecting tables and views
 │   ├── wrangling/           # Data transformation
 │   ├── query/               # Query builder
 │   │   ├── query-tab.tsx    # Main query interface
@@ -32,6 +32,8 @@ ui/src/
 │   │   ├── sql-editor.tsx   # CodeMirror SQL editor
 │   │   ├── tokyo-night-theme.ts # Custom CodeMirror theme
 │   │   ├── results-panel.tsx    # Query results display
+│   │   ├── create-table-dialog.tsx  # Create Table from query (CTAS)
+│   │   ├── create-view-dialog.tsx   # Create View from query
 │   │   ├── saved-queries.tsx    # Saved queries (Gists integration)
 │   │   ├── save-query-dialog.tsx # Save dialog with visibility/tags
 │   │   ├── migration-dialog.tsx  # localStorage migration prompt
@@ -67,6 +69,8 @@ ui/src/
 │   │   └── function-result-dialog.tsx # Execution results dialog
 │   ├── gists/               # Code snippets
 │   ├── logs/                # Log viewer
+│   ├── shared/              # Shared reusable components
+│   │   └── catalog-picker-popover.tsx  # Table/view browser popover
 │   ├── theme-provider.tsx   # Theme management
 │   └── ui/                  # shadcn/ui components
 ├── lib/
@@ -76,6 +80,7 @@ ui/src/
 │   ├── bi-session.ts        # Anonymous session management
 │   ├── functions-api.ts     # Functions API client
 │   ├── gists-api.ts         # Gists API client
+│   ├── views-api.ts         # Views API client
 │   ├── supabase/client.ts   # Supabase client singleton
 │   └── echarts/             # ECharts configuration
 │       ├── index.ts         # Tree-shaken setup
@@ -85,7 +90,8 @@ ui/src/
     ├── auth.ts              # Auth and permission types
     ├── bi.ts                # Insights module types
     ├── functions.ts         # Functions module types
-    └── gists.ts             # Gists types + FOLDER_TAG_PREFIX constant
+    ├── gists.ts             # Gists types + FOLDER_TAG_PREFIX constant
+    └── views.ts             # Views module types
 ```
 
 ## Header Bar
@@ -312,7 +318,7 @@ Operations are organized into collapsible categories:
 
 | File | Purpose |
 |------|---------|
-| `visual-pipeline.tsx` | Main container with DnD context, resizable panels |
+| `visual-pipeline.tsx` | Main container with DnD context, resizable panels. Source selector shows tables and views in grouped `<optgroup>` dropdown. |
 | `pipeline-toolbar.tsx` | Toolbar with Preview, Code, Save buttons |
 | `pipeline-context.tsx` | State management (session, nodes, preview) |
 | `state/pipeline-reducer.ts` | State reducer with session recovery |
@@ -406,7 +412,7 @@ Each operation type has a dedicated form component:
 - `fill-null-form.tsx` - Strategy + value
 - `head-tail-form.tsx` - Number of rows
 - `unique-form.tsx` - Columns + keep strategy
-- `save-to-existing-form.tsx`, `save-to-new-form.tsx` - Table + mode
+- `save-to-existing-form.tsx`, `save-to-new-form.tsx` - Table/view + mode (with CatalogPickerPopover)
 
 **Phase 2 Forms (19):**
 - `slice-form.tsx` - Offset + length
@@ -416,8 +422,8 @@ Each operation type has a dedicated form component:
 - `top-k-form.tsx` - K + column + descending
 - `pivot-form.tsx` - On/index/values + aggregate
 - `unpivot-form.tsx` - Columns + variable/value names
-- `join-form.tsx` - Right table + join keys + type
-- `concat-form.tsx` - Tables + mode (vertical/horizontal)
+- `join-form.tsx` - Right table/view + join keys + type (with CatalogPickerPopover)
+- `concat-form.tsx` - Tables/views + mode (vertical/horizontal) (with CatalogPickerPopover)
 - `string-transform-form.tsx` - Shared for lower/upper/strip
 - `string-pattern-form.tsx` - Shared for replace/extract/contains
 - `string-split-form.tsx` - Separator

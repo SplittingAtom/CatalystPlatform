@@ -116,7 +116,7 @@ List views with filtering and pagination.
 | `search` | string | - | Full-text search in name/description |
 | `starred_only` | boolean | `false` | Only show starred views |
 | `page` | integer | `1` | Page number (1-based) |
-| `limit` | integer | `20` | Results per page (1-100) |
+| `limit` | integer | `20` | Results per page (1-1000) |
 | `sort_by` | string | `updated` | Sort field: `updated`, `created`, `name`, `stars`, `executions` |
 | `sort_order` | string | `desc` | Sort direction: `asc`, `desc` |
 
@@ -529,6 +529,44 @@ curl -X POST "http://localhost:8000/api/views/550e8400-e29b-41d4-a716-4466554400
   -H "Authorization: Bearer $TOKEN"
 ```
 
+## UI Integration
+
+Views are displayed alongside tables throughout the UI using an **Eye** icon in `text-purple-500` to distinguish them from tables (which use a Table icon).
+
+### Components Displaying Views
+
+| Component | Location | Description |
+|-----------|----------|-------------|
+| **Catalog Tab** | `catalog/catalog-tab.tsx` | Views listed under each namespace with Eye icon |
+| **Query Table Tree** | `query/table-tree.tsx` | Views browsable in the tree alongside tables |
+| **SQL Editor Autocomplete** | `query/sql-editor.tsx` | Views appear in SQL autocomplete suggestions |
+| **Create View Dialog** | `query/create-view-dialog.tsx` | Create new View from query results with auto-populated catalog/namespace |
+| **Ingestion Table Selector** | `ingestion/table-selector.tsx` | Views selectable as targets alongside tables |
+| **Wrangling Source Selector** | `wrangling/visual-pipeline/visual-pipeline.tsx` | Views available as source data, labeled `[View]` in grouped dropdown |
+| **Join Form** | `wrangling/visual-pipeline/operation-forms/join-form.tsx` | Browse views as join targets via catalog picker |
+| **Save to Existing Form** | `wrangling/visual-pipeline/operation-forms/save-to-existing-form.tsx` | Browse views as save targets via catalog picker |
+| **Concat Form** | `wrangling/visual-pipeline/operation-forms/concat-form.tsx` | Browse views to add to concat list via catalog picker |
+| **Functions Gists Palette** | `functions/gists-palette.tsx` | Views available alongside tables |
+
+### Shared Catalog Picker
+
+The **CatalogPickerPopover** (`components/shared/catalog-picker-popover.tsx`) is a reusable popover component used by the wrangling operation forms. It provides:
+- Hierarchical catalog > namespace > table/view browsing
+- Search filtering across all levels
+- Eye icon (purple) for views, Table icon for tables
+- Database icon with quality tier colors for namespaces
+
+### How Views Load in the UI
+
+All UI components that display views fetch them in parallel with the catalog tree:
+```typescript
+const [treeResult, viewsResult] = await Promise.all([
+  getCatalogTree(),           // Tables from /tables/catalog/tree
+  listViews({ limit: 1000 }) // Views from /views?limit=1000
+]);
+```
+Views are then merged into the tree structure under their respective `catalog.namespace`, creating namespace entries if they don't exist in the table tree.
+
 ## Error Codes
 
 | Code | Description |
@@ -539,12 +577,62 @@ curl -X POST "http://localhost:8000/api/views/550e8400-e29b-41d4-a716-4466554400
 | 404 | View not found or feature disabled |
 | 409 | Conflict (duplicate view name in namespace) |
 
+## Creating Views from Query Results
+
+After executing a SQL query in the Query module, you can save it as a View directly from the results panel.
+
+### Create View Button
+
+When query results are displayed, a **Create View** button appears in the results panel header (alongside Export, Create Table, and Copy All buttons). The button uses a purple Eye icon to indicate it creates a View.
+
+### Create View Dialog
+
+Clicking the button opens the Create View dialog with:
+
+1. **Catalog** - Pre-populated from the first table in your SQL query
+2. **Namespace** - Pre-populated from the first table in your SQL query
+3. **View Name** - Enter a name for your view (auto-focused)
+4. **Description** - Optional description of what the view shows
+5. **Visibility** - Choose Private (only you) or Public (anyone)
+6. **SQL Preview** - Shows the query that will be saved
+
+### Auto-Population
+
+The dialog automatically extracts the catalog and namespace from your SQL query:
+
+```sql
+SELECT * FROM baseball.bronze.batting WHERE year = 2023
+```
+
+This would pre-populate:
+- Catalog: `baseball`
+- Namespace: `bronze`
+
+You can modify these values if you want to save the view to a different location.
+
+### Naming Rules
+
+- All names must be lowercase
+- Must start with a letter
+- Only letters, numbers, and underscores allowed
+- Pattern: `^[a-z][a-z0-9_]*$`
+
+### Example
+
+1. Execute query: `SELECT player_id, AVG(batting_avg) FROM baseball.bronze.batting GROUP BY player_id`
+2. Click **Create View** in results panel
+3. Dialog opens with Catalog=`baseball`, Namespace=`bronze` pre-filled
+4. Enter View Name: `player_averages`
+5. Select Visibility: Public
+6. Click **Create View**
+7. View created at `baseball.bronze.player_averages`
+
 ## Use Cases
 
 ### Data Analyst Workflow
 
 1. Write SQL in Query interface
-2. Save as private view for iteration
+2. Click **Create View** to save as private view
 3. Update SQL, view version history
 4. Share as public when ready
 5. Team members star useful views

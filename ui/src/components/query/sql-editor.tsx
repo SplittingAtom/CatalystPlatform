@@ -10,6 +10,7 @@ import { listViews } from "@/lib/views-api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
+import { CreateViewDialog } from "./create-view-dialog";
 import { addToQueryHistory } from "./query-history";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
@@ -50,6 +51,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const [tableNames, setTableNames] = useState<string[]>([]);
   const [elapsedTime, setElapsedTime] = useState<number>(0);
   const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
+  const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { resolvedTheme } = useTheme();
   const editorRef = useRef<EditorView | null>(null);
@@ -423,6 +425,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         queryTime={queryTime}
         emptyMessage="Enter a SQL query and click Execute to see results"
         onCreateTable={result ? () => setCtasDialogOpen(true) : undefined}
+        onCreateView={result ? () => setCreateViewDialogOpen(true) : undefined}
       />
 
       {/* Create Table Dialog */}
@@ -436,6 +439,20 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
             sql: sqlValue.substring(0, 100),
             target_table: tableName,
             rows: rowCount,
+          });
+        }}
+      />
+
+      {/* Create View Dialog */}
+      <CreateViewDialog
+        open={createViewDialogOpen}
+        onOpenChange={setCreateViewDialogOpen}
+        sql={sqlValue}
+        onSuccess={(viewName, identifier) => {
+          logWorkload("query", "view_created", {
+            sql: sqlValue.substring(0, 100),
+            view_name: viewName,
+            identifier,
           });
         }}
       />
