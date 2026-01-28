@@ -179,7 +179,7 @@ export function TableCard({
           </div>
         </div>
         <div className="text-[10px] text-muted-foreground truncate">
-          {table.schema.domain}.{table.schema.database}
+          {table.schema.catalog}.{table.schema.namespace}
         </div>
       </CardHeader>
       {!collapsed && (

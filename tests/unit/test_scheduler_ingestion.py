@@ -19,11 +19,11 @@ class TestIngestionJobConfig:
         config = IngestionJobConfig(
             source_type="api",
             source_url="https://api.example.com/data",
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
         )
         assert config.source_type == "api"
         assert config.source_url == "https://api.example.com/data"
-        assert config.target_table == "database.schema.table"
+        assert config.target_table == "catalog.namespace.table"
         assert config.write_mode == "append"
         assert config.normalize_columns is True
 
@@ -32,7 +32,7 @@ class TestIngestionJobConfig:
         config = IngestionJobConfig(
             source_type="file",
             source_path="/path/to/data.csv",
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
         )
         assert config.source_type == "file"
         assert config.source_path == "/path/to/data.csv"
@@ -44,7 +44,7 @@ class TestIngestionJobConfig:
             source_path="/path/to/data/",
             file_pattern="*.csv",
             recursive=True,
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
         )
         assert config.source_type == "directory"
         assert config.source_path == "/path/to/data/"
@@ -56,7 +56,7 @@ class TestIngestionJobConfig:
         with pytest.raises(ValidationError, match="source_url is required"):
             IngestionJobConfig(
                 source_type="api",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
             )
 
     def test_file_config_requires_source_path(self):
@@ -64,7 +64,7 @@ class TestIngestionJobConfig:
         with pytest.raises(ValidationError, match="source_path is required"):
             IngestionJobConfig(
                 source_type="file",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
             )
 
     def test_directory_config_requires_source_path(self):
@@ -72,19 +72,19 @@ class TestIngestionJobConfig:
         with pytest.raises(ValidationError, match="source_path is required"):
             IngestionJobConfig(
                 source_type="directory",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
             )
 
     def test_target_table_format_validation(self):
-        """Target table must be in database.schema.table format."""
-        with pytest.raises(ValidationError, match="database.schema.table"):
+        """Target table must be in catalog.namespace.table format."""
+        with pytest.raises(ValidationError, match="catalog.namespace.table"):
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
                 target_table="invalid_table",
             )
 
-        with pytest.raises(ValidationError, match="database.schema.table"):
+        with pytest.raises(ValidationError, match="catalog.namespace.table"):
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
@@ -106,7 +106,7 @@ class TestIngestionJobConfig:
         config = IngestionJobConfig(
             source_type="api",
             source_url="https://api.example.com/data",
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
             timeout=60,
         )
         assert config.timeout == 60
@@ -116,7 +116,7 @@ class TestIngestionJobConfig:
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
                 timeout=2,
             )
 
@@ -125,7 +125,7 @@ class TestIngestionJobConfig:
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
                 timeout=500,
             )
 
@@ -134,7 +134,7 @@ class TestIngestionJobConfig:
         config = IngestionJobConfig(
             source_type="api",
             source_url="https://api.example.com/data",
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
             write_mode="overwrite",
         )
         assert config.write_mode == "overwrite"
@@ -144,7 +144,7 @@ class TestIngestionJobConfig:
         config = IngestionJobConfig(
             source_type="api",
             source_url="https://api.example.com/data",
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
             headers={"Authorization": "Bearer token123"},
         )
         assert config.headers == {"Authorization": "Bearer token123"}
@@ -154,7 +154,7 @@ class TestIngestionJobConfig:
         config = IngestionJobConfig(
             source_type="api",
             source_url="https://api.example.com/data",
-            target_table="database.schema.table",
+            target_table="catalog.namespace.table",
             json_path="data.items",
         )
         assert config.json_path == "data.items"
@@ -307,7 +307,7 @@ class TestSecurityValidation:
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
                 headers={"Host": "evil.com"},
             )
 
@@ -317,7 +317,7 @@ class TestSecurityValidation:
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
-                target_table="database.schema.table",
+                target_table="catalog.namespace.table",
                 headers={"X-Custom": "value\r\nEvil-Header: injected"},
             )
 

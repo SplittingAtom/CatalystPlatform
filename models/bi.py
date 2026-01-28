@@ -116,7 +116,7 @@ class VisualDataSource(BaseModel):
     """Visual builder-based data source."""
 
     type: DataSourceType = Field(default=DataSourceType.VISUAL)
-    table: str = Field(..., description="Table identifier (database.schema.table)")
+    table: str = Field(..., description="Table identifier (catalog.namespace.table)")
     columns: list[str] = Field(default_factory=list, description="Selected columns")
     joins: Optional[list[dict[str, Any]]] = Field(default=None, description="Join configurations")
     filters: Optional[list[dict[str, Any]]] = Field(default=None, description="Filter conditions")

@@ -205,7 +205,7 @@ Database (e.g., baseball, sales, analytics)
 - Lowercase only
 - Start with a letter
 - Letters, numbers, underscores allowed
-- Format: `database.schema.table`
+- Format: `catalog.namespace.table`
 
 ## Data Flow
 
@@ -234,7 +234,7 @@ DuckDB is used for SQL queries because:
 - SQL standard compliant
 
 ### Three-Level Table Names
-Tables use `database.schema.table` notation matching SQL standards. DuckDB is configured with matching database/schema hierarchy.
+Tables use `catalog.namespace.table` notation matching Apache Iceberg standards. DuckDB is configured with matching catalog/namespace hierarchy.
 
 ### NaN Handling
 Float NaN and Infinity values are sanitized to `null` before JSON serialization to prevent client-side errors.

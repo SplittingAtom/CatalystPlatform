@@ -365,7 +365,7 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                     className="w-full h-48 p-3 font-mono text-sm border rounded-md bg-background"
                     value={(jobConfig.sql as string) || ""}
                     onChange={(e) => setJobConfig({ ...jobConfig, sql: e.target.value })}
-                    placeholder="SELECT * FROM database.schema.table LIMIT 100"
+                    placeholder="SELECT * FROM catalog.namespace.table LIMIT 100"
                   />
                 </div>
                 <div className="space-y-2">
@@ -374,7 +374,7 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                     id="query-target-table"
                     value={(jobConfig.target_table as string) || ""}
                     onChange={(e) => setJobConfig({ ...jobConfig, target_table: e.target.value })}
-                    placeholder="database.schema.table"
+                    placeholder="catalog.namespace.table"
                   />
                   <p className="text-xs text-muted-foreground">
                     Leave empty to execute query without saving results
@@ -390,7 +390,7 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                     id="source-table"
                     value={(jobConfig.source_table as string) || ""}
                     onChange={(e) => setJobConfig({ ...jobConfig, source_table: e.target.value })}
-                    placeholder="database.schema.table"
+                    placeholder="catalog.namespace.table"
                   />
                 </div>
                 <div className="space-y-2">
@@ -399,7 +399,7 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                     id="pipeline-target-table"
                     value={(jobConfig.target_table as string) || ""}
                     onChange={(e) => setJobConfig({ ...jobConfig, target_table: e.target.value })}
-                    placeholder="database.schema.table"
+                    placeholder="catalog.namespace.table"
                   />
                 </div>
                 <div className="p-4 bg-muted rounded-md">
@@ -436,8 +436,8 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                     onChange={(e) => setJobConfig({ ...jobConfig, code: e.target.value })}
                     placeholder={
                       (jobConfig.language as string) === "python"
-                        ? "# Python script\nimport polars as pl\n\ndf = load_table('database.schema.table')\nresult = df.filter(pl.col('status') == 'active')\nset_output('count', len(result))"
-                        : "-- SQL script\nSELECT * FROM database.schema.table;\nINSERT INTO target SELECT * FROM source;"
+                        ? "# Python script\nimport polars as pl\n\ndf = load_table('catalog.namespace.table')\nresult = df.filter(pl.col('status') == 'active')\nset_output('count', len(result))"
+                        : "-- SQL script\nSELECT * FROM catalog.namespace.table;\nINSERT INTO target SELECT * FROM source;"
                     }
                   />
                 </div>

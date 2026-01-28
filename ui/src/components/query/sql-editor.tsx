@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { executeSql, QueryResult, logWorkload, getCatalogTree } from "@/lib/api";
 import { ResultsPanel } from "./results-panel";
+import { CreateTableDialog } from "./create-table-dialog";
 import { addToQueryHistory } from "./query-history";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
@@ -45,6 +46,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const [copied, setCopied] = useState(false);
   const [tableNames, setTableNames] = useState<string[]>([]);
   const [elapsedTime, setElapsedTime] = useState<number>(0);
+  const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { resolvedTheme } = useTheme();
   const editorRef = useRef<EditorView | null>(null);
@@ -81,11 +83,11 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       const result = await getCatalogTree();
       if (result.data) {
         const names: string[] = [];
-        for (const [database, databaseData] of Object.entries(result.data.tree)) {
-          for (const [schema, schemaData] of Object.entries(databaseData.databases)) {
-            for (const table of schemaData.tables) {
-              // Use standard SQL format: database.schema.table
-              names.push(`${database}.${schema}.${table}`);
+        for (const [catalog, catalogData] of Object.entries(result.data.tree)) {
+          for (const [namespace, nsData] of Object.entries(catalogData.namespaces)) {
+            for (const table of nsData.tables) {
+              // Use standard Iceberg format: catalog.namespace.table
+              names.push(`${catalog}.${namespace}.${table}`);
             }
           }
         }
@@ -399,13 +401,29 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         loading={loading}
         queryTime={queryTime}
         emptyMessage="Enter a SQL query and click Execute to see results"
+        onCreateTable={result ? () => setCtasDialogOpen(true) : undefined}
+      />
+
+      {/* Create Table Dialog */}
+      <CreateTableDialog
+        open={ctasDialogOpen}
+        onOpenChange={setCtasDialogOpen}
+        sql={sqlValue}
+        result={result}
+        onSuccess={(tableName, rowCount) => {
+          logWorkload("query", "ctas_executed", {
+            sql: sqlValue.substring(0, 100),
+            target_table: tableName,
+            rows: rowCount,
+          });
+        }}
       />
     </div>
   );
 }
 
 // Export the insertTableRef method for external use
-// Table names use standard SQL format: database.schema.table
+// Table names use standard SQL format: catalog.namespace.table
 export function createSqlWithTable(currentSql: string, tableName: string): string {
   if (!currentSql.trim()) {
     return `SELECT *\nFROM ${tableName}\nLIMIT 1000`;

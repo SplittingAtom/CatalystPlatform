@@ -57,7 +57,7 @@ Toggle between engines using the switch in the left palette.
 | **Save to New Table** | Create new Iceberg table with dataframe | 1 |
 
 **Configuration:**
-- `target_table` - Full table identifier (database.schema.table)
+- `target_table` - Full table identifier (catalog.namespace.table)
 - `mode` - "append" or "overwrite" (for existing tables only)
 
 ### Selection & Filtering
@@ -535,7 +535,7 @@ The gist is saved to the Gists module and can be found under the `wrangling` and
 - Use **append** for incremental loads
 - Use **overwrite** for full refreshes
 - Name tables by quality tier: `bronze`, `silver`, `gold`
-- Follow naming convention: `database.schema.table`
+- Follow naming convention: `catalog.namespace.table`
 
 ## Error Handling
 

@@ -82,7 +82,7 @@ def get_batting_stats():
 ```
 
 **Parameters:**
-- `table_path` (str): Full table path in format `database.schema.table`
+- `table_path` (str): Full table path in format `catalog.namespace.table`
 
 **Returns:** `polars.DataFrame`
 

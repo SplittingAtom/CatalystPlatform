@@ -12,6 +12,7 @@ import {
   TableIcon,
   Loader2,
   RefreshCw,
+  Clock,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import {
 } from "@/components/ui/select";
 import { logWorkload } from "@/lib/api";
 import { TableSelector } from "./table-selector";
+import { ScheduleIngestionDialog } from "./schedule-ingestion-dialog";
 import {
   getServerAllowedPaths,
   previewServerSource,
@@ -38,6 +40,7 @@ import {
   type ServerSourceConfig,
   type ServerSourcePreviewResult,
 } from "@/lib/api";
+import type { IngestionSourceType } from "@/types/ingestion";
 
 export function ServerSourceIngestion() {
   // Source type
@@ -74,6 +77,7 @@ export function ServerSourceIngestion() {
   const [previewing, setPreviewing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
 
   // Load allowed paths on mount
   useEffect(() => {
@@ -457,7 +461,7 @@ export function ServerSourceIngestion() {
               {mode === "create" ? (
                 <div className="space-y-3">
                   <div>
-                    <Label htmlFor="domain">Database</Label>
+                    <Label htmlFor="domain">Catalog</Label>
                     <Input
                       id="domain"
                       placeholder="e.g., sales, analytics"
@@ -470,7 +474,7 @@ export function ServerSourceIngestion() {
                     />
                   </div>
                   <div>
-                    <Label htmlFor="database">Schema</Label>
+                    <Label htmlFor="database">Namespace</Label>
                     <Input
                       id="database"
                       placeholder="e.g., bronze, silver, gold"
@@ -545,18 +549,29 @@ export function ServerSourceIngestion() {
             </Alert>
           )}
 
-          {/* Ingest Button */}
+          {/* Ingest & Schedule Buttons */}
           {preview && (
-            <Button
-              onClick={handleIngest}
-              disabled={!canIngest || loading}
-              className="w-full"
-            >
-              {loading ? (
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-              ) : null}
-              {mode === "append" ? "Append Data" : "Create Table & Ingest"}
-            </Button>
+            <div className="flex gap-2">
+              <Button
+                onClick={handleIngest}
+                disabled={!canIngest || loading}
+                className="flex-1"
+              >
+                {loading ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : null}
+                {mode === "append" ? "Append Data" : "Create Table & Ingest"}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => setScheduleDialogOpen(true)}
+                disabled={!canIngest}
+                title="Schedule this ingestion to run automatically"
+              >
+                <Clock className="h-4 w-4 mr-2" />
+                Schedule
+              </Button>
+            </div>
           )}
         </CardContent>
       </Card>
@@ -656,6 +671,43 @@ export function ServerSourceIngestion() {
           )}
         </CardContent>
       </Card>
+
+      {/* Schedule Dialog */}
+      <ScheduleIngestionDialog
+        open={scheduleDialogOpen}
+        onOpenChange={setScheduleDialogOpen}
+        onSuccess={() => {
+          setSuccess("Scheduled ingestion created successfully");
+        }}
+        initialConfig={{
+          source_type: sourceType as IngestionSourceType,
+          source_path: sourcePath || undefined,
+          source_url: sourceUrl || undefined,
+          headers: headers.trim()
+            ? Object.fromEntries(
+                headers.split("\n").map((line) => {
+                  const colonIdx = line.indexOf(":");
+                  return colonIdx > 0
+                    ? [line.slice(0, colonIdx).trim(), line.slice(colonIdx + 1).trim()]
+                    : ["", ""];
+                }).filter(([k]) => k)
+              )
+            : undefined,
+          json_path: jsonPath || undefined,
+          file_pattern: filePattern || undefined,
+          recursive,
+          timeout,
+          normalize_columns: normalizeColumns,
+          target_table:
+            mode === "create" && domain && database && tableName
+              ? `${domain}.${database}.${tableName}`
+              : mode === "append" && selectedTable
+              ? selectedTable
+              : undefined,
+          write_mode: writeMode,
+          create_table: mode === "create",
+        }}
+      />
     </div>
   );
 }

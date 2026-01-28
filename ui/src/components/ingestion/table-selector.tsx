@@ -12,9 +12,9 @@ interface TableSelectorProps {
 }
 
 interface CatalogTree {
-  [domain: string]: {
-    databases: {
-      [database: string]: {
+  [catalog: string]: {
+    namespaces: {
+      [namespace: string]: {
         tables: string[];
         quality?: "sandbox" | "bronze" | "silver" | "gold";
       };
@@ -139,35 +139,35 @@ export function TableSelector({ value, onChange, placeholder = "Select a table..
               {domain}
             </button>
 
-            {/* Database level */}
+            {/* Namespace level */}
             {expandedDomains.has(domain) && (
               <div className="ml-4">
-                {Object.entries(domainData.databases).map(([database, dbData]) => {
-                  const dbKey = `${domain}.${database}`;
+                {Object.entries(domainData.namespaces).map(([namespace, nsData]) => {
+                  const nsKey = `${domain}.${namespace}`;
                   return (
-                    <div key={dbKey}>
+                    <div key={nsKey}>
                       <button
                         type="button"
-                        onClick={() => toggleDatabase(dbKey)}
+                        onClick={() => toggleDatabase(nsKey)}
                         className="w-full flex items-center gap-1 px-2 py-1.5 hover:bg-muted rounded text-sm"
                       >
-                        {expandedDatabases.has(dbKey) ? (
+                        {expandedDatabases.has(nsKey) ? (
                           <ChevronDown className="h-4 w-4" />
                         ) : (
                           <ChevronRight className="h-4 w-4" />
                         )}
-                        <Database className={cn("h-4 w-4", getQualityColor(dbData.quality))} />
-                        {database}
+                        <Database className={cn("h-4 w-4", getQualityColor(nsData.quality))} />
+                        {namespace}
                         <span className="text-xs text-muted-foreground ml-1">
-                          ({dbData.tables.length})
+                          ({nsData.tables.length})
                         </span>
                       </button>
 
                       {/* Table level */}
-                      {expandedDatabases.has(dbKey) && (
+                      {expandedDatabases.has(nsKey) && (
                         <div className="ml-4">
-                          {dbData.tables.map((tableName) => {
-                            const tableId = `${domain}.${database}.${tableName}`;
+                          {nsData.tables.map((tableName) => {
+                            const tableId = `${domain}.${namespace}.${tableName}`;
                             const isSelected = value === tableId;
                             return (
                               <button

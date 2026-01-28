@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from core.catalog import Catalog
-from models import Database, Domain, Quality, Table
+from models import Catalog as CatalogModel, Namespace, Quality, Table
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
 
@@ -65,14 +65,14 @@ class TableDefinition(BaseModel):
     description: Optional[str] = None
 
 
-class DomainDefinition(BaseModel):
-    """Domain definition for API requests."""
+class CatalogDefinition(BaseModel):
+    """Catalog definition for API requests."""
     name: str
     description: Optional[str] = None
 
 
-class DatabaseDefinition(BaseModel):
-    """Database definition for API requests."""
+class NamespaceDefinition(BaseModel):
+    """Namespace definition for API requests."""
     name: str
     quality: str = "bronze"
     description: Optional[str] = None
@@ -80,8 +80,8 @@ class DatabaseDefinition(BaseModel):
 
 class CreateTableRequest(BaseModel):
     """Request to create a table."""
-    domain: DomainDefinition
-    database: DatabaseDefinition
+    catalog: CatalogDefinition
+    namespace: NamespaceDefinition
     table: TableDefinition
 
 
@@ -117,9 +117,9 @@ async def get_catalog_tree():
     return {"tree": tree}
 
 
-@router.get("/catalog/domain/{domain}")
-async def get_domain_info(domain: str):
-    """Get information about a domain.
+@router.get("/catalog/{catalog_name}")
+async def get_catalog_info(catalog_name: str):
+    """Get information about a catalog.
 
     Runs in thread pool to avoid blocking.
     """
@@ -129,11 +129,11 @@ async def get_domain_info(domain: str):
     try:
         info = await loop.run_in_executor(
             _get_executor(),
-            catalog.get_domain_info,
-            domain
+            catalog.get_catalog_info,
+            catalog_name
         )
-        if info["database_count"] == 0:
-            raise HTTPException(status_code=404, detail=f"Domain not found: {domain}")
+        if info["namespace_count"] == 0:
+            raise HTTPException(status_code=404, detail=f"Catalog not found: {catalog_name}")
         return info
     except HTTPException:
         raise
@@ -141,13 +141,13 @@ async def get_domain_info(domain: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/catalog/database/{domain}/{database}")
-async def get_database_info(domain: str, database: str, include_snapshots: bool = False):
-    """Get information about a database namespace.
+@router.get("/catalog/{catalog_name}/{namespace_name}")
+async def get_namespace_info(catalog_name: str, namespace_name: str, include_snapshots: bool = False):
+    """Get information about a namespace.
 
     Args:
-        domain: The domain name
-        database: The database name
+        catalog_name: The catalog name
+        namespace_name: The namespace name
         include_snapshots: If True, load full table metadata including snapshots (slower).
                           If False (default), only return table names for fast listing.
 
@@ -159,21 +159,21 @@ async def get_database_info(domain: str, database: str, include_snapshots: bool 
     try:
         info = await loop.run_in_executor(
             _get_executor(),
-            lambda: catalog.get_database_info(domain, database, include_snapshots=include_snapshots)
+            lambda: catalog.get_namespace_info(catalog_name, namespace_name, include_snapshots=include_snapshots)
         )
         return info
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
+        raise HTTPException(status_code=404, detail=f"Namespace not found: {catalog_name}.{namespace_name}")
 
 
-@router.get("/catalog/table/{domain}/{database}/{table_name}")
-async def get_full_table_info(domain: str, database: str, table_name: str):
+@router.get("/catalog/{catalog_name}/{namespace_name}/{table_name}")
+async def get_full_table_info(catalog_name: str, namespace_name: str, table_name: str):
     """Get comprehensive table metadata.
 
     Runs in thread pool as loading full metadata can be slow.
     """
     catalog = get_catalog()
-    table_identifier = f"{domain}.{database}.{table_name}"
+    table_identifier = f"{catalog_name}.{namespace_name}.{table_name}"
     loop = asyncio.get_event_loop()
 
     try:
@@ -193,12 +193,12 @@ def create_table(request: CreateTableRequest):
     catalog = get_catalog()
 
     try:
-        domain = Domain(name=request.domain.name, description=request.domain.description)
-        quality = Quality(request.database.quality)
-        database = Database(
-            name=request.database.name,
+        catalog_model = CatalogModel(name=request.catalog.name, description=request.catalog.description)
+        quality = Quality(request.namespace.quality)
+        namespace_model = Namespace(
+            name=request.namespace.name,
             quality=quality,
-            description=request.database.description,
+            description=request.namespace.description,
         )
 
         table = Table(name=request.table.name, description=request.table.description)
@@ -210,7 +210,7 @@ def create_table(request: CreateTableRequest):
                 description=field.description,
             )
 
-        table_id = catalog.create_table(domain, database, table)
+        table_id = catalog.create_table(catalog_model, namespace_model, table)
         return {"table_identifier": table_id}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

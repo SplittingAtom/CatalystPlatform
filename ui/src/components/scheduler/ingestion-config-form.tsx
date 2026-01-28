@@ -285,11 +285,11 @@ export function IngestionConfigForm({
             id="target-table"
             value={config.target_table || ""}
             onChange={(e) => updateConfig("target_table", e.target.value)}
-            placeholder="database.schema.table"
+            placeholder="catalog.namespace.table"
             disabled={readOnly}
           />
           <p className="text-xs text-muted-foreground">
-            Table in "database.schema.table" format
+            Table in "catalog.namespace.table" format
           </p>
         </div>
 

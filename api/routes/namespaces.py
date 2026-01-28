@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from core.catalog import Catalog
-from models import Database, Domain, Quality
+from models import Catalog as CatalogModel, Namespace, Quality
 
 router = APIRouter(prefix="/namespaces", tags=["Namespaces"])
 
@@ -28,14 +28,14 @@ def set_catalog(catalog: Catalog) -> None:
     _catalog = catalog
 
 
-class DomainDefinition(BaseModel):
-    """Domain definition for API requests."""
+class CatalogDefinition(BaseModel):
+    """Catalog definition for API requests."""
     name: str
     description: Optional[str] = None
 
 
-class DatabaseDefinition(BaseModel):
-    """Database definition for API requests."""
+class NamespaceDefinition(BaseModel):
+    """Namespace definition for API requests."""
     name: str
     quality: str = "bronze"  # bronze, silver, gold
     description: Optional[str] = None
@@ -43,8 +43,8 @@ class DatabaseDefinition(BaseModel):
 
 class CreateNamespaceRequest(BaseModel):
     """Request to create a namespace."""
-    domain: DomainDefinition
-    database: DatabaseDefinition
+    catalog: CatalogDefinition
+    namespace: NamespaceDefinition
 
 
 @router.get("")
@@ -56,18 +56,18 @@ def list_namespaces():
 
 @router.post("")
 def create_namespace(request: CreateNamespaceRequest):
-    """Create a new namespace (domain.database)."""
+    """Create a new namespace (catalog.namespace)."""
     catalog = get_catalog()
 
     try:
-        domain = Domain(name=request.domain.name, description=request.domain.description)
-        quality = Quality(request.database.quality)
-        database = Database(
-            name=request.database.name,
+        catalog_model = CatalogModel(name=request.catalog.name, description=request.catalog.description)
+        quality = Quality(request.namespace.quality)
+        namespace_model = Namespace(
+            name=request.namespace.name,
             quality=quality,
-            description=request.database.description,
+            description=request.namespace.description,
         )
-        namespace = catalog.create_namespace_from_models(domain, database)
+        namespace = catalog.create_namespace_from_models(catalog_model, namespace_model)
         return {"namespace": namespace}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

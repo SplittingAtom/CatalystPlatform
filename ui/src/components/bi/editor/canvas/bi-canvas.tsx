@@ -10,6 +10,13 @@ import { useDashboardEditor } from "../dashboard-editor-context";
 import { EditorChartWidget } from "./editor-chart-widget";
 import type { Chart, LayoutConfig } from "@/types/bi";
 
+// Helper to keep charts ref current without triggering callback recreation
+function useLatest<T>(value: T): React.MutableRefObject<T> {
+  const ref = useRef(value);
+  ref.current = value;
+  return ref;
+}
+
 // Import react-grid-layout styles
 import "react-grid-layout/css/styles.css";
 
@@ -73,6 +80,10 @@ interface ChartGridProps {
 function ChartGrid({ charts, containerWidth }: ChartGridProps) {
   const { state, selectChart, dispatch } = useDashboardEditor();
 
+  // Use ref to access current charts without adding to callback dependencies
+  // This prevents infinite loops when layout changes trigger state updates
+  const chartsRef = useLatest(charts);
+
   // Convert charts to react-grid-layout format
   const layout: LayoutItem[] = useMemo(() => {
     return charts.map((chart) => ({
@@ -87,11 +98,14 @@ function ChartGrid({ charts, containerWidth }: ChartGridProps) {
   }, [charts]);
 
   // Handle layout changes (drag or resize)
+  // Uses chartsRef to avoid recreating callback when charts change
   const handleLayoutChange = useCallback(
     async (newLayout: readonly LayoutItem[]) => {
+      const currentCharts = chartsRef.current;
+
       // Find charts that changed
       for (const item of newLayout) {
-        const chart = charts.find((c) => c.id === item.i);
+        const chart = currentCharts.find((c) => c.id === item.i);
         if (!chart) continue;
 
         const oldLayout = chart.layout_config;
@@ -123,7 +137,7 @@ function ChartGrid({ charts, containerWidth }: ChartGridProps) {
         }
       }
     },
-    [charts, dispatch]
+    [chartsRef, dispatch]
   );
 
   return (

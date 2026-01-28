@@ -1,5 +1,9 @@
 """Data models module."""
 
-from models.domain import Domain, Database, Table, Field, Quality
+from models.catalog import Catalog, Namespace, Table, Field, Quality
 
-__all__ = ["Domain", "Database", "Table", "Field", "Quality"]
+# Backward compatibility aliases (deprecated)
+Domain = Catalog
+Database = Namespace
+
+__all__ = ["Catalog", "Namespace", "Table", "Field", "Quality", "Domain", "Database"]

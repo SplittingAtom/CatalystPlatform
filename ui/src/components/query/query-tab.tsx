@@ -45,7 +45,7 @@ export function QueryTab() {
       visualBuilderRef.current?.addTable(domain, database, table);
     } else {
       // In SQL mode, double-click generates a full SELECT query
-      // Standard SQL format: database.schema.table
+      // Standard SQL format: catalog.namespace.table
       const tableName = `${domain}.${database}.${table}`;
       setSql(`SELECT *\nFROM ${tableName}\nLIMIT 1000`);
     }

@@ -62,7 +62,7 @@ Welcome to the Catalyst documentation.
 ## Key Concepts
 
 ### Table Naming
-Tables follow the format: `domain.database.table`
+Tables follow the format: `catalog.namespace.table`
 
 Examples:
 - `baseball.imported.batting`

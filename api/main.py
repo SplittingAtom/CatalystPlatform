@@ -87,15 +87,6 @@ if _cors_origins == ["*"] and _settings.cors.allow_credentials:
         "Set CORS_ALLOWED_ORIGINS to specific origins for production."
     )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_credentials=_settings.cors.allow_credentials,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Session-ID"],
-    expose_headers=["X-Request-ID"],
-)
-
 # Add Prometheus metrics middleware
 app.add_middleware(PrometheusMiddleware)
 
@@ -107,6 +98,17 @@ app.add_middleware(TimeoutMiddleware)
 
 # Add authentication middleware
 app.add_middleware(AuthMiddleware)
+
+# Add CORS middleware LAST so it's the outermost layer
+# This ensures CORS headers are added to ALL responses, including errors from other middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=_settings.cors.allow_credentials,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Session-ID"],
+    expose_headers=["X-Request-ID"],
+)
 
 # Global catalog instance
 _catalog: Optional[Catalog] = None

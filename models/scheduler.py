@@ -503,7 +503,7 @@ class IngestionJobConfig(BaseModel):
     recursive: bool = Field(default=False, description="Recursively scan subdirectories")
 
     # Target configuration
-    target_table: str = Field(..., min_length=5, description="Target table in 'database.schema.table' format")
+    target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
     write_mode: Literal["append", "overwrite"] = Field(default="append", description="How to write to target table")
     create_table: bool = Field(default=False, description="Create table if it doesn't exist")
     normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
@@ -535,7 +535,7 @@ class IngestionJobConfig(BaseModel):
         # Validate target table format
         parts = self.target_table.split(".")
         if len(parts) != 3:
-            raise ValueError("target_table must be in 'database.schema.table' format")
+            raise ValueError("target_table must be in 'catalog.namespace.table' format")
 
         return self
 
@@ -558,3 +558,160 @@ class IngestionTestResult(BaseModel):
     preview_data: Optional[dict[str, list[Any]]] = None
     files_found: Optional[list[str]] = None  # For directory source
     error: Optional[str] = None
+
+
+# ============================================================================
+# Scheduled Ingestion Models (Convenience layer for Ingestion Module)
+# ============================================================================
+
+
+class ScheduledIngestionCreate(BaseModel):
+    """Request model for creating a scheduled ingestion job.
+
+    This is a convenience model that combines ingestion config with
+    scheduler settings. It creates a Job with job_type=INGESTION.
+    """
+
+    # Job identification
+    name: str = Field(..., min_length=1, max_length=255, description="Job name")
+    description: Optional[str] = Field(default=None, description="Job description")
+
+    # Schedule
+    cron_expression: str = Field(..., min_length=9, description="Cron expression (5 or 6 fields)")
+    timezone: str = Field(default="UTC", description="Timezone for cron schedule")
+
+    # Ingestion source configuration
+    source_type: Literal["api", "file", "directory"] = Field(default="api", description="Source type")
+
+    # API source fields
+    source_url: Optional[str] = Field(default=None, description="URL for API ingestion")
+    headers: Optional[dict[str, str]] = Field(default=None, description="HTTP headers for API requests")
+    json_path: Optional[str] = Field(default=None, description="JSON path for extracting data")
+    timeout: int = Field(default=30, ge=5, le=300, description="Request timeout in seconds")
+
+    # File/directory source fields
+    source_path: Optional[str] = Field(default=None, description="File or directory path")
+    file_pattern: Optional[str] = Field(default=None, description="Glob pattern for directory")
+    recursive: bool = Field(default=False, description="Recursively scan subdirectories")
+
+    # Target configuration
+    target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
+    write_mode: Literal["append", "overwrite"] = Field(default="append", description="How to write to target table")
+    create_table: bool = Field(default=False, description="Create table if it doesn't exist")
+    normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
+
+    # Scheduler settings
+    tags: list[str] = Field(default_factory=list, description="Tags for organization")
+    max_runtime_seconds: int = Field(default=3600, ge=1, le=86400, description="Max runtime in seconds")
+    retry_count: int = Field(default=0, ge=0, le=10, description="Number of retries on failure")
+
+    @field_validator("cron_expression")
+    @classmethod
+    def validate_cron(cls, v: str) -> str:
+        """Validate cron expression format."""
+        parts = v.split()
+        if len(parts) < 5 or len(parts) > 6:
+            raise ValueError("Cron expression must have 5 or 6 fields")
+        return v
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, v: str) -> str:
+        """Validate timezone."""
+        import pytz
+        try:
+            pytz.timezone(v)
+        except pytz.UnknownTimeZoneError:
+            raise ValueError(f"Invalid timezone: {v}")
+        return v
+
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, v: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        """Validate HTTP headers for security."""
+        if v is None:
+            return v
+
+        blocked_headers = {"host", "content-length", "transfer-encoding"}
+        for key, value in v.items():
+            if key.lower() in blocked_headers:
+                raise ValueError(f"Header '{key}' is not allowed")
+            if "\n" in key or "\r" in key or "\n" in value or "\r" in value:
+                raise ValueError(f"Invalid characters in header: {key}")
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, v: list[str]) -> list[str]:
+        """Validate tags."""
+        if len(v) > 10:
+            raise ValueError("Maximum 10 tags per job")
+        for tag in v:
+            if len(tag) > 50:
+                raise ValueError(f"Tag '{tag}' exceeds 50 character limit")
+        return v
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "ScheduledIngestionCreate":
+        """Validate source configuration based on source type."""
+        if self.source_type == "api" and not self.source_url:
+            raise ValueError("source_url is required for API ingestion")
+        if self.source_type in ("file", "directory") and not self.source_path:
+            raise ValueError("source_path is required for file/directory ingestion")
+
+        # Validate target table format
+        parts = self.target_table.split(".")
+        if len(parts) != 3:
+            raise ValueError("target_table must be in 'catalog.namespace.table' format")
+
+        return self
+
+    def to_job_create(self) -> "JobCreate":
+        """Convert to JobCreate for creating the scheduled job."""
+        config = {
+            "source_type": self.source_type,
+            "target_table": self.target_table,
+            "write_mode": self.write_mode,
+            "create_table": self.create_table,
+            "normalize_columns": self.normalize_columns,
+        }
+
+        # Add source-specific fields
+        if self.source_type == "api":
+            config["source_url"] = self.source_url
+            config["timeout"] = self.timeout
+            if self.headers:
+                config["headers"] = self.headers
+            if self.json_path:
+                config["json_path"] = self.json_path
+        else:
+            config["source_path"] = self.source_path
+            if self.source_type == "directory":
+                if self.file_pattern:
+                    config["file_pattern"] = self.file_pattern
+                config["recursive"] = self.recursive
+
+        return JobCreate(
+            name=self.name,
+            description=self.description,
+            job_type=JobType.INGESTION,
+            cron_expression=self.cron_expression,
+            timezone=self.timezone,
+            config=config,
+            max_runtime_seconds=self.max_runtime_seconds,
+            retry_count=self.retry_count,
+            tags=self.tags,
+        )
+
+
+class ScheduledIngestionListFilters(BaseModel):
+    """Filters for listing scheduled ingestion jobs."""
+
+    source_type: Optional[Literal["api", "file", "directory"]] = Field(
+        default=None, description="Filter by source type"
+    )
+    target_table: Optional[str] = Field(default=None, description="Filter by target table (partial match)")
+    status: Optional[JobStatus] = Field(default=None, description="Filter by status")
+    search: Optional[str] = Field(default=None, description="Search in name/description")
+    page: int = Field(default=1, ge=1, description="Page number")
+    limit: int = Field(default=20, ge=1, le=100, description="Results per page")

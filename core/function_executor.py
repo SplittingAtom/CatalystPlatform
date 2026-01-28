@@ -583,7 +583,7 @@ def load_table(table_path: str):
     """Load an Iceberg table as a Polars DataFrame.
 
     Args:
-        table_path: Full table path (e.g., 'database.schema.table')
+        table_path: Full table path (e.g., 'catalog.namespace.table')
 
     Returns:
         polars.DataFrame with table data

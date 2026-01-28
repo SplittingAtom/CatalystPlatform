@@ -65,7 +65,7 @@ def ingest_dataframe(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         df: PyArrow Table to ingest
         mode: 'append' to add rows, 'overwrite' to replace all data
 
@@ -96,7 +96,7 @@ def ingest_csv(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         file_path: Path to the CSV file
         mode: 'append' to add rows, 'overwrite' to replace all data
         delimiter: CSV delimiter character
@@ -131,7 +131,7 @@ def ingest_json(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         file_path: Path to the JSON file (newline-delimited JSON)
         mode: 'append' to add rows, 'overwrite' to replace all data
 
@@ -153,7 +153,7 @@ def ingest_parquet(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         file_path: Path to the Parquet file
         mode: 'append' to add rows, 'overwrite' to replace all data
 

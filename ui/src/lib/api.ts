@@ -128,12 +128,12 @@ export async function getNamespaces() {
   return fetchApi<{ namespaces: string[] }>("/namespaces");
 }
 
-export async function createNamespace(domain: string, database: string, quality: string = "bronze") {
+export async function createNamespace(catalogName: string, namespaceName: string, quality: string = "bronze") {
   return fetchApi<{ namespace: string }>("/namespaces", {
     method: "POST",
     body: JSON.stringify({
-      domain: { name: domain },
-      database: { name: database, quality },
+      catalog: { name: catalogName },
+      namespace: { name: namespaceName, quality },
     }),
   });
 }
@@ -163,21 +163,21 @@ export async function getTableMetadata(namespace: string, table: string) {
 
 export async function getCatalogTree() {
   return fetchApi<{
-    tree: Record<string, { databases: Record<string, { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }> }>;
-  }>("/catalog/tree");
+    tree: Record<string, { namespaces: Record<string, { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }> }>;
+  }>("/tables/catalog/tree");
 }
 
-export interface DomainInfo {
-  domain: string;
-  database_count: number;
+export interface CatalogInfo {
+  catalog: string;
+  namespace_count: number;
   table_count: number;
-  databases: Array<{ name: string; table_count: number }>;
+  namespaces: Array<{ name: string; table_count: number }>;
 }
 
-export interface DatabaseInfo {
+export interface NamespaceInfo {
   namespace: string;
-  domain: string;
-  database: string;
+  catalog: string;
+  namespace_name: string;
   properties: Record<string, string>;
   table_count: number;
   tables: Array<{
@@ -191,8 +191,8 @@ export interface DatabaseInfo {
 
 export interface FullTableInfo {
   identifier: string;
-  domain: string;
-  database: string;
+  catalog: string;
+  namespace: string;
   table: string;
   location: string;
   properties: Record<string, string>;
@@ -214,16 +214,16 @@ export interface FullTableInfo {
   }>;
 }
 
-export async function getDomainInfo(domain: string) {
-  return fetchApi<DomainInfo>(`/catalog/domain/${domain}`);
+export async function getCatalogInfo(catalogName: string) {
+  return fetchApi<CatalogInfo>(`/tables/catalog/${catalogName}`);
 }
 
-export async function getDatabaseInfo(domain: string, database: string) {
-  return fetchApi<DatabaseInfo>(`/catalog/database/${domain}/${database}`);
+export async function getNamespaceInfo(catalogName: string, namespaceName: string) {
+  return fetchApi<NamespaceInfo>(`/tables/catalog/${catalogName}/${namespaceName}`);
 }
 
-export async function getFullTableInfo(domain: string, database: string, table: string) {
-  return fetchApi<FullTableInfo>(`/catalog/table/${domain}/${database}/${table}`);
+export async function getFullTableInfo(catalogName: string, namespaceName: string, table: string) {
+  return fetchApi<FullTableInfo>(`/tables/catalog/${catalogName}/${namespaceName}/${table}`);
 }
 
 export async function getTableRowCount(domain: string, database: string, table: string) {
@@ -244,6 +244,31 @@ export async function executeSql(sql: string) {
   return fetchApi<QueryResult>("/query/sql", {
     method: "POST",
     body: JSON.stringify({ sql }),
+  });
+}
+
+// Create Table As Select (CTAS)
+export interface CTASRequest {
+  sql: string;
+  target_table: string;
+  mode: "create" | "replace" | "append";
+  description?: string;
+}
+
+export interface CTASResponse {
+  success: boolean;
+  table: string;
+  rows_written: number;
+  schema: Array<{ name: string; type: string }>;
+  error?: string;
+}
+
+export async function createTableFromQuery(
+  request: CTASRequest
+): Promise<ApiResponse<CTASResponse>> {
+  return fetchApi<CTASResponse>("/query/ctas", {
+    method: "POST",
+    body: JSON.stringify(request),
   });
 }
 
@@ -1247,4 +1272,73 @@ export async function browseBucket(
   return fetchApi<BrowseBucketResponse>(
     `/storage/buckets/${bucketId}/browse${query ? `?${query}` : ""}`
   );
+}
+
+// ============================================================================
+// Scheduled Ingestion API
+// ============================================================================
+
+import type {
+  ScheduledIngestionCreate,
+  ScheduledIngestionListFilters,
+  QuickScheduleRequest,
+} from "@/types/ingestion";
+import type { Job, JobListResponse } from "@/types/scheduler";
+
+/**
+ * Create a new scheduled ingestion job.
+ */
+export async function createScheduledIngestion(
+  config: ScheduledIngestionCreate
+): Promise<ApiResponse<Job>> {
+  return fetchApi<Job>("/ingest/schedule", {
+    method: "POST",
+    body: JSON.stringify(config),
+  });
+}
+
+/**
+ * List scheduled ingestion jobs.
+ */
+export async function listScheduledIngestions(
+  filters?: ScheduledIngestionListFilters
+): Promise<ApiResponse<JobListResponse>> {
+  const searchParams = new URLSearchParams();
+
+  if (filters?.source_type) {
+    searchParams.set("source_type", filters.source_type);
+  }
+  if (filters?.target_table) {
+    searchParams.set("target_table", filters.target_table);
+  }
+  if (filters?.status) {
+    searchParams.set("status", filters.status);
+  }
+  if (filters?.search) {
+    searchParams.set("search", filters.search);
+  }
+  if (filters?.page) {
+    searchParams.set("page", String(filters.page));
+  }
+  if (filters?.limit) {
+    searchParams.set("limit", String(filters.limit));
+  }
+
+  const query = searchParams.toString();
+  return fetchApi<JobListResponse>(
+    `/ingest/schedules${query ? `?${query}` : ""}`
+  );
+}
+
+/**
+ * Create a scheduled ingestion from server source config.
+ * Convenience method for scheduling from the "Schedule" button.
+ */
+export async function scheduleFromConfig(
+  config: QuickScheduleRequest
+): Promise<ApiResponse<Job>> {
+  return fetchApi<Job>("/ingest/schedule/from-config", {
+    method: "POST",
+    body: JSON.stringify(config),
+  });
 }

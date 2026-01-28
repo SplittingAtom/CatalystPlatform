@@ -109,7 +109,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
     const handleSave = useCallback(async () => {
       if (!state.sessionId || state.nodes.length === 0) return;
 
-      const targetTable = prompt("Enter target table name (format: database.schema.table):");
+      const targetTable = prompt("Enter target table name (format: catalog.namespace.table):");
       if (!targetTable) return;
 
       setSaving(true);

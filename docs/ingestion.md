@@ -418,7 +418,7 @@ Content-Type: application/json
 
 {
   "directory": "/path/to/files",
-  "namespace": "domain.database",
+  "namespace": "catalog.namespace",
   "file_pattern": "*.csv"
 }
 ```
@@ -481,7 +481,7 @@ Content-Type: application/json
 
 **Prerequisites (when `create_table: true`):**
 - An S3 bucket must be configured for the bronze tier (or a default bucket must exist)
-- The namespace must be in `domain.database` format
+- The namespace must be in `catalog.namespace` format
 
 ## UI Components
 

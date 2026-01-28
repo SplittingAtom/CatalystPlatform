@@ -37,10 +37,10 @@ api/
 
 The `/query/sql` endpoint uses DuckDB to execute SQL against Iceberg tables:
 
-1. Parses SQL to extract referenced table names (supports `database.schema.table`, `schema.table`, `table`)
+1. Parses SQL to extract referenced table names (supports `catalog.namespace.table`, `namespace.table`, `table`)
 2. Loads only referenced tables from catalog (not all tables)
 3. Creates DuckDB databases/schemas matching Iceberg hierarchy
-4. Registers tables using three-level notation: `database.schema.table`
+4. Registers tables using three-level notation: `catalog.namespace.table`
 5. Executes SQL directly
 
 **Performance**: Only tables referenced in query are loaded, efficient even with large catalogs.

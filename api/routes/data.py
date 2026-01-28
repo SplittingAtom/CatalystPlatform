@@ -130,10 +130,10 @@ def _apply_filters_to_arrow(table: pa.Table, filters: list[DataFilterParam]) -> 
     return table
 
 
-@router.get("/{domain}/{database}/{table_name}")
+@router.get("/{catalog_name}/{namespace_name}/{table_name}")
 def explore_data_get(
-    domain: str,
-    database: str,
+    catalog_name: str,
+    namespace_name: str,
     table_name: str,
     columns: Optional[str] = Query(None, description="Comma-separated column names to select"),
     filter: Optional[list[str]] = Query(None, description="Filters in format column:operator:value"),
@@ -149,7 +149,7 @@ def explore_data_get(
     Operators: eq, ne, gt, gte, lt, lte, contains, startswith, endswith, in, isnull, notnull, between
     """
     catalog = get_catalog()
-    namespace = f"{domain}.{database}"
+    namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
     try:
@@ -230,16 +230,16 @@ def explore_data_get(
     }
 
 
-@router.post("/{domain}/{database}/{table_name}")
+@router.post("/{catalog_name}/{namespace_name}/{table_name}")
 def explore_data_post(
-    domain: str,
-    database: str,
+    catalog_name: str,
+    namespace_name: str,
     table_name: str,
     request: DataExploreRequest,
 ):
     """Explore table data with complex filters via POST body."""
     catalog = get_catalog()
-    namespace = f"{domain}.{database}"
+    namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
     try:
@@ -299,11 +299,11 @@ def explore_data_post(
     }
 
 
-@router.get("/{domain}/{database}/{table_name}/schema")
-def get_data_schema(domain: str, database: str, table_name: str):
+@router.get("/{catalog_name}/{namespace_name}/{table_name}/schema")
+def get_data_schema(catalog_name: str, namespace_name: str, table_name: str):
     """Get the schema for a table."""
     catalog = get_catalog()
-    namespace = f"{domain}.{database}"
+    namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
     try:
@@ -327,16 +327,16 @@ def get_data_schema(domain: str, database: str, table_name: str):
     }
 
 
-@router.get("/{domain}/{database}/{table_name}/stats")
+@router.get("/{catalog_name}/{namespace_name}/{table_name}/stats")
 def get_data_stats(
-    domain: str,
-    database: str,
+    catalog_name: str,
+    namespace_name: str,
     table_name: str,
     columns: Optional[str] = Query(None, description="Comma-separated column names (default: all)"),
 ):
     """Get basic statistics for table columns."""
     catalog = get_catalog()
-    namespace = f"{domain}.{database}"
+    namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
     try:

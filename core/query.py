@@ -46,7 +46,7 @@ def query_table(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         columns: Optional list of columns to select (all if None)
         row_filter: Optional filter expression string
         limit: Optional limit on number of rows returned
@@ -183,11 +183,11 @@ def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
     Extract table references from SQL query.
 
     Matches table references against available tables in the catalog.
-    Supports formats: database.schema.table, schema.table, table
+    Supports formats: catalog.namespace.table, schema.table, table
 
     Args:
         sql: SQL query string
-        available_tables: Set of fully qualified table names (database.schema.table)
+        available_tables: Set of fully qualified table names (catalog.namespace.table)
 
     Returns:
         Set of matched table identifiers
@@ -226,7 +226,7 @@ def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
     for match in re.finditer(identifier_pattern, normalized, re.IGNORECASE):
         ref = match.group(1).lower()
 
-        # Try full match first (database.schema.table)
+        # Try full match first (catalog.namespace.table)
         if ref in full_name_lookup:
             matched_tables.add(full_name_lookup[ref])
         # Try schema.table match
@@ -263,13 +263,13 @@ def query_sql(
 
     Note:
         Tables are referenced using standard SQL three-level notation:
-        database.schema.table (e.g., baseball.bronze.batting)
+        catalog.namespace.table (e.g., baseball.bronze.batting)
 
         The Iceberg hierarchy maps directly to DuckDB:
         - Iceberg database -> DuckDB database (attached)
         - Iceberg schema -> DuckDB schema
         - Iceberg table -> DuckDB table
-        - Full reference: database.schema.table
+        - Full reference: catalog.namespace.table
 
         Performance: Only tables referenced in the SQL query are loaded,
         not the entire catalog.
@@ -376,7 +376,7 @@ def query_sql(
                 logger.error(f"Failed to load table {full_table_name}: {e}")
                 raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
 
-        # Execute SQL directly - users reference tables as database.schema.table
+        # Execute SQL directly - users reference tables as catalog.namespace.table
         result = con.execute(sql).fetch_arrow_table()
 
         # Apply max result rows limit if configured
@@ -397,7 +397,7 @@ def get_table_schema(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
 
     Returns:
         Dictionary with schema information
@@ -430,7 +430,7 @@ def list_snapshots(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
 
     Returns:
         List of snapshot metadata dictionaries
@@ -473,7 +473,7 @@ def get_table_metadata(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
 
     Returns:
         Dictionary with table metadata
@@ -501,7 +501,7 @@ def count_rows(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         row_filter: Optional filter expression
 
     Returns:
@@ -525,7 +525,7 @@ def get_column_statistics(
 
     Args:
         catalog: The catalog instance
-        table_identifier: Full table path (domain.database.table)
+        table_identifier: Full table path (catalog.namespace.table)
         columns: Optional list of columns (all if None)
 
     Returns:

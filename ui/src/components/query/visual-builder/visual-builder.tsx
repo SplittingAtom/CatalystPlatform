@@ -235,8 +235,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
 
     // Handle adding a table to the canvas
     const addTableToCanvas = useCallback(
-      async (domain: string, database: string, table: string) => {
-        const fullName = `${domain}.${database}.${table}`;
+      async (catalog: string, namespace: string, table: string) => {
+        const fullName = `${catalog}.${namespace}.${table}`;
 
         // Check if table already exists using the ref for current state
         if (stateRef.current.tables.some((t) => t.schema.fullName === fullName)) {
@@ -246,7 +246,7 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
         // Fetch table schema with proper error handling
         let result;
         try {
-          result = await getFullTableInfo(domain, database, table);
+          result = await getFullTableInfo(catalog, namespace, table);
         } catch (err) {
           if (!isMounted.current) return;
           setError(`Network error loading schema for ${fullName}: ${String(err)}`);
@@ -265,8 +265,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
         }
 
         const tableSchema: TableSchema = {
-          domain,
-          database,
+          catalog,
+          namespace,
           table,
           fullName,
           sqlName: fullName.replace(/\./g, "_"),

@@ -41,7 +41,7 @@ class TestValidateIngestionConfig:
         config = {
             "source_type": "api",
             "source_url": "https://api.example.com/data",
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -60,7 +60,7 @@ class TestValidateIngestionConfig:
             "source_path": "/path/to/data",
             "file_pattern": "*.csv",
             "recursive": True,
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -76,7 +76,7 @@ class TestValidateIngestionConfig:
         """Should return validation error for missing source_url."""
         config = {
             "source_type": "api",
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -110,7 +110,7 @@ class TestValidateIngestionConfig:
             "headers": {"Authorization": "Bearer token123"},
             "json_path": "data.items",
             "timeout": 60,
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
             "write_mode": "overwrite",
             "create_table": True,
             "normalize_columns": False,
@@ -141,7 +141,7 @@ class TestTestIngestionSource:
         config = {
             "source_type": "file",
             "source_path": str(csv_path),
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -165,7 +165,7 @@ class TestTestIngestionSource:
             "source_type": "directory",
             "source_path": temp_dir,
             "file_pattern": "*.csv",
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -184,7 +184,7 @@ class TestTestIngestionSource:
             "source_type": "directory",
             "source_path": temp_dir,
             "file_pattern": "*.nonexistent",
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -200,7 +200,7 @@ class TestTestIngestionSource:
             "source_type": "directory",
             "source_path": "/nonexistent/path",
             "file_pattern": "*.csv",
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -215,7 +215,7 @@ class TestTestIngestionSource:
         config = {
             "source_type": "api",
             # Missing source_url
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -235,7 +235,7 @@ class TestTestIngestionSource:
         config = {
             "source_type": "file",
             "source_path": str(csv_path),
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=5", json=config)
@@ -268,7 +268,7 @@ class TestIngestionJobExecution:
             "source_type": "directory",
             "source_path": temp_dir,
             "file_pattern": "*.csv",
-            "target_table": "database.schema.table",
+            "target_table": "catalog.namespace.table",
             "normalize_columns": True,
         }
 

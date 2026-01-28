@@ -290,7 +290,7 @@ Queries are executed using DuckDB against Iceberg tables:
 
 1. All Iceberg tables are loaded and converted to Arrow format
 2. Tables are registered as DuckDB views
-3. Table names are converted: `domain.database.table` → `domain_database_table`
+3. Table names are converted: `catalog.namespace.table` → `catalog_namespace_table`
 4. SQL is preprocessed to handle both formats
 5. Results are returned as JSON
 
@@ -408,7 +408,7 @@ POST /query
 Content-Type: application/json
 
 {
-  "table": "domain.database.table",
+  "table": "catalog.namespace.table",
   "columns": ["col1", "col2"],
   "filters": [
     {"column": "status", "operator": "=", "value": "active"}

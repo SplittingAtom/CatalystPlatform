@@ -189,7 +189,7 @@ function DraggableTableItem({
     );
   }, [tableMeta, table, fullName]);
 
-  // Standard SQL format: database.schema.table
+  // Standard SQL format: catalog.namespace.table
   const tableIdentifier = `${domain}.${database}.${table}`;
 
   return (
@@ -269,10 +269,10 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
       const domains = Object.keys(result.data.tree);
       if (domains.length === 1) {
         setExpandedDomains(new Set([domains[0]]));
-        // Auto-expand first database too
-        const databases = Object.keys(result.data.tree[domains[0]].databases);
-        if (databases.length === 1) {
-          setExpandedDatabases(new Set([`${domains[0]}.${databases[0]}`]));
+        // Auto-expand first namespace too
+        const namespaces = Object.keys(result.data.tree[domains[0]].namespaces);
+        if (namespaces.length === 1) {
+          setExpandedDatabases(new Set([`${domains[0]}.${namespaces[0]}`]));
         }
       }
     }
@@ -362,26 +362,26 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
     const filtered: CatalogTree = {};
 
     for (const [domain, domainData] of Object.entries(tree)) {
-      const filteredDatabases: CatalogTree[string]["databases"] = {};
+      const filteredNamespaces: CatalogTree[string]["namespaces"] = {};
 
-      for (const [database, dbData] of Object.entries(domainData.databases)) {
-        const filteredTables = dbData.tables.filter(
+      for (const [namespace, nsData] of Object.entries(domainData.namespaces)) {
+        const filteredTables = nsData.tables.filter(
           (table) =>
             table.toLowerCase().includes(query) ||
-            database.toLowerCase().includes(query) ||
+            namespace.toLowerCase().includes(query) ||
             domain.toLowerCase().includes(query)
         );
 
         if (filteredTables.length > 0) {
-          filteredDatabases[database] = {
-            ...dbData,
+          filteredNamespaces[namespace] = {
+            ...nsData,
             tables: filteredTables,
           };
         }
       }
 
-      if (Object.keys(filteredDatabases).length > 0) {
-        filtered[domain] = { databases: filteredDatabases };
+      if (Object.keys(filteredNamespaces).length > 0) {
+        filtered[domain] = { namespaces: filteredNamespaces };
       }
     }
 
@@ -396,8 +396,8 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
       for (const domain of Object.keys(filteredTree)) {
         newExpandedDomains.add(domain);
-        for (const database of Object.keys(filteredTree[domain].databases)) {
-          newExpandedDatabases.add(`${domain}.${database}`);
+        for (const namespace of Object.keys(filteredTree[domain].namespaces)) {
+          newExpandedDatabases.add(`${domain}.${namespace}`);
         }
       }
 
@@ -408,7 +408,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
   if (loading) {
     return (
-      <Card className="w-72 flex-shrink-0 flex flex-col">
+      <Card className="w-72 flex-shrink-0 flex flex-col h-full">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2 text-base">
             <Database className="h-5 w-5" />
@@ -424,7 +424,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
   return (
     <TooltipProvider>
-      <Card className="w-72 flex-shrink-0 flex flex-col">
+      <Card className="w-72 flex-shrink-0 flex flex-col h-full min-h-0">
         <CardHeader className="flex-shrink-0 pb-2">
           <div className="flex items-center justify-between">
             <CardTitle className="flex items-center gap-2 text-base">
@@ -447,7 +447,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
             )}
           </div>
         </CardHeader>
-        <CardContent className="flex-1 overflow-hidden flex flex-col gap-2">
+        <CardContent className="flex-1 overflow-hidden flex flex-col gap-2 min-h-0">
           {/* Search input */}
           <div className="relative">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -459,7 +459,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
             />
           </div>
 
-          <ScrollArea className="flex-1">
+          <ScrollArea className="flex-1 min-h-0">
             {Object.keys(filteredTree).length === 0 ? (
               <div className="text-center py-8 text-muted-foreground text-sm">
                 {searchQuery ? "No tables match your search" : "No tables found. Use the Ingestion tab to add data."}
@@ -488,38 +488,38 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
                     {expandedDomains.has(domain) && (
                       <div className="ml-4">
-                        {Object.entries(data.databases)
+                        {Object.entries(data.namespaces)
                           .sort(([a], [b]) => a.localeCompare(b))
-                          .map(([database, dbData]) => {
-                          const dbKey = `${domain}.${database}`;
-                          // Try to get quality from database name pattern
-                          const quality = dbData.quality ||
-                            (database.includes("bronze") ? "bronze" :
-                             database.includes("silver") ? "silver" :
-                             database.includes("gold") ? "gold" : undefined);
+                          .map(([namespace, nsData]) => {
+                          const nsKey = `${domain}.${namespace}`;
+                          // Try to get quality from namespace name pattern
+                          const quality = nsData.quality ||
+                            (namespace.includes("bronze") ? "bronze" :
+                             namespace.includes("silver") ? "silver" :
+                             namespace.includes("gold") ? "gold" : undefined);
                           return (
-                            <div key={dbKey}>
-                              {/* Database */}
+                            <div key={nsKey}>
+                              {/* Namespace */}
                               <button
-                                onClick={(e) => toggleDatabase(dbKey, e)}
+                                onClick={(e) => toggleDatabase(nsKey, e)}
                                 className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent"
                               >
                                 <span className="hover:bg-accent/50 rounded p-0.5">
-                                  {expandedDatabases.has(dbKey) ? (
+                                  {expandedDatabases.has(nsKey) ? (
                                     <ChevronDown className="h-4 w-4" />
                                   ) : (
                                     <ChevronRight className="h-4 w-4" />
                                   )}
                                 </span>
                                 <Database className={`h-4 w-4 ${getDatabaseIconColor(quality)}`} />
-                                <span className="text-sm">{database}</span>
+                                <span className="text-sm">{namespace}</span>
                               </button>
 
                               {/* Tables */}
-                              {expandedDatabases.has(dbKey) && (
+                              {expandedDatabases.has(nsKey) && (
                                 <div className="ml-4 space-y-0.5">
-                                  {[...dbData.tables].sort((a, b) => a.localeCompare(b)).map((table) => {
-                                    const tableKey = `${domain}.${database}.${table}`;
+                                  {[...nsData.tables].sort((a, b) => a.localeCompare(b)).map((table) => {
+                                    const tableKey = `${domain}.${namespace}.${table}`;
                                     return (
                                       <div key={tableKey}>
                                         {/* Table with expand/collapse for fields */}
@@ -536,11 +536,11 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
                                           </button>
                                           <div
                                             className="flex-1"
-                                            onMouseEnter={() => loadTableMeta(domain, database, table)}
+                                            onMouseEnter={() => loadTableMeta(domain, namespace, table)}
                                           >
                                             <DraggableTableItem
                                               domain={domain}
-                                              database={database}
+                                              database={namespace}
                                               table={table}
                                               onTableClick={onTableClick}
                                               onTableDoubleClick={onTableDoubleClick}

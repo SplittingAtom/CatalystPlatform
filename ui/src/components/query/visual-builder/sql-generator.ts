@@ -50,10 +50,10 @@ function sanitizeColumnName(name: string): string {
 
 /**
  * Format table name for SQL using standard three-level notation.
- * e.g., database.schema.table
+ * e.g., catalog.namespace.table
  */
 function formatTableName(table: CanvasTable): string {
-  // Use the fullName directly (database.schema.table)
+  // Use the fullName directly (catalog.namespace.table)
   return table.schema.fullName;
 }
 

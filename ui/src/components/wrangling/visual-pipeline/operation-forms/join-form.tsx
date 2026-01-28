@@ -69,7 +69,7 @@ export function JoinForm({ config, onChange, columns }: JoinFormProps) {
         <Label>Right Table</Label>
         <Input
           type="text"
-          placeholder="database.schema.table"
+          placeholder="catalog.namespace.table"
           value={right_table}
           onChange={(e) => onChange({ ...config, right_table: e.target.value })}
           className="w-full"

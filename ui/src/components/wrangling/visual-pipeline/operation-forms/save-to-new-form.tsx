@@ -43,7 +43,7 @@ export function SaveToNewForm({
         <Label>Target Table</Label>
         <Input
           type="text"
-          placeholder="database.schema.table"
+          placeholder="catalog.namespace.table"
           value={target_table}
           onChange={(e) => handleTableChange(e.target.value)}
           className={`w-full ${!isValidFormat ? "border-destructive" : ""}`}
@@ -53,7 +53,7 @@ export function SaveToNewForm({
         </p>
         {!isValidFormat && (
           <p className="text-xs text-destructive">
-            Table name must be lowercase, start with a letter, and follow the format: database.schema.table
+            Table name must be lowercase, start with a letter, and follow the format: catalog.namespace.table
           </p>
         )}
       </div>
@@ -64,7 +64,7 @@ export function SaveToNewForm({
           <li>Must be lowercase</li>
           <li>Start with a letter</li>
           <li>Use only letters, numbers, and underscores</li>
-          <li>Format: database.schema.table</li>
+          <li>Format: catalog.namespace.table</li>
         </ul>
       </div>
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon, Server } from "lucide-react";
+import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon, Server, Clock } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,7 @@ import { previewFile, ingestFile, logWorkload } from "@/lib/api";
 import { BulkUpload } from "./bulk-upload";
 import { TableSelector } from "./table-selector";
 import { ServerSourceIngestion } from "./server-source-ingestion";
+import { ScheduledIngestions } from "./scheduled-ingestions";
 
 function SingleFileUpload() {
   const [file, setFile] = useState<File | null>(null);
@@ -115,7 +116,7 @@ function SingleFileUpload() {
     let writeMode: "append" | "overwrite";
 
     if (mode === "append") {
-      // Parse the selected table identifier (domain.database.table)
+      // Parse the selected table identifier (catalog.namespace.table)
       const parts = selectedTable.split(".");
       if (parts.length !== 3) {
         setError("Invalid table identifier");
@@ -230,7 +231,7 @@ function SingleFileUpload() {
           {mode === "create" ? (
             <div className="space-y-3">
               <div>
-                <label className="text-sm font-medium">Database</label>
+                <label className="text-sm font-medium">Catalog</label>
                 <Input
                   placeholder="e.g., sales, analytics"
                   value={domain}
@@ -238,7 +239,7 @@ function SingleFileUpload() {
                 />
               </div>
               <div>
-                <label className="text-sm font-medium">Schema</label>
+                <label className="text-sm font-medium">Namespace</label>
                 <Input
                   placeholder="e.g., bronze, silver, gold"
                   value={database}
@@ -359,7 +360,7 @@ export function IngestionTab() {
   return (
     <div className="h-full flex flex-col">
       <Tabs defaultValue="single" className="w-full h-full flex flex-col">
-        <TabsList className="grid w-full max-w-lg grid-cols-3 flex-shrink-0">
+        <TabsList className="grid w-full max-w-2xl grid-cols-4 flex-shrink-0">
           <TabsTrigger value="single" className="flex items-center gap-2">
             <Upload className="h-4 w-4" />
             Single File
@@ -372,6 +373,10 @@ export function IngestionTab() {
             <Server className="h-4 w-4" />
             Server Source
           </TabsTrigger>
+          <TabsTrigger value="scheduled" className="flex items-center gap-2">
+            <Clock className="h-4 w-4" />
+            Scheduled
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="single" className="mt-4 flex-1 overflow-auto">
           <SingleFileUpload />
@@ -381,6 +386,9 @@ export function IngestionTab() {
         </TabsContent>
         <TabsContent value="server" className="mt-4 flex-1 overflow-auto">
           <ServerSourceIngestion />
+        </TabsContent>
+        <TabsContent value="scheduled" className="mt-4 flex-1 overflow-auto">
+          <ScheduledIngestions />
         </TabsContent>
       </Tabs>
     </div>

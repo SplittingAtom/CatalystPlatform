@@ -87,7 +87,7 @@ export function ConcatForm({ config, onChange }: ConcatFormProps) {
         <div className="flex gap-2">
           <Input
             type="text"
-            placeholder="database.schema.table"
+            placeholder="catalog.namespace.table"
             value={newTable}
             onChange={(e) => setNewTable(e.target.value)}
             onKeyPress={handleKeyPress}

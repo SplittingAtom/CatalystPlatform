@@ -9,12 +9,13 @@ import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
+from core.ingestion import ingest_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
 from core.query import (
     count_rows,
@@ -22,6 +23,8 @@ from core.query import (
     query_table,
     sanitize_for_json,
 )
+from models import Database, Domain, Quality, Table
+from models.storage import StorageTier
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +82,30 @@ class QueryRequest(BaseModel):
     columns: Optional[list[str]] = None
     row_filter: Optional[str] = None
     limit: Optional[int] = None
+
+
+class CTASRequest(BaseModel):
+    """Create Table As Select request."""
+    sql: str = Field(..., description="SQL query to execute")
+    target_table: str = Field(
+        ...,
+        description="Target table identifier (catalog.namespace.table)",
+        pattern=r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$",
+    )
+    mode: Literal["create", "replace", "append"] = Field(
+        default="create",
+        description="create: new table, replace: overwrite existing, append: add to existing",
+    )
+    description: Optional[str] = Field(default=None, description="Table description")
+
+
+class CTASResponse(BaseModel):
+    """Create Table As Select response."""
+    success: bool
+    table: str
+    rows_written: int
+    schema_: list[dict[str, str]] = Field(alias="schema", serialization_alias="schema")
+    error: Optional[str] = None
 
 
 def _execute_sql_sync(catalog: Catalog, sql: str) -> dict:
@@ -238,3 +265,164 @@ async def get_row_count(namespace: str, table_name: str):
         return {"count": count, "table": table_identifier}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+def _execute_ctas_sync(
+    catalog: Catalog,
+    sql: str,
+    target_table: str,
+    mode: str,
+    description: Optional[str],
+) -> dict:
+    """Execute CTAS operation synchronously (runs in thread pool)."""
+    logger.info(f"CTAS: Executing SQL for target {target_table} with mode={mode}")
+    start_time = time.perf_counter()
+
+    # Parse target table identifier
+    parts = target_table.split(".")
+    if len(parts) != 3:
+        raise ValueError(
+            f"Invalid target table format: {target_table}. Expected 'catalog.namespace.table'"
+        )
+    catalog_name, namespace_name, table_name = parts
+
+    # Execute the SQL query to get result data
+    try:
+        result_table = query_sql(catalog, sql)
+    except Exception as e:
+        raise ValueError(f"Query execution failed: {str(e)}")
+
+    if result_table.num_rows == 0:
+        raise ValueError("Query returned no rows. Cannot create empty table.")
+
+    namespace = f"{catalog_name}.{namespace_name}"
+
+    # Use direct list_tables check to avoid caching issues with table_exists()
+    try:
+        existing_tables = catalog.list_tables(namespace)
+    except Exception:
+        existing_tables = []
+
+    table_exists_in_namespace = table_name in existing_tables
+
+    # Handle based on mode
+    if mode == "create":
+        if table_exists_in_namespace:
+            raise ValueError(
+                f"Table {target_table} already exists. Use 'replace' mode to overwrite "
+                "or 'append' mode to add rows."
+            )
+        # Create new table from Arrow schema
+        catalog.create_table_from_arrow(
+            namespace=namespace,
+            table_name=table_name,
+            arrow_schema=result_table.schema,
+            properties={
+                "description": description or "",
+                "domain": domain_name,
+                "database": database_name,
+                "created_by": "ctas",
+            },
+        )
+        # Ingest the data
+        rows = ingest_dataframe(catalog, target_table, result_table, "append")
+
+    elif mode == "replace":
+        # Always try to drop in replace mode (handles stale cache)
+        try:
+            catalog.drop_table(target_table)
+            logger.info(f"CTAS: Dropped existing table {target_table}")
+        except Exception as e:
+            # Table might not exist, which is fine for replace mode
+            logger.debug(f"CTAS: Table {target_table} not found for drop: {e}")
+
+        # Create new table with force=True to skip stale cache check
+        catalog.create_table_from_arrow(
+            namespace=namespace,
+            table_name=table_name,
+            arrow_schema=result_table.schema,
+            properties={
+                "description": description or "",
+                "domain": domain_name,
+                "database": database_name,
+                "created_by": "ctas",
+            },
+            force=True,
+        )
+        # Ingest the data
+        rows = ingest_dataframe(catalog, target_table, result_table, "append")
+
+    elif mode == "append":
+        if not table_exists_in_namespace:
+            raise ValueError(
+                f"Table {target_table} not found. Use 'create' mode to create a new table."
+            )
+        # Append to existing table
+        rows = ingest_dataframe(catalog, target_table, result_table, "append")
+
+    else:
+        raise ValueError(f"Invalid mode: {mode}. Must be 'create', 'replace', or 'append'.")
+
+    execution_time_ms = (time.perf_counter() - start_time) * 1000
+    logger.info(f"CTAS completed: {rows} rows written to {target_table} in {execution_time_ms:.1f}ms")
+
+    # Build response
+    schema = [{"name": f.name, "type": str(f.type)} for f in result_table.schema]
+
+    return {
+        "success": True,
+        "table": target_table,
+        "rows_written": rows,
+        "schema": schema,
+        "error": None,
+    }
+
+
+@router.post("/ctas", response_model=CTASResponse)
+async def create_table_from_query(request: CTASRequest):
+    """Execute a SQL query and save results to a new or existing Iceberg table.
+
+    This endpoint implements Create Table As Select (CTAS) functionality,
+    allowing users to materialize query results into Iceberg tables.
+
+    **Modes:**
+    - `create`: Creates a new table (fails if table exists)
+    - `replace`: Drops existing table and creates new one with query results
+    - `append`: Adds query results to an existing table (fails if table doesn't exist)
+
+    **Target Table Format:**
+    Must be a valid three-part identifier: `catalog.namespace.table`
+    - All parts must be lowercase
+    - Must start with a letter
+    - Can only contain letters, numbers, and underscores
+
+    **Example:**
+    ```json
+    {
+        "sql": "SELECT player_id, year, SUM(runs) as total_runs FROM baseball.bronze.batting GROUP BY player_id, year",
+        "target_table": "baseball.silver.player_yearly_runs",
+        "mode": "create",
+        "description": "Aggregated player runs by year"
+    }
+    ```
+    """
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            _execute_ctas_sync,
+            catalog,
+            request.sql,
+            request.target_table,
+            request.mode,
+            request.description,
+        )
+        return result
+    except ValueError as e:
+        # Validation or business logic errors
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"CTAS failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to create table: {str(e)}")

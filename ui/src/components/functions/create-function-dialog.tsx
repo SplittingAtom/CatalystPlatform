@@ -37,7 +37,7 @@ function getSampleCode(functionName: string): string {
     Returns the schema of the specified Iceberg table.
 
     Args:
-        table_name: Full table path (e.g., "database.schema.table")
+        table_name: Full table path (e.g., "catalog.namespace.table")
 
     Returns:
         A list of column definitions with name and type

@@ -8,19 +8,19 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getCatalogTree,
-  getDomainInfo,
-  getDatabaseInfo,
+  getCatalogInfo,
+  getNamespaceInfo,
   getFullTableInfo,
   logWorkload,
-  DomainInfo,
-  DatabaseInfo,
+  CatalogInfo,
+  NamespaceInfo,
   FullTableInfo,
 } from "@/lib/api";
 
 interface CatalogTree {
-  [domain: string]: {
-    databases: {
-      [database: string]: {
+  [catalog: string]: {
+    namespaces: {
+      [namespace: string]: {
         tables: string[];
         quality?: string;
       };
@@ -78,8 +78,8 @@ export function CatalogTab() {
 
   // Selection state
   const [selection, setSelection] = useState<Selection>({ type: "none" });
-  const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
-  const [databaseInfo, setDatabaseInfo] = useState<DatabaseInfo | null>(null);
+  const [catalogInfo, setCatalogInfo] = useState<CatalogInfo | null>(null);
+  const [namespaceInfo, setNamespaceInfo] = useState<NamespaceInfo | null>(null);
   const [tableInfo, setTableInfo] = useState<FullTableInfo | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -99,13 +99,13 @@ export function CatalogTab() {
   async function selectDomain(domain: string) {
     setSelection({ type: "domain", domain });
     setDetailLoading(true);
-    setDomainInfo(null);
-    setDatabaseInfo(null);
+    setCatalogInfo(null);
+    setNamespaceInfo(null);
     setTableInfo(null);
 
-    const result = await getDomainInfo(domain);
+    const result = await getCatalogInfo(domain);
     if (result.data) {
-      setDomainInfo(result.data);
+      setCatalogInfo(result.data);
     }
     setDetailLoading(false);
   }
@@ -113,15 +113,15 @@ export function CatalogTab() {
   async function selectDatabase(domain: string, database: string) {
     setSelection({ type: "database", domain, database });
     setDetailLoading(true);
-    setDomainInfo(null);
-    setDatabaseInfo(null);
+    setCatalogInfo(null);
+    setNamespaceInfo(null);
     setTableInfo(null);
 
-    logWorkload("catalog", "database_selected", { domain, database });
+    logWorkload("catalog", "namespace_selected", { catalog: domain, namespace: database });
 
-    const result = await getDatabaseInfo(domain, database);
+    const result = await getNamespaceInfo(domain, database);
     if (result.data) {
-      setDatabaseInfo(result.data);
+      setNamespaceInfo(result.data);
     }
     setDetailLoading(false);
   }
@@ -129,8 +129,8 @@ export function CatalogTab() {
   async function selectTable(domain: string, database: string, table: string) {
     setSelection({ type: "table", domain, database, table });
     setDetailLoading(true);
-    setDomainInfo(null);
-    setDatabaseInfo(null);
+    setCatalogInfo(null);
+    setNamespaceInfo(null);
     setTableInfo(null);
 
     logWorkload("catalog", "table_selected", { table: `${domain}.${database}.${table}` });
@@ -223,9 +223,9 @@ export function CatalogTab() {
 
                     {expandedDomains.has(domain) && (
                       <div className="ml-4">
-                        {Object.entries(data.databases).map(([database, dbData]) => {
+                        {Object.entries(data.namespaces).map(([database, nsData]) => {
                           const dbKey = `${domain}.${database}`;
-                          const qualityColor = getQualityColor(dbData.quality);
+                          const qualityColor = getQualityColor(nsData.quality);
                           return (
                             <div key={dbKey}>
                               <button
@@ -252,7 +252,7 @@ export function CatalogTab() {
 
                               {expandedDatabases.has(dbKey) && (
                                 <div className="ml-8 space-y-0.5">
-                                  {dbData.tables.map((table) => (
+                                  {nsData.tables.map((table) => (
                                     <button
                                       key={`${dbKey}.${table}`}
                                       onClick={() => selectTable(domain, database, table)}
@@ -308,10 +308,10 @@ export function CatalogTab() {
             <div className="text-center py-12 text-muted-foreground">
               Select a domain, database, or table from the catalog to view its metadata.
             </div>
-          ) : selection.type === "domain" && domainInfo ? (
-            <DomainPanel info={domainInfo} />
-          ) : selection.type === "database" && databaseInfo ? (
-            <DatabasePanel info={databaseInfo} />
+          ) : selection.type === "domain" && catalogInfo ? (
+            <CatalogPanel info={catalogInfo} />
+          ) : selection.type === "database" && namespaceInfo ? (
+            <NamespacePanel info={namespaceInfo} />
           ) : selection.type === "table" && tableInfo ? (
             <TablePanel info={tableInfo} tablePath={`${selection.domain}.${selection.database}.${selection.table}`} />
           ) : (
@@ -325,14 +325,14 @@ export function CatalogTab() {
   );
 }
 
-function DomainPanel({ info }: { info: DomainInfo }) {
+function CatalogPanel({ info }: { info: CatalogInfo }) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-4">
         <Card>
           <CardContent className="pt-6">
-            <div className="text-2xl font-bold">{info.database_count}</div>
-            <div className="text-sm text-muted-foreground">Databases</div>
+            <div className="text-2xl font-bold">{info.namespace_count}</div>
+            <div className="text-sm text-muted-foreground">Namespaces</div>
           </CardContent>
         </Card>
         <Card>
@@ -344,7 +344,7 @@ function DomainPanel({ info }: { info: DomainInfo }) {
       </div>
 
       <div>
-        <h4 className="font-medium mb-3">Databases</h4>
+        <h4 className="font-medium mb-3">Namespaces</h4>
         <div className="border rounded-md overflow-hidden">
           <table className="w-full text-sm">
             <thead className="bg-muted">
@@ -354,11 +354,11 @@ function DomainPanel({ info }: { info: DomainInfo }) {
               </tr>
             </thead>
             <tbody>
-              {info.databases.map((db) => (
-                <tr key={db.name} className="border-t">
-                  <td className="px-4 py-2 font-mono">{db.name}</td>
+              {info.namespaces.map((ns) => (
+                <tr key={ns.name} className="border-t">
+                  <td className="px-4 py-2 font-mono">{ns.name}</td>
                   <td className="px-4 py-2">
-                    <Badge variant="secondary">{db.table_count}</Badge>
+                    <Badge variant="secondary">{ns.table_count}</Badge>
                   </td>
                 </tr>
               ))}
@@ -370,7 +370,7 @@ function DomainPanel({ info }: { info: DomainInfo }) {
   );
 }
 
-function DatabasePanel({ info }: { info: DatabaseInfo }) {
+function NamespacePanel({ info }: { info: NamespaceInfo }) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-3 gap-4">

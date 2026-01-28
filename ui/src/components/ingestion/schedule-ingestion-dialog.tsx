@@ -289,14 +289,14 @@ export function ScheduleIngestionDialog({
     setTags(tags.filter((t) => t !== tag));
   };
 
-  // Validate target table format: database.schema.table
+  // Validate target table format: catalog.namespace.table
   const isValidTargetTable = (table: string): boolean => {
     const parts = table.trim().split(".");
     return parts.length === 3 && parts.every((p) => p.length > 0 && /^[a-z][a-z0-9_]*$/.test(p));
   };
 
   const targetTableError = targetTable.trim() && !isValidTargetTable(targetTable)
-    ? "Format: database.schema.table (lowercase, alphanumeric)"
+    ? "Format: catalog.namespace.table (lowercase, alphanumeric)"
     : null;
 
   const canSubmit =
@@ -500,14 +500,14 @@ export function ScheduleIngestionDialog({
                   id="target-table"
                   value={targetTable}
                   onChange={(e) => setTargetTable(e.target.value.toLowerCase())}
-                  placeholder="database.schema.table"
+                  placeholder="catalog.namespace.table"
                   className={targetTableError ? "border-destructive" : ""}
                 />
                 {targetTableError ? (
                   <p className="text-xs text-destructive">{targetTableError}</p>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Format: database.schema.table
+                    Format: catalog.namespace.table
                   </p>
                 )}
               </div>

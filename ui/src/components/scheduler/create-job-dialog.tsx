@@ -254,7 +254,7 @@ export function CreateJobDialog({
                   className="w-full h-32 p-3 font-mono text-sm border rounded-md bg-background"
                   value={queryConfig.sql}
                   onChange={(e) => setQueryConfig({ ...queryConfig, sql: e.target.value })}
-                  placeholder="SELECT * FROM database.schema.table LIMIT 100"
+                  placeholder="SELECT * FROM catalog.namespace.table LIMIT 100"
                 />
               </div>
               <div className="space-y-2">
@@ -263,7 +263,7 @@ export function CreateJobDialog({
                   id="create-query-target"
                   value={queryConfig.target_table}
                   onChange={(e) => setQueryConfig({ ...queryConfig, target_table: e.target.value })}
-                  placeholder="database.schema.table"
+                  placeholder="catalog.namespace.table"
                 />
               </div>
             </div>
@@ -295,8 +295,8 @@ export function CreateJobDialog({
                   onChange={(e) => setScriptConfig({ ...scriptConfig, code: e.target.value })}
                   placeholder={
                     scriptConfig.language === "python"
-                      ? "# Python script\nimport polars as pl\n\ndf = load_table('database.schema.table')"
-                      : "-- SQL script\nSELECT * FROM database.schema.table;"
+                      ? "# Python script\nimport polars as pl\n\ndf = load_table('catalog.namespace.table')"
+                      : "-- SQL script\nSELECT * FROM catalog.namespace.table;"
                   }
                 />
               </div>

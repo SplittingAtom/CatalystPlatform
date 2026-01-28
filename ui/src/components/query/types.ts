@@ -4,9 +4,9 @@
 
 // Catalog tree structure
 export interface CatalogTree {
-  [domain: string]: {
-    databases: {
-      [database: string]: {
+  [catalog: string]: {
+    namespaces: {
+      [namespace: string]: {
         tables: string[];
         quality?: "sandbox" | "bronze" | "silver" | "gold";
       };
@@ -16,9 +16,9 @@ export interface CatalogTree {
 
 // Extended catalog tree with schema info (for enhanced tree panel)
 export interface CatalogTreeWithSchema {
-  [domain: string]: {
-    databases: {
-      [database: string]: {
+  [catalog: string]: {
+    namespaces: {
+      [namespace: string]: {
         tables: {
           name: string;
           rowCount?: number;
@@ -40,11 +40,11 @@ export interface ColumnInfo {
 
 // Table schema with full metadata
 export interface TableSchema {
-  domain: string;
-  database: string;
+  catalog: string;
+  namespace: string;
   table: string;
-  fullName: string;  // "domain.database.table"
-  sqlName: string;   // "domain_database_table"
+  fullName: string;  // "catalog.namespace.table"
+  sqlName: string;   // "catalog_namespace_table"
   columns: ColumnInfo[];
 }
 

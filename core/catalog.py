@@ -23,7 +23,7 @@ from pyiceberg.types import (
 
 from config import get_settings
 from config.settings import get_app_db_uri
-from models import Database, Domain, Table
+from models import Catalog as CatalogModel, Namespace, Table
 from models.storage import BucketResolution, StorageTier
 
 logger = logging.getLogger(__name__)
@@ -195,7 +195,7 @@ class Catalog:
         return Schema(*fields)
 
     def create_namespace(self, namespace: str, properties: Optional[dict[str, str]] = None) -> str:
-        """Create a namespace (domain.database format)."""
+        """Create a namespace (catalog.namespace format)."""
         from pyiceberg.exceptions import NamespaceAlreadyExistsError
 
         try:
@@ -205,20 +205,20 @@ class Catalog:
 
         return namespace
 
-    def create_namespace_from_models(self, domain: Domain, database: Database) -> str:
-        """Create a namespace from domain/database models.
+    def create_namespace_from_models(self, catalog: CatalogModel, namespace_model: Namespace) -> str:
+        """Create a namespace from catalog/namespace models.
 
         If multi-bucket storage is enabled, creates namespace in the appropriate bucket.
         """
-        namespace = f"{domain.name}.{database.name}"
+        namespace = f"{catalog.name}.{namespace_model.name}"
         properties = {
-            "domain": domain.name,
-            "quality": database.quality.value,
-            "description": database.description or "",
+            "catalog": catalog.name,
+            "quality": namespace_model.quality.value,
+            "description": namespace_model.description or "",
         }
 
         # Get the appropriate catalog based on tier
-        tier = StorageTier(database.quality.value)
+        tier = StorageTier(namespace_model.quality.value)
         target_catalog = self.get_catalog_for_tier(tier, namespace)
 
         from pyiceberg.exceptions import NamespaceAlreadyExistsError
@@ -230,21 +230,21 @@ class Catalog:
 
         return namespace
 
-    def create_table(self, domain: Domain, database: Database, table: Table) -> str:
+    def create_table(self, catalog: CatalogModel, namespace_model: Namespace, table: Table) -> str:
         """Create an Iceberg table from our Table model.
 
         If multi-bucket storage is enabled, creates table in the bucket
-        configured for the database's quality tier.
+        configured for the namespace's quality tier.
         """
-        namespace = f"{domain.name}.{database.name}"
+        namespace = f"{catalog.name}.{namespace_model.name}"
         full_name = f"{namespace}.{table.name}"
 
         # Get the appropriate catalog based on tier
-        tier = StorageTier(database.quality.value)
+        tier = StorageTier(namespace_model.quality.value)
         target_catalog = self.get_catalog_for_tier(tier, namespace)
 
         # Ensure namespace exists in target catalog
-        self.create_namespace_from_models(domain, database)
+        self.create_namespace_from_models(catalog, namespace_model)
 
         # Check if table exists
         existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
@@ -256,9 +256,9 @@ class Catalog:
         # Build properties including bucket info if multi-bucket enabled
         properties = {
             "description": table.description or "",
-            "domain": domain.name,
-            "database": database.name,
-            "quality": database.quality.value,
+            "catalog": catalog.name,
+            "namespace": namespace_model.name,
+            "quality": namespace_model.quality.value,
         }
 
         # Add bucket info to properties for traceability
@@ -286,7 +286,7 @@ class Catalog:
         """Create an Iceberg table from an Arrow schema.
 
         Args:
-            namespace: The namespace (domain.database format)
+            namespace: The namespace (catalog.namespace format)
             table_name: Name for the new table
             arrow_schema: PyArrow schema defining the table structure
             properties: Optional table properties
@@ -355,7 +355,7 @@ class Catalog:
         return full_name
 
     def get_table(self, table_identifier: str):
-        """Get an Iceberg table by its full identifier (domain.database.table).
+        """Get an Iceberg table by its full identifier (catalog.namespace.table).
 
         Uses the appropriate catalog with correct S3 credentials based on the
         table's namespace quality tier (bronze/silver/gold).
@@ -424,12 +424,12 @@ class Catalog:
         return snapshots
 
     def list_namespaces(self) -> list[str]:
-        """List all namespaces in the catalog (two-level: domain.database)."""
+        """List all namespaces in the catalog (two-level: catalog.namespace)."""
         result = []
-        # Get top-level namespaces (domains)
-        for domain_ns in self.catalog.list_namespaces():
-            # Get sub-namespaces (databases within the domain)
-            sub_namespaces = self.catalog.list_namespaces(domain_ns)
+        # Get top-level namespaces (catalogs)
+        for catalog_ns in self.catalog.list_namespaces():
+            # Get sub-namespaces within the catalog
+            sub_namespaces = self.catalog.list_namespaces(catalog_ns)
             for ns in sub_namespaces:
                 result.append(".".join(ns))
         return result
@@ -465,17 +465,17 @@ class Catalog:
         for namespace in self.list_namespaces():
             parts = namespace.split(".")
             if len(parts) >= 2:
-                domain, database = parts[0], parts[1]
-                if domain not in tree:
-                    tree[domain] = {"databases": {}}
-                if database not in tree[domain]["databases"]:
+                catalog_name, namespace_name = parts[0], parts[1]
+                if catalog_name not in tree:
+                    tree[catalog_name] = {"namespaces": {}}
+                if namespace_name not in tree[catalog_name]["namespaces"]:
                     # Get namespace properties to extract quality tier
                     props = self.get_namespace_properties(namespace)
                     quality = props.get("quality", "bronze")
-                    tree[domain]["databases"][database] = {"tables": [], "quality": quality}
+                    tree[catalog_name]["namespaces"][namespace_name] = {"tables": [], "quality": quality}
 
                 tables = self.list_tables(namespace)
-                tree[domain]["databases"][database]["tables"] = tables
+                tree[catalog_name]["namespaces"][namespace_name]["tables"] = tables
 
         return tree
 
@@ -487,28 +487,28 @@ class Catalog:
         except Exception:
             return {}
 
-    def get_domain_info(self, domain: str) -> dict[str, Any]:
-        """Get information about a domain (top-level namespace)."""
-        databases = []
+    def get_catalog_info(self, catalog_name: str) -> dict[str, Any]:
+        """Get information about a catalog (top-level namespace)."""
+        namespaces = []
         table_count = 0
 
-        # Find all databases in this domain
+        # Find all namespaces in this catalog
         for namespace in self.list_namespaces():
             parts = namespace.split(".")
-            if len(parts) >= 2 and parts[0] == domain:
-                db_name = parts[1]
-                db_tables = self.list_tables(namespace)
-                databases.append({
-                    "name": db_name,
-                    "table_count": len(db_tables),
+            if len(parts) >= 2 and parts[0] == catalog_name:
+                ns_name = parts[1]
+                ns_tables = self.list_tables(namespace)
+                namespaces.append({
+                    "name": ns_name,
+                    "table_count": len(ns_tables),
                 })
-                table_count += len(db_tables)
+                table_count += len(ns_tables)
 
         return {
-            "domain": domain,
-            "database_count": len(databases),
+            "catalog": catalog_name,
+            "namespace_count": len(namespaces),
             "table_count": table_count,
-            "databases": databases,
+            "namespaces": namespaces,
         }
 
     def _load_table_info(self, namespace: str, table_name: str) -> dict[str, Any]:
@@ -526,18 +526,18 @@ class Catalog:
             logger.warning(f"Failed to load table {namespace}.{table_name}: {e}")
             return {"name": table_name, "error": "Failed to load"}
 
-    def get_database_info(
-        self, domain: str, database: str, include_snapshots: bool = False
+    def get_namespace_info(
+        self, catalog_name: str, namespace_name: str, include_snapshots: bool = False
     ) -> dict[str, Any]:
-        """Get information about a database namespace.
+        """Get information about a namespace.
 
         Args:
-            domain: The domain name
-            database: The database name
+            catalog_name: The catalog name
+            namespace_name: The namespace name
             include_snapshots: If True, load full table metadata including snapshots.
                               If False (default), only return table names for fast listing.
         """
-        namespace = f"{domain}.{database}"
+        namespace = f"{catalog_name}.{namespace_name}"
         props = self.get_namespace_properties(namespace)
         tables = self.list_tables(namespace)
 
@@ -554,8 +554,8 @@ class Catalog:
 
         return {
             "namespace": namespace,
-            "domain": domain,
-            "database": database,
+            "catalog": catalog_name,
+            "namespace_name": namespace_name,
             "properties": props,
             "table_count": len(tables),
             "tables": table_info,
@@ -590,14 +590,14 @@ class Catalog:
 
         # Parse table identifier
         parts = table_identifier.split(".")
-        domain = parts[0] if len(parts) > 0 else ""
-        database = parts[1] if len(parts) > 1 else ""
+        catalog_name = parts[0] if len(parts) > 0 else ""
+        namespace_name = parts[1] if len(parts) > 1 else ""
         table_name = parts[2] if len(parts) > 2 else ""
 
         return {
             "identifier": table_identifier,
-            "domain": domain,
-            "database": database,
+            "catalog": catalog_name,
+            "namespace": namespace_name,
             "table": table_name,
             "location": table.location(),
             "properties": dict(table.properties),

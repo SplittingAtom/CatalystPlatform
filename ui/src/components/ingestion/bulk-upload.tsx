@@ -379,7 +379,7 @@ export function BulkUpload() {
           ) : (
             <div className="space-y-3">
               <div>
-                <label className="text-sm font-medium">Database</label>
+                <label className="text-sm font-medium">Catalog</label>
                 <Input
                   placeholder="e.g., sales, analytics"
                   value={domain}
@@ -389,7 +389,7 @@ export function BulkUpload() {
                 />
               </div>
               <div>
-                <label className="text-sm font-medium">Schema</label>
+                <label className="text-sm font-medium">Namespace</label>
                 <Input
                   placeholder="e.g., imported, raw"
                   value={database}

@@ -823,7 +823,7 @@ Create a new namespace.
 **Request:**
 ```json
 {
-  "namespace": "domain.database"
+  "namespace": "catalog.namespace"
 }
 ```
 
@@ -858,7 +858,7 @@ Create a new table.
 **Request:**
 ```json
 {
-  "namespace": "domain.database",
+  "namespace": "catalog.namespace",
   "name": "table_name",
   "schema": [
     {"name": "id", "type": "long", "nullable": false},
@@ -1079,7 +1079,7 @@ Bulk import from directory.
 ```json
 {
   "directory": "/path/to/files",
-  "namespace": "domain.database",
+  "namespace": "catalog.namespace",
   "file_pattern": "*.csv"
 }
 ```
@@ -1203,7 +1203,7 @@ Ingest data from an external API endpoint.
 ```json
 {
   "rows_ingested": 150,
-  "table": "domain.database.table_name"
+  "table": "catalog.namespace.table_name"
 }
 ```
 
@@ -1246,7 +1246,7 @@ Query with filters.
 **Request:**
 ```json
 {
-  "table": "domain.database.table",
+  "table": "catalog.namespace.table",
   "columns": ["col1", "col2"],
   "filters": [
     {"column": "status", "operator": "=", "value": "active"}
@@ -1288,7 +1288,7 @@ Create Table As Select - Execute a SQL query and save results to an Iceberg tabl
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
 | sql | string | Yes | - | SQL query to execute |
-| target_table | string | Yes | - | Target table (domain.database.table format) |
+| target_table | string | Yes | - | Target table (catalog.namespace.table format) |
 | mode | string | No | "create" | Write mode: `create`, `replace`, or `append` |
 | description | string | No | null | Table description (for create mode) |
 
@@ -1300,7 +1300,7 @@ Create Table As Select - Execute a SQL query and save results to an Iceberg tabl
 | `append` | Adds rows to existing table (fails if not exists) |
 
 **Table Name Format:**
-- Must be `domain.database.table` (three parts)
+- Must be `catalog.namespace.table` (three parts)
 - All parts must be lowercase
 - Must start with a letter
 - Can only contain letters, numbers, and underscores
@@ -1518,7 +1518,7 @@ Start a new wrangling session.
 **Parameters:**
 | Name | Type | Description |
 |------|------|-------------|
-| source_table | string | Table identifier (domain.database.table) |
+| source_table | string | Table identifier (catalog.namespace.table) |
 | limit | int | Preview row limit (default: 1000) |
 
 **Response:**
@@ -1561,7 +1561,7 @@ Save to Iceberg table.
 **Request:**
 ```json
 {
-  "target_table": "domain.database.table",
+  "target_table": "catalog.namespace.table",
   "mode": "overwrite"
 }
 ```
@@ -1575,7 +1575,7 @@ Execute pipeline without session (stateless).
 **Request:**
 ```json
 {
-  "source_table": "domain.database.table",
+  "source_table": "catalog.namespace.table",
   "operations": [...],
   "limit": 1000
 }
@@ -1589,7 +1589,7 @@ Filter rows.
 **Request:**
 ```json
 {
-  "table": "domain.database.table",
+  "table": "catalog.namespace.table",
   "column": "status",
   "operator": "=",
   "value": "active"

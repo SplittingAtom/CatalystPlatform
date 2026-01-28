@@ -33,7 +33,7 @@ interface GistsPaletteProps {
 type CatalogTree = Record<
   string,
   {
-    databases: Record<
+    namespaces: Record<
       string,
       { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }
     >;
@@ -191,10 +191,10 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
         const domains = Object.keys(result.data.tree);
         if (domains.length === 1) {
           setExpandedDomains(new Set([domains[0]]));
-          // Auto-expand first database too
-          const databases = Object.keys(result.data.tree[domains[0]].databases);
-          if (databases.length <= 3) {
-            setExpandedDatabases(new Set(databases.map((db) => `${domains[0]}.${db}`)));
+          // Auto-expand first namespace too
+          const namespaces = Object.keys(result.data.tree[domains[0]].namespaces);
+          if (namespaces.length <= 3) {
+            setExpandedDatabases(new Set(namespaces.map((ns) => `${domains[0]}.${ns}`)));
           }
         }
       }
@@ -211,26 +211,26 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
     const filtered: CatalogTree = {};
 
     for (const [domain, domainData] of Object.entries(tree)) {
-      const filteredDatabases: CatalogTree[string]["databases"] = {};
+      const filteredNamespaces: CatalogTree[string]["namespaces"] = {};
 
-      for (const [database, dbData] of Object.entries(domainData.databases)) {
-        const filteredTables = dbData.tables.filter(
+      for (const [namespace, nsData] of Object.entries(domainData.namespaces)) {
+        const filteredTables = nsData.tables.filter(
           (table) =>
             table.toLowerCase().includes(query) ||
-            database.toLowerCase().includes(query) ||
+            namespace.toLowerCase().includes(query) ||
             domain.toLowerCase().includes(query)
         );
 
         if (filteredTables.length > 0) {
-          filteredDatabases[database] = {
-            ...dbData,
+          filteredNamespaces[namespace] = {
+            ...nsData,
             tables: filteredTables,
           };
         }
       }
 
-      if (Object.keys(filteredDatabases).length > 0) {
-        filtered[domain] = { databases: filteredDatabases };
+      if (Object.keys(filteredNamespaces).length > 0) {
+        filtered[domain] = { namespaces: filteredNamespaces };
       }
     }
 
@@ -245,8 +245,8 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
 
       for (const domain of Object.keys(filteredTree)) {
         newExpandedDomains.add(domain);
-        for (const database of Object.keys(filteredTree[domain].databases)) {
-          newExpandedDatabases.add(`${domain}.${database}`);
+        for (const namespace of Object.keys(filteredTree[domain].namespaces)) {
+          newExpandedDatabases.add(`${domain}.${namespace}`);
         }
       }
 
@@ -336,22 +336,22 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
 
                         {expandedDomains.has(domain) && (
                           <div className="ml-4">
-                            {Object.entries(domainData.databases)
+                            {Object.entries(domainData.namespaces)
                               .sort(([a], [b]) => a.localeCompare(b))
-                              .map(([database, dbData]) => {
-                                const dbKey = `${domain}.${database}`;
-                                const [, schemaName] = database.split(".");
-                                const quality = dbData.quality;
+                              .map(([namespace, nsData]) => {
+                                const nsKey = `${domain}.${namespace}`;
+                                const [, schemaName] = namespace.split(".");
+                                const quality = nsData.quality;
 
                                 return (
-                                  <div key={dbKey}>
-                                    {/* Database.Schema */}
+                                  <div key={nsKey}>
+                                    {/* Namespace */}
                                     <button
-                                      onClick={(e) => toggleDatabase(dbKey, e)}
+                                      onClick={(e) => toggleDatabase(nsKey, e)}
                                       className="flex items-center gap-2 w-full px-2 py-1.5 rounded text-left hover:bg-accent"
                                     >
                                       <span className="hover:bg-accent/50 rounded p-0.5">
-                                        {expandedDatabases.has(dbKey) ? (
+                                        {expandedDatabases.has(nsKey) ? (
                                           <ChevronDown className="h-4 w-4" />
                                         ) : (
                                           <ChevronRight className="h-4 w-4" />
@@ -363,21 +363,21 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
                                           schemaName
                                         )}`}
                                       />
-                                      <span className="text-sm">{database}</span>
+                                      <span className="text-sm">{namespace}</span>
                                     </button>
 
                                     {/* Tables */}
-                                    {expandedDatabases.has(dbKey) && (
+                                    {expandedDatabases.has(nsKey) && (
                                       <div className="ml-4 space-y-0.5">
-                                        {[...dbData.tables]
+                                        {[...nsData.tables]
                                           .sort((a, b) => a.localeCompare(b))
                                           .map((table) => {
-                                            const [dbName, schemaName] = database.split(".");
+                                            const [catalogName, namespaceName] = namespace.split(".");
                                             return (
                                               <DraggableTableItem
-                                                key={`${domain}.${database}.${table}`}
-                                                domain={dbName}
-                                                database={schemaName}
+                                                key={`${domain}.${namespace}.${table}`}
+                                                domain={catalogName}
+                                                database={namespaceName}
                                                 table={table}
                                                 onInsert={onInsertTable}
                                               />

@@ -54,14 +54,14 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 
 ## Data Model
 
-Hierarchical namespace structure aligned with SQL conventions:
+Hierarchical namespace structure aligned with Apache Iceberg conventions:
 
 ```
-Database → Schema → Table → Fields
+Catalog → Namespace → Table → Fields
 ```
 
-- **Database**: Top-level logical grouping (e.g., `sales`, `baseball`, `analytics`)
-- **Schema**: Namespace within a database, typically with quality tier:
+- **Catalog**: Top-level logical grouping (e.g., `sales`, `baseball`, `analytics`)
+- **Namespace**: Namespace within a catalog, typically with quality tier:
   - `bronze` - Raw, unprocessed data
   - `silver` - Cleaned, validated data
   - `gold` - Aggregated, business-ready data
@@ -70,7 +70,7 @@ Database → Schema → Table → Fields
 
 **Naming Convention**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
 
-**Table Identifier Format**: `database.schema.table` (e.g., `baseball.bronze.batting`)
+**Table Identifier Format**: `catalog.namespace.table` (e.g., `baseball.bronze.batting`)
 
 ## Project Structure
 
@@ -153,7 +153,7 @@ This account is for AI/automated testing purposes only.
 ## Key Conventions
 
 ### SQL Queries
-Tables use `database.schema.table` notation:
+Tables use `catalog.namespace.table` notation:
 ```sql
 SELECT * FROM baseball.bronze.batting LIMIT 10
 ```

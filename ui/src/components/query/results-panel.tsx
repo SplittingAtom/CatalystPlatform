@@ -17,6 +17,7 @@ import {
   Minimize2,
   Maximize2,
   Loader2,
+  Table as TableIcon,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,7 @@ interface ResultsPanelProps {
   loading?: boolean;
   queryTime?: number | null;
   emptyMessage?: string;
+  onCreateTable?: () => void;
 }
 
 interface SortState {
@@ -55,6 +57,7 @@ export function ResultsPanel({
   loading = false,
   queryTime,
   emptyMessage = "Execute a query to see results",
+  onCreateTable,
 }: ResultsPanelProps) {
   const [sort, setSort] = useState<SortState>({ column: null, direction: "asc" });
   const [page, setPage] = useState(0);
@@ -311,6 +314,14 @@ export function ResultsPanel({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+
+              {/* Create Table button */}
+              {onCreateTable && (
+                <Button variant="outline" size="sm" onClick={onCreateTable}>
+                  <TableIcon className="h-4 w-4 mr-1" />
+                  Create Table
+                </Button>
+              )}
 
               {/* Copy all button */}
               <Button variant="outline" size="sm" onClick={handleCopyAll}>

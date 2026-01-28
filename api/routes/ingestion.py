@@ -2,7 +2,9 @@
 
 import io
 import json
+import os
 from typing import Literal, Optional
+from uuid import UUID
 
 import httpx
 import polars as pl
@@ -10,10 +12,29 @@ import pyarrow as pa
 import pyarrow.csv as pcsv
 import pyarrow.json as pjson
 import pyarrow.parquet as pq
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
+from core.scheduler_repository import SchedulerRepository
+from models.scheduler import (
+    Job,
+    JobListFilters,
+    JobListResponse,
+    JobStatus,
+    JobSummary,
+    JobType,
+    ScheduledIngestionCreate,
+    ScheduledIngestionListFilters,
+)
+
+# Optional auth import for when auth is enabled
+try:
+    from api.middleware.auth import get_optional_user, OptionalUser
+except ImportError:
+    # Auth middleware may not be available
+    get_optional_user = None
+    OptionalUser = None
 from core.scheduler.executors import (
     JobExecutionError,
     validate_source_path,
@@ -30,7 +51,7 @@ from core.ingestion import (
 )
 from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
 from core.query import sanitize_for_json
-from models import Database, Domain, Quality, Table
+from models import Catalog as CatalogModel, Namespace, Quality, Table
 from models.storage import BucketResolution, StorageTier
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
@@ -73,7 +94,7 @@ def validate_bucket_configured(
     Args:
         catalog: The catalog instance
         tier: The storage tier (bronze, silver, gold, sandbox)
-        namespace: The namespace (domain.database format)
+        namespace: The namespace (catalog.namespace format)
 
     Returns:
         BucketResolution if multi-bucket is enabled and a bucket is configured,
@@ -365,9 +386,9 @@ async def bulk_import(
     results = []
     errors = []
 
-    domain_obj = Domain(name=domain)
+    catalog_obj = CatalogModel(name=domain)
     quality_enum = Quality(quality)
-    database_obj = Database(name=database, quality=quality_enum)
+    namespace_obj = Namespace(name=database, quality=quality_enum)
 
     # Validate bucket is configured before processing files
     tier = StorageTier(quality)
@@ -416,7 +437,7 @@ async def bulk_import(
             if column_mapping:
                 df = df.rename_columns([column_mapping.get(c, c) for c in df.column_names])
 
-            table_id = catalog.create_table(domain_obj, database_obj, table)
+            table_id = catalog.create_table(catalog_obj, namespace_obj, table)
             rows = ingest_dataframe(catalog, table_id, df, "overwrite")
 
             results.append({
@@ -463,9 +484,9 @@ async def bulk_merge_import(
     """
     catalog = get_catalog()
 
-    domain_obj = Domain(name=domain)
+    catalog_obj = CatalogModel(name=domain)
     quality_enum = Quality(quality)
-    database_obj = Database(name=database, quality=quality_enum)
+    namespace_obj = Namespace(name=database, quality=quality_enum)
 
     # Validate bucket is configured before processing files
     tier = StorageTier(quality)
@@ -721,16 +742,16 @@ async def ingest_from_api(
         if len(ns_parts) != 2:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid namespace format: {namespace}. Expected 'domain.database'",
+                detail=f"Invalid namespace format: {namespace}. Expected 'catalog.namespace'",
             )
-        domain_name, database_name = ns_parts
+        catalog_name, namespace_name = ns_parts
 
         # Validate bucket is configured before creating table
         tier = StorageTier.BRONZE
         validate_bucket_configured(catalog, tier, namespace)
 
-        domain = Domain(name=domain_name)
-        database = Database(name=database_name, quality=Quality.BRONZE)
+        catalog_obj = CatalogModel(name=catalog_name)
+        namespace_obj = Namespace(name=namespace_name, quality=Quality.BRONZE)
         table = Table(name=table_name)
 
         for field in df.schema:
@@ -740,7 +761,7 @@ async def ingest_from_api(
                 nullable=True,
             )
 
-        catalog.create_table(domain, database, table)
+        catalog.create_table(catalog_obj, namespace_obj, table)
 
         new_names = [normalize_column_name(f.name) for f in df.schema]
         df = df.rename_columns(new_names)
@@ -904,16 +925,16 @@ async def ingest_from_server(
             if len(ns_parts) != 2:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Invalid namespace format: {namespace}. Expected 'domain.database'",
+                    detail=f"Invalid namespace format: {namespace}. Expected 'catalog.namespace'",
                 )
-            domain_name, database_name = ns_parts
+            catalog_name, namespace_name = ns_parts
 
             # Validate bucket is configured before creating table
             tier = StorageTier.BRONZE
             validate_bucket_configured(catalog, tier, namespace)
 
-            domain = Domain(name=domain_name)
-            database = Database(name=database_name, quality=Quality.BRONZE)
+            catalog_obj = CatalogModel(name=catalog_name)
+            namespace_obj = Namespace(name=namespace_name, quality=Quality.BRONZE)
             table = Table(name=table_name)
 
             for field in arrow_table.schema:
@@ -923,7 +944,7 @@ async def ingest_from_server(
                     nullable=True,
                 )
 
-            catalog.create_table(domain, database, table)
+            catalog.create_table(catalog_obj, namespace_obj, table)
 
         rows = ingest_dataframe(catalog, table_identifier, arrow_table, request.mode)
         INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="success").inc()
@@ -1061,3 +1082,254 @@ def _fetch_from_api_to_polars(
     flattened = _flatten_nested_values(data)
 
     return pl.DataFrame(flattened)
+
+
+# =============================================================================
+# Scheduled Ingestion Endpoints
+# =============================================================================
+
+
+_scheduler_repo: Optional[SchedulerRepository] = None
+
+
+def get_scheduler_repository() -> SchedulerRepository:
+    """Get or create the Scheduler repository instance."""
+    global _scheduler_repo
+    if _scheduler_repo is None:
+        connection_string = os.environ.get("SUPABASE_DB_URL")
+        if not connection_string:
+            raise HTTPException(
+                status_code=503,
+                detail="Scheduler database not configured (SUPABASE_DB_URL)",
+            )
+        try:
+            _scheduler_repo = SchedulerRepository(connection_string)
+            # Validate connection works
+            _scheduler_repo.health_check()
+        except Exception as e:
+            _scheduler_repo = None
+            raise HTTPException(
+                status_code=503,
+                detail=f"Failed to connect to scheduler database: {str(e)}",
+            )
+    return _scheduler_repo
+
+
+def set_scheduler_repository(repo: Optional[SchedulerRepository]) -> None:
+    """Set the scheduler repository instance (for testing)."""
+    global _scheduler_repo
+    _scheduler_repo = repo
+
+
+@router.post("/schedule", response_model=Job)
+async def create_scheduled_ingestion(
+    request: ScheduledIngestionCreate,
+    current_user: "OptionalUser" = Depends(get_optional_user) if get_optional_user else None,
+):
+    """Create a scheduled ingestion job.
+
+    This is a convenience endpoint that creates a scheduler Job with job_type=INGESTION.
+    The job will execute on the configured schedule, ingesting data from the specified
+    source into the target Iceberg table.
+
+    **Source Types:**
+    - `api`: External HTTP API endpoint
+    - `file`: Single file on server filesystem
+    - `directory`: Directory with glob pattern matching
+
+    **Security:**
+    - File/directory paths are validated against CATALYST_ALLOWED_INGESTION_PATHS
+    - API URLs are validated to prevent SSRF attacks
+
+    The created job appears in both the Ingestion Module and the Scheduler tab.
+    """
+    repo = get_scheduler_repository()
+
+    # Validate cron expression
+    valid, error = repo.validate_cron(request.cron_expression)
+    if not valid:
+        raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
+
+    # Validate source (file paths, URLs) before creating job
+    if request.source_type in ("file", "directory") and request.source_path:
+        try:
+            validate_source_path(request.source_path)
+        except JobExecutionError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    if request.source_type == "api" and request.source_url:
+        try:
+            validate_source_url(request.source_url)
+        except JobExecutionError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    # Convert to JobCreate and create the job
+    job_create = request.to_job_create()
+    owner_id = current_user.id if current_user else None
+    job = repo.create_job(job_create, owner_id=owner_id)
+
+    return job
+
+
+@router.get("/schedules", response_model=JobListResponse)
+async def list_scheduled_ingestions(
+    source_type: Optional[Literal["api", "file", "directory"]] = Query(
+        None, description="Filter by source type (requires fetching full job details)"
+    ),
+    target_table: Optional[str] = Query(
+        None, description="Filter by target table - partial match (requires fetching full job details)"
+    ),
+    status: Optional[str] = Query(None, description="Filter by status: enabled, paused, disabled"),
+    search: Optional[str] = Query(None, description="Search in name/description"),
+    page: int = Query(1, ge=1, description="Page number"),
+    limit: int = Query(20, ge=1, le=100, description="Results per page"),
+):
+    """List scheduled ingestion jobs.
+
+    Returns jobs filtered by job_type=INGESTION with optional additional filters.
+    Use this endpoint to see all ingestion schedules from the Ingestion Module.
+    For the full scheduler view, use GET /scheduler/jobs instead.
+
+    Note: Filtering by source_type or target_table requires fetching full job details
+    for each job, which may be slower for large job lists.
+    """
+    from uuid import UUID
+
+    repo = get_scheduler_repository()
+
+    # Build filters for ingestion jobs only
+    filters = JobListFilters(
+        job_type=JobType.INGESTION,
+        search=search,
+        page=page,
+        # Fetch more than needed if filtering by config fields
+        limit=limit * 2 if (source_type or target_table) else limit,
+    )
+
+    if status:
+        try:
+            filters.status = JobStatus(status)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid status: {status}")
+
+    # Get all ingestion jobs
+    result = repo.list_jobs(filters)
+
+    # Apply additional filters (source_type, target_table) at application level
+    # since these are stored in the config JSON field
+    if source_type or target_table:
+        filtered_jobs = []
+        for job_summary in result.jobs:
+            # Fetch full job to access config
+            full_job = repo.get_job(UUID(job_summary.id))
+            if not full_job or not full_job.config:
+                continue
+
+            config_source_type = full_job.config.get("source_type")
+            config_target_table = full_job.config.get("target_table", "")
+
+            # Filter by source_type
+            if source_type and config_source_type != source_type:
+                continue
+
+            # Filter by target_table (partial match)
+            if target_table and target_table.lower() not in config_target_table.lower():
+                continue
+
+            filtered_jobs.append(job_summary)
+
+            # Stop if we have enough
+            if len(filtered_jobs) >= limit:
+                break
+
+        result.jobs = filtered_jobs
+        result.total = len(filtered_jobs)
+        result.has_more = len(filtered_jobs) >= limit
+
+    return result
+
+
+class QuickScheduleRequest(BaseModel):
+    """Request to quickly schedule an ingestion from existing config."""
+
+    name: str = Field(..., min_length=1, max_length=255, description="Job name")
+    description: Optional[str] = Field(default=None, description="Job description")
+    cron_expression: str = Field(..., min_length=9, description="Cron expression")
+    timezone: str = Field(default="UTC", description="Timezone")
+    tags: list[str] = Field(default_factory=list, description="Tags")
+    # The ServerSourceIngestRequest fields
+    source_type: Literal["file", "directory", "api"] = "file"
+    source_path: Optional[str] = None
+    file_pattern: Optional[str] = Field(default="*", description="Glob pattern")
+    recursive: bool = False
+    source_url: Optional[str] = None
+    headers: Optional[dict[str, str]] = None
+    json_path: Optional[str] = None
+    timeout: int = Field(default=30, ge=5, le=300)
+    # Target
+    target_table: str = Field(..., description="Target table (catalog.namespace.table)")
+    write_mode: Literal["append", "overwrite"] = "append"
+    create_table: bool = False
+    normalize_columns: bool = True
+
+
+@router.post("/schedule/from-config", response_model=Job)
+async def schedule_from_config(
+    request: QuickScheduleRequest,
+    current_user: "OptionalUser" = Depends(get_optional_user) if get_optional_user else None,
+):
+    """Create a scheduled ingestion from a server source configuration.
+
+    This is a convenience endpoint for the "Schedule" button in the Server Source
+    ingestion UI. It takes a configuration that was previously used for preview/ingest
+    and creates a scheduled job from it.
+
+    The same validation rules apply as for /schedule endpoint.
+    """
+    # Convert QuickScheduleRequest to ScheduledIngestionCreate
+    scheduled_request = ScheduledIngestionCreate(
+        name=request.name,
+        description=request.description,
+        cron_expression=request.cron_expression,
+        timezone=request.timezone,
+        source_type=request.source_type,
+        source_url=request.source_url,
+        headers=request.headers,
+        json_path=request.json_path,
+        timeout=request.timeout,
+        source_path=request.source_path,
+        file_pattern=request.file_pattern,
+        recursive=request.recursive,
+        target_table=request.target_table,
+        write_mode=request.write_mode,
+        create_table=request.create_table,
+        normalize_columns=request.normalize_columns,
+        tags=request.tags,
+    )
+
+    repo = get_scheduler_repository()
+
+    # Validate cron expression
+    valid, error = repo.validate_cron(request.cron_expression)
+    if not valid:
+        raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
+
+    # Validate source
+    if request.source_type in ("file", "directory") and request.source_path:
+        try:
+            validate_source_path(request.source_path)
+        except JobExecutionError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    if request.source_type == "api" and request.source_url:
+        try:
+            validate_source_url(request.source_url)
+        except JobExecutionError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    # Create the job
+    job_create = scheduled_request.to_job_create()
+    owner_id = current_user.id if current_user else None
+    job = repo.create_job(job_create, owner_id=owner_id)
+
+    return job

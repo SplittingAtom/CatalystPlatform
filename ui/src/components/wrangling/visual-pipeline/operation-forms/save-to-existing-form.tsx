@@ -43,7 +43,7 @@ export function SaveToExistingForm({
         <Label>Target Table</Label>
         <Input
           type="text"
-          placeholder="database.schema.table"
+          placeholder="catalog.namespace.table"
           value={target_table}
           onChange={(e) => handleTableChange(e.target.value)}
           className="w-full"
