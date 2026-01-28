@@ -1271,6 +1271,99 @@ Get row count.
 {"count": 12345}
 ```
 
+### POST /query/ctas
+Create Table As Select - Execute a SQL query and save results to an Iceberg table.
+
+**Request:**
+```json
+{
+  "sql": "SELECT player_id, year_id, SUM(hr) as total_hr FROM baseball.bronze.batting GROUP BY player_id, year_id",
+  "target_table": "analytics.silver.player_hr_summary",
+  "mode": "create",
+  "description": "Player home run totals by year"
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Default | Description |
+|------|------|----------|---------|-------------|
+| sql | string | Yes | - | SQL query to execute |
+| target_table | string | Yes | - | Target table (domain.database.table format) |
+| mode | string | No | "create" | Write mode: `create`, `replace`, or `append` |
+| description | string | No | null | Table description (for create mode) |
+
+**Modes:**
+| Mode | Behavior |
+|------|----------|
+| `create` | Creates new table (fails if exists) |
+| `replace` | Drops existing table, creates new with query results |
+| `append` | Adds rows to existing table (fails if not exists) |
+
+**Table Name Format:**
+- Must be `domain.database.table` (three parts)
+- All parts must be lowercase
+- Must start with a letter
+- Can only contain letters, numbers, and underscores
+- Pattern: `^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$`
+
+**Response:**
+```json
+{
+  "success": true,
+  "table": "analytics.silver.player_hr_summary",
+  "rows_written": 100,
+  "schema": [
+    {"name": "player_id", "type": "string"},
+    {"name": "year_id", "type": "int64"},
+    {"name": "total_hr", "type": "int64"}
+  ],
+  "error": null
+}
+```
+
+**Errors:**
+| Status | Condition |
+|--------|-----------|
+| 400 | Invalid table name format |
+| 400 | Table exists (create mode) |
+| 400 | Table not found (append mode) |
+| 400 | Query returned no rows |
+| 400 | SQL execution error |
+| 500 | Internal server error |
+
+**Example - Create New Table:**
+```bash
+curl -X POST http://192.168.1.18:8000/query/ctas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sql": "SELECT player_id, CAST(SUM(hr) AS BIGINT) as total_hr FROM baseball.bronze.batting GROUP BY player_id ORDER BY total_hr DESC LIMIT 10",
+    "target_table": "test.silver.top_hr_players",
+    "mode": "create"
+  }'
+```
+
+**Example - Replace Existing Table:**
+```bash
+curl -X POST http://192.168.1.18:8000/query/ctas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sql": "SELECT * FROM baseball.bronze.batting WHERE year_id >= 2020",
+    "target_table": "test.silver.recent_batting",
+    "mode": "replace"
+  }'
+```
+
+**Example - Append to Existing Table:**
+```bash
+curl -X POST http://192.168.1.18:8000/query/ctas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sql": "SELECT * FROM baseball.bronze.batting WHERE year_id = 2024",
+    "target_table": "test.silver.recent_batting",
+    "mode": "append"
+  }'
+```
+
 ## Data Exploration
 
 RESTful data access with filtering, sorting, and pagination.

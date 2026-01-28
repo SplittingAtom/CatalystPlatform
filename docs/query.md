@@ -313,6 +313,58 @@ Query results display below the editor:
 - Execution time in milliseconds
 - Horizontally scrollable table with sticky headers
 - Export to CSV button
+- **Create Table** button to save results as an Iceberg table
+
+### Create Table from Query (CTAS)
+
+After executing a SQL query, you can save the results as a new Iceberg table using the **Create Table** button in the results panel.
+
+**Workflow:**
+1. Execute a SQL query that returns results
+2. Click the **Create Table** button (appears next to Export)
+3. Choose a mode in the dialog:
+   - **Create New**: Specify domain, database, and table name for a new table
+   - **Replace Existing**: Select an existing table to overwrite completely
+   - **Append to Existing**: Select an existing table to add rows to
+4. Click **Create Table** to execute
+
+**Create New Mode:**
+- Enter domain, database (schema), and table name
+- Names must be lowercase, start with a letter, contain only letters, numbers, and underscores
+- Example: `analytics.silver.top_players`
+- Fails if the table already exists
+
+**Replace Mode:**
+- Select an existing table from the dropdown
+- The existing table is dropped and recreated with the query results
+- Schema is derived from the query result
+
+**Append Mode:**
+- Select an existing table from the dropdown
+- Query results are appended to the existing table
+- Schema must be compatible with the existing table
+
+**Example Use Cases:**
+```sql
+-- Create a summary table
+SELECT player_id, year_id, SUM(hr) as total_hr
+FROM baseball.bronze.batting
+GROUP BY player_id, year_id
+ORDER BY total_hr DESC
+LIMIT 100
+
+-- Save as: analytics.silver.player_hr_summary (Create New)
+```
+
+```sql
+-- Refresh a materialized view
+SELECT team_id, COUNT(*) as player_count, AVG(salary) as avg_salary
+FROM baseball.silver.salaries
+WHERE year_id = 2023
+GROUP BY team_id
+
+-- Save as: analytics.gold.team_salary_stats (Replace Existing)
+```
 
 ## Keyboard Shortcuts
 
@@ -392,6 +444,7 @@ GET /query/{namespace}/{table_name}/count
 | `query-history.tsx` | `ui/components/query/` | Query history panel |
 | `saved-queries.tsx` | `ui/components/query/` | Saved queries panel (Gists integration) |
 | `save-query-dialog.tsx` | `ui/components/query/` | Save query dialog with visibility/tags |
+| `create-table-dialog.tsx` | `ui/components/query/` | CTAS dialog for saving results as tables |
 | `migration-dialog.tsx` | `ui/components/query/` | localStorage to Gists migration prompt |
 | `migration-utils.ts` | `ui/components/query/` | Migration detection and execution utilities |
 
