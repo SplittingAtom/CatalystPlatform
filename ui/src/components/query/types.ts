@@ -8,6 +8,7 @@ export interface CatalogTree {
     namespaces: {
       [namespace: string]: {
         tables: string[];
+        views: string[];
         quality?: "sandbox" | "bronze" | "silver" | "gold";
       };
     };
@@ -149,18 +150,20 @@ export interface VisualQueryState {
 export type QueryMode = 'sql' | 'visual';
 
 // Tree selection types
-export type TreeSelectionType = 'none' | 'domain' | 'database' | 'table';
+export type TreeSelectionType = 'none' | 'domain' | 'database' | 'table' | 'view';
 
 export interface TreeSelection {
   type: TreeSelectionType;
   domain?: string;
   database?: string;
   table?: string;
+  view?: string;
 }
 
 // Drag types for dnd-kit
 export const DRAG_TYPES = {
   TABLE: 'table',
+  VIEW: 'view',
   COLUMN: 'column',
 } as const;
 
@@ -172,10 +175,18 @@ export interface DragTableData {
   fullName: string;
 }
 
+export interface DragViewData {
+  type: typeof DRAG_TYPES.VIEW;
+  domain: string;
+  database: string;
+  view: string;
+  fullName: string;
+}
+
 export interface DragColumnData {
   type: typeof DRAG_TYPES.COLUMN;
   tableId: string;
   column: string;
 }
 
-export type DragData = DragTableData | DragColumnData;
+export type DragData = DragTableData | DragViewData | DragColumnData;

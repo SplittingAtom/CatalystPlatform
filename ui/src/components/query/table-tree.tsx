@@ -18,6 +18,7 @@ import {
   List,
   FileText,
   Wand2,
+  Eye,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -37,6 +38,8 @@ import {
 } from "@/components/ui/context-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getCatalogTree, getFullTableInfo } from "@/lib/api";
+import { listViews } from "@/lib/views-api";
+import type { ViewSummary } from "@/types/views";
 import { useDraggable } from "@dnd-kit/core";
 import { CatalogTree, DRAG_TYPES, DragTableData, QueryMode } from "./types";
 
@@ -57,6 +60,9 @@ interface TableMetaCache {
     loading: boolean;
   };
 }
+
+// Maximum views to load in tree - covers most use cases while keeping initial load fast
+const MAX_VIEWS_IN_TREE = 1000;
 
 // Field type icon component
 function FieldTypeIcon({ type }: { type: string }) {
@@ -247,6 +253,95 @@ function DraggableTableItem({
   );
 }
 
+// Draggable view item component
+function DraggableViewItem({
+  domain,
+  database,
+  view,
+  onTableClick,
+  onTableDoubleClick,
+  onGenerateQuery,
+  draggable,
+}: {
+  domain: string;
+  database: string;
+  view: string;
+  onTableClick?: (domain: string, database: string, table: string) => void;
+  onTableDoubleClick?: (domain: string, database: string, table: string) => void;
+  onGenerateQuery?: (query: string) => void;
+  draggable?: boolean;
+}) {
+  const fullName = `${domain}.${database}.${view}`;
+
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `tree-view-${fullName}`,
+    data: {
+      type: DRAG_TYPES.VIEW,
+      domain,
+      database,
+      view,
+      fullName,
+    },
+    disabled: !draggable,
+  });
+
+  // Standard SQL format: catalog.namespace.view
+  const viewIdentifier = `${domain}.${database}.${view}`;
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div>
+          <Tooltip delayDuration={300}>
+            <TooltipTrigger asChild>
+              <button
+                ref={setNodeRef}
+                onClick={() => onTableClick?.(domain, database, view)}
+                onDoubleClick={() => onTableDoubleClick?.(domain, database, view)}
+                className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm hover:bg-accent ${
+                  isDragging ? "opacity-50" : ""
+                }`}
+                {...(draggable ? { ...attributes, ...listeners } : {})}
+              >
+                {draggable && (
+                  <GripVertical className="h-3 w-3 text-muted-foreground cursor-grab" />
+                )}
+                <Eye className="h-3.5 w-3.5 flex-shrink-0 text-purple-500" />
+                <span className="truncate">{view}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="bg-popover text-popover-foreground border">
+              <div className="space-y-1">
+                <p className="font-semibold">{view}</p>
+                <p className="text-[10px] text-muted-foreground">{fullName}</p>
+                <p className="text-[10px] text-purple-500">Saved View</p>
+              </div>
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-56">
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT *\nFROM ${viewIdentifier}\nLIMIT 1000`)}
+        >
+          SELECT * FROM {view}
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT COUNT(*)\nFROM ${viewIdentifier}`)}
+        >
+          SELECT COUNT(*) FROM {view}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          onClick={() => onGenerateQuery?.(`SELECT\n  *\nFROM ${viewIdentifier}\nWHERE 1=1\nLIMIT 1000`)}
+        >
+          SELECT with WHERE template
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
 export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, mode, onModeChange }: TableTreeProps) {
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
@@ -262,15 +357,57 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
   async function loadCatalog() {
     setLoading(true);
-    const result = await getCatalogTree();
-    if (result.data) {
-      setTree(result.data.tree);
+
+    // Load catalog tree and views in parallel
+    const [treeResult, viewsResult] = await Promise.all([
+      getCatalogTree(),
+      listViews({ limit: MAX_VIEWS_IN_TREE })
+    ]);
+
+    if (treeResult.data) {
+      // Initialize tree with empty views arrays
+      const treeWithViews: CatalogTree = {};
+      for (const [catalog, data] of Object.entries(treeResult.data.tree)) {
+        treeWithViews[catalog] = {
+          namespaces: {}
+        };
+        for (const [namespace, nsData] of Object.entries(data.namespaces)) {
+          treeWithViews[catalog].namespaces[namespace] = {
+            ...nsData,
+            views: []
+          };
+        }
+      }
+
+      // Add views to tree
+      if (viewsResult.data?.views) {
+        for (const view of viewsResult.data.views) {
+          // Ensure catalog exists in tree
+          if (!treeWithViews[view.catalog]) {
+            treeWithViews[view.catalog] = { namespaces: {} };
+          }
+          // Ensure namespace exists in tree
+          if (!treeWithViews[view.catalog].namespaces[view.namespace]) {
+            treeWithViews[view.catalog].namespaces[view.namespace] = {
+              tables: [],
+              views: []
+            };
+          }
+          // Add view to namespace
+          if (!treeWithViews[view.catalog].namespaces[view.namespace].views.includes(view.name)) {
+            treeWithViews[view.catalog].namespaces[view.namespace].views.push(view.name);
+          }
+        }
+      }
+
+      setTree(treeWithViews);
+
       // Auto-expand first domain if there's only one
-      const domains = Object.keys(result.data.tree);
+      const domains = Object.keys(treeWithViews);
       if (domains.length === 1) {
         setExpandedDomains(new Set([domains[0]]));
         // Auto-expand first namespace too
-        const namespaces = Object.keys(result.data.tree[domains[0]].namespaces);
+        const namespaces = Object.keys(treeWithViews[domains[0]].namespaces);
         if (namespaces.length === 1) {
           setExpandedDatabases(new Set([`${domains[0]}.${namespaces[0]}`]));
         }
@@ -372,10 +509,18 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
             domain.toLowerCase().includes(query)
         );
 
-        if (filteredTables.length > 0) {
+        const filteredViews = (nsData.views || []).filter(
+          (view) =>
+            view.toLowerCase().includes(query) ||
+            namespace.toLowerCase().includes(query) ||
+            domain.toLowerCase().includes(query)
+        );
+
+        if (filteredTables.length > 0 || filteredViews.length > 0) {
           filteredNamespaces[namespace] = {
             ...nsData,
             tables: filteredTables,
+            views: filteredViews,
           };
         }
       }
@@ -515,9 +660,10 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
                                 <span className="text-sm">{namespace}</span>
                               </button>
 
-                              {/* Tables */}
+                              {/* Tables and Views */}
                               {expandedDatabases.has(nsKey) && (
                                 <div className="ml-4 space-y-0.5">
+                                  {/* Tables */}
                                   {[...nsData.tables].sort((a, b) => a.localeCompare(b)).map((table) => {
                                     const tableKey = `${domain}.${namespace}.${table}`;
                                     return (
@@ -566,6 +712,28 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
                                             ))}
                                           </div>
                                         )}
+                                      </div>
+                                    );
+                                  })}
+
+                                  {/* Views */}
+                                  {(nsData.views || []).sort((a, b) => a.localeCompare(b)).map((view) => {
+                                    const viewKey = `${domain}.${namespace}.view.${view}`;
+                                    return (
+                                      <div key={viewKey} className="flex items-center">
+                                        {/* Placeholder for alignment with tables */}
+                                        <div className="w-5" />
+                                        <div className="flex-1">
+                                          <DraggableViewItem
+                                            domain={domain}
+                                            database={namespace}
+                                            view={view}
+                                            onTableClick={onTableClick}
+                                            onTableDoubleClick={onTableDoubleClick}
+                                            onGenerateQuery={onGenerateQuery}
+                                            draggable={true}
+                                          />
+                                        </div>
                                       </div>
                                     );
                                   })}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check } from "lucide-react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -16,17 +16,28 @@ import {
   NamespaceInfo,
   FullTableInfo,
 } from "@/lib/api";
+import { listViews } from "@/lib/views-api";
+import type { ViewSummary } from "@/types/views";
 
 interface CatalogTree {
   [catalog: string]: {
     namespaces: {
       [namespace: string]: {
         tables: string[];
+        views: string[];
         quality?: string;
       };
     };
   };
 }
+
+// View data cache keyed by "catalog.namespace.viewName"
+interface ViewCache {
+  [key: string]: ViewSummary;
+}
+
+// Maximum views to load in tree - covers most use cases while keeping initial load fast
+const MAX_VIEWS_IN_TREE = 1000;
 
 // Quality tier colors: bronze (orange/amber), silver (gray), gold (yellow)
 // These classes must be listed explicitly for Tailwind to include them:
@@ -42,13 +53,14 @@ function getQualityColor(quality?: string): string {
   return QUALITY_COLORS[tier] || QUALITY_COLORS.bronze;
 }
 
-type SelectionType = "none" | "domain" | "database" | "table";
+type SelectionType = "none" | "domain" | "database" | "table" | "view";
 
 interface Selection {
   type: SelectionType;
   domain?: string;
   database?: string;
   table?: string;
+  view?: string;
 }
 
 function formatTimestamp(ms: number | null | undefined): string {
@@ -75,12 +87,14 @@ export function CatalogTab() {
   const [loading, setLoading] = useState(true);
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
   const [expandedDatabases, setExpandedDatabases] = useState<Set<string>>(new Set());
+  const [viewCache, setViewCache] = useState<ViewCache>({});
 
   // Selection state
   const [selection, setSelection] = useState<Selection>({ type: "none" });
   const [catalogInfo, setCatalogInfo] = useState<CatalogInfo | null>(null);
   const [namespaceInfo, setNamespaceInfo] = useState<NamespaceInfo | null>(null);
   const [tableInfo, setTableInfo] = useState<FullTableInfo | null>(null);
+  const [selectedView, setSelectedView] = useState<ViewSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
   useEffect(() => {
@@ -89,9 +103,55 @@ export function CatalogTab() {
 
   async function loadCatalog() {
     setLoading(true);
-    const result = await getCatalogTree();
-    if (result.data) {
-      setTree(result.data.tree);
+
+    // Load catalog tree and views in parallel
+    const [treeResult, viewsResult] = await Promise.all([
+      getCatalogTree(),
+      listViews({ limit: MAX_VIEWS_IN_TREE })
+    ]);
+
+    if (treeResult.data) {
+      // Initialize tree with empty views arrays
+      const treeWithViews: CatalogTree = {};
+      for (const [catalog, data] of Object.entries(treeResult.data.tree)) {
+        treeWithViews[catalog] = {
+          namespaces: {}
+        };
+        for (const [namespace, nsData] of Object.entries(data.namespaces)) {
+          treeWithViews[catalog].namespaces[namespace] = {
+            ...nsData,
+            views: []
+          };
+        }
+      }
+
+      // Build view cache and add views to tree
+      if (viewsResult.data?.views) {
+        const cache: ViewCache = {};
+        for (const view of viewsResult.data.views) {
+          const key = `${view.catalog}.${view.namespace}.${view.name}`;
+          cache[key] = view;
+
+          // Ensure catalog exists in tree
+          if (!treeWithViews[view.catalog]) {
+            treeWithViews[view.catalog] = { namespaces: {} };
+          }
+          // Ensure namespace exists in tree
+          if (!treeWithViews[view.catalog].namespaces[view.namespace]) {
+            treeWithViews[view.catalog].namespaces[view.namespace] = {
+              tables: [],
+              views: []
+            };
+          }
+          // Add view to namespace
+          if (!treeWithViews[view.catalog].namespaces[view.namespace].views.includes(view.name)) {
+            treeWithViews[view.catalog].namespaces[view.namespace].views.push(view.name);
+          }
+        }
+        setViewCache(cache);
+      }
+
+      setTree(treeWithViews);
     }
     setLoading(false);
   }
@@ -102,6 +162,7 @@ export function CatalogTab() {
     setCatalogInfo(null);
     setNamespaceInfo(null);
     setTableInfo(null);
+    setSelectedView(null);
 
     const result = await getCatalogInfo(domain);
     if (result.data) {
@@ -116,6 +177,7 @@ export function CatalogTab() {
     setCatalogInfo(null);
     setNamespaceInfo(null);
     setTableInfo(null);
+    setSelectedView(null);
 
     logWorkload("catalog", "namespace_selected", { catalog: domain, namespace: database });
 
@@ -132,6 +194,7 @@ export function CatalogTab() {
     setCatalogInfo(null);
     setNamespaceInfo(null);
     setTableInfo(null);
+    setSelectedView(null);
 
     logWorkload("catalog", "table_selected", { table: `${domain}.${database}.${table}` });
 
@@ -140,6 +203,21 @@ export function CatalogTab() {
       setTableInfo(result.data);
     }
     setDetailLoading(false);
+  }
+
+  function selectView(domain: string, database: string, view: string) {
+    setSelection({ type: "view", domain, database, view });
+    setDetailLoading(false);
+    setCatalogInfo(null);
+    setNamespaceInfo(null);
+    setTableInfo(null);
+
+    logWorkload("catalog", "view_selected", { view: `${domain}.${database}.${view}` });
+
+    // Get view from cache
+    const key = `${domain}.${database}.${view}`;
+    const viewData = viewCache[key];
+    setSelectedView(viewData || null);
   }
 
   function toggleDomain(domain: string, e: React.MouseEvent) {
@@ -168,6 +246,7 @@ export function CatalogTab() {
     if (selection.type === "domain") return `domain:${selection.domain}`;
     if (selection.type === "database") return `database:${selection.domain}.${selection.database}`;
     if (selection.type === "table") return `table:${selection.domain}.${selection.database}.${selection.table}`;
+    if (selection.type === "view") return `view:${selection.domain}.${selection.database}.${selection.view}`;
     return "";
   }
 
@@ -266,6 +345,24 @@ export function CatalogTab() {
                                       <span>{table}</span>
                                     </button>
                                   ))}
+                                  {nsData.views?.map((view) => (
+                                    <button
+                                      key={`${dbKey}.view.${view}`}
+                                      onClick={() => selectView(domain, database, view)}
+                                      className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm ${
+                                        isSelected("view", domain, database, view)
+                                          ? "bg-primary text-primary-foreground"
+                                          : "hover:bg-accent"
+                                      }`}
+                                    >
+                                      <Eye className={`h-3.5 w-3.5 ${
+                                        isSelected("view", domain, database, view)
+                                          ? "text-primary-foreground"
+                                          : "text-purple-500"
+                                      }`} />
+                                      <span>{view}</span>
+                                    </button>
+                                  ))}
                                 </div>
                               )}
                             </div>
@@ -288,16 +385,19 @@ export function CatalogTab() {
             {selection.type === "domain" && <Folder className="h-5 w-5 text-blue-500" />}
             {selection.type === "database" && <Database className="h-5 w-5 text-yellow-500" />}
             {selection.type === "table" && <Table2 className="h-5 w-5" />}
+            {selection.type === "view" && <Eye className="h-5 w-5 text-purple-500" />}
             {selection.type === "none" && <Layers className="h-5 w-5" />}
             {selection.type === "domain" && selection.domain}
             {selection.type === "database" && `${selection.domain}.${selection.database}`}
             {selection.type === "table" && `${selection.domain}.${selection.database}.${selection.table}`}
+            {selection.type === "view" && `${selection.domain}.${selection.database}.${selection.view}`}
             {selection.type === "none" && "Select an item"}
           </CardTitle>
           <CardDescription>
             {selection.type === "domain" && "Domain overview and databases"}
             {selection.type === "database" && "Database namespace and tables"}
             {selection.type === "table" && "Iceberg table metadata"}
+            {selection.type === "view" && "Saved SQL view"}
             {selection.type === "none" && "Click on a domain, database, or table to view details"}
           </CardDescription>
         </CardHeader>
@@ -314,6 +414,8 @@ export function CatalogTab() {
             <NamespacePanel info={namespaceInfo} />
           ) : selection.type === "table" && tableInfo ? (
             <TablePanel info={tableInfo} tablePath={`${selection.domain}.${selection.database}.${selection.table}`} />
+          ) : selection.type === "view" && selectedView ? (
+            <ViewPanel view={selectedView} viewPath={`${selection.domain}.${selection.database}.${selection.view}`} />
           ) : (
             <div className="text-center py-12 text-muted-foreground">
               Failed to load metadata.
@@ -466,8 +568,8 @@ function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: strin
       }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error("Failed to copy:", err);
+    } catch {
+      // Silent fail for clipboard - button state already provides feedback
     }
   }, [tablePath]);
 
@@ -632,5 +734,124 @@ function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: strin
         </div>
       </TabsContent>
     </Tabs>
+  );
+}
+
+function ViewPanel({ view, viewPath }: { view: ViewSummary; viewPath: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyPath = useCallback(() => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(viewPath);
+      } else {
+        const textArea = document.createElement("textarea");
+        textArea.value = viewPath;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-9999px";
+        document.body.appendChild(textArea);
+        textArea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textArea);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Silent fail for clipboard - button state already provides feedback
+    }
+  }, [viewPath]);
+
+  return (
+    <div className="space-y-6">
+      {/* View Path */}
+      <div>
+        <h4 className="text-sm font-medium text-muted-foreground mb-2">View Path</h4>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleCopyPath}
+            className="p-2 hover:bg-accent rounded-md transition-colors"
+            title={copied ? "Copied!" : "Copy to clipboard"}
+          >
+            {copied ? (
+              <Check className="h-4 w-4 text-green-500" />
+            ) : (
+              <Copy className="h-4 w-4 text-muted-foreground" />
+            )}
+          </button>
+          <code className="flex-1 px-3 py-2 bg-muted rounded-md font-mono text-sm">
+            {viewPath}
+          </code>
+        </div>
+      </div>
+
+      {/* View Details */}
+      <div className="grid grid-cols-2 gap-4">
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-2xl font-bold">{view.version}</div>
+            <div className="text-sm text-muted-foreground">Version</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-lg font-bold">
+              <Badge variant={view.visibility === "public" ? "default" : view.visibility === "group" ? "secondary" : "outline"}>
+                {view.visibility}
+              </Badge>
+            </div>
+            <div className="text-sm text-muted-foreground">Visibility</div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Description */}
+      {view.description && (
+        <div>
+          <h4 className="font-medium mb-2">Description</h4>
+          <p className="text-sm text-muted-foreground">{view.description}</p>
+        </div>
+      )}
+
+      {/* Tags */}
+      {view.tags && view.tags.length > 0 && (
+        <div>
+          <h4 className="font-medium mb-2">Tags</h4>
+          <div className="flex flex-wrap gap-2">
+            {view.tags.map((tag) => (
+              <Badge key={tag.id} variant="outline">
+                {tag.name}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Metadata */}
+      <div>
+        <h4 className="font-medium mb-3">Metadata</h4>
+        <div className="space-y-2 text-sm">
+          <div className="flex gap-2">
+            <span className="text-muted-foreground w-32">Owner:</span>
+            <span>{view.owner_name || view.owner_id}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="text-muted-foreground w-32">Stars:</span>
+            <span>{view.star_count}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="text-muted-foreground w-32">Executions:</span>
+            <span>{view.execution_count}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="text-muted-foreground w-32">Created:</span>
+            <span>{new Date(view.created_at).toLocaleString()}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="text-muted-foreground w-32">Updated:</span>
+            <span>{new Date(view.updated_at).toLocaleString()}</span>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
