@@ -25,6 +25,7 @@ import { listGists } from "@/lib/gists-api";
 import { getCatalogTree } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import type { GistSummary } from "@/types/gists";
+import { useAuth } from "@/components/auth/auth-provider";
 
 interface GistsPaletteProps {
   onInsertCode: (code: string) => void;
@@ -187,6 +188,8 @@ function DraggableGist({
 }
 
 export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps) {
+  const { user, isLoading: authLoading } = useAuth();
+
   // Python gists state
   const [gists, setGists] = useState<GistSummary[]>([]);
   const [gistsLoading, setGistsLoading] = useState(true);
@@ -224,8 +227,10 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
     fetchGists();
   }, [fetchGists]);
 
-  // Fetch catalog tree and views
+  // Fetch catalog tree and views - reload when auth state changes
   useEffect(() => {
+    if (authLoading) return;
+
     const fetchCatalog = async () => {
       setCatalogLoading(true);
 
@@ -287,7 +292,7 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
       setCatalogLoading(false);
     };
     fetchCatalog();
-  }, []);
+  }, [user?.id, authLoading]);
 
   // Filter tree based on search query
   const filteredTree = useMemo(() => {

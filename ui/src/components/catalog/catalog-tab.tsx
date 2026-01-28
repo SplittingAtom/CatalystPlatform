@@ -18,6 +18,7 @@ import {
 } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import type { ViewSummary } from "@/types/views";
+import { useAuth } from "@/components/auth/auth-provider";
 
 interface CatalogTree {
   [catalog: string]: {
@@ -83,6 +84,7 @@ function formatBytes(bytes: string | undefined): string {
 }
 
 export function CatalogTab() {
+  const { user, isLoading: authLoading } = useAuth();
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
@@ -97,9 +99,12 @@ export function CatalogTab() {
   const [selectedView, setSelectedView] = useState<ViewSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  // Reload catalog when auth state changes (user logs in/out)
   useEffect(() => {
-    loadCatalog();
-  }, []);
+    if (!authLoading) {
+      loadCatalog();
+    }
+  }, [user?.id, authLoading]);
 
   async function loadCatalog() {
     setLoading(true);

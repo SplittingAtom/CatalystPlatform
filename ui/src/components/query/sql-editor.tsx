@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { executeSql, QueryResult, logWorkload, getCatalogTree } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
+import { useAuth } from "@/components/auth/auth-provider";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
 import { addToQueryHistory } from "./query-history";
@@ -39,6 +40,7 @@ const SQL_KEYWORDS = [
 ];
 
 export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRightPanel }: SqlEditorProps) {
+  const { user, isLoading: authLoading } = useAuth();
   const [sqlValue, setSqlValue] = useState(initialSql);
   const [result, setResult] = useState<QueryResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -78,8 +80,10 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSql]);
 
-  // Load table and view names for autocomplete
+  // Load table and view names for autocomplete - reload when auth state changes
   useEffect(() => {
+    if (authLoading) return;
+
     async function loadTablesAndViews() {
       // Load tables and views in parallel
       const [treeResult, viewsResult] = await Promise.all([
@@ -112,7 +116,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       setTableNames(names);
     }
     loadTablesAndViews();
-  }, []);
+  }, [user?.id, authLoading]);
 
   // Custom autocomplete function
   const customAutocompletion = useMemo(() => {

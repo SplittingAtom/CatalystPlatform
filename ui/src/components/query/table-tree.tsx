@@ -42,6 +42,7 @@ import { listViews } from "@/lib/views-api";
 import type { ViewSummary } from "@/types/views";
 import { useDraggable } from "@dnd-kit/core";
 import { CatalogTree, DRAG_TYPES, DragTableData, QueryMode } from "./types";
+import { useAuth } from "@/components/auth/auth-provider";
 
 interface TableTreeProps {
   onTableClick?: (domain: string, database: string, table: string) => void;
@@ -343,6 +344,7 @@ function DraggableViewItem({
 }
 
 export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, mode, onModeChange }: TableTreeProps) {
+  const { user, isLoading: authLoading } = useAuth();
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -351,9 +353,12 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
   const [tableMeta, setTableMeta] = useState<TableMetaCache>({});
 
+  // Reload catalog when auth state changes (user logs in/out)
   useEffect(() => {
-    loadCatalog();
-  }, []);
+    if (!authLoading) {
+      loadCatalog();
+    }
+  }, [user?.id, authLoading]);
 
   async function loadCatalog() {
     setLoading(true);
