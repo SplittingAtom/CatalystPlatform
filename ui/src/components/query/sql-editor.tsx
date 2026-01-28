@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { executeSql, QueryResult, logWorkload, getCatalogTree } from "@/lib/api";
+import { listViews } from "@/lib/views-api";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
 import { addToQueryHistory } from "./query-history";
@@ -77,13 +78,20 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSql]);
 
-  // Load table names for autocomplete
+  // Load table and view names for autocomplete
   useEffect(() => {
-    async function loadTables() {
-      const result = await getCatalogTree();
-      if (result.data) {
-        const names: string[] = [];
-        for (const [catalog, catalogData] of Object.entries(result.data.tree)) {
+    async function loadTablesAndViews() {
+      // Load tables and views in parallel
+      const [treeResult, viewsResult] = await Promise.all([
+        getCatalogTree(),
+        listViews({ limit: 1000 })
+      ]);
+
+      const names: string[] = [];
+
+      // Add tables
+      if (treeResult.data) {
+        for (const [catalog, catalogData] of Object.entries(treeResult.data.tree)) {
           for (const [namespace, nsData] of Object.entries(catalogData.namespaces)) {
             for (const table of nsData.tables) {
               // Use standard Iceberg format: catalog.namespace.table
@@ -91,10 +99,19 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
             }
           }
         }
-        setTableNames(names);
       }
+
+      // Add views
+      if (viewsResult.data?.views) {
+        for (const view of viewsResult.data.views) {
+          // Use same format: catalog.namespace.view_name
+          names.push(`${view.catalog}.${view.namespace}.${view.name}`);
+        }
+      }
+
+      setTableNames(names);
     }
-    loadTables();
+    loadTablesAndViews();
   }, []);
 
   // Custom autocomplete function

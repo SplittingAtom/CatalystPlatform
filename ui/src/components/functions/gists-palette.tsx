@@ -18,10 +18,12 @@ import {
   Table2,
   Search,
   GripVertical,
+  Eye,
 } from "lucide-react";
 import { useDraggable } from "@dnd-kit/core";
 import { listGists } from "@/lib/gists-api";
 import { getCatalogTree } from "@/lib/api";
+import { listViews } from "@/lib/views-api";
 import type { GistSummary } from "@/types/gists";
 
 interface GistsPaletteProps {
@@ -35,7 +37,7 @@ type CatalogTree = Record<
   {
     namespaces: Record<
       string,
-      { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }
+      { tables: string[]; views: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }
     >;
   }
 >;
@@ -105,6 +107,48 @@ function DraggableTableItem({
       <GripVertical className="h-3 w-3 text-muted-foreground cursor-grab" />
       <Table2 className="h-3.5 w-3.5 flex-shrink-0" />
       <span className="truncate">{table}</span>
+    </button>
+  );
+}
+
+// Draggable view item
+function DraggableViewItem({
+  domain,
+  database,
+  view,
+  onInsert,
+}: {
+  domain: string;
+  database: string;
+  view: string;
+  onInsert: (viewPath: string) => void;
+}) {
+  const fullPath = `${domain}.${database}.${view}`;
+
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `view-${fullPath}`,
+    data: {
+      type: "view",
+      viewPath: fullPath,
+      viewName: view,
+      domain,
+      database,
+    },
+  });
+
+  return (
+    <button
+      ref={setNodeRef}
+      onClick={() => onInsert(fullPath)}
+      className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm hover:bg-accent ${
+        isDragging ? "opacity-50" : ""
+      }`}
+      {...attributes}
+      {...listeners}
+    >
+      <GripVertical className="h-3 w-3 text-muted-foreground cursor-grab" />
+      <Eye className="h-3.5 w-3.5 flex-shrink-0 text-purple-500" />
+      <span className="truncate">{view}</span>
     </button>
   );
 }
@@ -180,19 +224,61 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
     fetchGists();
   }, [fetchGists]);
 
-  // Fetch catalog tree
+  // Fetch catalog tree and views
   useEffect(() => {
     const fetchCatalog = async () => {
       setCatalogLoading(true);
-      const result = await getCatalogTree();
-      if (result.data?.tree) {
-        setTree(result.data.tree);
+
+      // Load tree and views in parallel
+      const [treeResult, viewsResult] = await Promise.all([
+        getCatalogTree(),
+        listViews({ limit: 1000 })
+      ]);
+
+      if (treeResult.data?.tree) {
+        // Initialize tree with empty views arrays
+        const treeWithViews: CatalogTree = {};
+        for (const [catalog, data] of Object.entries(treeResult.data.tree)) {
+          treeWithViews[catalog] = {
+            namespaces: {}
+          };
+          for (const [namespace, nsData] of Object.entries(data.namespaces)) {
+            treeWithViews[catalog].namespaces[namespace] = {
+              ...nsData,
+              views: []
+            };
+          }
+        }
+
+        // Add views to tree
+        if (viewsResult.data?.views) {
+          for (const view of viewsResult.data.views) {
+            // Ensure catalog exists in tree
+            if (!treeWithViews[view.catalog]) {
+              treeWithViews[view.catalog] = { namespaces: {} };
+            }
+            // Ensure namespace exists in tree
+            if (!treeWithViews[view.catalog].namespaces[view.namespace]) {
+              treeWithViews[view.catalog].namespaces[view.namespace] = {
+                tables: [],
+                views: []
+              };
+            }
+            // Add view to namespace
+            if (!treeWithViews[view.catalog].namespaces[view.namespace].views.includes(view.name)) {
+              treeWithViews[view.catalog].namespaces[view.namespace].views.push(view.name);
+            }
+          }
+        }
+
+        setTree(treeWithViews);
+
         // Auto-expand first domain if there's only one
-        const domains = Object.keys(result.data.tree);
+        const domains = Object.keys(treeWithViews);
         if (domains.length === 1) {
           setExpandedDomains(new Set([domains[0]]));
           // Auto-expand first namespace too
-          const namespaces = Object.keys(result.data.tree[domains[0]].namespaces);
+          const namespaces = Object.keys(treeWithViews[domains[0]].namespaces);
           if (namespaces.length <= 3) {
             setExpandedDatabases(new Set(namespaces.map((ns) => `${domains[0]}.${ns}`)));
           }
@@ -221,10 +307,18 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
             domain.toLowerCase().includes(query)
         );
 
-        if (filteredTables.length > 0) {
+        const filteredViews = (nsData.views || []).filter(
+          (view) =>
+            view.toLowerCase().includes(query) ||
+            namespace.toLowerCase().includes(query) ||
+            domain.toLowerCase().includes(query)
+        );
+
+        if (filteredTables.length > 0 || filteredViews.length > 0) {
           filteredNamespaces[namespace] = {
             ...nsData,
             tables: filteredTables,
+            views: filteredViews,
           };
         }
       }
@@ -288,14 +382,14 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
             <ChevronRight className="h-4 w-4" />
           )}
           <Database className="h-4 w-4 text-yellow-500" />
-          <span className="font-medium text-sm">Tables</span>
+          <span className="font-medium text-sm">Tables & Views</span>
         </CollapsibleTrigger>
         <CollapsibleContent className="border-b">
           <div className="p-2">
             <div className="relative mb-2">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search tables..."
+                placeholder="Search tables & views..."
                 value={catalogSearch}
                 onChange={(e) => setCatalogSearch(e.target.value)}
                 className="pl-8 h-9 text-sm"
@@ -310,7 +404,7 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
                 </div>
               ) : Object.keys(filteredTree).length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground text-sm">
-                  {catalogSearch ? "No tables match your search" : "No tables found"}
+                  {catalogSearch ? "No tables or views match your search" : "No tables or views found"}
                 </div>
               ) : (
                 <div className="space-y-0.5">
@@ -366,23 +460,33 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
                                       <span className="text-sm">{namespace}</span>
                                     </button>
 
-                                    {/* Tables */}
+                                    {/* Tables and Views */}
                                     {expandedDatabases.has(nsKey) && (
                                       <div className="ml-4 space-y-0.5">
+                                        {/* Tables */}
                                         {[...nsData.tables]
                                           .sort((a, b) => a.localeCompare(b))
-                                          .map((table) => {
-                                            const [catalogName, namespaceName] = namespace.split(".");
-                                            return (
-                                              <DraggableTableItem
-                                                key={`${domain}.${namespace}.${table}`}
-                                                domain={catalogName}
-                                                database={namespaceName}
-                                                table={table}
-                                                onInsert={onInsertTable}
-                                              />
-                                            );
-                                          })}
+                                          .map((table) => (
+                                            <DraggableTableItem
+                                              key={`${domain}.${namespace}.${table}`}
+                                              domain={domain}
+                                              database={namespace}
+                                              table={table}
+                                              onInsert={onInsertTable}
+                                            />
+                                          ))}
+                                        {/* Views */}
+                                        {(nsData.views || [])
+                                          .sort((a, b) => a.localeCompare(b))
+                                          .map((view) => (
+                                            <DraggableViewItem
+                                              key={`${domain}.${namespace}.view.${view}`}
+                                              domain={domain}
+                                              database={namespace}
+                                              view={view}
+                                              onInsert={onInsertTable}
+                                            />
+                                          ))}
                                       </div>
                                     )}
                                   </div>
@@ -459,7 +563,7 @@ export function GistsPalette({ onInsertCode, onInsertTable }: GistsPaletteProps)
 
       {/* Help text */}
       <div className="p-2 border-t text-[10px] text-muted-foreground">
-        Click or drag tables to insert{" "}
+        Click or drag tables/views to insert{" "}
         <code className="bg-muted px-1 rounded">load_table()</code>
       </div>
     </div>
