@@ -44,6 +44,7 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 - BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
 - Functions: `functions`, `function_versions`, `function_executions`, `function_group_access`
+- Views: `views`, `view_schemas`, `view_versions`, `view_version_log`, `view_tags`, `view_tag_associations`, `view_group_access`, `view_stars`
 - Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
 - Reactors: `reactors`, `workloads`
 
@@ -210,6 +211,7 @@ All data endpoints return JSON with columnar data:
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
 | [docs/functions.md](docs/functions.md) | Python functions and playground mode |
+| [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
 
 ## Subdirectory Instructions
