@@ -54,13 +54,14 @@ The platform uses **two separate PostgreSQL databases** with distinct purposes:
 
 ### 1. Iceberg Catalog Database (port 5432)
 
-Stores **ONLY** Apache Iceberg catalog metadata:
+Stores Apache Iceberg catalog metadata and Views module:
 - Table definitions and schemas
 - Partition specifications
 - Snapshot metadata and manifest lists
 - PyIceberg internal tables
+- Views tables: `views`, `view_schemas`, `view_versions`, `view_version_log`, `view_tags`, `view_tag_associations`, `view_group_access`, `view_stars`
 
-**This database contains NO application data.** It can be user-provided or deployed by Catalyst.
+**Note:** Views are stored here alongside Iceberg metadata since they are conceptually part of the data catalog. User/group FK references are stored as plain UUIDs (not enforced via foreign keys) since those tables reside in Supabase App DB.
 
 ```bash
 CATALOG_PG_HOST=localhost

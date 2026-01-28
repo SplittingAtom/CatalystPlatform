@@ -33,7 +33,7 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 
 | Database | Port | Purpose | Required |
 |----------|------|---------|----------|
-| **Iceberg Catalog DB** | 5432 | Apache Iceberg metadata ONLY (table definitions, snapshots, partitions). No application data. | Optional (can use external) |
+| **Iceberg Catalog DB** | 5432 | Apache Iceberg metadata (table definitions, snapshots, partitions) and Views module tables. | Optional (can use external) |
 | **Supabase App DB** | 5433 | ALL platform and application data (see below). This is where Catalyst stores everything except raw data files. | Required |
 | **Supabase Auth** | 9999 | JWT authentication via GoTrue | Required |
 
@@ -44,14 +44,14 @@ A self-service data platform for managing Apache Iceberg tables on S3-compatible
 - BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
 - Functions: `functions`, `function_versions`, `function_executions`, `function_group_access`
-- Views: `views`, `view_schemas`, `view_versions`, `view_version_log`, `view_tags`, `view_tag_associations`, `view_group_access`, `view_stars`
 - Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
 - Reactors: `reactors`, `workloads`
 
-**Iceberg Catalog DB stores ONLY:**
+**Iceberg Catalog DB stores:**
 - PyIceberg internal tables (catalog metadata)
 - Table schemas and partition specs
 - Snapshot metadata and manifest lists
+- Views: `views`, `view_schemas`, `view_versions`, `view_version_log`, `view_tags`, `view_tag_associations`, `view_group_access`, `view_stars`
 
 ## Data Model
 

@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.middleware.auth import get_current_user
-from config.settings import get_app_db_uri
+from config.settings import get_app_db_uri, get_catalog_db_uri
 from core.views_repository import ViewsRepository
 from models.auth import CurrentUser
 from models.views import (
@@ -33,14 +33,18 @@ _repository: Optional[ViewsRepository] = None
 
 
 def get_repository() -> ViewsRepository:
-    """Get or create the Views repository instance."""
+    """Get or create the Views repository instance.
+
+    Note: Views are stored in the Iceberg Catalog DB (port 5432),
+    not the Supabase App DB (port 5433).
+    """
     global _repository
     if _repository is None:
-        connection_string = get_app_db_uri()
+        connection_string = get_catalog_db_uri()
         if not connection_string:
             raise HTTPException(
                 status_code=500,
-                detail="Application database not configured",
+                detail="Catalog database not configured",
             )
         _repository = ViewsRepository(connection_string)
     return _repository

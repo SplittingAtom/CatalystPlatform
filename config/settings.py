@@ -668,6 +668,24 @@ def get_app_db_uri() -> Optional[str]:
     return _build_config_db_uri()
 
 
+def get_catalog_db_uri() -> Optional[str]:
+    """Get the catalog database URI (Iceberg PostgreSQL).
+
+    This is the database that stores Iceberg catalog metadata and
+    views-related tables. Separate from the Supabase App DB.
+    """
+    settings = get_settings()
+    catalog = settings.catalog
+
+    if not catalog.pg_password:
+        return None
+
+    return (
+        f"postgresql://{catalog.pg_user}:{catalog.pg_password}"
+        f"@{catalog.pg_host}:{catalog.pg_port}/{catalog.pg_database}"
+    )
+
+
 def get_hybrid_loader() -> HybridConfigLoader:
     """Get or create the hybrid configuration loader."""
     global _hybrid_loader

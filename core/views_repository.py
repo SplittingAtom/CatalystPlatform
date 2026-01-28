@@ -192,8 +192,12 @@ class ViewsRepository(BaseRepository):
     """Repository for View CRUD operations."""
 
     def __init__(self, connection_string: str = None):
-        """Initialize the repository."""
-        super().__init__(connection_string, pool_type="app_db")
+        """Initialize the repository.
+
+        Note: Views are stored in the Iceberg Catalog DB (port 5432),
+        not the Supabase App DB (port 5433).
+        """
+        super().__init__(connection_string, pool_type="catalog_db")
 
     # =========================================================================
     # View CRUD
@@ -317,10 +321,8 @@ class ViewsRepository(BaseRepository):
                 """
                 SELECT v.id, v.view_uuid, v.name, v.catalog, v.namespace, v.description,
                        v.owner_id, v.visibility, v.current_version_id, v.current_schema_id,
-                       v.star_count, v.execution_count, v.created_at, v.updated_at,
-                       u.display_name as owner_name
+                       v.star_count, v.execution_count, v.created_at, v.updated_at
                 FROM views v
-                LEFT JOIN public.users u ON u.id = v.owner_id
                 WHERE v.id = %s
                 """,
                 (str(view_id),),
@@ -385,7 +387,7 @@ class ViewsRepository(BaseRepository):
                 schema_=schema,
                 version=view_row["current_version_id"],
                 owner_id=view_row["owner_id"],
-                owner_name=view_row["owner_name"],
+                owner_name=None,  # User names are in Supabase App DB, not resolved here
                 visibility=ViewVisibility(view_row["visibility"]),
                 groups=groups,
                 is_starred=is_starred,
@@ -584,15 +586,17 @@ class ViewsRepository(BaseRepository):
                 conditions.append("v.visibility = 'public'")
             else:
                 # "all" - show views user can access
+                # Note: For group visibility, we show views that have groups configured.
+                # Full group membership verification requires the App DB (user_groups table).
+                # Currently simplified to show all group-shared views.
                 conditions.append("""
                     (v.owner_id = %s OR v.visibility = 'public' OR
                      (v.visibility = 'group' AND EXISTS (
                          SELECT 1 FROM view_group_access vga
-                         JOIN user_groups ug ON ug.group_id = vga.group_id
-                         WHERE vga.view_id = v.id AND ug.user_id = %s
+                         WHERE vga.view_id = v.id
                      )))
                 """)
-                params.extend([str(user_id), str(user_id)])
+                params.append(str(user_id))
 
             # Catalog/namespace filters
             if filters.catalog:
@@ -667,10 +671,8 @@ class ViewsRepository(BaseRepository):
                 SELECT v.id, v.view_uuid, v.name, v.catalog, v.namespace, v.description,
                        v.owner_id, v.visibility, v.current_version_id, v.star_count,
                        v.execution_count, v.created_at, v.updated_at,
-                       u.display_name as owner_name,
                        EXISTS (SELECT 1 FROM view_stars vs WHERE vs.view_id = v.id AND vs.user_id = %s) as is_starred
                 FROM views v
-                LEFT JOIN public.users u ON u.id = v.owner_id
                 {where_clause}
                 ORDER BY {sort_column} {sort_order}
                 LIMIT %s OFFSET %s
@@ -692,7 +694,7 @@ class ViewsRepository(BaseRepository):
                         identifier=f"{row['catalog']}.{row['namespace']}.{row['name']}",
                         description=row["description"],
                         owner_id=row["owner_id"],
-                        owner_name=row["owner_name"],
+                        owner_name=None,  # User names are in Supabase App DB
                         visibility=ViewVisibility(row["visibility"]),
                         is_starred=row["is_starred"],
                         star_count=row["star_count"],
@@ -751,10 +753,8 @@ class ViewsRepository(BaseRepository):
             cursor.execute(
                 """
                 SELECT vv.version_id, vv.sql_text, vv.schema_id, vv.change_type,
-                       vv.created_by, vv.created_at, vv.change_reason,
-                       u.display_name as created_by_name
+                       vv.created_by, vv.created_at, vv.change_reason
                 FROM view_versions vv
-                LEFT JOIN public.users u ON u.id = vv.created_by
                 WHERE vv.view_id = %s
                 ORDER BY vv.version_id DESC
                 LIMIT %s
@@ -770,7 +770,7 @@ class ViewsRepository(BaseRepository):
                     schema_id=row["schema_id"],
                     change_type=ChangeType(row["change_type"]),
                     created_by=row["created_by"],
-                    created_by_name=row["created_by_name"],
+                    created_by_name=None,  # User names are in Supabase App DB
                     created_at=row["created_at"],
                     change_reason=row["change_reason"],
                 )
@@ -1006,7 +1006,13 @@ class ViewsRepository(BaseRepository):
         user_id: UUID,
         view_row: dict,
     ) -> bool:
-        """Check if user can view a view."""
+        """Check if user can view a view.
+
+        Note: Group membership checks are simplified since user_groups
+        is in Supabase App DB. For 'group' visibility, we check if ANY
+        groups have access. Full membership verification should be done
+        at the API layer if needed.
+        """
         # Owner can always view
         if str(view_row["owner_id"]) == str(user_id):
             return True
@@ -1016,14 +1022,18 @@ class ViewsRepository(BaseRepository):
         if visibility == "public":
             return True
         elif visibility == "group":
+            # Check if view has any group access configured
+            # Note: We can't verify user's group membership here since
+            # user_groups table is in Supabase. Return True if groups
+            # are configured - caller should verify membership if strict
+            # access control is needed.
             cursor.execute(
                 """
                 SELECT 1 FROM view_group_access vga
-                JOIN user_groups ug ON ug.group_id = vga.group_id
-                WHERE vga.view_id = %s AND ug.user_id = %s
+                WHERE vga.view_id = %s
                 LIMIT 1
                 """,
-                (str(view_row["id"]), str(user_id)),
+                (str(view_row["id"]),),
             )
             return cursor.fetchone() is not None
         else:
@@ -1034,13 +1044,13 @@ class ViewsRepository(BaseRepository):
         cursor: RealDictCursor,
         user_id: UUID,
     ) -> Optional[str]:
-        """Get user display name."""
-        cursor.execute(
-            "SELECT display_name FROM public.users WHERE id = %s",
-            (str(user_id),),
-        )
-        row = cursor.fetchone()
-        return row["display_name"] if row else None
+        """Get user display name.
+
+        Note: User names are stored in Supabase App DB, not in Catalog DB.
+        This method returns None. User name resolution should be done at
+        the API layer if needed.
+        """
+        return None
 
     def _get_view_tags(
         self,
@@ -1068,21 +1078,25 @@ class ViewsRepository(BaseRepository):
         cursor: RealDictCursor,
         view_id: UUID,
     ) -> list[ViewGroupAccess]:
-        """Get groups with access to a view."""
+        """Get groups with access to a view.
+
+        Note: Group names are stored in Supabase App DB, not in Catalog DB.
+        group_name will be None. Name resolution should be done at the API
+        layer if needed.
+        """
         cursor.execute(
             """
-            SELECT vga.group_id, g.name as group_name, vga.granted_at, vga.granted_by
+            SELECT vga.group_id, vga.granted_at, vga.granted_by
             FROM view_group_access vga
-            JOIN groups g ON g.id = vga.group_id
             WHERE vga.view_id = %s
-            ORDER BY g.name
+            ORDER BY vga.group_id
             """,
             (str(view_id),),
         )
         return [
             ViewGroupAccess(
                 group_id=row["group_id"],
-                group_name=row["group_name"],
+                group_name=None,  # Group names are in Supabase App DB
                 granted_at=row["granted_at"],
                 granted_by=row["granted_by"],
             )

@@ -1,5 +1,6 @@
-"""Data query functions for reading from Iceberg tables."""
+"""Data query functions for reading from Iceberg tables and views."""
 
+import logging
 import math
 import re
 from datetime import datetime
@@ -18,6 +19,8 @@ from pyiceberg.expressions import (
 )
 
 from core.catalog import Catalog
+
+logger = logging.getLogger(__name__)
 
 
 def sanitize_for_json(data: dict[str, Any]) -> dict[str, Any]:
@@ -247,12 +250,147 @@ def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
     return matched_tables
 
 
+def _get_available_views() -> dict[str, str]:
+    """
+    Get all available views from the views repository.
+
+    Returns:
+        Dict mapping view identifier (catalog.namespace.name) to view SQL
+    """
+    try:
+        from config.settings import get_catalog_db_uri
+        from core.views_repository import ViewsRepository
+
+        connection_string = get_catalog_db_uri()
+        if not connection_string:
+            return {}
+
+        repo = ViewsRepository(connection_string)
+
+        # Get all views (we need a way to list all views without user filtering)
+        # Use a direct query to get all public views and their SQL
+        views_sql = {}
+        with repo._get_cursor() as cursor:
+            cursor.execute("""
+                SELECT v.catalog, v.namespace, v.name, vv.sql_text
+                FROM views v
+                JOIN view_versions vv ON vv.view_id = v.id
+                    AND vv.version_id = v.current_version_id
+            """)
+            for row in cursor.fetchall():
+                identifier = f"{row['catalog']}.{row['namespace']}.{row['name']}"
+                views_sql[identifier.lower()] = row['sql_text']
+
+        return views_sql
+    except Exception as e:
+        logger.debug(f"Could not load views: {e}")
+        return {}
+
+
+def _expand_view_references(sql: str, available_views: dict[str, str]) -> tuple[str, set[str]]:
+    """
+    Expand view references in SQL to their underlying SQL as CTEs.
+
+    Args:
+        sql: Original SQL query
+        available_views: Dict mapping view identifier to view SQL
+
+    Returns:
+        Tuple of (expanded SQL with CTEs, set of tables referenced by views)
+    """
+    if not available_views:
+        return sql, set()
+
+    # Normalize SQL for parsing (remove string literals and comments)
+    normalized = re.sub(r"'[^']*'", "''", sql)  # Remove string literals
+    normalized = re.sub(r"--[^\n]*", "", normalized)  # Remove line comments
+    normalized = re.sub(r"/\*.*?\*/", "", normalized, flags=re.DOTALL)  # Remove block comments
+
+    # Find all potential 3-part identifiers
+    three_part_pattern = r'\b([a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*)\b'
+
+    view_refs_found: dict[str, str] = {}  # identifier -> alias-safe name
+    tables_from_views: set[str] = set()
+
+    for match in re.finditer(three_part_pattern, normalized, re.IGNORECASE):
+        ref = match.group(1).lower()
+        if ref in available_views:
+            # Found a view reference
+            view_sql = available_views[ref]
+            # Create a safe CTE alias (replace dots with underscores)
+            cte_alias = ref.replace(".", "_")
+            view_refs_found[ref] = cte_alias
+
+            # Extract table references from the view's SQL to ensure they're loaded
+            # Recursively check for nested views too
+            nested_refs = _extract_nested_table_refs(view_sql, available_views)
+            tables_from_views.update(nested_refs)
+
+    if not view_refs_found:
+        return sql, set()
+
+    # Build CTEs for each view
+    cte_parts = []
+    for view_id, cte_alias in view_refs_found.items():
+        view_sql = available_views[view_id]
+        cte_parts.append(f'"{cte_alias}" AS ({view_sql})')
+
+    # Replace view references with CTE aliases in the original SQL
+    modified_sql = sql
+    for view_id, cte_alias in view_refs_found.items():
+        # Replace all occurrences (case-insensitive)
+        pattern = re.compile(re.escape(view_id), re.IGNORECASE)
+        modified_sql = pattern.sub(f'"{cte_alias}"', modified_sql)
+
+    # Prepend CTEs to the SQL
+    cte_clause = "WITH " + ",\n     ".join(cte_parts)
+    expanded_sql = f"{cte_clause}\n{modified_sql}"
+
+    logger.info(f"Expanded {len(view_refs_found)} view(s) in query")
+    return expanded_sql, tables_from_views
+
+
+def _extract_nested_table_refs(view_sql: str, available_views: dict[str, str]) -> set[str]:
+    """
+    Extract table references from view SQL, handling nested views.
+
+    Returns set of actual table identifiers (not views).
+    """
+    # Pattern for 3-part identifiers
+    three_part_pattern = r'\b([a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*)\b'
+
+    tables: set[str] = set()
+    visited_views: set[str] = set()
+
+    def extract_recursive(sql: str):
+        normalized = re.sub(r"'[^']*'", "''", sql)
+        normalized = re.sub(r"--[^\n]*", "", normalized)
+        normalized = re.sub(r"/\*.*?\*/", "", normalized, flags=re.DOTALL)
+
+        for match in re.finditer(three_part_pattern, normalized, re.IGNORECASE):
+            ref = match.group(1).lower()
+            if ref in available_views:
+                # It's a view - recurse into its SQL
+                if ref not in visited_views:
+                    visited_views.add(ref)
+                    extract_recursive(available_views[ref])
+            else:
+                # It's a table
+                tables.add(ref)
+
+    extract_recursive(view_sql)
+    return tables
+
+
 def query_sql(
     catalog: Catalog,
     sql: str,
 ) -> pa.Table:
     """
     Execute a SQL query using DuckDB against the catalog.
+
+    Supports both Iceberg tables and Catalyst views. View references are
+    automatically expanded to their underlying SQL as CTEs before execution.
 
     Args:
         catalog: The catalog instance
@@ -262,8 +400,9 @@ def query_sql(
         PyArrow Table with query results
 
     Note:
-        Tables are referenced using standard SQL three-level notation:
+        Tables and views are referenced using standard SQL three-level notation:
         catalog.namespace.table (e.g., baseball.bronze.batting)
+        catalog.namespace.view (e.g., baseball.mlb.pitchers)
 
         The Iceberg hierarchy maps directly to DuckDB:
         - Iceberg database -> DuckDB database (attached)
@@ -271,20 +410,30 @@ def query_sql(
         - Iceberg table -> DuckDB table
         - Full reference: catalog.namespace.table
 
-        Performance: Only tables referenced in the SQL query are loaded,
-        not the entire catalog.
+        Views: When a view reference is detected, it is expanded to a CTE
+        containing the view's SQL. Tables referenced by the view are also
+        loaded automatically.
+
+        Performance: Only tables referenced in the SQL query (including
+        tables referenced by views) are loaded, not the entire catalog.
 
         Memory Limits: DuckDB is configured with memory limits from settings
         to prevent out-of-memory issues. See DUCKDB_MEMORY_LIMIT env var.
     """
-    import logging
     import duckdb
     from config.settings import get_duckdb_config
 
-    logger = logging.getLogger(__name__)
-
     # Get DuckDB configuration
     duckdb_config = get_duckdb_config()
+
+    # Expand view references before processing
+    # This converts view references to CTEs with their underlying SQL
+    available_views = _get_available_views()
+    expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
+
+    if expanded_sql != sql:
+        logger.debug(f"Expanded SQL:\n{expanded_sql}")
+        sql = expanded_sql
 
     # Create DuckDB connection with configuration FIRST (before any catalog operations)
     # This allows simple queries like "SELECT 1" to work without loading tables
@@ -301,7 +450,8 @@ def query_sql(
         sql_upper = sql.upper()
         has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
 
-        referenced_tables: set[str] = set()
+        # Start with tables referenced by views
+        referenced_tables: set[str] = set(tables_from_views)
 
         if has_table_refs:
             # Only enumerate catalog tables if SQL appears to reference them
