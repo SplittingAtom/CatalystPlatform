@@ -3,10 +3,13 @@
 import { useState, useEffect, useCallback } from "react";
 import {
   BarChart3,
+  Code2,
   Database,
   Eye,
+  FileCode,
   Loader2,
   Palette,
+  Play,
   RefreshCw,
   Settings2,
   X,
@@ -15,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -25,10 +29,13 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { updateChart, executeChart, getChartSchema } from "@/lib/bi-api";
+import { updateChart, executeChart, getChartSchema, attachGistToChart } from "@/lib/bi-api";
+import { listSqlGists, getGist } from "@/lib/gists-api";
 import { useDashboardEditor } from "../dashboard-editor-context";
-import type { Chart, ChartConfig, ChartSchemaResponse } from "@/types/bi";
+import type { Chart, ChartConfig, ChartSchemaResponse, DataSource, SqlDataSource, GistDataSource } from "@/types/bi";
+import type { GistSummary } from "@/types/gists";
 
 // ============================================================================
 // Section Component
@@ -71,24 +78,6 @@ function EmptyState() {
 }
 
 // ============================================================================
-// Needs Data Source State
-// ============================================================================
-
-function NeedsDataSourceState() {
-  return (
-    <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center">
-      <Database className="h-10 w-10 text-muted-foreground" />
-      <div>
-        <h3 className="font-medium mb-1">No Data Source</h3>
-        <p className="text-sm text-muted-foreground">
-          Drop a saved SQL query onto this chart to populate it with data
-        </p>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
 // Chart Properties Panel
 // ============================================================================
 
@@ -99,19 +88,57 @@ export function ChartPropertiesPanel() {
   const [isLoadingSchema, setIsLoadingSchema] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Load schema when chart changes
+  // Data source state
+  const [dataSourceType, setDataSourceType] = useState<"sql" | "gist">("sql");
+  const [sqlQuery, setSqlQuery] = useState("");
+  const [selectedGistId, setSelectedGistId] = useState<string | null>(null);
+  const [availableGists, setAvailableGists] = useState<GistSummary[]>([]);
+  const [isLoadingGists, setIsLoadingGists] = useState(false);
+  const [isExecuting, setIsExecuting] = useState(false);
+  const [dataSourceChanged, setDataSourceChanged] = useState(false);
+
+  // Load available SQL gists
+  useEffect(() => {
+    async function loadGists() {
+      setIsLoadingGists(true);
+      const result = await listSqlGists({ limit: 100 });
+      if (result.data) {
+        setAvailableGists(result.data.gists);
+      }
+      setIsLoadingGists(false);
+    }
+    loadGists();
+  }, []);
+
+  // Load schema and initialize data source when chart changes
   useEffect(() => {
     if (!selectedChart) {
       setSchema(null);
       setLocalConfig({});
+      setSqlQuery("");
+      setSelectedGistId(null);
+      setDataSourceType("sql");
+      setDataSourceChanged(false);
       return;
     }
 
-    // Check if chart has a data source
+    // Initialize data source from chart
     const dataSource = selectedChart.data_source;
+    if (dataSource?.type === "gist") {
+      setDataSourceType("gist");
+      setSelectedGistId((dataSource as GistDataSource).gist_id || null);
+      setSqlQuery((dataSource as GistDataSource).resolved_sql || "");
+    } else if (dataSource?.type === "sql") {
+      setDataSourceType("sql");
+      const sql = (dataSource as SqlDataSource).sql || "";
+      setSqlQuery(sql.startsWith("--") ? "" : sql);
+      setSelectedGistId(null);
+    }
+
+    // Check if chart has a valid data source
     const hasDataSource =
       dataSource?.type === "gist" ||
-      (dataSource?.type === "sql" && !(dataSource as { sql?: string }).sql?.startsWith("--"));
+      (dataSource?.type === "sql" && !(dataSource as SqlDataSource).sql?.startsWith("--"));
 
     if (!hasDataSource) {
       setSchema(null);
@@ -133,7 +160,82 @@ export function ChartPropertiesPanel() {
 
     // Initialize local config from chart
     setLocalConfig(selectedChart.chart_config || {});
+    setDataSourceChanged(false);
   }, [selectedChart, dispatch]);
+
+  // Apply data source changes
+  const applyDataSource = useCallback(async () => {
+    if (!selectedChart) return;
+
+    setIsExecuting(true);
+
+    try {
+      if (dataSourceType === "gist" && selectedGistId) {
+        // Attach gist to chart
+        const result = await attachGistToChart(selectedChart.id, {
+          gist_id: selectedGistId,
+        });
+        if (result.data) {
+          // Update chart in state
+          const chartResult = await updateChart(selectedChart.id, {});
+          if (chartResult.data) {
+            dispatch({ type: "UPDATE_CHART", payload: { chartId: selectedChart.id, chart: chartResult.data } });
+          }
+          // Refresh schema
+          const schemaResult = await getChartSchema(selectedChart.id);
+          if (schemaResult.data) {
+            setSchema(schemaResult.data);
+            dispatch({
+              type: "SET_CHART_SCHEMA",
+              payload: { chartId: selectedChart.id, schema: schemaResult.data },
+            });
+          }
+          // Execute to get data
+          const execResult = await executeChart(selectedChart.id);
+          if (execResult.data) {
+            dispatch({
+              type: "SET_CHART_DATA",
+              payload: { chartId: selectedChart.id, data: execResult.data },
+            });
+          }
+        }
+      } else if (dataSourceType === "sql" && sqlQuery.trim()) {
+        // Update with SQL data source
+        const newDataSource: SqlDataSource = {
+          type: "sql",
+          sql: sqlQuery,
+        };
+        const result = await updateChart(selectedChart.id, {
+          data_source: newDataSource,
+        });
+        if (result.data) {
+          dispatch({ type: "UPDATE_CHART", payload: { chartId: selectedChart.id, chart: result.data } });
+          // Refresh schema
+          const schemaResult = await getChartSchema(selectedChart.id);
+          if (schemaResult.data) {
+            setSchema(schemaResult.data);
+            dispatch({
+              type: "SET_CHART_SCHEMA",
+              payload: { chartId: selectedChart.id, schema: schemaResult.data },
+            });
+          }
+          // Execute to get data
+          const execResult = await executeChart(selectedChart.id);
+          if (execResult.data) {
+            dispatch({
+              type: "SET_CHART_DATA",
+              payload: { chartId: selectedChart.id, data: execResult.data },
+            });
+          }
+        }
+      }
+      setDataSourceChanged(false);
+    } catch (error) {
+      console.error("Failed to apply data source:", error);
+    } finally {
+      setIsExecuting(false);
+    }
+  }, [selectedChart, dataSourceType, selectedGistId, sqlQuery, dispatch]);
 
   // Save config changes
   const saveConfig = useCallback(async () => {
@@ -188,26 +290,11 @@ export function ChartPropertiesPanel() {
     );
   }
 
-  // Check if chart has a data source
+  // Check if chart has a valid data source
   const dataSource = selectedChart.data_source;
   const hasDataSource =
     dataSource?.type === "gist" ||
-    (dataSource?.type === "sql" && !(dataSource as { sql?: string }).sql?.startsWith("--"));
-
-  if (!hasDataSource) {
-    return (
-      <div className="h-full border-l border-border bg-muted/30">
-        {/* Header */}
-        <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-          <h3 className="text-sm font-semibold truncate">{selectedChart.name}</h3>
-          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => selectChart(null)}>
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-        <NeedsDataSourceState />
-      </div>
-    );
-  }
+    (dataSource?.type === "sql" && !(dataSource as SqlDataSource).sql?.startsWith("--"));
 
   return (
     <div className="h-full flex flex-col border-l border-border bg-muted/30">
@@ -222,20 +309,113 @@ export function ChartPropertiesPanel() {
       {/* Content */}
       <ScrollArea className="flex-1">
         <div className="p-4 space-y-6">
-          {/* Data Source Info */}
+          {/* Data Source Configuration */}
           <Section title="Data Source" icon={Database}>
-            <div className="p-3 rounded-md bg-muted/50 border">
-              {dataSource?.type === "gist" && (
-                <p className="text-sm truncate">
-                  SQL Gist: {(dataSource as { gist_id?: string }).gist_id?.slice(0, 8)}...
-                </p>
+            <Tabs
+              value={dataSourceType}
+              onValueChange={(v) => {
+                setDataSourceType(v as "sql" | "gist");
+                setDataSourceChanged(true);
+              }}
+              className="w-full"
+            >
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="sql" className="text-xs">
+                  <Code2 className="h-3 w-3 mr-1" />
+                  SQL Query
+                </TabsTrigger>
+                <TabsTrigger value="gist" className="text-xs">
+                  <FileCode className="h-3 w-3 mr-1" />
+                  SQL Gist
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="sql" className="space-y-3 mt-3">
+                <div className="space-y-2">
+                  <Label className="text-xs">SQL Query</Label>
+                  <Textarea
+                    value={sqlQuery}
+                    onChange={(e) => {
+                      setSqlQuery(e.target.value);
+                      setDataSourceChanged(true);
+                    }}
+                    placeholder="SELECT * FROM catalog.namespace.table LIMIT 1000"
+                    className="font-mono text-xs min-h-[120px] resize-y"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Use three-part table names: catalog.namespace.table
+                  </p>
+                </div>
+              </TabsContent>
+
+              <TabsContent value="gist" className="space-y-3 mt-3">
+                <div className="space-y-2">
+                  <Label className="text-xs">Select SQL Gist</Label>
+                  {isLoadingGists ? (
+                    <div className="flex items-center justify-center py-4">
+                      <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                    </div>
+                  ) : (
+                    <Select
+                      value={selectedGistId || ""}
+                      onValueChange={async (v) => {
+                        setSelectedGistId(v || null);
+                        setDataSourceChanged(true);
+                        // Fetch full gist content when selected
+                        if (v) {
+                          const result = await getGist(v);
+                          if (result.data) {
+                            setSqlQuery(result.data.content);
+                          }
+                        } else {
+                          setSqlQuery("");
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="h-9">
+                        <SelectValue placeholder="Choose a saved query..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {availableGists.map((gist) => (
+                          <SelectItem key={gist.id} value={gist.id}>
+                            <span className="truncate">{gist.title}</span>
+                          </SelectItem>
+                        ))}
+                        {availableGists.length === 0 && (
+                          <div className="p-2 text-xs text-muted-foreground text-center">
+                            No SQL gists found
+                          </div>
+                        )}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
+                {selectedGistId && sqlQuery && (
+                  <div className="space-y-2">
+                    <Label className="text-xs">Query Preview</Label>
+                    <div className="p-2 rounded-md bg-muted/50 border font-mono text-xs max-h-[100px] overflow-auto whitespace-pre-wrap">
+                      {sqlQuery}
+                    </div>
+                  </div>
+                )}
+              </TabsContent>
+            </Tabs>
+
+            {/* Apply Data Source Button */}
+            <Button
+              variant={dataSourceChanged ? "default" : "outline"}
+              size="sm"
+              className="w-full mt-3"
+              onClick={applyDataSource}
+              disabled={isExecuting || (!sqlQuery.trim() && !selectedGistId)}
+            >
+              {isExecuting ? (
+                <Loader2 className="mr-2 h-3 w-3 animate-spin" />
+              ) : (
+                <Play className="mr-2 h-3 w-3" />
               )}
-              {dataSource?.type === "sql" && (
-                <p className="text-sm text-muted-foreground truncate">
-                  {(dataSource as { sql?: string }).sql?.slice(0, 50)}...
-                </p>
-              )}
-            </div>
+              {dataSourceChanged ? "Apply & Execute" : "Re-execute Query"}
+            </Button>
           </Section>
 
           <Separator />
@@ -908,6 +1088,10 @@ export function ChartPropertiesPanel() {
                   </p>
                 )}
               </div>
+            ) : !hasDataSource ? (
+              <p className="text-sm text-muted-foreground">
+                Configure a data source above to see field mapping options.
+              </p>
             ) : (
               <p className="text-sm text-muted-foreground">Unable to load schema</p>
             )}
