@@ -1,5 +1,6 @@
 """Data exploration endpoints with filtering, sorting, and pagination."""
 
+from datetime import datetime
 from typing import Any, Optional, Union
 
 import pyarrow as pa
@@ -44,6 +45,9 @@ class DataExploreRequest(BaseModel):
     sort_desc: Optional[list[bool]] = None
     limit: int = 1000
     offset: int = 0
+    # Time travel parameters
+    snapshot_id: Optional[int] = None
+    as_of: Optional[str] = None  # ISO timestamp
 
 
 def _parse_filter_value(value_str: str) -> Any:
@@ -140,21 +144,66 @@ def explore_data_get(
     sort: Optional[str] = Query(None, description="Comma-separated columns (prefix with - for desc)"),
     limit: int = Query(1000, ge=1, le=10000),
     offset: int = Query(0, ge=0),
+    snapshot_id: Optional[int] = Query(None, description="Query at specific snapshot ID (time travel)"),
+    as_of: Optional[str] = Query(None, description="Query as of ISO timestamp (time travel)"),
 ):
     """
     Explore table data with filtering, sorting, and pagination.
+
+    Time Travel:
+    - snapshot_id: Query at a specific snapshot ID
+    - as_of: Query as of a timestamp (e.g., "2024-01-15T12:00:00Z")
 
     Filter syntax: column:operator:value
 
     Operators: eq, ne, gt, gte, lt, lte, contains, startswith, endswith, in, isnull, notnull, between
     """
+    if snapshot_id and as_of:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot specify both snapshot_id and as_of"
+        )
+
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
     try:
         iceberg_table = catalog.get_table(table_identifier)
-        arrow_table = iceberg_table.scan().to_arrow()
+
+        # Build scan kwargs with time travel if specified
+        scan_kwargs = {}
+
+        if snapshot_id:
+            # Validate snapshot exists
+            valid_ids = {s.snapshot_id for s in iceberg_table.snapshots()}
+            if snapshot_id not in valid_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Snapshot {snapshot_id} not found. Valid: {sorted(valid_ids)}"
+                )
+            scan_kwargs["snapshot_id"] = snapshot_id
+        elif as_of:
+            # Parse timestamp and resolve to snapshot
+            try:
+                as_of_dt = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid timestamp format: {as_of}. Use ISO format."
+                )
+
+            resolved_id = catalog.get_snapshot_at_timestamp(table_identifier, as_of_dt)
+            if resolved_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"No snapshot found for timestamp {as_of}"
+                )
+            scan_kwargs["snapshot_id"] = resolved_id
+
+        arrow_table = iceberg_table.scan(**scan_kwargs).to_arrow()
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
@@ -237,14 +286,58 @@ def explore_data_post(
     table_name: str,
     request: DataExploreRequest,
 ):
-    """Explore table data with complex filters via POST body."""
+    """Explore table data with complex filters via POST body.
+
+    Time Travel:
+    - snapshot_id: Query at a specific snapshot ID
+    - as_of: Query as of an ISO timestamp (e.g., "2024-01-15T12:00:00Z")
+    """
+    if request.snapshot_id and request.as_of:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot specify both snapshot_id and as_of"
+        )
+
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
     try:
         iceberg_table = catalog.get_table(table_identifier)
-        arrow_table = iceberg_table.scan().to_arrow()
+
+        # Build scan kwargs with time travel if specified
+        scan_kwargs = {}
+
+        if request.snapshot_id:
+            # Validate snapshot exists
+            valid_ids = {s.snapshot_id for s in iceberg_table.snapshots()}
+            if request.snapshot_id not in valid_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Snapshot {request.snapshot_id} not found. Valid: {sorted(valid_ids)}"
+                )
+            scan_kwargs["snapshot_id"] = request.snapshot_id
+        elif request.as_of:
+            # Parse timestamp and resolve to snapshot
+            try:
+                as_of_dt = datetime.fromisoformat(request.as_of.replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid timestamp format: {request.as_of}. Use ISO format."
+                )
+
+            resolved_id = catalog.get_snapshot_at_timestamp(table_identifier, as_of_dt)
+            if resolved_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"No snapshot found for timestamp {request.as_of}"
+                )
+            scan_kwargs["snapshot_id"] = resolved_id
+
+        arrow_table = iceberg_table.scan(**scan_kwargs).to_arrow()
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 

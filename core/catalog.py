@@ -2,12 +2,23 @@
 
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from typing import Any, Optional
 
 import pyarrow as pa
 from pyiceberg.catalog import load_catalog
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.partitioning import PartitionField as IcebergPartitionField, PartitionSpec
 from pyiceberg.schema import Schema
+from pyiceberg.transforms import (
+    BucketTransform,
+    DayTransform,
+    HourTransform,
+    IdentityTransform,
+    MonthTransform,
+    TruncateTransform,
+    YearTransform,
+)
 from pyiceberg.types import (
     BinaryType,
     BooleanType,
@@ -24,6 +35,7 @@ from pyiceberg.types import (
 from config import get_settings
 from config.settings import get_app_db_uri
 from models import Catalog as CatalogModel, Namespace, Table
+from models.catalog import PartitionField, PartitionTransform
 from models.storage import BucketResolution, StorageTier
 
 logger = logging.getLogger(__name__)
@@ -194,6 +206,63 @@ class Catalog:
             )
         return Schema(*fields)
 
+    def _build_partition_spec(self, table: Table, schema: Schema) -> Optional[PartitionSpec]:
+        """Build PyIceberg PartitionSpec from Table model.
+
+        Args:
+            table: Table model with partition_by fields
+            schema: Iceberg Schema (needed for field IDs)
+
+        Returns:
+            PartitionSpec or None if no partitions defined
+        """
+        if not table.partition_by:
+            return None
+
+        # Build field name to field ID mapping
+        field_ids = {f.name: f.field_id for f in schema.fields}
+
+        partition_fields = []
+        for i, pf in enumerate(table.partition_by):
+            # Validate source column exists
+            if pf.source_column not in field_ids:
+                raise ValueError(
+                    f"Partition column '{pf.source_column}' not found in table schema. "
+                    f"Available columns: {list(field_ids.keys())}"
+                )
+
+            source_id = field_ids[pf.source_column]
+
+            # Map transform type to PyIceberg transform
+            if pf.transform == PartitionTransform.IDENTITY:
+                transform = IdentityTransform()
+            elif pf.transform == PartitionTransform.YEAR:
+                transform = YearTransform()
+            elif pf.transform == PartitionTransform.MONTH:
+                transform = MonthTransform()
+            elif pf.transform == PartitionTransform.DAY:
+                transform = DayTransform()
+            elif pf.transform == PartitionTransform.HOUR:
+                transform = HourTransform()
+            elif pf.transform == PartitionTransform.BUCKET:
+                transform = BucketTransform(pf.transform_arg)
+            elif pf.transform == PartitionTransform.TRUNCATE:
+                transform = TruncateTransform(pf.transform_arg)
+            else:
+                raise ValueError(f"Unsupported transform: {pf.transform}")
+
+            # Partition field IDs start at 1000 by convention
+            partition_fields.append(
+                IcebergPartitionField(
+                    source_id=source_id,
+                    field_id=1000 + i,
+                    transform=transform,
+                    name=pf.name,
+                )
+            )
+
+        return PartitionSpec(*partition_fields)
+
     def create_namespace(self, namespace: str, properties: Optional[dict[str, str]] = None) -> str:
         """Create a namespace (catalog.namespace format)."""
         from pyiceberg.exceptions import NamespaceAlreadyExistsError
@@ -235,6 +304,8 @@ class Catalog:
 
         If multi-bucket storage is enabled, creates table in the bucket
         configured for the namespace's quality tier.
+
+        Supports partition specifications via table.partition_by.
         """
         namespace = f"{catalog.name}.{namespace_model.name}"
         full_name = f"{namespace}.{table.name}"
@@ -253,6 +324,9 @@ class Catalog:
 
         schema = self._build_schema(table)
 
+        # Build partition spec if partitions are defined
+        partition_spec = self._build_partition_spec(table, schema)
+
         # Build properties including bucket info if multi-bucket enabled
         properties = {
             "description": table.description or "",
@@ -267,11 +341,22 @@ class Catalog:
             properties["storage.bucket"] = bucket.bucket_name
             properties["storage.resolution_method"] = bucket.resolution_method
 
-        target_catalog.create_table(
-            identifier=full_name,
-            schema=schema,
-            properties=properties,
-        )
+        # Add partition info for metadata visibility
+        if table.partition_by:
+            properties["partition.spec"] = ",".join(
+                pf.to_spec_string() for pf in table.partition_by
+            )
+
+        # Create table with partition spec if defined
+        create_kwargs = {
+            "identifier": full_name,
+            "schema": schema,
+            "properties": properties,
+        }
+        if partition_spec:
+            create_kwargs["partition_spec"] = partition_spec
+
+        target_catalog.create_table(**create_kwargs)
         return full_name
 
     def create_table_from_arrow(
@@ -282,6 +367,7 @@ class Catalog:
         properties: Optional[dict[str, str]] = None,
         tier: Optional[StorageTier] = None,
         force: bool = False,
+        partition_by: Optional[list[PartitionField]] = None,
     ) -> str:
         """Create an Iceberg table from an Arrow schema.
 
@@ -292,6 +378,7 @@ class Catalog:
             properties: Optional table properties
             tier: Optional quality tier for bucket routing (defaults to bronze)
             force: Skip existence check (use after dropping a table)
+            partition_by: Optional list of partition field definitions
         """
         # Determine tier from namespace or default to bronze
         if tier is None:
@@ -340,6 +427,51 @@ class Catalog:
 
         schema = Schema(*fields)
 
+        # Build partition spec if partitions are defined
+        partition_spec = None
+        if partition_by:
+            # Build field name to field ID mapping
+            field_ids = {f.name: f.field_id for f in schema.fields}
+
+            partition_fields = []
+            for i, pf in enumerate(partition_by):
+                if pf.source_column not in field_ids:
+                    raise ValueError(
+                        f"Partition column '{pf.source_column}' not found in schema. "
+                        f"Available columns: {list(field_ids.keys())}"
+                    )
+
+                source_id = field_ids[pf.source_column]
+
+                # Map transform type to PyIceberg transform
+                if pf.transform == PartitionTransform.IDENTITY:
+                    transform = IdentityTransform()
+                elif pf.transform == PartitionTransform.YEAR:
+                    transform = YearTransform()
+                elif pf.transform == PartitionTransform.MONTH:
+                    transform = MonthTransform()
+                elif pf.transform == PartitionTransform.DAY:
+                    transform = DayTransform()
+                elif pf.transform == PartitionTransform.HOUR:
+                    transform = HourTransform()
+                elif pf.transform == PartitionTransform.BUCKET:
+                    transform = BucketTransform(pf.transform_arg)
+                elif pf.transform == PartitionTransform.TRUNCATE:
+                    transform = TruncateTransform(pf.transform_arg)
+                else:
+                    raise ValueError(f"Unsupported transform: {pf.transform}")
+
+                partition_fields.append(
+                    IcebergPartitionField(
+                        source_id=source_id,
+                        field_id=1000 + i,
+                        transform=transform,
+                        name=pf.name,
+                    )
+                )
+
+            partition_spec = PartitionSpec(*partition_fields)
+
         # Build properties with bucket info
         table_properties = dict(properties or {})
         bucket = self.resolve_bucket_for_tier(tier, namespace)
@@ -347,11 +479,22 @@ class Catalog:
             table_properties["storage.bucket"] = bucket.bucket_name
             table_properties["storage.resolution_method"] = bucket.resolution_method
 
-        target_catalog.create_table(
-            identifier=full_name,
-            schema=schema,
-            properties=table_properties,
-        )
+        # Add partition info for metadata visibility
+        if partition_by:
+            table_properties["partition.spec"] = ",".join(
+                pf.to_spec_string() for pf in partition_by
+            )
+
+        # Create table with partition spec if defined
+        create_kwargs = {
+            "identifier": full_name,
+            "schema": schema,
+            "properties": table_properties,
+        }
+        if partition_spec:
+            create_kwargs["partition_spec"] = partition_spec
+
+        target_catalog.create_table(**create_kwargs)
         return full_name
 
     def get_table(self, table_identifier: str):
@@ -422,6 +565,158 @@ class Catalog:
                 }
             )
         return snapshots
+
+    def get_partition_spec(self, table_identifier: str) -> list[dict[str, Any]]:
+        """Get the partition specification for a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+
+        Returns:
+            List of partition field definitions with transform info
+        """
+        table = self.get_table(table_identifier)
+        spec = table.spec()
+
+        if not spec.fields:
+            return []
+
+        schema = table.schema()
+        field_names = {f.field_id: f.name for f in schema.fields}
+
+        result = []
+        for pf in spec.fields:
+            source_name = field_names.get(pf.source_id, f"field_{pf.source_id}")
+            transform_name = type(pf.transform).__name__.replace("Transform", "").lower()
+
+            field_info: dict[str, Any] = {
+                "field_id": pf.field_id,
+                "source_column": source_name,
+                "transform": transform_name,
+                "name": pf.name,
+            }
+
+            # Add transform argument for bucket/truncate
+            if hasattr(pf.transform, "num_buckets"):
+                field_info["transform_arg"] = pf.transform.num_buckets
+            elif hasattr(pf.transform, "width"):
+                field_info["transform_arg"] = pf.transform.width
+
+            result.append(field_info)
+
+        return result
+
+    def get_snapshot_at_timestamp(
+        self,
+        table_identifier: str,
+        timestamp: datetime,
+    ) -> Optional[int]:
+        """Get the snapshot ID that was current at a given timestamp.
+
+        Args:
+            table_identifier: Full table path
+            timestamp: Point in time to query
+
+        Returns:
+            Snapshot ID or None if no snapshot existed at that time
+        """
+        table = self.get_table(table_identifier)
+        timestamp_ms = int(timestamp.timestamp() * 1000)
+
+        # Find the snapshot that was current at the given timestamp
+        # (latest snapshot with timestamp <= requested timestamp)
+        valid_snapshot = None
+        for snapshot in table.snapshots():
+            if snapshot.timestamp_ms <= timestamp_ms:
+                if valid_snapshot is None or snapshot.timestamp_ms > valid_snapshot.timestamp_ms:
+                    valid_snapshot = snapshot
+
+        return valid_snapshot.snapshot_id if valid_snapshot else None
+
+    def scan_table_at_snapshot(
+        self,
+        table_identifier: str,
+        snapshot_id: int,
+        columns: Optional[list[str]] = None,
+        row_filter: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> pa.Table:
+        """Scan a table at a specific snapshot.
+
+        Args:
+            table_identifier: Full table path
+            snapshot_id: Snapshot ID to read from
+            columns: Columns to select (all if None)
+            row_filter: Filter expression
+            limit: Max rows to return
+
+        Returns:
+            PyArrow Table with query results
+        """
+        table = self.get_table(table_identifier)
+
+        # Validate snapshot exists
+        valid_ids = {s.snapshot_id for s in table.snapshots()}
+        if snapshot_id not in valid_ids:
+            raise ValueError(
+                f"Snapshot {snapshot_id} not found. "
+                f"Valid snapshots: {sorted(valid_ids)}"
+            )
+
+        # Build scan kwargs
+        scan_kwargs: dict[str, Any] = {"snapshot_id": snapshot_id}
+
+        if columns:
+            scan_kwargs["selected_fields"] = tuple(columns)
+
+        if row_filter:
+            scan_kwargs["row_filter"] = row_filter
+
+        if limit:
+            scan_kwargs["limit"] = limit
+
+        scan = table.scan(**scan_kwargs)
+        return scan.to_arrow()
+
+    def rollback_table(
+        self,
+        table_identifier: str,
+        snapshot_id: int,
+    ) -> dict[str, Any]:
+        """Rollback a table to a previous snapshot.
+
+        Args:
+            table_identifier: Full table path
+            snapshot_id: Snapshot to rollback to
+
+        Returns:
+            Dict with rollback result info
+        """
+        table = self.get_table(table_identifier)
+
+        # Validate snapshot exists
+        valid_ids = {s.snapshot_id for s in table.snapshots()}
+        if snapshot_id not in valid_ids:
+            raise ValueError(f"Snapshot {snapshot_id} not found")
+
+        current_snapshot = table.current_snapshot()
+        old_snapshot_id = current_snapshot.snapshot_id if current_snapshot else None
+
+        # Perform rollback
+        table.manage_snapshots().rollback_to_snapshot(snapshot_id).commit()
+
+        # Reload table to get updated state
+        table = self.get_table(table_identifier)
+        current_snapshot = table.current_snapshot()
+        new_snapshot_id = current_snapshot.snapshot_id if current_snapshot else None
+
+        return {
+            "table": table_identifier,
+            "previous_snapshot_id": old_snapshot_id,
+            "current_snapshot_id": new_snapshot_id,
+            "rolled_back_to": snapshot_id,
+            "success": True,
+        }
 
     def list_namespaces(self) -> list[str]:
         """List all namespaces in the catalog (two-level: catalog.namespace)."""
