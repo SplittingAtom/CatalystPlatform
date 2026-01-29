@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye } from "lucide-react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -9,10 +9,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getCatalogTree,
   getCatalogInfo,
+  getCatalogStorage,
   getNamespaceInfo,
   getFullTableInfo,
   logWorkload,
   CatalogInfo,
+  CatalogStorageInfo,
   NamespaceInfo,
   FullTableInfo,
 } from "@/lib/api";
@@ -54,12 +56,12 @@ function getQualityColor(quality?: string): string {
   return QUALITY_COLORS[tier] || QUALITY_COLORS.bronze;
 }
 
-type SelectionType = "none" | "domain" | "database" | "table" | "view";
+type SelectionType = "none" | "catalog" | "namespace" | "table" | "view";
 
 interface Selection {
   type: SelectionType;
-  domain?: string;
-  database?: string;
+  catalog?: string;
+  namespace?: string;
   table?: string;
   view?: string;
 }
@@ -87,13 +89,15 @@ export function CatalogTab() {
   const { user, isLoading: authLoading } = useAuth();
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
-  const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
-  const [expandedDatabases, setExpandedDatabases] = useState<Set<string>>(new Set());
+  const [expandedCatalogs, setExpandedCatalogs] = useState<Set<string>>(new Set());
+  const [expandedNamespaces, setExpandedNamespaces] = useState<Set<string>>(new Set());
   const [viewCache, setViewCache] = useState<ViewCache>({});
 
   // Selection state
   const [selection, setSelection] = useState<Selection>({ type: "none" });
   const [catalogInfo, setCatalogInfo] = useState<CatalogInfo | null>(null);
+  const [catalogStorage, setCatalogStorage] = useState<CatalogStorageInfo | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
   const [namespaceInfo, setNamespaceInfo] = useState<NamespaceInfo | null>(null);
   const [tableInfo, setTableInfo] = useState<FullTableInfo | null>(null);
   const [selectedView, setSelectedView] = useState<ViewSummary | null>(null);
@@ -161,103 +165,128 @@ export function CatalogTab() {
     setLoading(false);
   }
 
-  async function selectDomain(domain: string) {
-    setSelection({ type: "domain", domain });
+  async function selectCatalog(catalogName: string) {
+    setSelection({ type: "catalog", catalog: catalogName });
     setDetailLoading(true);
     setCatalogInfo(null);
+    setCatalogStorage(null);
+    setStorageLoading(true);
     setNamespaceInfo(null);
     setTableInfo(null);
     setSelectedView(null);
 
-    const result = await getCatalogInfo(domain);
+    // Fetch catalog info immediately, storage in background
+    const result = await getCatalogInfo(catalogName);
     if (result.data) {
       setCatalogInfo(result.data);
     }
     setDetailLoading(false);
+
+    // Fetch storage in background (don't block UI)
+    getCatalogStorage(catalogName).then((storageResult) => {
+      if (storageResult.data) {
+        setCatalogStorage(storageResult.data);
+      }
+      setStorageLoading(false);
+    }).catch(() => {
+      setStorageLoading(false);
+    });
   }
 
-  async function selectDatabase(domain: string, database: string) {
-    setSelection({ type: "database", domain, database });
+  async function selectNamespace(catalogName: string, namespaceName: string) {
+    setSelection({ type: "namespace", catalog: catalogName, namespace: namespaceName });
     setDetailLoading(true);
     setCatalogInfo(null);
+    setCatalogStorage(null);
     setNamespaceInfo(null);
     setTableInfo(null);
     setSelectedView(null);
 
-    logWorkload("catalog", "namespace_selected", { catalog: domain, namespace: database });
+    logWorkload("catalog", "namespace_selected", { catalog: catalogName, namespace: namespaceName });
 
-    const result = await getNamespaceInfo(domain, database);
+    const result = await getNamespaceInfo(catalogName, namespaceName);
     if (result.data) {
       setNamespaceInfo(result.data);
     }
     setDetailLoading(false);
   }
 
-  async function selectTable(domain: string, database: string, table: string) {
-    setSelection({ type: "table", domain, database, table });
+  async function selectTable(catalogName: string, namespaceName: string, table: string) {
+    setSelection({ type: "table", catalog: catalogName, namespace: namespaceName, table });
     setDetailLoading(true);
     setCatalogInfo(null);
+    setCatalogStorage(null);
     setNamespaceInfo(null);
     setTableInfo(null);
     setSelectedView(null);
 
-    logWorkload("catalog", "table_selected", { table: `${domain}.${database}.${table}` });
+    logWorkload("catalog", "table_selected", { table: `${catalogName}.${namespaceName}.${table}` });
 
-    const result = await getFullTableInfo(domain, database, table);
+    const result = await getFullTableInfo(catalogName, namespaceName, table);
     if (result.data) {
       setTableInfo(result.data);
     }
     setDetailLoading(false);
   }
 
-  function selectView(domain: string, database: string, view: string) {
-    setSelection({ type: "view", domain, database, view });
+  function selectView(catalogName: string, namespaceName: string, view: string) {
+    setSelection({ type: "view", catalog: catalogName, namespace: namespaceName, view });
     setDetailLoading(false);
     setCatalogInfo(null);
+    setCatalogStorage(null);
     setNamespaceInfo(null);
     setTableInfo(null);
 
-    logWorkload("catalog", "view_selected", { view: `${domain}.${database}.${view}` });
+    logWorkload("catalog", "view_selected", { view: `${catalogName}.${namespaceName}.${view}` });
 
     // Get view from cache
-    const key = `${domain}.${database}.${view}`;
+    const key = `${catalogName}.${namespaceName}.${view}`;
     const viewData = viewCache[key];
     setSelectedView(viewData || null);
   }
 
-  function toggleDomain(domain: string, e: React.MouseEvent) {
+  function toggleCatalog(catalogName: string, e: React.MouseEvent) {
     e.stopPropagation();
-    const newExpanded = new Set(expandedDomains);
-    if (newExpanded.has(domain)) {
-      newExpanded.delete(domain);
+    const newExpanded = new Set(expandedCatalogs);
+    if (newExpanded.has(catalogName)) {
+      newExpanded.delete(catalogName);
     } else {
-      newExpanded.add(domain);
+      newExpanded.add(catalogName);
     }
-    setExpandedDomains(newExpanded);
+    setExpandedCatalogs(newExpanded);
   }
 
-  function toggleDatabase(key: string, e: React.MouseEvent) {
+  function toggleNamespace(key: string, e: React.MouseEvent) {
     e.stopPropagation();
-    const newExpanded = new Set(expandedDatabases);
+    const newExpanded = new Set(expandedNamespaces);
     if (newExpanded.has(key)) {
       newExpanded.delete(key);
     } else {
       newExpanded.add(key);
     }
-    setExpandedDatabases(newExpanded);
+    setExpandedNamespaces(newExpanded);
   }
 
   function getSelectionKey(): string {
-    if (selection.type === "domain") return `domain:${selection.domain}`;
-    if (selection.type === "database") return `database:${selection.domain}.${selection.database}`;
-    if (selection.type === "table") return `table:${selection.domain}.${selection.database}.${selection.table}`;
-    if (selection.type === "view") return `view:${selection.domain}.${selection.database}.${selection.view}`;
+    if (selection.type === "catalog") return `catalog:${selection.catalog}`;
+    if (selection.type === "namespace") return `namespace:${selection.catalog}.${selection.namespace}`;
+    if (selection.type === "table") return `table:${selection.catalog}.${selection.namespace}.${selection.table}`;
+    if (selection.type === "view") return `view:${selection.catalog}.${selection.namespace}.${selection.view}`;
     return "";
   }
 
   function isSelected(type: string, ...parts: string[]): boolean {
     const key = `${type}:${parts.join(".")}`;
     return getSelectionKey() === key;
+  }
+
+  // Get views for the currently selected namespace from the tree
+  function getNamespaceViews(catalogName: string, namespaceName: string): ViewSummary[] {
+    const nsData = tree[catalogName]?.namespaces[namespaceName];
+    if (!nsData?.views) return [];
+    return nsData.views
+      .map((name) => viewCache[`${catalogName}.${namespaceName}.${name}`])
+      .filter(Boolean);
   }
 
   return (
@@ -269,7 +298,7 @@ export function CatalogTab() {
             <Database className="h-5 w-5" />
             Catalog
           </CardTitle>
-          <CardDescription>Browse domains, databases, and tables</CardDescription>
+          <CardDescription>Browse catalogs, namespaces, and tables</CardDescription>
         </CardHeader>
         <CardContent className="flex-1 overflow-hidden">
           <ScrollArea className="h-full">
@@ -281,67 +310,67 @@ export function CatalogTab() {
               </div>
             ) : (
               <div className="space-y-1">
-                {Object.entries(tree).map(([domain, data]) => (
-                  <div key={domain}>
+                {Object.entries(tree).map(([catalogName, data]) => (
+                  <div key={catalogName}>
                     <button
-                      onClick={() => selectDomain(domain)}
+                      onClick={() => selectCatalog(catalogName)}
                       className={`flex items-center gap-2 w-full px-2 py-1.5 rounded text-left ${
-                        isSelected("domain", domain)
+                        isSelected("catalog", catalogName)
                           ? "bg-primary text-primary-foreground"
                           : "hover:bg-accent"
                       }`}
                     >
                       <span
-                        onClick={(e) => toggleDomain(domain, e)}
+                        onClick={(e) => toggleCatalog(catalogName, e)}
                         className="hover:bg-accent/50 rounded p-0.5"
                       >
-                        {expandedDomains.has(domain) ? (
+                        {expandedCatalogs.has(catalogName) ? (
                           <ChevronDown className="h-4 w-4" />
                         ) : (
                           <ChevronRight className="h-4 w-4" />
                         )}
                       </span>
                       <Folder className="h-4 w-4 text-blue-500" />
-                      <span className="font-medium">{domain}</span>
+                      <span className="font-medium">{catalogName}</span>
                     </button>
 
-                    {expandedDomains.has(domain) && (
+                    {expandedCatalogs.has(catalogName) && (
                       <div className="ml-4">
-                        {Object.entries(data.namespaces).map(([database, nsData]) => {
-                          const dbKey = `${domain}.${database}`;
+                        {Object.entries(data.namespaces).map(([namespaceName, nsData]) => {
+                          const nsKey = `${catalogName}.${namespaceName}`;
                           const qualityColor = getQualityColor(nsData.quality);
                           return (
-                            <div key={dbKey}>
+                            <div key={nsKey}>
                               <button
-                                onClick={() => selectDatabase(domain, database)}
+                                onClick={() => selectNamespace(catalogName, namespaceName)}
                                 className={`flex items-center gap-2 w-full px-2 py-1.5 rounded text-left ${
-                                  isSelected("database", domain, database)
+                                  isSelected("namespace", catalogName, namespaceName)
                                     ? "bg-primary text-primary-foreground"
                                     : "hover:bg-accent"
                                 }`}
                               >
                                 <span
-                                  onClick={(e) => toggleDatabase(dbKey, e)}
+                                  onClick={(e) => toggleNamespace(nsKey, e)}
                                   className="hover:bg-accent/50 rounded p-0.5"
                                 >
-                                  {expandedDatabases.has(dbKey) ? (
+                                  {expandedNamespaces.has(nsKey) ? (
                                     <ChevronDown className="h-4 w-4" />
                                   ) : (
                                     <ChevronRight className="h-4 w-4" />
                                   )}
                                 </span>
                                 <Database className={`h-4 w-4 ${qualityColor}`} />
-                                <span>{database}</span>
+                                <span>{namespaceName}</span>
                               </button>
 
-                              {expandedDatabases.has(dbKey) && (
+                              {expandedNamespaces.has(nsKey) && (
                                 <div className="ml-8 space-y-0.5">
                                   {nsData.tables.map((table) => (
                                     <button
-                                      key={`${dbKey}.${table}`}
-                                      onClick={() => selectTable(domain, database, table)}
+                                      key={`${nsKey}.${table}`}
+                                      onClick={() => selectTable(catalogName, namespaceName, table)}
                                       className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm ${
-                                        isSelected("table", domain, database, table)
+                                        isSelected("table", catalogName, namespaceName, table)
                                           ? "bg-primary text-primary-foreground"
                                           : "hover:bg-accent"
                                       }`}
@@ -352,16 +381,16 @@ export function CatalogTab() {
                                   ))}
                                   {nsData.views?.map((view) => (
                                     <button
-                                      key={`${dbKey}.view.${view}`}
-                                      onClick={() => selectView(domain, database, view)}
+                                      key={`${nsKey}.view.${view}`}
+                                      onClick={() => selectView(catalogName, namespaceName, view)}
                                       className={`flex items-center gap-2 w-full px-2 py-1 rounded text-left text-sm ${
-                                        isSelected("view", domain, database, view)
+                                        isSelected("view", catalogName, namespaceName, view)
                                           ? "bg-primary text-primary-foreground"
                                           : "hover:bg-accent"
                                       }`}
                                     >
                                       <Eye className={`h-3.5 w-3.5 ${
-                                        isSelected("view", domain, database, view)
+                                        isSelected("view", catalogName, namespaceName, view)
                                           ? "text-primary-foreground"
                                           : "text-purple-500"
                                       }`} />
@@ -387,23 +416,23 @@ export function CatalogTab() {
       <Card className="flex-1 flex flex-col">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2">
-            {selection.type === "domain" && <Folder className="h-5 w-5 text-blue-500" />}
-            {selection.type === "database" && <Database className="h-5 w-5 text-yellow-500" />}
+            {selection.type === "catalog" && <Folder className="h-5 w-5 text-blue-500" />}
+            {selection.type === "namespace" && <Database className="h-5 w-5 text-yellow-500" />}
             {selection.type === "table" && <Table2 className="h-5 w-5" />}
             {selection.type === "view" && <Eye className="h-5 w-5 text-purple-500" />}
             {selection.type === "none" && <Layers className="h-5 w-5" />}
-            {selection.type === "domain" && selection.domain}
-            {selection.type === "database" && `${selection.domain}.${selection.database}`}
-            {selection.type === "table" && `${selection.domain}.${selection.database}.${selection.table}`}
-            {selection.type === "view" && `${selection.domain}.${selection.database}.${selection.view}`}
+            {selection.type === "catalog" && selection.catalog}
+            {selection.type === "namespace" && `${selection.catalog}.${selection.namespace}`}
+            {selection.type === "table" && `${selection.catalog}.${selection.namespace}.${selection.table}`}
+            {selection.type === "view" && `${selection.catalog}.${selection.namespace}.${selection.view}`}
             {selection.type === "none" && "Select an item"}
           </CardTitle>
           <CardDescription>
-            {selection.type === "domain" && "Domain overview and databases"}
-            {selection.type === "database" && "Database namespace and tables"}
+            {selection.type === "catalog" && "Catalog overview and namespaces"}
+            {selection.type === "namespace" && "Namespace tables and views"}
             {selection.type === "table" && "Iceberg table metadata"}
             {selection.type === "view" && "Saved SQL view"}
-            {selection.type === "none" && "Click on a domain, database, or table to view details"}
+            {selection.type === "none" && "Click on a catalog, namespace, or table to view details"}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex-1 overflow-auto">
@@ -411,16 +440,19 @@ export function CatalogTab() {
             <div className="text-center py-12 text-muted-foreground">Loading...</div>
           ) : selection.type === "none" ? (
             <div className="text-center py-12 text-muted-foreground">
-              Select a domain, database, or table from the catalog to view its metadata.
+              Select a catalog, namespace, or table from the tree to view its metadata.
             </div>
-          ) : selection.type === "domain" && catalogInfo ? (
-            <CatalogPanel info={catalogInfo} />
-          ) : selection.type === "database" && namespaceInfo ? (
-            <NamespacePanel info={namespaceInfo} />
+          ) : selection.type === "catalog" && catalogInfo ? (
+            <CatalogPanel info={catalogInfo} tree={tree} storage={catalogStorage} storageLoading={storageLoading} />
+          ) : selection.type === "namespace" && namespaceInfo ? (
+            <NamespacePanel
+              info={namespaceInfo}
+              views={getNamespaceViews(selection.catalog!, selection.namespace!)}
+            />
           ) : selection.type === "table" && tableInfo ? (
-            <TablePanel info={tableInfo} tablePath={`${selection.domain}.${selection.database}.${selection.table}`} />
+            <TablePanel info={tableInfo} tablePath={`${selection.catalog}.${selection.namespace}.${selection.table}`} />
           ) : selection.type === "view" && selectedView ? (
-            <ViewPanel view={selectedView} viewPath={`${selection.domain}.${selection.database}.${selection.view}`} />
+            <ViewPanel view={selectedView} viewPath={`${selection.catalog}.${selection.namespace}.${selection.view}`} />
           ) : (
             <div className="text-center py-12 text-muted-foreground">
               Failed to load metadata.
@@ -432,10 +464,24 @@ export function CatalogTab() {
   );
 }
 
-function CatalogPanel({ info }: { info: CatalogInfo }) {
+function CatalogPanel({
+  info,
+  tree,
+  storage,
+  storageLoading,
+}: {
+  info: CatalogInfo;
+  tree: CatalogTree;
+  storage: CatalogStorageInfo | null;
+  storageLoading: boolean;
+}) {
+  // Count total views across all namespaces in this catalog
+  const viewCount = Object.values(tree[info.catalog]?.namespaces ?? {})
+    .reduce((sum, ns) => sum + (ns.views?.length ?? 0), 0);
+
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-4 gap-4">
         <Card>
           <CardContent className="pt-6">
             <div className="text-2xl font-bold">{info.namespace_count}</div>
@@ -445,7 +491,33 @@ function CatalogPanel({ info }: { info: CatalogInfo }) {
         <Card>
           <CardContent className="pt-6">
             <div className="text-2xl font-bold">{info.table_count}</div>
-            <div className="text-sm text-muted-foreground">Total Tables</div>
+            <div className="text-sm text-muted-foreground">Tables</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-2xl font-bold">{viewCount}</div>
+            <div className="text-sm text-muted-foreground">Views</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="flex items-center gap-2">
+              <HardDrive className="h-5 w-5 text-muted-foreground" />
+              {storageLoading ? (
+                <div className="text-lg font-bold text-muted-foreground">...</div>
+              ) : storage ? (
+                <div className="text-lg font-bold">{storage.size.formatted}</div>
+              ) : (
+                <div className="text-lg font-bold text-muted-foreground">-</div>
+              )}
+            </div>
+            <div className="text-sm text-muted-foreground">
+              S3 Storage
+              {storage && !storageLoading && (
+                <span className="ml-1 text-xs">({storage.object_count.toLocaleString()} objects)</span>
+              )}
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -458,17 +530,24 @@ function CatalogPanel({ info }: { info: CatalogInfo }) {
               <tr>
                 <th className="px-4 py-2 text-left font-medium">Name</th>
                 <th className="px-4 py-2 text-left font-medium">Tables</th>
+                <th className="px-4 py-2 text-left font-medium">Views</th>
               </tr>
             </thead>
             <tbody>
-              {info.namespaces.map((ns) => (
-                <tr key={ns.name} className="border-t">
-                  <td className="px-4 py-2 font-mono">{ns.name}</td>
-                  <td className="px-4 py-2">
-                    <Badge variant="secondary">{ns.table_count}</Badge>
-                  </td>
-                </tr>
-              ))}
+              {info.namespaces.map((ns) => {
+                const nsViews = tree[info.catalog]?.namespaces[ns.name]?.views?.length ?? 0;
+                return (
+                  <tr key={ns.name} className="border-t">
+                    <td className="px-4 py-2 font-mono">{ns.name}</td>
+                    <td className="px-4 py-2">
+                      <Badge variant="secondary">{ns.table_count}</Badge>
+                    </td>
+                    <td className="px-4 py-2">
+                      <Badge variant="secondary">{nsViews}</Badge>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -477,14 +556,20 @@ function CatalogPanel({ info }: { info: CatalogInfo }) {
   );
 }
 
-function NamespacePanel({ info }: { info: NamespaceInfo }) {
+function NamespacePanel({ info, views }: { info: NamespaceInfo; views: ViewSummary[] }) {
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-4 gap-4">
         <Card>
           <CardContent className="pt-6">
             <div className="text-2xl font-bold">{info.table_count}</div>
             <div className="text-sm text-muted-foreground">Tables</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-2xl font-bold">{views.length}</div>
+            <div className="text-sm text-muted-foreground">Views</div>
           </CardContent>
         </Card>
         <Card>
@@ -544,10 +629,57 @@ function NamespacePanel({ info }: { info: NamespaceInfo }) {
                   </td>
                 </tr>
               ))}
+              {info.tables.length === 0 && (
+                <tr>
+                  <td colSpan={3} className="px-4 py-4 text-center text-muted-foreground">
+                    No tables in this namespace
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {views.length > 0 && (
+        <div>
+          <h4 className="font-medium mb-3 flex items-center gap-2">
+            <Eye className="h-4 w-4 text-purple-500" />
+            Views
+          </h4>
+          <div className="border rounded-md overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-muted">
+                <tr>
+                  <th className="px-4 py-2 text-left font-medium">Name</th>
+                  <th className="px-4 py-2 text-left font-medium">Visibility</th>
+                  <th className="px-4 py-2 text-left font-medium">Version</th>
+                  <th className="px-4 py-2 text-left font-medium">Updated</th>
+                </tr>
+              </thead>
+              <tbody>
+                {views.map((view) => (
+                  <tr key={view.id} className="border-t">
+                    <td className="px-4 py-2 font-mono">{view.name}</td>
+                    <td className="px-4 py-2">
+                      <Badge variant={
+                        view.visibility === "public" ? "default" :
+                        view.visibility === "group" ? "secondary" : "outline"
+                      }>
+                        {view.visibility}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs">v{view.version}</td>
+                    <td className="px-4 py-2 text-xs">
+                      {new Date(view.updated_at).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

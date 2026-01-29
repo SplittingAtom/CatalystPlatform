@@ -165,7 +165,7 @@ def list_views(
     search: Optional[str] = Query(None, description="Search in name, description"),
     starred_only: bool = Query(False, description="Only show starred views"),
     page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(20, ge=1, le=100, description="Results per page"),
+    limit: int = Query(20, ge=1, le=1000, description="Results per page"),
     sort_by: str = Query("updated", description="Sort by: updated, created, name, stars, executions"),
     sort_order: str = Query("desc", description="Sort order: asc, desc"),
     user: CurrentUser = Depends(get_current_user),

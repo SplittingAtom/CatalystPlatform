@@ -141,6 +141,174 @@ async def get_catalog_info(catalog_name: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/catalog/{catalog_name}/storage")
+async def get_catalog_storage(catalog_name: str):
+    """Get total S3 storage used by all tables in a catalog.
+
+    Calculates storage by summing the size of all objects at each table's location.
+    This operation may be slow for catalogs with many tables or large amounts of data.
+
+    Runs in thread pool as S3 listing operations can be slow.
+    """
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
+    try:
+        storage_info = await loop.run_in_executor(
+            _get_executor(),
+            _calculate_catalog_storage,
+            catalog,
+            catalog_name
+        )
+        return storage_info
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _calculate_catalog_storage(catalog: Catalog, catalog_name: str) -> dict:
+    """Calculate total storage for a catalog by summing all table locations."""
+    import boto3
+    from botocore.config import Config as BotoConfig
+    from urllib.parse import urlparse
+    from config.settings import get_app_db_uri
+
+    # Get catalog info to find all tables
+    info = catalog.get_catalog_info(catalog_name)
+    if info["namespace_count"] == 0:
+        raise HTTPException(status_code=404, detail=f"Catalog not found: {catalog_name}")
+
+    # Collect all table locations
+    table_locations = []
+    for ns in info["namespaces"]:
+        namespace = f"{catalog_name}.{ns['name']}"
+        tables = catalog.list_tables(namespace)
+        for table_name in tables:
+            try:
+                table = catalog.get_table(f"{namespace}.{table_name}")
+                location = table.location()
+                if location:
+                    table_locations.append({
+                        "table": f"{namespace}.{table_name}",
+                        "location": location
+                    })
+            except Exception as e:
+                # Skip tables that can't be loaded
+                pass
+
+    if not table_locations:
+        return {
+            "catalog": catalog_name,
+            "total_bytes": 0,
+            "object_count": 0,
+            "table_count": 0,
+            "size": {"value": 0, "unit": "B", "formatted": "0 B"},
+        }
+
+    # Group locations by bucket for efficient S3 calls
+    # Location format: s3://bucket-name/path/to/table
+    bucket_prefixes: dict[str, list[str]] = {}
+    for loc in table_locations:
+        parsed = urlparse(loc["location"])
+        if parsed.scheme == "s3":
+            bucket = parsed.netloc
+            prefix = parsed.path.lstrip("/")
+            if bucket not in bucket_prefixes:
+                bucket_prefixes[bucket] = []
+            bucket_prefixes[bucket].append(prefix)
+
+    # Get storage repository for bucket credentials
+    try:
+        from core.storage_repository import StorageRepository
+        connection_string = get_app_db_uri()
+        if connection_string:
+            repo = StorageRepository(connection_string)
+            buckets = repo.list_buckets(include_disabled=False)
+            bucket_creds = {}
+            for b in buckets:
+                b_with_creds = repo.get_bucket_with_credentials(b.id)
+                if b_with_creds and b_with_creds.access_key_id and b_with_creds.secret_access_key:
+                    bucket_creds[b_with_creds.bucket_name] = {
+                        "endpoint": b_with_creds.endpoint,
+                        "access_key": b_with_creds.access_key_id,
+                        "secret_key": b_with_creds.secret_access_key,
+                        "region": b_with_creds.region,
+                    }
+        else:
+            bucket_creds = {}
+    except Exception:
+        bucket_creds = {}
+
+    # Fall back to environment credentials if no bucket-specific creds
+    from config import get_settings
+    settings = get_settings()
+    default_creds = {
+        "endpoint": settings.s3.endpoint,
+        "access_key": settings.s3.access_key,
+        "secret_key": settings.s3.secret_key,
+        "region": settings.s3.region,
+    }
+
+    total_bytes = 0
+    total_objects = 0
+
+    for bucket_name, prefixes in bucket_prefixes.items():
+        # Use bucket-specific creds or fall back to default
+        creds = bucket_creds.get(bucket_name, default_creds)
+
+        try:
+            s3_client = boto3.client(
+                "s3",
+                endpoint_url=creds["endpoint"],
+                aws_access_key_id=creds["access_key"],
+                aws_secret_access_key=creds["secret_key"],
+                region_name=creds["region"],
+                config=BotoConfig(signature_version="s3v4"),
+            )
+
+            # List objects for each table prefix
+            for prefix in prefixes:
+                paginator = s3_client.get_paginator("list_objects_v2")
+                for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
+                    if "Contents" in page:
+                        for obj in page["Contents"]:
+                            total_bytes += obj.get("Size", 0)
+                            total_objects += 1
+        except Exception as e:
+            # Log error but continue with other buckets
+            pass
+
+    # Format bytes
+    size_info = _format_storage_bytes(total_bytes)
+
+    return {
+        "catalog": catalog_name,
+        "total_bytes": total_bytes,
+        "object_count": total_objects,
+        "table_count": len(table_locations),
+        "size": size_info,
+    }
+
+
+def _format_storage_bytes(size_bytes: int) -> dict:
+    """Format bytes to human-readable size."""
+    if size_bytes < 1024:
+        return {"value": size_bytes, "unit": "B", "formatted": f"{size_bytes} B"}
+    elif size_bytes < 1024 ** 2:
+        value = size_bytes / 1024
+        return {"value": round(value, 2), "unit": "KB", "formatted": f"{value:.2f} KB"}
+    elif size_bytes < 1024 ** 3:
+        value = size_bytes / (1024 ** 2)
+        return {"value": round(value, 2), "unit": "MB", "formatted": f"{value:.2f} MB"}
+    elif size_bytes < 1024 ** 4:
+        value = size_bytes / (1024 ** 3)
+        return {"value": round(value, 2), "unit": "GB", "formatted": f"{value:.2f} GB"}
+    else:
+        value = size_bytes / (1024 ** 4)
+        return {"value": round(value, 2), "unit": "TB", "formatted": f"{value:.2f} TB"}
+
+
 @router.get("/catalog/{catalog_name}/{namespace_name}")
 async def get_namespace_info(catalog_name: str, namespace_name: str, include_snapshots: bool = False):
     """Get information about a namespace.

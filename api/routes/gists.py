@@ -67,12 +67,9 @@ def require_gists_enabled():
 def get_gist_user_id(user: CurrentUser) -> UUID:
     """Get the correct user ID for gists operations.
 
-    The gists table references auth.users(id) which uses Supabase auth IDs.
-    For authenticated users, use supabase_id. For anonymous users (when auth
-    is disabled), use the user.id which should be pre-created in auth.users.
+    The gists table references users(id) which uses the internal user ID,
+    not the Supabase auth ID.
     """
-    if user.supabase_id:
-        return user.supabase_id
     return user.id
 
 

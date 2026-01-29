@@ -28,7 +28,9 @@ api/
     ├── groups.py        # Group management
     ├── service_accounts.py  # API key management
     ├── bi.py            # Insights dashboards/charts
-    └── gists.py         # Code snippets
+    ├── gists.py         # Code snippets
+    ├── views.py         # Views CRUD, versioning, stars, tags
+    └── functions.py     # Python functions and playground
 ```
 
 ## Key Implementation Details

@@ -488,7 +488,7 @@ Content-Type: application/json
 - `ui/src/components/ingestion/ingestion-tab.tsx` - Main ingestion interface with tab navigation (Single File, Bulk Upload, Server Source)
 - `ui/src/components/ingestion/bulk-upload.tsx` - Bulk upload component for multi-file ingestion with merge support
 - `ui/src/components/ingestion/server-source-ingestion.tsx` - Server-side source ingestion (file paths, directories, APIs)
-- `ui/src/components/ingestion/table-selector.tsx` - Hierarchical catalog browser for selecting existing tables (used in append mode)
+- `ui/src/components/ingestion/table-selector.tsx` - Hierarchical catalog browser for selecting existing tables and views (used in append mode). Views are displayed with a purple Eye icon alongside tables.
 
 ## Storage Bucket Requirements
 

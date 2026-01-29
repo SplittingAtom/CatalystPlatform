@@ -393,20 +393,21 @@ POST /polars/session/{session_id}/code
 | Component | Path | Description |
 |-----------|------|-------------|
 | Main Tab | `ui/components/wrangling/wrangling-tab.tsx` | Entry point |
-| Visual Pipeline | `ui/components/wrangling/visual-pipeline/` | Pipeline builder |
+| Visual Pipeline | `ui/components/wrangling/visual-pipeline/` | Pipeline builder (source selector shows tables and views) |
 | Operation Palette | `visual-pipeline/operation-palette.tsx` | Draggable operations |
 | Pipeline Canvas | `visual-pipeline/pipeline-canvas.tsx` | Drop zone |
 | Properties Panel | `visual-pipeline/properties-panel.tsx` | Configuration forms (resizable) |
 | Preview Panel | `visual-pipeline/preview-panel.tsx` | Data preview (with popout) |
 | Pipeline Toolbar | `visual-pipeline/pipeline-toolbar.tsx` | Actions: Preview, Code, Save |
 | Save as Gist Dialog | `visual-pipeline/save-as-gist-dialog.tsx` | Save pipeline to Gists |
+| Catalog Picker | `shared/catalog-picker-popover.tsx` | Shared table/view browser popover |
 | Operation Forms | `visual-pipeline/operation-forms/` | 30+ configuration forms |
 | Pipeline Context | `visual-pipeline/context/pipeline-context.tsx` | State management |
 | Pipeline Reducer | `visual-pipeline/state/pipeline-reducer.ts` | State reducer with session recovery |
 
 ## Session Lifecycle
 
-1. **Start** - User selects source table, engine chosen
+1. **Start** - User selects source table or view, engine chosen
 2. **Active** - Operations added, configured, previewed
 3. **TTL** - 30 minutes of inactivity
 4. **Cleanup** - Automatic session cleanup on timeout

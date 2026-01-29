@@ -300,7 +300,7 @@ class ViewListFilters(BaseModel):
     starred_only: bool = Field(default=False, description="Only show starred views")
     scope: str = Field(default="all", description="Scope: all, my, starred, public")
     page: int = Field(default=1, ge=1, description="Page number")
-    limit: int = Field(default=20, ge=1, le=100, description="Results per page")
+    limit: int = Field(default=20, ge=1, le=1000, description="Results per page")
     sort_by: str = Field(default="updated", description="Sort by: updated, created, name, stars, executions")
     sort_order: str = Field(default="desc", description="Sort order: asc, desc")
 

@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Plus, X } from "lucide-react";
+import { CatalogPickerPopover } from "@/components/shared/catalog-picker-popover";
 import { ConcatHow } from "../types";
 
 interface ConcatFormProps {
@@ -93,6 +94,12 @@ export function ConcatForm({ config, onChange }: ConcatFormProps) {
             onKeyPress={handleKeyPress}
             className="flex-1"
           />
+          <CatalogPickerPopover
+            onSelect={(id) => {
+              onChange({ ...config, tables: [...tables, id] });
+            }}
+            placeholder="Browse..."
+          />
           <Button
             type="button"
             size="sm"
@@ -103,7 +110,7 @@ export function ConcatForm({ config, onChange }: ConcatFormProps) {
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          Add tables to concatenate with current dataframe
+          Add tables or views to concatenate with current dataframe
         </p>
       </div>
 

@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Plus, X } from "lucide-react";
+import { CatalogPickerPopover } from "@/components/shared/catalog-picker-popover";
 import { JoinType } from "../types";
 
 interface JoinFormProps {
@@ -67,15 +68,21 @@ export function JoinForm({ config, onChange, columns }: JoinFormProps) {
     <div className="space-y-4">
       <div className="space-y-2">
         <Label>Right Table</Label>
-        <Input
-          type="text"
-          placeholder="catalog.namespace.table"
-          value={right_table}
-          onChange={(e) => onChange({ ...config, right_table: e.target.value })}
-          className="w-full"
-        />
+        <div className="flex gap-2">
+          <Input
+            type="text"
+            placeholder="catalog.namespace.table"
+            value={right_table}
+            onChange={(e) => onChange({ ...config, right_table: e.target.value })}
+            className="flex-1"
+          />
+          <CatalogPickerPopover
+            onSelect={(id) => onChange({ ...config, right_table: id })}
+            placeholder="Browse..."
+          />
+        </div>
         <p className="text-xs text-muted-foreground">
-          Table to join with (full identifier)
+          Table or view to join with (full identifier)
         </p>
       </div>
 

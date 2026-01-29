@@ -218,6 +218,22 @@ export async function getCatalogInfo(catalogName: string) {
   return fetchApi<CatalogInfo>(`/tables/catalog/${catalogName}`);
 }
 
+export interface CatalogStorageInfo {
+  catalog: string;
+  total_bytes: number;
+  object_count: number;
+  table_count: number;
+  size: {
+    value: number;
+    unit: string;
+    formatted: string;
+  };
+}
+
+export async function getCatalogStorage(catalogName: string) {
+  return fetchApi<CatalogStorageInfo>(`/tables/catalog/${catalogName}/storage`);
+}
+
 export async function getNamespaceInfo(catalogName: string, namespaceName: string) {
   return fetchApi<NamespaceInfo>(`/tables/catalog/${catalogName}/${namespaceName}`);
 }

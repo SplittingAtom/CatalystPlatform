@@ -67,11 +67,13 @@ Catalog → Namespace → Table → Fields
   - `silver` - Cleaned, validated data
   - `gold` - Aggregated, business-ready data
 - **Table**: Iceberg table containing data
+- **View**: Saved SQL query referencing tables (displayed with Eye icon in purple across UI)
 - **Fields**: Columns with types (string, long, double, boolean, timestamp, date)
 
 **Naming Convention**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
 
 **Table Identifier Format**: `catalog.namespace.table` (e.g., `baseball.bronze.batting`)
+**View Identifier Format**: `catalog.namespace.view` (e.g., `baseball.mlb.pitchers`)
 
 ## Project Structure
 

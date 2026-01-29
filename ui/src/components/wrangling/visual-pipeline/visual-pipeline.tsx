@@ -27,7 +27,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle, Wand2, GripHorizontal } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { getTables, saveToTable } from "@/lib/api";
+import { getCatalogTree, saveToTable } from "@/lib/api";
+import { listViews } from "@/lib/views-api";
 
 import { PipelineProvider, usePipeline } from "./context/pipeline-context";
 import { EngineToggle } from "./engine-toggle";
@@ -62,7 +63,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       getOperationsForApi,
     } = usePipeline();
 
-    const [tables, setTables] = useState<string[]>([]);
+    const [catalogTree, setCatalogTree] = useState<Record<string, { namespaces: Record<string, { tables: string[]; views: string[]; quality?: string }> }> | null>(null);
     const [selectedTable, setSelectedTable] = useState("");
     const [loadingTables, setLoadingTables] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -80,13 +81,46 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       })
     );
 
-    // Load tables on mount
+    // Load tables and views on mount
     const loadTables = useCallback(async () => {
       setLoadingTables(true);
       try {
-        const result = await getTables();
-        if (result.data) {
-          setTables(result.data.tables);
+        const [treeResult, viewsResult] = await Promise.all([
+          getCatalogTree(),
+          listViews({ limit: 1000 }),
+        ]);
+
+        if (treeResult.data) {
+          const merged: Record<string, { namespaces: Record<string, { tables: string[]; views: string[]; quality?: string }> }> = {};
+          for (const [catalog, data] of Object.entries(treeResult.data.tree)) {
+            merged[catalog] = { namespaces: {} };
+            for (const [namespace, nsData] of Object.entries(data.namespaces)) {
+              merged[catalog].namespaces[namespace] = {
+                ...nsData,
+                views: [],
+              };
+            }
+          }
+
+          if (viewsResult.data?.views) {
+            for (const view of viewsResult.data.views) {
+              if (!merged[view.catalog]) {
+                merged[view.catalog] = { namespaces: {} };
+              }
+              if (!merged[view.catalog].namespaces[view.namespace]) {
+                merged[view.catalog].namespaces[view.namespace] = {
+                  tables: [],
+                  views: [],
+                };
+              }
+              const ns = merged[view.catalog].namespaces[view.namespace];
+              if (!ns.views.includes(view.name)) {
+                ns.views.push(view.name);
+              }
+            }
+          }
+
+          setCatalogTree(merged);
         }
       } finally {
         setLoadingTables(false);
@@ -210,7 +244,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
     }), [getOperationsForApi, handleTableSelect, executePreview, clearSource, state.sessionId]);
 
     // Load tables on first render
-    if (tables.length === 0 && !loadingTables) {
+    if (!catalogTree && !loadingTables) {
       loadTables();
     }
 
@@ -265,13 +299,25 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
                   disabled={loadingTables}
                 >
                   <option value="">
-                    {loadingTables ? "Loading tables..." : "Select source table..."}
+                    {loadingTables ? "Loading tables..." : "Select source table or view..."}
                   </option>
-                  {tables.map((table) => (
-                    <option key={table} value={table}>
-                      {table}
-                    </option>
-                  ))}
+                  {catalogTree &&
+                    Object.entries(catalogTree).flatMap(([catalog, catalogData]) =>
+                      Object.entries(catalogData.namespaces).map(([namespace, nsData]) => (
+                        <optgroup key={`${catalog}.${namespace}`} label={`${catalog}.${namespace}`}>
+                          {nsData.tables.map((table) => (
+                            <option key={`${catalog}.${namespace}.${table}`} value={`${catalog}.${namespace}.${table}`}>
+                              {table}
+                            </option>
+                          ))}
+                          {nsData.views.map((view) => (
+                            <option key={`view-${catalog}.${namespace}.${view}`} value={`${catalog}.${namespace}.${view}`}>
+                              [View] {view}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))
+                    )}
                 </select>
               </div>
 

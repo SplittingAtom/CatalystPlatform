@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { CatalogPickerPopover } from "@/components/shared/catalog-picker-popover";
 
 interface SaveToExistingFormProps {
   config: Record<string, unknown>;
@@ -41,13 +42,19 @@ export function SaveToExistingForm({
     <div className="space-y-4">
       <div className="space-y-2">
         <Label>Target Table</Label>
-        <Input
-          type="text"
-          placeholder="catalog.namespace.table"
-          value={target_table}
-          onChange={(e) => handleTableChange(e.target.value)}
-          className="w-full"
-        />
+        <div className="flex gap-2">
+          <Input
+            type="text"
+            placeholder="catalog.namespace.table"
+            value={target_table}
+            onChange={(e) => handleTableChange(e.target.value)}
+            className="flex-1"
+          />
+          <CatalogPickerPopover
+            onSelect={handleTableChange}
+            placeholder="Browse..."
+          />
+        </div>
         <p className="text-xs text-muted-foreground">
           Full table identifier (e.g., baseball.bronze.batting)
         </p>
