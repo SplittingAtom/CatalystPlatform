@@ -227,3 +227,171 @@ export interface TableMetadata {
   snapshot_count: number;
   snapshots: TableSnapshot[];
 }
+
+// =============================================================================
+// Schema Evolution Types (Phase 2)
+// =============================================================================
+
+/**
+ * Request to add a new column to a table.
+ */
+export interface AddColumnRequest {
+  /** Name of the new column (lowercase, starts with letter) */
+  name: string;
+  /** Iceberg data type (string, long, double, boolean, timestamp, date, etc.) */
+  data_type: string;
+  /** Whether the column allows nulls (default: true) */
+  nullable?: boolean;
+  /** Optional documentation string */
+  doc?: string;
+  /** Column name to insert after (null = append at end) */
+  after?: string;
+}
+
+/**
+ * Request to rename a column.
+ */
+export interface RenameColumnRequest {
+  /** New name for the column */
+  new_name: string;
+}
+
+/**
+ * Request to update a column's type, doc, or nullability.
+ * Only type widening is allowed (int→long, float→double).
+ */
+export interface UpdateColumnRequest {
+  /** New data type (only widening allowed) */
+  new_type?: string;
+  /** New documentation string */
+  doc?: string;
+  /** If true, make column nullable */
+  make_optional?: boolean;
+}
+
+/**
+ * Request to change a column's position in the schema.
+ */
+export interface ReorderColumnRequest {
+  /** "first" to move to beginning, or column name to insert after */
+  position: string;
+}
+
+/**
+ * A schema field with full metadata.
+ */
+export interface SchemaField {
+  /** Field identifier (preserved during renames) */
+  field_id: number;
+  /** Field name */
+  name: string;
+  /** Iceberg data type */
+  type: string;
+  /** Whether the field allows nulls */
+  nullable: boolean;
+  /** Optional documentation */
+  doc?: string | null;
+}
+
+/**
+ * A schema version in the history.
+ */
+export interface SchemaVersion {
+  /** Schema version identifier */
+  schema_id: number;
+  /** Fields in this schema version */
+  fields: SchemaField[];
+  /** Whether this is the current schema */
+  is_current: boolean;
+}
+
+/**
+ * Schema evolution history for a table.
+ */
+export interface SchemaHistory {
+  /** Table identifier */
+  table: string;
+  /** Current schema ID */
+  current_schema_id: number;
+  /** All schema versions */
+  schema_versions: SchemaVersion[];
+}
+
+/**
+ * Result of a schema evolution operation.
+ */
+export interface SchemaEvolutionResult {
+  /** Table identifier */
+  table: string;
+  /** Operation type */
+  operation: string;
+  /** Whether operation succeeded */
+  success: boolean;
+  /** Updated schema */
+  schema: SchemaField[];
+  /** Additional operation-specific fields */
+  [key: string]: unknown;
+}
+
+// =============================================================================
+// Row-Level Operation Types (Phase 2)
+// =============================================================================
+
+/**
+ * Request to delete rows matching a filter.
+ * Filter is REQUIRED to prevent accidental full deletes.
+ */
+export interface DeleteRowsRequest {
+  /** SQL WHERE clause filter (required) */
+  filter: string;
+  /** Safety confirmation flag (must be true) */
+  confirm: boolean;
+}
+
+/**
+ * Result of a delete rows operation.
+ */
+export interface DeleteRowsResult {
+  /** Table identifier */
+  table: string;
+  /** Operation type */
+  operation: "delete_rows";
+  /** Filter expression used */
+  filter: string;
+  /** Snapshot ID before delete */
+  previous_snapshot_id: number | null;
+  /** New snapshot ID after delete */
+  snapshot_id: number | null;
+  /** Whether operation succeeded */
+  success: boolean;
+}
+
+/**
+ * Request to overwrite rows matching a filter with new data.
+ */
+export interface OverwriteRowsRequest {
+  /** SQL WHERE clause filter (required) */
+  filter: string;
+  /** Columnar data in format: { column1: [values], column2: [values] } */
+  data: Record<string, unknown[]>;
+}
+
+/**
+ * Result of an overwrite rows operation.
+ */
+export interface OverwriteRowsResult {
+  /** Table identifier */
+  table: string;
+  /** Operation type */
+  operation: "overwrite_filtered";
+  /** Filter expression used */
+  filter: string;
+  /** Number of rows written */
+  rows_written: number;
+  /** Snapshot ID before overwrite */
+  previous_snapshot_id: number | null;
+  /** New snapshot ID after overwrite */
+  snapshot_id: number | null;
+  /** Whether operation succeeded */
+  success: boolean;
+}

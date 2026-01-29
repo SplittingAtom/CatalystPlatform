@@ -248,6 +248,162 @@ export async function getTableRowCount(domain: string, database: string, table: 
   );
 }
 
+// ============================================================================
+// Schema Evolution API (Phase 2)
+// ============================================================================
+
+import type {
+  AddColumnRequest,
+  RenameColumnRequest,
+  UpdateColumnRequest,
+  ReorderColumnRequest,
+  SchemaHistory,
+  SchemaEvolutionResult,
+  DeleteRowsRequest,
+  DeleteRowsResult,
+  OverwriteRowsRequest,
+  OverwriteRowsResult,
+} from "@/types/tables";
+
+/**
+ * Add a new column to a table.
+ */
+export async function addColumn(
+  namespace: string,
+  table: string,
+  request: AddColumnRequest
+): Promise<ApiResponse<SchemaEvolutionResult>> {
+  return fetchApi<SchemaEvolutionResult>(
+    `/tables/${namespace}/${table}/schema/columns`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Drop a column from a table.
+ */
+export async function dropColumn(
+  namespace: string,
+  table: string,
+  columnName: string
+): Promise<ApiResponse<SchemaEvolutionResult>> {
+  return fetchApi<SchemaEvolutionResult>(
+    `/tables/${namespace}/${table}/schema/columns/${columnName}`,
+    {
+      method: "DELETE",
+    }
+  );
+}
+
+/**
+ * Rename a column in a table.
+ */
+export async function renameColumn(
+  namespace: string,
+  table: string,
+  columnName: string,
+  request: RenameColumnRequest
+): Promise<ApiResponse<SchemaEvolutionResult>> {
+  return fetchApi<SchemaEvolutionResult>(
+    `/tables/${namespace}/${table}/schema/columns/${columnName}/rename`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Update a column's type, doc, or nullability.
+ * Only type widening is allowed (int→long, float→double).
+ */
+export async function updateColumn(
+  namespace: string,
+  table: string,
+  columnName: string,
+  request: UpdateColumnRequest
+): Promise<ApiResponse<SchemaEvolutionResult>> {
+  return fetchApi<SchemaEvolutionResult>(
+    `/tables/${namespace}/${table}/schema/columns/${columnName}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Change a column's position in the schema.
+ */
+export async function reorderColumn(
+  namespace: string,
+  table: string,
+  columnName: string,
+  request: ReorderColumnRequest
+): Promise<ApiResponse<SchemaEvolutionResult>> {
+  return fetchApi<SchemaEvolutionResult>(
+    `/tables/${namespace}/${table}/schema/columns/${columnName}/position`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Get the schema evolution history for a table.
+ */
+export async function getSchemaHistory(
+  namespace: string,
+  table: string
+): Promise<ApiResponse<SchemaHistory>> {
+  return fetchApi<SchemaHistory>(
+    `/tables/${namespace}/${table}/schema/history`
+  );
+}
+
+// ============================================================================
+// Row-Level Operations API (Phase 2)
+// ============================================================================
+
+/**
+ * Delete rows matching a filter expression.
+ * Requires confirm=true for safety.
+ */
+export async function deleteRows(
+  namespace: string,
+  table: string,
+  request: DeleteRowsRequest
+): Promise<ApiResponse<DeleteRowsResult>> {
+  return fetchApi<DeleteRowsResult>(
+    `/tables/${namespace}/${table}/data`,
+    {
+      method: "DELETE",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Replace rows matching a filter with new data.
+ */
+export async function overwriteRows(
+  namespace: string,
+  table: string,
+  request: OverwriteRowsRequest
+): Promise<ApiResponse<OverwriteRowsResult>> {
+  return fetchApi<OverwriteRowsResult>(
+    `/tables/${namespace}/${table}/data`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
 // Query
 export interface QueryResult {
   schema: Array<{ name: string; type: string }>;

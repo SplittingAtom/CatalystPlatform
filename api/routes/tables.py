@@ -101,6 +101,58 @@ class CreateTableRequest(BaseModel):
     table: TableDefinition
 
 
+# =============================================================================
+# Schema Evolution Request Models (Phase 2)
+# =============================================================================
+
+
+class AddColumnRequest(BaseModel):
+    """Request to add a new column to a table."""
+    name: str
+    data_type: str
+    nullable: bool = True
+    doc: Optional[str] = None
+    after: Optional[str] = None
+
+
+class RenameColumnRequest(BaseModel):
+    """Request to rename a column."""
+    new_name: str
+
+
+class UpdateColumnRequest(BaseModel):
+    """Request to update a column's type, doc, or nullability."""
+    new_type: Optional[str] = None
+    doc: Optional[str] = None
+    make_optional: bool = False
+
+
+class ReorderColumnRequest(BaseModel):
+    """Request to reorder a column's position."""
+    position: str  # "first" or column name to insert after
+
+
+# =============================================================================
+# Row-Level Operation Request Models (Phase 2)
+# =============================================================================
+
+
+class DeleteRowsRequest(BaseModel):
+    """Request to delete rows matching a filter.
+
+    The filter is REQUIRED to prevent accidental deletion of all data.
+    Set confirm=True to acknowledge this is an intentional delete operation.
+    """
+    filter: str  # SQL WHERE clause (required)
+    confirm: bool = False  # Safety flag
+
+
+class OverwriteRowsRequest(BaseModel):
+    """Request to overwrite rows matching a filter with new data."""
+    filter: str
+    data: dict[str, list]  # Columnar format: {"col1": [v1, v2], "col2": [v1, v2]}
+
+
 @router.get("")
 async def list_all_tables():
     """List all tables across all namespaces.
@@ -565,6 +617,304 @@ async def rollback_table(namespace: str, table_name: str, request: RollbackReque
         result = await loop.run_in_executor(
             _get_executor(),
             lambda: catalog.rollback_table(table_identifier, request.snapshot_id)
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =============================================================================
+# Schema Evolution Endpoints (Phase 2)
+# =============================================================================
+
+
+@router.post("/{namespace:path}/{table_name}/schema/columns")
+async def add_column(namespace: str, table_name: str, request: AddColumnRequest):
+    """Add a new column to a table.
+
+    Supports optional positioning with 'after' parameter.
+
+    Args:
+        namespace: Table namespace (e.g., "baseball.bronze")
+        table_name: Table name
+        request: AddColumnRequest with column definition
+
+    Returns:
+        Operation result including new schema
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.add_column(
+                table_identifier,
+                request.name,
+                request.data_type,
+                request.nullable,
+                request.doc,
+                request.after,
+            )
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{namespace:path}/{table_name}/schema/columns/{column_name}")
+async def drop_column(namespace: str, table_name: str, column_name: str):
+    """Drop a column from a table.
+
+    Cannot drop columns used in partitioning.
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+        column_name: Name of column to drop
+
+    Returns:
+        Operation result including new schema
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.drop_column(table_identifier, column_name)
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/rename")
+async def rename_column(
+    namespace: str,
+    table_name: str,
+    column_name: str,
+    request: RenameColumnRequest,
+):
+    """Rename a column.
+
+    Field IDs are preserved, ensuring time travel works correctly.
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+        column_name: Current column name
+        request: RenameColumnRequest with new_name
+
+    Returns:
+        Operation result including new schema
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.rename_column(
+                table_identifier,
+                column_name,
+                request.new_name,
+            )
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.patch("/{namespace:path}/{table_name}/schema/columns/{column_name}")
+async def update_column(
+    namespace: str,
+    table_name: str,
+    column_name: str,
+    request: UpdateColumnRequest,
+):
+    """Update a column's type, documentation, or nullability.
+
+    Only type widening is allowed (int→long, float→double).
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+        column_name: Column to update
+        request: UpdateColumnRequest with changes
+
+    Returns:
+        Operation result including new schema
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.update_column(
+                table_identifier,
+                column_name,
+                request.new_type,
+                request.doc,
+                request.make_optional,
+            )
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/position")
+async def reorder_column(
+    namespace: str,
+    table_name: str,
+    column_name: str,
+    request: ReorderColumnRequest,
+):
+    """Change a column's position in the schema.
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+        column_name: Column to move
+        request: ReorderColumnRequest with position ("first" or column name)
+
+    Returns:
+        Operation result including new schema
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.reorder_column(
+                table_identifier,
+                column_name,
+                request.position,
+            )
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{namespace:path}/{table_name}/schema/history")
+async def get_schema_history(namespace: str, table_name: str):
+    """Get the schema evolution history for a table.
+
+    Returns all schema versions with their field definitions.
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+
+    Returns:
+        Dict with table identifier and list of schema versions
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.get_schema_history(table_identifier)
+        )
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+# =============================================================================
+# Row-Level Operation Endpoints (Phase 2)
+# =============================================================================
+
+
+@router.delete("/{namespace:path}/{table_name}/data")
+async def delete_rows(namespace: str, table_name: str, request: DeleteRowsRequest):
+    """Delete rows matching a filter expression.
+
+    IMPORTANT: A filter expression is required to prevent accidental
+    deletion of all data. Set confirm=True to acknowledge this operation.
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+        request: DeleteRowsRequest with filter and confirm flag
+
+    Returns:
+        Operation result including snapshot IDs
+    """
+    if not request.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Set confirm=True to acknowledge this delete operation"
+        )
+
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.delete_rows(table_identifier, request.filter)
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/data")
+async def overwrite_rows(namespace: str, table_name: str, request: OverwriteRowsRequest):
+    """Replace rows matching a filter with new data.
+
+    Args:
+        namespace: Table namespace
+        table_name: Table name
+        request: OverwriteRowsRequest with filter and columnar data
+
+    Returns:
+        Operation result including snapshot IDs
+    """
+    import pyarrow as pa
+
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        # Convert columnar data to PyArrow Table
+        arrow_table = pa.Table.from_pydict(request.data)
+
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.overwrite_filtered(
+                table_identifier,
+                arrow_table,
+                request.filter,
+            )
         )
         return result
     except ValueError as e:

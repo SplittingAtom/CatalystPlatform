@@ -56,6 +56,14 @@ TYPE_MAP = {
     "binary": BinaryType(),
 }
 
+# Allowed type widenings for schema evolution
+# Maps (from_type, to_type) -> resulting Iceberg type
+ALLOWED_TYPE_WIDENINGS = {
+    ("int", "long"): LongType(),
+    ("integer", "long"): LongType(),
+    ("float", "double"): DoubleType(),
+}
+
 # Mapping from Arrow types to Iceberg types
 ARROW_TYPE_MAP = {
     pa.string(): "string",
@@ -901,4 +909,552 @@ class Catalog:
             "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
             "snapshot_count": len(snapshots),
             "snapshots": snapshots,
+        }
+
+    # =========================================================================
+    # Schema Evolution Methods (Phase 2)
+    # =========================================================================
+
+    def _validate_column_name(self, name: str) -> None:
+        """Validate column name follows naming convention.
+
+        Names must be lowercase, start with a letter, and contain only
+        letters, numbers, and underscores.
+        """
+        import re
+
+        pattern = r"^[a-z][a-z0-9_]*$"
+        if not re.match(pattern, name):
+            raise ValueError(
+                f"Invalid column name '{name}'. Names must be lowercase, "
+                "start with a letter, and contain only letters, numbers, and underscores."
+            )
+
+    def add_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        data_type: str,
+        nullable: bool = True,
+        doc: Optional[str] = None,
+        after: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Add a new column to an Iceberg table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the new column
+            data_type: Iceberg data type (string, long, double, etc.)
+            nullable: Whether the column allows nulls (default True)
+            doc: Optional documentation string
+            after: Optional column name to insert after (None = append at end)
+
+        Returns:
+            Dict with operation result including new schema
+
+        Raises:
+            ValueError: If column name invalid or already exists, or type unknown
+        """
+        self._validate_column_name(column_name)
+
+        iceberg_type = TYPE_MAP.get(data_type.lower())
+        if iceberg_type is None:
+            raise ValueError(
+                f"Unknown data type: {data_type}. "
+                f"Valid types: {list(TYPE_MAP.keys())}"
+            )
+
+        table = self.get_table(table_identifier)
+        schema = table.schema()
+
+        # Check column doesn't already exist
+        existing_names = {f.name for f in schema.fields}
+        if column_name in existing_names:
+            raise ValueError(f"Column '{column_name}' already exists in table")
+
+        # Validate 'after' column exists if specified
+        if after is not None and after not in existing_names:
+            raise ValueError(
+                f"Column '{after}' not found. Cannot insert after non-existent column."
+            )
+
+        # Use PyIceberg's UpdateSchema API
+        with table.update_schema() as update:
+            if after is not None:
+                # Add column after specified position
+                update.add_column(
+                    column_name,
+                    iceberg_type,
+                    doc=doc,
+                    required=not nullable,
+                )
+                update.move_after(column_name, after)
+            else:
+                # Append at end
+                update.add_column(
+                    column_name,
+                    iceberg_type,
+                    doc=doc,
+                    required=not nullable,
+                )
+
+        # Reload table to get updated schema
+        table = self.get_table(table_identifier)
+        new_schema = [
+            {
+                "name": f.name,
+                "type": str(f.field_type),
+                "nullable": not f.required,
+                "field_id": f.field_id,
+            }
+            for f in table.schema().fields
+        ]
+
+        return {
+            "table": table_identifier,
+            "operation": "add_column",
+            "column_added": column_name,
+            "success": True,
+            "schema": new_schema,
+        }
+
+    def drop_column(self, table_identifier: str, column_name: str) -> dict[str, Any]:
+        """Drop a column from an Iceberg table.
+
+        Args:
+            table_identifier: Full table path
+            column_name: Name of column to drop
+
+        Returns:
+            Dict with operation result
+
+        Raises:
+            ValueError: If column doesn't exist or is a partition column
+        """
+        table = self.get_table(table_identifier)
+        schema = table.schema()
+
+        # Check column exists
+        existing_names = {f.name: f.field_id for f in schema.fields}
+        if column_name not in existing_names:
+            raise ValueError(f"Column '{column_name}' not found in table")
+
+        # Check if column is used in partitioning
+        spec = table.spec()
+        partition_source_ids = {pf.source_id for pf in spec.fields}
+        column_field_id = existing_names[column_name]
+
+        if column_field_id in partition_source_ids:
+            raise ValueError(
+                f"Cannot drop column '{column_name}' because it is used in partitioning. "
+                "Drop the partition first if you need to remove this column."
+            )
+
+        # Use PyIceberg's UpdateSchema API
+        with table.update_schema() as update:
+            update.delete_column(column_name)
+
+        # Reload table to get updated schema
+        table = self.get_table(table_identifier)
+        new_schema = [
+            {
+                "name": f.name,
+                "type": str(f.field_type),
+                "nullable": not f.required,
+                "field_id": f.field_id,
+            }
+            for f in table.schema().fields
+        ]
+
+        return {
+            "table": table_identifier,
+            "operation": "drop_column",
+            "column_dropped": column_name,
+            "success": True,
+            "schema": new_schema,
+        }
+
+    def rename_column(
+        self,
+        table_identifier: str,
+        old_name: str,
+        new_name: str,
+    ) -> dict[str, Any]:
+        """Rename a column in an Iceberg table.
+
+        Field IDs are preserved, ensuring time travel works correctly.
+
+        Args:
+            table_identifier: Full table path
+            old_name: Current column name
+            new_name: New column name
+
+        Returns:
+            Dict with operation result
+
+        Raises:
+            ValueError: If old column doesn't exist, new name invalid, or new name exists
+        """
+        self._validate_column_name(new_name)
+
+        table = self.get_table(table_identifier)
+        schema = table.schema()
+
+        # Check old column exists
+        existing_names = {f.name for f in schema.fields}
+        if old_name not in existing_names:
+            raise ValueError(f"Column '{old_name}' not found in table")
+
+        # Check new name doesn't already exist
+        if new_name in existing_names:
+            raise ValueError(f"Column '{new_name}' already exists in table")
+
+        # Use PyIceberg's UpdateSchema API
+        with table.update_schema() as update:
+            update.rename_column(old_name, new_name)
+
+        # Reload table to get updated schema
+        table = self.get_table(table_identifier)
+        new_schema = [
+            {
+                "name": f.name,
+                "type": str(f.field_type),
+                "nullable": not f.required,
+                "field_id": f.field_id,
+            }
+            for f in table.schema().fields
+        ]
+
+        return {
+            "table": table_identifier,
+            "operation": "rename_column",
+            "old_name": old_name,
+            "new_name": new_name,
+            "success": True,
+            "schema": new_schema,
+        }
+
+    def update_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        new_type: Optional[str] = None,
+        doc: Optional[str] = None,
+        make_optional: bool = False,
+    ) -> dict[str, Any]:
+        """Update a column's type, documentation, or nullability.
+
+        Only type widening is allowed (int→long, float→double).
+
+        Args:
+            table_identifier: Full table path
+            column_name: Name of column to update
+            new_type: New data type (only widening allowed)
+            doc: New documentation string
+            make_optional: If True, make column nullable
+
+        Returns:
+            Dict with operation result
+
+        Raises:
+            ValueError: If column doesn't exist or type change not allowed
+        """
+        table = self.get_table(table_identifier)
+        schema = table.schema()
+
+        # Find the column
+        column_field = None
+        for field in schema.fields:
+            if field.name == column_name:
+                column_field = field
+                break
+
+        if column_field is None:
+            raise ValueError(f"Column '{column_name}' not found in table")
+
+        changes_made = []
+
+        with table.update_schema() as update:
+            # Handle type widening
+            if new_type is not None:
+                current_type = str(column_field.field_type).lower()
+                new_type_lower = new_type.lower()
+
+                # Check if this is an allowed widening
+                key = (current_type, new_type_lower)
+                if key not in ALLOWED_TYPE_WIDENINGS:
+                    raise ValueError(
+                        f"Cannot change column type from '{current_type}' to '{new_type}'. "
+                        f"Only widening is allowed: int→long, float→double."
+                    )
+
+                iceberg_type = ALLOWED_TYPE_WIDENINGS[key]
+                update.update_column(column_name, field_type=iceberg_type)
+                changes_made.append(f"type: {current_type} → {new_type_lower}")
+
+            # Handle documentation update
+            if doc is not None:
+                update.update_column(column_name, doc=doc)
+                changes_made.append("doc updated")
+
+            # Handle making column optional (nullable)
+            if make_optional and column_field.required:
+                update.make_column_optional(column_name)
+                changes_made.append("made optional")
+
+        # Reload table to get updated schema
+        table = self.get_table(table_identifier)
+        new_schema = [
+            {
+                "name": f.name,
+                "type": str(f.field_type),
+                "nullable": not f.required,
+                "field_id": f.field_id,
+            }
+            for f in table.schema().fields
+        ]
+
+        return {
+            "table": table_identifier,
+            "operation": "update_column",
+            "column": column_name,
+            "changes": changes_made,
+            "success": True,
+            "schema": new_schema,
+        }
+
+    def reorder_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        position: str,
+    ) -> dict[str, Any]:
+        """Change a column's position in the schema.
+
+        Args:
+            table_identifier: Full table path
+            column_name: Name of column to move
+            position: "first" to move to beginning, or name of column to insert after
+
+        Returns:
+            Dict with operation result
+
+        Raises:
+            ValueError: If column doesn't exist or position invalid
+        """
+        table = self.get_table(table_identifier)
+        schema = table.schema()
+
+        existing_names = {f.name for f in schema.fields}
+
+        # Check column exists
+        if column_name not in existing_names:
+            raise ValueError(f"Column '{column_name}' not found in table")
+
+        # Validate position
+        if position.lower() != "first" and position not in existing_names:
+            raise ValueError(
+                f"Invalid position '{position}'. Use 'first' or an existing column name."
+            )
+
+        if position == column_name:
+            raise ValueError("Cannot move column after itself")
+
+        with table.update_schema() as update:
+            if position.lower() == "first":
+                update.move_first(column_name)
+            else:
+                update.move_after(column_name, position)
+
+        # Reload table to get updated schema
+        table = self.get_table(table_identifier)
+        new_schema = [
+            {
+                "name": f.name,
+                "type": str(f.field_type),
+                "nullable": not f.required,
+                "field_id": f.field_id,
+            }
+            for f in table.schema().fields
+        ]
+
+        return {
+            "table": table_identifier,
+            "operation": "reorder_column",
+            "column": column_name,
+            "position": position,
+            "success": True,
+            "schema": new_schema,
+        }
+
+    def get_schema_history(self, table_identifier: str) -> dict[str, Any]:
+        """Get the schema evolution history for a table.
+
+        Returns all schema versions with their field definitions.
+
+        Args:
+            table_identifier: Full table path
+
+        Returns:
+            Dict with table identifier and list of schema versions
+        """
+        table = self.get_table(table_identifier)
+
+        # Get all schema versions from table metadata
+        # PyIceberg provides access to schema history through metadata
+        schema_versions = []
+
+        # Get current schema
+        current_schema = table.schema()
+        schema_versions.append({
+            "schema_id": current_schema.schema_id,
+            "fields": [
+                {
+                    "field_id": f.field_id,
+                    "name": f.name,
+                    "type": str(f.field_type),
+                    "nullable": not f.required,
+                    "doc": f.doc,
+                }
+                for f in current_schema.fields
+            ],
+            "is_current": True,
+        })
+
+        # Try to get historical schemas from metadata if available
+        try:
+            metadata = table.metadata
+            if hasattr(metadata, "schemas"):
+                for schema in metadata.schemas:
+                    if schema.schema_id != current_schema.schema_id:
+                        schema_versions.append({
+                            "schema_id": schema.schema_id,
+                            "fields": [
+                                {
+                                    "field_id": f.field_id,
+                                    "name": f.name,
+                                    "type": str(f.field_type),
+                                    "nullable": not f.required,
+                                    "doc": f.doc,
+                                }
+                                for f in schema.fields
+                            ],
+                            "is_current": False,
+                        })
+        except Exception as e:
+            logger.warning(f"Could not retrieve historical schemas: {e}")
+
+        # Sort by schema_id
+        schema_versions.sort(key=lambda s: s["schema_id"])
+
+        return {
+            "table": table_identifier,
+            "current_schema_id": current_schema.schema_id,
+            "schema_versions": schema_versions,
+        }
+
+    # =========================================================================
+    # Row-Level Operations (Phase 2)
+    # =========================================================================
+
+    def delete_rows(
+        self,
+        table_identifier: str,
+        filter_expression: str,
+    ) -> dict[str, Any]:
+        """Delete rows matching a filter expression.
+
+        IMPORTANT: A filter expression is required to prevent accidental
+        deletion of all data. Use TRUNCATE if you want to delete all rows.
+
+        Args:
+            table_identifier: Full table path
+            filter_expression: SQL-like filter expression (e.g., "year < 1950")
+
+        Returns:
+            Dict with operation result including new snapshot ID
+
+        Raises:
+            ValueError: If filter is empty or invalid
+        """
+        if not filter_expression or not filter_expression.strip():
+            raise ValueError(
+                "Filter expression is required for delete_rows. "
+                "This prevents accidental deletion of all data."
+            )
+
+        table = self.get_table(table_identifier)
+
+        # Get snapshot before delete for comparison
+        old_snapshot = table.current_snapshot()
+        old_snapshot_id = old_snapshot.snapshot_id if old_snapshot else None
+
+        # Perform delete using PyIceberg
+        table.delete(delete_filter=filter_expression)
+
+        # Reload table to get new snapshot
+        table = self.get_table(table_identifier)
+        new_snapshot = table.current_snapshot()
+        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+        return {
+            "table": table_identifier,
+            "operation": "delete_rows",
+            "filter": filter_expression,
+            "previous_snapshot_id": old_snapshot_id,
+            "snapshot_id": new_snapshot_id,
+            "success": True,
+        }
+
+    def overwrite_filtered(
+        self,
+        table_identifier: str,
+        data: pa.Table,
+        filter_expression: str,
+    ) -> dict[str, Any]:
+        """Replace rows matching a filter with new data.
+
+        This is a two-step operation:
+        1. Delete rows matching the filter
+        2. Append the new data
+
+        Args:
+            table_identifier: Full table path
+            data: PyArrow Table with new data
+            filter_expression: SQL-like filter expression
+
+        Returns:
+            Dict with operation result
+
+        Raises:
+            ValueError: If filter is empty
+        """
+        if not filter_expression or not filter_expression.strip():
+            raise ValueError(
+                "Filter expression is required for overwrite_filtered. "
+                "Use 'overwrite' mode for full table replacement."
+            )
+
+        table = self.get_table(table_identifier)
+
+        # Get snapshot before operation
+        old_snapshot = table.current_snapshot()
+        old_snapshot_id = old_snapshot.snapshot_id if old_snapshot else None
+
+        # Perform overwrite using PyIceberg's overwrite method
+        table.overwrite(data, overwrite_filter=filter_expression)
+
+        # Reload table to get new snapshot
+        table = self.get_table(table_identifier)
+        new_snapshot = table.current_snapshot()
+        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+        return {
+            "table": table_identifier,
+            "operation": "overwrite_filtered",
+            "filter": filter_expression,
+            "rows_written": len(data),
+            "previous_snapshot_id": old_snapshot_id,
+            "snapshot_id": new_snapshot_id,
+            "success": True,
         }
