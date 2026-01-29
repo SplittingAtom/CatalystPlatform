@@ -917,6 +917,252 @@ Drop a table (admin only).
 {"status": "dropped"}
 ```
 
+### GET /tables/{namespace}/{table}/partitions
+Get table partition specification.
+
+**Response:**
+```json
+{
+  "table": "analytics.events.user_events",
+  "partition_spec": [
+    {
+      "field_id": 1000,
+      "source_column": "event_time",
+      "transform": "day",
+      "name": "event_time_day"
+    },
+    {
+      "field_id": 1001,
+      "source_column": "country",
+      "transform": "identity",
+      "name": "country"
+    }
+  ],
+  "is_partitioned": true
+}
+```
+
+### POST /tables/{namespace}/{table}/schema/columns
+Add a new column to the table schema.
+
+**Request:**
+```json
+{
+  "name": "batting_avg",
+  "data_type": "double",
+  "nullable": true,
+  "doc": "Calculated batting average",
+  "after": "hits"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "message": "Column 'batting_avg' added"
+}
+```
+
+### DELETE /tables/{namespace}/{table}/schema/columns/{column_name}
+Drop a column from the table schema.
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "message": "Column 'deprecated_field' dropped"
+}
+```
+
+**Notes:**
+- Cannot drop columns used in partition specification
+- Data is preserved but becomes invisible
+
+### PUT /tables/{namespace}/{table}/schema/columns/{column_name}/rename
+Rename a column.
+
+**Request:**
+```json
+{
+  "new_name": "new_column_name"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "message": "Column renamed: old_name → new_name"
+}
+```
+
+### PATCH /tables/{namespace}/{table}/schema/columns/{column_name}
+Update column properties (type widening, documentation, nullability).
+
+**Request (type widening):**
+```json
+{
+  "new_type": "long"
+}
+```
+
+**Request (update doc):**
+```json
+{
+  "doc": "Total runs scored in the season"
+}
+```
+
+**Request (make optional):**
+```json
+{
+  "make_optional": true
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "message": "Column 'year' updated",
+  "changes": ["type: int → long"]
+}
+```
+
+**Notes:**
+- Only widening type changes allowed: int→long, float→double
+
+### PUT /tables/{namespace}/{table}/schema/columns/{column_name}/position
+Reorder a column.
+
+**Request:**
+```json
+{
+  "position": "first"
+}
+```
+
+Or position after another column:
+```json
+{
+  "position": "hits"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "message": "Column 'player_name' moved"
+}
+```
+
+### GET /tables/{namespace}/{table}/schema/history
+Get schema evolution history.
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "schema_versions": [
+    {
+      "schema_id": 0,
+      "fields": [
+        {"field_id": 1, "name": "player_id", "type": "string", "required": true}
+      ],
+      "field_count": 1
+    },
+    {
+      "schema_id": 1,
+      "fields": [
+        {"field_id": 1, "name": "player_id", "type": "string", "required": true},
+        {"field_id": 2, "name": "batting_avg", "type": "double", "required": false}
+      ],
+      "field_count": 2
+    }
+  ],
+  "version_count": 2
+}
+```
+
+### POST /tables/{namespace}/{table}/rollback
+Rollback table to a previous snapshot.
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| snapshot_id | int | Yes | Snapshot ID to rollback to |
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "previous_snapshot_id": 2345678901234,
+  "current_snapshot_id": 1234567890123,
+  "rolled_back_to": 1234567890123,
+  "success": true
+}
+```
+
+**Warning:** Rollback is destructive. All data written after the target snapshot becomes invisible.
+
+### DELETE /tables/{namespace}/{table}/data
+Delete rows matching a filter expression.
+
+**Request:**
+```json
+{
+  "filter": "year < 1950",
+  "confirm": true
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "operation": "delete_rows",
+  "table": "baseball.bronze.batting",
+  "filter": "year < 1950",
+  "previous_snapshot_id": 1234567890123,
+  "snapshot_id": 2345678901234
+}
+```
+
+**Notes:**
+- Filter is required (cannot delete all rows without filter)
+- Use time travel to recover if needed
+
+### PUT /tables/{namespace}/{table}/data
+Overwrite rows matching a filter with new data.
+
+**Request:**
+```json
+{
+  "filter": "year = 2024 AND team = 'NYY'",
+  "data": {
+    "player_id": ["p001", "p002"],
+    "year": [2024, 2024],
+    "team": ["NYY", "NYY"],
+    "hits": [150, 120]
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "operation": "overwrite_filtered",
+  "table": "baseball.bronze.batting",
+  "filter": "year = 2024 AND team = 'NYY'",
+  "rows_written": 2,
+  "previous_snapshot_id": 2345678901234,
+  "snapshot_id": 3456789012345
+}
+```
+
 ## Catalog
 
 Catalog endpoints provide metadata about domains, databases, and tables. These endpoints automatically resolve the correct S3 bucket credentials based on the namespace's quality tier (bronze/silver/gold).
