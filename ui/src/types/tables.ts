@@ -100,7 +100,8 @@ export interface DeleteRowsResponse {
   operation: "delete";
   filter: string;
   success: boolean;
-  snapshot_id?: number;
+  // String to preserve 64-bit precision (exceeds JS Number.MAX_SAFE_INTEGER)
+  snapshot_id?: string;
   rows_deleted?: number;
 }
 
@@ -121,7 +122,8 @@ export interface OverwriteRowsResponse {
   operation: "overwrite";
   filter: string;
   success: boolean;
-  snapshot_id?: number;
+  // String to preserve 64-bit precision (exceeds JS Number.MAX_SAFE_INTEGER)
+  snapshot_id?: string;
   rows_written?: number;
 }
 
@@ -131,10 +133,12 @@ export interface OverwriteRowsResponse {
 
 /**
  * Snapshot information from table metadata.
+ * Note: snapshot_id and parent_snapshot_id are strings to preserve 64-bit precision
+ * (Iceberg snapshot IDs exceed JavaScript's Number.MAX_SAFE_INTEGER).
  */
 export interface SnapshotInfo {
-  snapshot_id: number;
-  parent_snapshot_id: number | null;
+  snapshot_id: string;
+  parent_snapshot_id: string | null;
   timestamp_ms: number;
   operation: string | null;
   summary: Record<string, string>;
@@ -142,27 +146,30 @@ export interface SnapshotInfo {
 
 /**
  * Request to rollback table to a specific snapshot.
+ * snapshot_id is a string to preserve 64-bit precision.
  */
 export interface RollbackRequest {
-  snapshot_id: number;
+  snapshot_id: string;
 }
 
 /**
  * Response from rollback operation.
+ * All snapshot IDs are strings to preserve 64-bit precision.
  */
 export interface RollbackResponse {
   table: string;
-  previous_snapshot_id: number;
-  current_snapshot_id: number;
-  rolled_back_to: number;
+  previous_snapshot_id: string;
+  current_snapshot_id: string;
+  rolled_back_to: string;
   success: boolean;
 }
 
 /**
  * Options for time travel queries.
+ * snapshot_id is a string to preserve 64-bit precision.
  */
 export interface TimeTravelOptions {
-  snapshot_id?: number;
+  snapshot_id?: string;
   as_of?: string; // ISO timestamp
 }
 

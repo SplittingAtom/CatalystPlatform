@@ -183,7 +183,8 @@ export interface NamespaceInfo {
   tables: Array<{
     name: string;
     location?: string;
-    current_snapshot_id?: number;
+    // String to preserve 64-bit precision (exceeds JS Number.MAX_SAFE_INTEGER)
+    current_snapshot_id?: string;
     last_updated_ms?: number;
     error?: string;
   }>;
@@ -202,12 +203,14 @@ export interface FullTableInfo {
     type: string;
     nullable: boolean;
   }>;
-  current_snapshot_id: number | null;
+  // String to preserve 64-bit precision (exceeds JS Number.MAX_SAFE_INTEGER)
+  current_snapshot_id: string | null;
   last_updated_ms: number | null;
   snapshot_count: number;
   snapshots: Array<{
-    snapshot_id: number;
-    parent_snapshot_id: number | null;
+    // Strings to preserve 64-bit precision
+    snapshot_id: string;
+    parent_snapshot_id: string | null;
     timestamp_ms: number;
     operation: string | null;
     summary: Record<string, string>;
@@ -1581,17 +1584,17 @@ export async function getTablePartitionSpec(
  * @param catalog - Catalog name
  * @param namespace - Namespace name
  * @param tableName - Table name
- * @param params - Query parameters including limit, snapshot_id, as_of timestamp
+ * @param params - Query parameters including limit, snapshot_id (as string to preserve precision), as_of timestamp
  */
 export async function getTableDataWithTimeTravel(
   catalog: string,
   namespace: string,
   tableName: string,
-  params?: { limit?: number; snapshot_id?: number; as_of?: string }
+  params?: { limit?: number; snapshot_id?: string; as_of?: string }
 ): Promise<ApiResponse<QueryResult & { total_count: number }>> {
   const searchParams = new URLSearchParams();
   if (params?.limit) searchParams.set("limit", String(params.limit));
-  if (params?.snapshot_id) searchParams.set("snapshot_id", String(params.snapshot_id));
+  if (params?.snapshot_id) searchParams.set("snapshot_id", params.snapshot_id);
   if (params?.as_of) searchParams.set("as_of", params.as_of);
 
   const query = searchParams.toString();

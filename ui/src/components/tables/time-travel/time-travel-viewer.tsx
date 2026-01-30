@@ -32,7 +32,8 @@ interface TimeTravelViewerProps {
   catalog: string;
   namespace: string;
   tableName: string;
-  currentSnapshotId: number | null;
+  // String to preserve 64-bit precision (exceeds JS Number.MAX_SAFE_INTEGER)
+  currentSnapshotId: string | null;
   snapshots: SnapshotInfo[];
   currentRowCount?: number;
 }
@@ -78,7 +79,7 @@ export function TimeTravelViewer({
   }, [open]);
 
   const selectedSnapshot = snapshots.find(
-    (s) => s.snapshot_id.toString() === selectedSnapshotId
+    (s) => s.snapshot_id === selectedSnapshotId
   );
 
   async function handleQuery() {
@@ -87,15 +88,13 @@ export function TimeTravelViewer({
     setPreviewData(null);
 
     try {
-      const params: { limit?: number; snapshot_id?: number; as_of?: string } = {
+      // Use string for snapshot_id to preserve precision (64-bit integers exceed JS safe integer range)
+      const params: { limit?: number; snapshot_id?: string; as_of?: string } = {
         limit: 100,
       };
 
       if (mode === "snapshot" && selectedSnapshotId) {
-        const parsedId = parseInt(selectedSnapshotId, 10);
-        if (!isNaN(parsedId)) {
-          params.snapshot_id = parsedId;
-        }
+        params.snapshot_id = selectedSnapshotId;
       } else if (mode === "timestamp" && asOfTimestamp) {
         params.as_of = asOfTimestamp;
       }
@@ -170,7 +169,7 @@ export function TimeTravelViewer({
                     {snapshots.map((snapshot) => (
                       <SelectItem
                         key={snapshot.snapshot_id}
-                        value={snapshot.snapshot_id.toString()}
+                        value={snapshot.snapshot_id}
                       >
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-xs">

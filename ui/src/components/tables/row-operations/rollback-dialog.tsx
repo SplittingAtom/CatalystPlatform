@@ -30,7 +30,8 @@ interface RollbackDialogProps {
   onOpenChange: (open: boolean) => void;
   namespace: string;
   tableName: string;
-  currentSnapshotId: number | null;
+  // String to preserve 64-bit precision (exceeds JS Number.MAX_SAFE_INTEGER)
+  currentSnapshotId: string | null;
   snapshots: SnapshotInfo[];
   onSuccess: () => void;
 }
@@ -68,7 +69,7 @@ export function RollbackDialog({
   );
 
   const selectedSnapshot = availableSnapshots.find(
-    (s) => s.snapshot_id.toString() === selectedSnapshotId
+    (s) => s.snapshot_id === selectedSnapshotId
   );
 
   const isValid = selectedSnapshotId && confirmed;
@@ -80,7 +81,7 @@ export function RollbackDialog({
     setError(null);
 
     const result = await rollbackTable(namespace, tableName, {
-      snapshot_id: parseInt(selectedSnapshotId, 10),
+      snapshot_id: selectedSnapshotId,
     });
 
     setLoading(false);

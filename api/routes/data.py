@@ -45,8 +45,8 @@ class DataExploreRequest(BaseModel):
     sort_desc: Optional[list[bool]] = None
     limit: int = 1000
     offset: int = 0
-    # Time travel options
-    snapshot_id: Optional[int] = None
+    # Time travel options - snapshot_id as string to preserve 64-bit precision from JS
+    snapshot_id: Optional[str] = None
     as_of: Optional[str] = None  # ISO timestamp
 
 
@@ -144,7 +144,7 @@ def explore_data_get(
     sort: Optional[str] = Query(None, description="Comma-separated columns (prefix with - for desc)"),
     limit: int = Query(1000, ge=1, le=10000),
     offset: int = Query(0, ge=0),
-    snapshot_id: Optional[int] = Query(None, description="Query at specific snapshot ID (time travel)"),
+    snapshot_id: Optional[str] = Query(None, description="Query at specific snapshot ID (time travel) - passed as string to preserve 64-bit precision"),
     as_of: Optional[str] = Query(None, description="Query as of ISO timestamp, e.g. 2024-01-15T12:00:00Z (time travel)"),
 ):
     """
@@ -167,8 +167,18 @@ def explore_data_get(
             detail="Cannot specify both snapshot_id and as_of. Use one or the other."
         )
 
+    # Convert string snapshot_id to int (passed as string to preserve 64-bit precision from JS)
+    resolved_snapshot_id: Optional[int] = None
+    if snapshot_id is not None:
+        try:
+            resolved_snapshot_id = int(snapshot_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid snapshot_id: {snapshot_id}. Must be a valid integer."
+            )
+
     # Parse as_of timestamp to snapshot_id
-    resolved_snapshot_id = snapshot_id
     as_of_timestamp = None
     if as_of:
         try:
@@ -299,8 +309,18 @@ def explore_data_post(
             detail="Cannot specify both snapshot_id and as_of. Use one or the other."
         )
 
+    # Convert string snapshot_id to int (passed as string to preserve 64-bit precision from JS)
+    resolved_snapshot_id: Optional[int] = None
+    if request.snapshot_id is not None:
+        try:
+            resolved_snapshot_id = int(request.snapshot_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid snapshot_id: {request.snapshot_id}. Must be a valid integer."
+            )
+
     # Parse as_of timestamp to snapshot_id
-    resolved_snapshot_id = request.snapshot_id
     as_of_timestamp = None
     if request.as_of:
         try:

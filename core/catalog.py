@@ -631,7 +631,8 @@ class Catalog:
             "identifier": table_identifier,
             "location": table.location(),
             "properties": dict(table.properties),
-            "current_snapshot_id": table.current_snapshot().snapshot_id if table.current_snapshot() else None,
+            # Convert snapshot_id to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+            "current_snapshot_id": str(table.current_snapshot().snapshot_id) if table.current_snapshot() else None,
         }
 
     def get_table_snapshots(self, table_identifier: str) -> list[dict[str, Any]]:
@@ -641,8 +642,9 @@ class Catalog:
         for snapshot in table.snapshots():
             snapshots.append(
                 {
-                    "snapshot_id": snapshot.snapshot_id,
-                    "parent_snapshot_id": snapshot.parent_snapshot_id,
+                    # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+                    "snapshot_id": str(snapshot.snapshot_id),
+                    "parent_snapshot_id": str(snapshot.parent_snapshot_id) if snapshot.parent_snapshot_id else None,
                     "timestamp_ms": snapshot.timestamp_ms,
                     "operation": snapshot.summary.operation if snapshot.summary else None,
                     "summary": snapshot.summary.model_dump() if snapshot.summary else {},
@@ -809,7 +811,8 @@ class Catalog:
             return {
                 "name": table_name,
                 "location": table.location(),
-                "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+                # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+                "current_snapshot_id": str(snapshot.snapshot_id) if snapshot else None,
                 "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
             }
         except Exception as e:
@@ -871,8 +874,9 @@ class Catalog:
         snapshots = []
         for snap in table.snapshots():
             snapshots.append({
-                "snapshot_id": snap.snapshot_id,
-                "parent_snapshot_id": snap.parent_snapshot_id,
+                # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+                "snapshot_id": str(snap.snapshot_id),
+                "parent_snapshot_id": str(snap.parent_snapshot_id) if snap.parent_snapshot_id else None,
                 "timestamp_ms": snap.timestamp_ms,
                 "operation": snap.summary.operation if snap.summary else None,
                 "summary": snap.summary.model_dump() if snap.summary else {},
@@ -892,7 +896,8 @@ class Catalog:
             "location": table.location(),
             "properties": dict(table.properties),
             "schema": schema_fields,
-            "current_snapshot_id": snapshot.snapshot_id if snapshot else None,
+            # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+            "current_snapshot_id": str(snapshot.snapshot_id) if snapshot else None,
             "last_updated_ms": snapshot.timestamp_ms if snapshot else None,
             "snapshot_count": len(snapshots),
             "snapshots": snapshots,
@@ -1031,9 +1036,10 @@ class Catalog:
 
             return {
                 "table": table_identifier,
-                "previous_snapshot_id": old_snapshot_id,
-                "current_snapshot_id": new_snapshot_id,
-                "rolled_back_to": snapshot_id,
+                # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+                "previous_snapshot_id": str(old_snapshot_id) if old_snapshot_id else None,
+                "current_snapshot_id": str(new_snapshot_id) if new_snapshot_id else None,
+                "rolled_back_to": str(snapshot_id),
                 "success": True,
             }
         except Exception as e:
@@ -1585,8 +1591,9 @@ class Catalog:
                 "table": table_identifier,
                 "operation": "delete",
                 "filter": filter_expression,
-                "previous_snapshot_id": old_snapshot_id,
-                "snapshot_id": new_snapshot_id,
+                # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+                "previous_snapshot_id": str(old_snapshot_id) if old_snapshot_id else None,
+                "snapshot_id": str(new_snapshot_id) if new_snapshot_id else None,
                 "success": True,
             }
         except Exception as e:
@@ -1680,8 +1687,9 @@ class Catalog:
                 "operation": "overwrite",
                 "filter": filter_expression,
                 "rows_written": arrow_table.num_rows,
-                "previous_snapshot_id": old_snapshot_id,
-                "snapshot_id": new_snapshot_id,
+                # Convert to string to preserve precision (64-bit integers exceed JS Number.MAX_SAFE_INTEGER)
+                "previous_snapshot_id": str(old_snapshot_id) if old_snapshot_id else None,
+                "snapshot_id": str(new_snapshot_id) if new_snapshot_id else None,
                 "success": True,
             }
         except Exception as e:

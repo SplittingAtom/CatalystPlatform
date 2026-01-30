@@ -512,8 +512,11 @@ async def get_table_partitions(namespace: str, table_name: str):
 
 
 class RollbackRequest(BaseModel):
-    """Request to rollback a table to a previous snapshot."""
-    snapshot_id: int
+    """Request to rollback a table to a previous snapshot.
+
+    snapshot_id is a string to preserve 64-bit precision from JavaScript.
+    """
+    snapshot_id: str
 
 
 # =========================================================================
@@ -594,10 +597,19 @@ async def rollback_table(namespace: str, table_name: str, request: RollbackReque
     table_identifier = f"{namespace}.{table_name}"
     loop = asyncio.get_event_loop()
 
+    # Convert string snapshot_id to int (passed as string to preserve 64-bit precision from JS)
+    try:
+        snapshot_id_int = int(request.snapshot_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid snapshot_id: {request.snapshot_id}. Must be a valid integer."
+        )
+
     try:
         result = await loop.run_in_executor(
             _get_executor(),
-            lambda: catalog.rollback_table(table_identifier, request.snapshot_id)
+            lambda: catalog.rollback_table(table_identifier, snapshot_id_int)
         )
         return result
     except ValueError as e:
