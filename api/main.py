@@ -61,6 +61,7 @@ from api.routes import (
     scheduler,
     service_accounts,
     storage,
+    table_maintenance,
     tables,
     users,
     views,
@@ -166,6 +167,7 @@ app.include_router(analytics.router)
 app.include_router(collections.router)
 app.include_router(audit.router)
 app.include_router(catalog_health.router)
+app.include_router(table_maintenance.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
