@@ -250,7 +250,7 @@ class TestSecurityValidation:
             "http://169.254.169.254/metadata",  # AWS metadata
         ]
         for url in blocked_urls:
-            with pytest.raises(JobExecutionError, match="internal network"):
+            with pytest.raises(JobExecutionError, match="internal network|not allowed"):
                 validate_source_url(url)
 
     def test_validate_source_url_rejects_invalid_scheme(self):

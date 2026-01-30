@@ -39,6 +39,8 @@ from api.routes import (
     audit,
     auth,
     bi,
+    catalog_health,
+    collections,
     config,
     config_backup,
     config_v2,
@@ -161,7 +163,9 @@ app.include_router(databases.router)
 app.include_router(scheduler.router)
 app.include_router(reactors.router)
 app.include_router(analytics.router)
+app.include_router(collections.router)
 app.include_router(audit.router)
+app.include_router(catalog_health.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
@@ -222,11 +226,24 @@ def get_full_table_info(domain: str, database: str, table_name: str):
 @app.on_event("startup")
 async def startup_event():
     """Initialize catalog and metrics on startup."""
+    import logging
     import os
+    from config.settings import is_feature_enabled
+
+    logger = logging.getLogger(__name__)
     catalog = get_catalog()
     # Default to postgresql - Iceberg catalog always uses PostgreSQL
     catalog_type = os.getenv("CATALOG_DB_BACKEND", "postgresql")
     init_app_info(version="0.1.0", catalog_type=catalog_type)
+
+    # Start health check scheduler if enabled
+    try:
+        if is_feature_enabled("catalog_health_enabled"):
+            from core.catalog_health_scheduler import start_health_scheduler
+            start_health_scheduler(hour=2, minute=0)
+            logger.info("Catalog health scheduler started")
+    except Exception as e:
+        logger.warning(f"Failed to start catalog health scheduler: {e}")
 
 
 @app.on_event("shutdown")
@@ -239,6 +256,14 @@ async def shutdown_event():
 
     logger = logging.getLogger(__name__)
     logger.info("Shutting down API server...")
+
+    # Stop health check scheduler
+    try:
+        from core.catalog_health_scheduler import stop_health_scheduler
+        logger.info("Stopping catalog health scheduler...")
+        stop_health_scheduler()
+    except Exception as e:
+        logger.warning(f"Error stopping health scheduler: {e}")
 
     # Close query thread pool executor
     logger.info("Closing query thread pool executor...")

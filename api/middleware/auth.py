@@ -30,6 +30,8 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/bi": "bi",
     "/dashboards": "bi",
     "/charts": "bi",
+    "/analytics": "bi",  # Analytics module uses BI permissions
+    "/collections": "bi",  # Collections module uses BI permissions
     "/logs": "logs",
     "/scheduler": "scheduler",
     "/jobs": "scheduler",
@@ -133,6 +135,11 @@ PUBLIC_ENDPOINTS = {
     "/metrics",
 }
 
+# Prefixes for public share links (analytics module)
+PUBLIC_SHARE_PREFIXES = [
+    "/analytics/share/",  # Public share link access
+]
+
 # Prefixes that are public
 PUBLIC_PREFIXES = [
     "/docs/",
@@ -145,6 +152,10 @@ def is_public_endpoint(path: str) -> bool:
     if path in PUBLIC_ENDPOINTS:
         return True
     for prefix in PUBLIC_PREFIXES:
+        if path.startswith(prefix):
+            return True
+    # Check share link prefixes (public access for shared dashboards/charts)
+    for prefix in PUBLIC_SHARE_PREFIXES:
         if path.startswith(prefix):
             return True
     return False

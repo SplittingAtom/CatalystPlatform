@@ -69,6 +69,40 @@ catalog_errors_total = Counter(
 )
 
 # =============================================================================
+# Health Check Metrics
+# =============================================================================
+
+catalog_health_checks_total = Counter(
+    "catalyst_catalog_health_checks_total",
+    "Total catalog health checks by type and status",
+    ["check_type", "status"],
+)
+
+catalog_health_check_duration = Histogram(
+    "catalyst_catalog_health_check_duration_seconds",
+    "Catalog health check duration in seconds",
+    ["check_type"],
+    buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0],
+)
+
+catalog_issues_total = Gauge(
+    "catalyst_catalog_issues_total",
+    "Total open catalog issues by severity",
+    ["severity"],
+)
+
+catalog_repairs_total = Counter(
+    "catalyst_catalog_repairs_total",
+    "Total repair attempts by action, status, and dry_run flag",
+    ["action", "status", "dry_run"],
+)
+
+catalog_health_status = Gauge(
+    "catalyst_catalog_health_status",
+    "Overall catalog health status (0=unknown, 1=healthy, 2=warning, 3=error)",
+)
+
+# =============================================================================
 # Slow Operation Threshold
 # =============================================================================
 
