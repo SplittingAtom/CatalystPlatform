@@ -62,18 +62,33 @@ Catalog → Namespace → Table → Fields
 ```
 
 - **Catalog**: Top-level logical grouping (e.g., `sales`, `baseball`, `analytics`)
-- **Namespace**: Namespace within a catalog, typically with quality tier:
-  - `bronze` - Raw, unprocessed data
-  - `silver` - Cleaned, validated data
-  - `gold` - Aggregated, business-ready data
+- **Namespace**: Domain-specific grouping within a catalog (e.g., `mlb`, `nfl`, `fantasy`). Each namespace has a **tier attribute** that determines storage routing:
+  - `Bronze` - Raw, unprocessed data
+  - `Silver` - Cleaned, validated data
+  - `Gold` - Aggregated, business-ready data
+  - `Sandbox` - Experimentation
 - **Table**: Iceberg table containing data
 - **View**: Saved SQL query referencing tables (displayed with Eye icon in purple across UI)
 - **Fields**: Columns with types (string, long, double, boolean, timestamp, date)
 
-**Naming Convention**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
+**Namespace Naming Convention**: Names reflect the domain and data quality stage:
+| Suffix | Tier | Example | Purpose |
+|--------|------|---------|---------|
+| `_raw` | Bronze | `mlb_raw` | Raw ingested data |
+| `_cleaned` | Silver | `mlb_cleaned` | Validated, cleaned data |
+| *(none)* | Gold | `mlb` | Final, business-ready data |
 
-**Table Identifier Format**: `catalog.namespace.table` (e.g., `baseball.bronze.batting`)
+**General Naming Rules**: All names must be lowercase, start with a letter, and contain only letters, numbers, and underscores.
+
+**Table Identifier Format**: `catalog.namespace.table` (e.g., `baseball.mlb_raw.batting`)
 **View Identifier Format**: `catalog.namespace.view` (e.g., `baseball.mlb.pitchers`)
+
+**Data Flow Example**:
+```
+baseball.mlb_raw.batting      →  ingest raw data
+baseball.mlb_cleaned.batting  →  transform/validate
+baseball.mlb.batting          →  aggregated, ready for BI
+```
 
 ## Project Structure
 
@@ -158,7 +173,7 @@ This account is for AI/automated testing purposes only.
 ### SQL Queries
 Tables use `catalog.namespace.table` notation:
 ```sql
-SELECT * FROM baseball.bronze.batting LIMIT 10
+SELECT * FROM baseball.mlb.batting LIMIT 10
 ```
 
 ### Authentication & Authorization (GBAC)
@@ -174,12 +189,14 @@ SELECT * FROM baseball.bronze.batting LIMIT 10
 - See [docs/authentication.md](docs/authentication.md) and [docs/personal-api-keys.md](docs/personal-api-keys.md)
 
 ### Multi-Bucket Storage
-Tables are stored in different S3 buckets based on their quality tier:
-- `catalystbronze` - Bronze tier (raw data)
-- `catalystsilver` - Silver tier (cleaned data)
-- `catalyst` - Gold tier (aggregated data)
+Tables are stored in different S3 buckets based on the namespace's tier attribute:
+| Tier | S3 Bucket | Example Namespace |
+|------|-----------|-------------------|
+| Bronze | `catalystbronze` | `mlb_raw` |
+| Silver | `catalystsilver` | `mlb_cleaned` |
+| Gold | `catalyst` | `mlb` |
 
-Each bucket has its own credentials stored in the `storage_buckets` table. When loading tables via the catalog API, credentials are automatically resolved based on the namespace's `quality` property.
+Each bucket has its own credentials stored in the `storage_buckets` table. When loading tables via the catalog API, credentials are automatically resolved based on the namespace's tier attribute.
 
 ### Configuration
 - Environment variables in `.env` (use `.env.example` as template)
