@@ -39,6 +39,7 @@ import { ChartPropertiesPanel } from "./properties/chart-properties";
 import { DashboardSettingsDialog } from "../dashboard-settings-dialog";
 import { VersionHistoryDialog } from "../version-history-dialog";
 import { FilterPanel, FilterConfigDialog } from "../filters";
+import { DrillBreadcrumb } from "../drill";
 import type { ChartType, DraggedVisualization, DraggedGist, LayoutConfig } from "@/types/bi";
 import { useState } from "react";
 
@@ -78,7 +79,7 @@ interface EditorContentProps {
 }
 
 function EditorContent({ dashboardId, onBack }: EditorContentProps) {
-  const { state, dispatch, setDraggedItem, setFilterValue, clearFilterValues, toggleFiltersExpanded } = useDashboardEditor();
+  const { state, dispatch, setDraggedItem, setFilterValue, clearFilterValues, toggleFiltersExpanded, navigateDrillHistory, clearDrillHistory } = useDashboardEditor();
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isFiltersConfigOpen, setIsFiltersConfigOpen] = useState(false);
@@ -386,6 +387,16 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
             </DropdownMenu>
           </div>
         </div>
+
+        {/* Drill Breadcrumb */}
+        {state.drillHistory.length > 0 && state.dashboard && (
+          <DrillBreadcrumb
+            history={state.drillHistory}
+            currentDashboardName={state.dashboard.name}
+            onNavigate={navigateDrillHistory}
+            onClear={clearDrillHistory}
+          />
+        )}
 
         {/* Global Filters Panel */}
         {state.dashboard.global_filters.length > 0 && (

@@ -2,36 +2,39 @@
 
 import { useEffect, useRef, useMemo } from "react";
 import { useTheme } from "next-themes";
+import { MousePointerClick } from "lucide-react";
 import { echarts, type EChartsInstance } from "@/lib/echarts";
 import { getThemeOptions } from "@/lib/echarts/themes";
 import { buildChartOptions } from "./option-builders";
-import type { ChartType, ChartConfig } from "@/types/bi";
-import {
-  BarChart3,
-  LineChart,
-  PieChart,
-  Activity,
-  Gauge,
-  Hash,
-  Table,
-  Grid3X3,
-  Circle,
-} from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { ChartType, ChartConfig, DrillThroughConfig, DrillClickEvent } from "@/types/bi";
 
 interface ChartRendererProps {
   type: ChartType;
   data: Record<string, unknown[]>;
   schema: Array<{ name: string; type: string }>;
   config: ChartConfig;
+  drillConfig?: DrillThroughConfig | null;
+  onDrillClick?: (event: DrillClickEvent) => void;
 }
 
 /**
  * ECharts-based chart renderer
  */
-export function ChartRenderer({ type, data, schema, config }: ChartRendererProps) {
+export function ChartRenderer({
+  type,
+  data,
+  schema,
+  config,
+  drillConfig,
+  onDrillClick,
+}: ChartRendererProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<EChartsInstance | null>(null);
   const { resolvedTheme } = useTheme();
+
+  // Check if drill-through is enabled
+  const isDrillEnabled = drillConfig?.enabled && onDrillClick;
 
   // Get summary stats
   const stats = useMemo(() => {
@@ -90,6 +93,48 @@ export function ChartRenderer({ type, data, schema, config }: ChartRendererProps
       }
     };
   }, []);
+
+  // Handle drill-through click events
+  useEffect(() => {
+    if (!chartRef.current || !isDrillEnabled) return;
+
+    const handleClick = (params: {
+      name?: string;
+      dataIndex?: number;
+      seriesName?: string;
+      data?: unknown;
+      componentType?: string;
+    }) => {
+      // Only handle series clicks
+      if (params.componentType !== "series") return;
+
+      // Extract dimension value based on chart type
+      let dimension = config.x_axis?.field || "";
+      let value: string | number = params.name || "";
+
+      // For pie/donut charts, name is the slice label
+      if (type === "pie" || type === "donut") {
+        dimension = config.x_axis?.field || "";
+        value = params.name || "";
+      }
+
+      // For table type, skip (tables have their own click handling)
+      if (type === "table") return;
+
+      onDrillClick?.({
+        dimension,
+        value,
+        dataIndex: params.dataIndex ?? 0,
+        seriesName: params.seriesName,
+      });
+    };
+
+    chartRef.current.on("click", handleClick);
+
+    return () => {
+      chartRef.current?.off("click", handleClick);
+    };
+  }, [isDrillEnabled, onDrillClick, config.x_axis?.field, type]);
 
   // Handle resize when container size changes
   useEffect(() => {
@@ -181,7 +226,23 @@ export function ChartRenderer({ type, data, schema, config }: ChartRendererProps
 
   // For all other types, render ECharts container
   return (
-    <div ref={containerRef} className="w-full h-full min-h-[200px]" />
+    <div className="relative w-full h-full min-h-[200px]">
+      <div
+        ref={containerRef}
+        className={cn("w-full h-full", isDrillEnabled && "cursor-pointer")}
+      />
+      {/* Drill indicator */}
+      {isDrillEnabled && (
+        <div
+          className="absolute top-1 right-1 p-1 rounded bg-primary/10 text-primary"
+          role="img"
+          aria-label="Click to drill through"
+          title="Click chart elements to drill through"
+        >
+          <MousePointerClick className="h-3 w-3" aria-hidden="true" />
+        </div>
+      )}
+    </div>
   );
 }
 

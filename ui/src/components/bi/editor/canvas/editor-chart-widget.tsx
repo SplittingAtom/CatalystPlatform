@@ -39,7 +39,7 @@ import { cn } from "@/lib/utils";
 import { deleteChart, executeChart } from "@/lib/bi-api";
 import { useDashboardEditor } from "../dashboard-editor-context";
 import { ChartRenderer } from "../../charts/chart-renderer";
-import type { Chart, ChartExecuteResponse, ChartSchemaResponse, ChartWidgetState } from "@/types/bi";
+import type { Chart, ChartExecuteResponse, ChartSchemaResponse, ChartWidgetState, DrillClickEvent } from "@/types/bi";
 
 // ============================================================================
 // Helpers
@@ -270,7 +270,12 @@ export function EditorChartWidget({
   isExecuting,
   onSelect,
 }: EditorChartWidgetProps) {
-  const { dispatch } = useDashboardEditor();
+  const { dispatch, handleDrillClick } = useDashboardEditor();
+
+  // Handle drill click on chart element
+  const onDrillClick = (event: DrillClickEvent) => {
+    handleDrillClick(chart.id, event);
+  };
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -356,6 +361,8 @@ export function EditorChartWidget({
         data={data.data}
         schema={data.schema}
         config={chart.chart_config}
+        drillConfig={chart.drill_down}
+        onDrillClick={onDrillClick}
       />
     );
   };
