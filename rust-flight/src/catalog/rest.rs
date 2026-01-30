@@ -1,0 +1,365 @@
+//! Iceberg REST Catalog client implementation.
+//!
+//! This client fetches table metadata from the Python API's Iceberg REST Catalog
+//! endpoints, including S3 credentials needed to read Parquet files directly.
+
+use anyhow::{Context, Result};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::{debug, info, warn};
+
+use crate::config::CatalogConfig;
+
+/// Client for the Iceberg REST Catalog API.
+#[derive(Clone)]
+pub struct RestCatalogClient {
+    /// HTTP client
+    client: Client,
+
+    /// Base URI for the REST API
+    base_uri: String,
+
+    /// Catalog prefix
+    prefix: String,
+
+    /// Request timeout
+    timeout: Duration,
+}
+
+/// Table metadata response from the REST API.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoadTableResponse {
+    /// Path to the metadata JSON file
+    #[serde(rename = "metadata-location")]
+    pub metadata_location: String,
+
+    /// Full table metadata
+    pub metadata: TableMetadata,
+
+    /// S3 configuration including credentials
+    #[serde(default)]
+    pub config: HashMap<String, String>,
+}
+
+/// Simplified table metadata (we extract what we need).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableMetadata {
+    /// Table format version
+    #[serde(rename = "format-version")]
+    pub format_version: i32,
+
+    /// Table UUID
+    #[serde(rename = "table-uuid")]
+    pub table_uuid: String,
+
+    /// Table location (S3 path)
+    pub location: String,
+
+    /// Last updated timestamp
+    #[serde(rename = "last-updated-ms")]
+    pub last_updated_ms: i64,
+
+    /// Current schema ID
+    #[serde(rename = "current-schema-id")]
+    pub current_schema_id: i32,
+
+    /// Table schemas
+    pub schemas: Vec<TableSchema>,
+
+    /// Partition specs
+    #[serde(rename = "partition-specs")]
+    pub partition_specs: Vec<PartitionSpec>,
+
+    /// Current snapshot ID (may be null for empty tables)
+    #[serde(rename = "current-snapshot-id")]
+    pub current_snapshot_id: Option<i64>,
+
+    /// Table properties
+    #[serde(default)]
+    pub properties: HashMap<String, String>,
+}
+
+/// Table schema from metadata.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableSchema {
+    #[serde(rename = "schema-id")]
+    pub schema_id: i32,
+
+    pub fields: Vec<SchemaField>,
+}
+
+/// Schema field definition.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SchemaField {
+    pub id: i32,
+    pub name: String,
+    pub required: bool,
+    #[serde(rename = "type")]
+    pub field_type: serde_json::Value, // Can be string or complex type
+    pub doc: Option<String>,
+}
+
+/// Partition specification.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PartitionSpec {
+    #[serde(rename = "spec-id")]
+    pub spec_id: i32,
+    pub fields: Vec<PartitionField>,
+}
+
+/// Partition field definition.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PartitionField {
+    #[serde(rename = "field-id")]
+    pub field_id: i32,
+    #[serde(rename = "source-id")]
+    pub source_id: i32,
+    pub name: String,
+    pub transform: String,
+}
+
+/// S3 credentials extracted from table config.
+#[derive(Debug, Clone)]
+pub struct S3Credentials {
+    pub endpoint: String,
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+}
+
+/// List namespaces response.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListNamespacesResponse {
+    pub namespaces: Vec<Vec<String>>,
+}
+
+/// List tables response.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListTablesResponse {
+    pub identifiers: Vec<TableIdentifier>,
+}
+
+/// Table identifier from list response.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TableIdentifier {
+    pub namespace: Vec<String>,
+    pub name: String,
+}
+
+impl RestCatalogClient {
+    /// Create a new REST catalog client.
+    pub fn new(config: &CatalogConfig) -> Result<Self> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(config.timeout_seconds))
+            .build()
+            .context("Failed to create HTTP client")?;
+
+        // Parse the REST URI to extract base and prefix
+        // Expected format: http://host:port/v1/prefix
+        let base_uri = config.rest_uri.trim_end_matches('/').to_string();
+
+        Ok(Self {
+            client,
+            base_uri,
+            prefix: config.prefix.clone(),
+            timeout: Duration::from_secs(config.timeout_seconds),
+        })
+    }
+
+    /// Load table metadata including S3 credentials.
+    ///
+    /// This is the CRITICAL method for query execution - it fetches the table
+    /// metadata and S3 credentials needed to read Parquet files.
+    pub async fn load_table(
+        &self,
+        namespace: &str,
+        table: &str,
+    ) -> Result<LoadTableResponse> {
+        let url = format!(
+            "{}/namespaces/{}/tables/{}",
+            self.base_uri, namespace, table
+        );
+
+        debug!("Loading table from REST API: {}", url);
+
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .context("Failed to send request to REST catalog")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!(
+                "Failed to load table {}.{}: {} - {}",
+                namespace,
+                table,
+                status,
+                body
+            );
+        }
+
+        let table_response: LoadTableResponse = response
+            .json()
+            .await
+            .context("Failed to parse table response")?;
+
+        info!(
+            "Loaded table {}.{} from {} with {} config keys",
+            namespace,
+            table,
+            table_response.metadata.location,
+            table_response.config.len()
+        );
+
+        Ok(table_response)
+    }
+
+    /// Extract S3 credentials from table config.
+    pub fn extract_s3_credentials(config: &HashMap<String, String>) -> Option<S3Credentials> {
+        let endpoint = config.get("s3.endpoint").cloned()?;
+        let region = config.get("s3.region").cloned().unwrap_or_else(|| "us-east-1".to_string());
+        let access_key_id = config.get("s3.access-key-id").cloned()?;
+        let secret_access_key = config.get("s3.secret-access-key").cloned()?;
+
+        Some(S3Credentials {
+            endpoint,
+            region,
+            access_key_id,
+            secret_access_key,
+        })
+    }
+
+    /// List all namespaces.
+    pub async fn list_namespaces(&self) -> Result<Vec<Vec<String>>> {
+        let url = format!("{}/namespaces", self.base_uri);
+
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .context("Failed to list namespaces")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("Failed to list namespaces: {} - {}", status, body);
+        }
+
+        let ns_response: ListNamespacesResponse = response.json().await?;
+        Ok(ns_response.namespaces)
+    }
+
+    /// List tables in a namespace.
+    pub async fn list_tables(&self, namespace: &str) -> Result<Vec<String>> {
+        let url = format!("{}/namespaces/{}/tables", self.base_uri, namespace);
+
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .context("Failed to list tables")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!(
+                "Failed to list tables in {}: {} - {}",
+                namespace,
+                status,
+                body
+            );
+        }
+
+        let tables_response: ListTablesResponse = response.json().await?;
+        Ok(tables_response
+            .identifiers
+            .into_iter()
+            .map(|t| t.name)
+            .collect())
+    }
+
+    /// Check if a table exists.
+    pub async fn table_exists(&self, namespace: &str, table: &str) -> Result<bool> {
+        let url = format!(
+            "{}/namespaces/{}/tables/{}",
+            self.base_uri, namespace, table
+        );
+
+        let response = self.client.head(&url).send().await?;
+
+        Ok(response.status().is_success())
+    }
+
+    /// Parse a full table identifier (catalog.namespace.table) into components.
+    pub fn parse_table_identifier(identifier: &str) -> Result<(String, String)> {
+        let parts: Vec<&str> = identifier.split('.').collect();
+
+        match parts.len() {
+            3 => {
+                // catalog.namespace.table -> namespace = "catalog.namespace"
+                let namespace = format!("{}.{}", parts[0], parts[1]);
+                let table = parts[2].to_string();
+                Ok((namespace, table))
+            }
+            2 => {
+                // namespace.table (no catalog)
+                let namespace = parts[0].to_string();
+                let table = parts[1].to_string();
+                Ok((namespace, table))
+            }
+            _ => anyhow::bail!(
+                "Invalid table identifier '{}': expected format 'catalog.namespace.table' or 'namespace.table'",
+                identifier
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_table_identifier() {
+        // Three-part identifier
+        let (ns, table) = RestCatalogClient::parse_table_identifier("baseball.mlb.batting").unwrap();
+        assert_eq!(ns, "baseball.mlb");
+        assert_eq!(table, "batting");
+
+        // Two-part identifier
+        let (ns, table) = RestCatalogClient::parse_table_identifier("mlb.batting").unwrap();
+        assert_eq!(ns, "mlb");
+        assert_eq!(table, "batting");
+
+        // Invalid identifiers
+        assert!(RestCatalogClient::parse_table_identifier("batting").is_err());
+        assert!(RestCatalogClient::parse_table_identifier("a.b.c.d").is_err());
+    }
+
+    #[test]
+    fn test_extract_s3_credentials() {
+        let mut config = HashMap::new();
+        config.insert("s3.endpoint".to_string(), "http://minio:9000".to_string());
+        config.insert("s3.region".to_string(), "us-east-1".to_string());
+        config.insert("s3.access-key-id".to_string(), "minioadmin".to_string());
+        config.insert("s3.secret-access-key".to_string(), "minioadmin".to_string());
+
+        let creds = RestCatalogClient::extract_s3_credentials(&config).unwrap();
+        assert_eq!(creds.endpoint, "http://minio:9000");
+        assert_eq!(creds.access_key_id, "minioadmin");
+    }
+
+    #[test]
+    fn test_missing_credentials() {
+        let config = HashMap::new();
+        assert!(RestCatalogClient::extract_s3_credentials(&config).is_none());
+    }
+}

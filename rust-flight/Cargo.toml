@@ -1,0 +1,80 @@
+[package]
+name = "catalyst-flight-rust"
+version = "0.1.0"
+edition = "2021"
+description = "High-performance Arrow Flight server for Catalyst Data Platform"
+authors = ["Catalyst Team"]
+license = "Apache-2.0"
+
+[dependencies]
+# Arrow and Flight
+arrow = { version = "53", features = ["prettyprint"] }
+arrow-flight = { version = "53", features = ["flight-sql-experimental"] }
+arrow-schema = "53"
+arrow-array = "53"
+arrow-ipc = "53"
+
+# DataFusion query engine
+datafusion = "43"
+datafusion-common = "43"
+
+# Iceberg support
+iceberg = "0.3"
+iceberg-datafusion = "0.3"
+
+# Object store for S3 access
+object_store = { version = "0.11", features = ["aws"] }
+url = "2"
+
+# Async runtime
+tokio = { version = "1", features = ["full", "rt-multi-thread", "macros"] }
+tokio-stream = "0.1"
+futures = "0.3"
+
+# gRPC/Tonic
+tonic = { version = "0.12", features = ["tls"] }
+prost = "0.13"
+
+# HTTP client for REST catalog
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+
+# JWT authentication
+jsonwebtoken = "9"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Configuration
+config = "0.14"
+dotenvy = "0.15"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Error handling
+anyhow = "1"
+thiserror = "1"
+
+# Utilities
+bytes = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+[dev-dependencies]
+# Testing
+tokio-test = "0.4"
+tempfile = "3"
+
+[[bin]]
+name = "catalyst-flight"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1  # Faster compilation in dev

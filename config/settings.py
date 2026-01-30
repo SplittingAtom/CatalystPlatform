@@ -341,6 +341,66 @@ class SchedulerConfig:
 
 
 @dataclass
+class FlightConfig:
+    """Arrow Flight server configuration (Python).
+
+    Arrow Flight provides high-performance, columnar data transfer for large
+    datasets. It runs alongside the REST API on a separate gRPC port.
+    """
+
+    # Whether Flight server is enabled
+    enabled: bool = os.getenv("FLIGHT_ENABLED", "true").lower() == "true"
+
+    # gRPC port for Flight server
+    port: int = int(os.getenv("FLIGHT_PORT", "8815"))
+
+    # Host to bind to (0.0.0.0 for all interfaces)
+    host: str = os.getenv("FLIGHT_HOST", "0.0.0.0")
+
+    # Batch size for streaming results (number of rows per batch)
+    batch_size: int = int(os.getenv("FLIGHT_BATCH_SIZE", "10000"))
+
+    # Maximum message size in bytes (default 64MB)
+    max_message_size: int = int(os.getenv("FLIGHT_MAX_MESSAGE_SIZE", str(64 * 1024 * 1024)))
+
+    # Whether to require authentication (follows auth_enabled flag if not set)
+    require_auth: bool = os.getenv("FLIGHT_REQUIRE_AUTH", "true").lower() == "true"
+
+
+@dataclass
+class RustFlightConfig:
+    """Rust Arrow Flight server configuration.
+
+    The Rust Flight server provides a high-performance data plane using
+    DataFusion for query execution. It connects to the Python API via
+    the Iceberg REST Catalog protocol.
+    """
+
+    # Whether Rust Flight server is enabled (runs as separate container)
+    enabled: bool = os.getenv("RUST_FLIGHT_ENABLED", "true").lower() == "true"
+
+    # gRPC port for Rust Flight server
+    port: int = int(os.getenv("FLIGHT_RUST_PORT", "8816"))
+
+    # Host where Rust Flight server runs (for client routing)
+    host: str = os.getenv("FLIGHT_RUST_HOST", "localhost")
+
+    # Iceberg REST Catalog URI (Python API endpoint)
+    rest_catalog_uri: str = os.getenv(
+        "ICEBERG_REST_URI",
+        f"http://{os.getenv('PLATFORM_URL', '192.168.1.18')}:8000/v1/catalyst"
+    )
+
+    # Whether to require authentication
+    require_auth: bool = os.getenv("FLIGHT_REQUIRE_AUTH", "true").lower() == "true"
+
+    @property
+    def flight_url(self) -> str:
+        """Get the full Rust Flight server URL."""
+        return f"grpc://{self.host}:{self.port}"
+
+
+@dataclass
 class Settings:
     """Main settings container."""
 
@@ -354,6 +414,8 @@ class Settings:
     worker: WorkerConfig = field(default_factory=WorkerConfig)
     valkey: ValkeyConfig = field(default_factory=ValkeyConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
+    flight: FlightConfig = field(default_factory=FlightConfig)
+    rust_flight: RustFlightConfig = field(default_factory=RustFlightConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -896,3 +958,24 @@ def is_valkey_enabled() -> bool:
         True if VALKEY_ENABLED is true, False otherwise
     """
     return get_valkey_config().enabled
+
+
+def get_rust_flight_config() -> RustFlightConfig:
+    """
+    Get the Rust Flight server configuration.
+
+    Returns:
+        RustFlightConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.rust_flight
+
+
+def is_rust_flight_enabled() -> bool:
+    """
+    Check if Rust Flight server is enabled.
+
+    Returns:
+        True if RUST_FLIGHT_ENABLED is true, False otherwise
+    """
+    return get_rust_flight_config().enabled

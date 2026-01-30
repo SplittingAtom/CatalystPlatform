@@ -1,0 +1,9 @@
+//! Arrow Flight server module.
+//!
+//! This module implements the Arrow Flight service for streaming query results.
+
+pub mod auth;
+pub mod handlers;
+pub mod server;
+
+pub use server::FlightServer;

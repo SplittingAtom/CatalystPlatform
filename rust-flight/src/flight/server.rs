@@ -1,0 +1,395 @@
+//! Arrow Flight server implementation.
+//!
+//! This module implements the Arrow Flight service that streams query results
+//! to clients using Apache Arrow's columnar format.
+
+use anyhow::{Context, Result};
+use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
+use arrow_flight::{
+    Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightEndpoint,
+    FlightInfo, HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaResult,
+    Ticket,
+};
+use futures::stream::BoxStream;
+use futures::StreamExt;
+use std::pin::Pin;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tonic::transport::Server;
+use tonic::{Request, Response, Status, Streaming};
+use tracing::{debug, error, info, warn};
+
+use crate::catalog::RestCatalogClient;
+use crate::config::Config;
+use crate::flight::auth::JwtValidator;
+use crate::flight::handlers::QueryHandler;
+use crate::query::executor::QueryExecutor;
+
+/// Arrow Flight server for the Catalyst Data Platform.
+pub struct FlightServer {
+    config: Config,
+    catalog_client: Arc<RestCatalogClient>,
+    query_executor: Arc<RwLock<QueryExecutor>>,
+    jwt_validator: Option<JwtValidator>,
+}
+
+impl FlightServer {
+    /// Create a new Flight server instance.
+    pub fn new(config: Config) -> Result<Self> {
+        // Create catalog client
+        let catalog_client = Arc::new(
+            RestCatalogClient::new(&config.catalog)
+                .context("Failed to create catalog client")?,
+        );
+
+        // Create query executor
+        let query_executor = Arc::new(RwLock::new(
+            QueryExecutor::new(catalog_client.clone(), &config)
+                .context("Failed to create query executor")?,
+        ));
+
+        // Create JWT validator if auth is enabled
+        let jwt_validator = if config.auth.enabled {
+            let secret = config
+                .auth
+                .jwt_secret
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("JWT secret required when auth is enabled"))?;
+            Some(JwtValidator::new(secret, &config.auth.jwt_audience)?)
+        } else {
+            warn!("Authentication is DISABLED - all requests will be accepted");
+            None
+        };
+
+        Ok(Self {
+            config,
+            catalog_client,
+            query_executor,
+            jwt_validator,
+        })
+    }
+
+    /// Start the Flight server.
+    pub async fn serve(self, addr: &str) -> Result<()> {
+        let addr = addr.parse().context("Invalid server address")?;
+
+        info!("Starting Flight server on {}", addr);
+
+        let service = FlightServiceImpl {
+            catalog_client: self.catalog_client,
+            query_executor: self.query_executor,
+            jwt_validator: self.jwt_validator,
+            config: self.config,
+        };
+
+        Server::builder()
+            .add_service(FlightServiceServer::new(service))
+            .serve(addr)
+            .await
+            .context("Flight server failed")?;
+
+        Ok(())
+    }
+}
+
+/// Flight service implementation.
+struct FlightServiceImpl {
+    catalog_client: Arc<RestCatalogClient>,
+    query_executor: Arc<RwLock<QueryExecutor>>,
+    jwt_validator: Option<JwtValidator>,
+    config: Config,
+}
+
+impl FlightServiceImpl {
+    /// Validate the request if authentication is enabled.
+    fn validate_auth(&self, request: &Request<impl std::fmt::Debug>) -> Result<(), Status> {
+        let Some(validator) = &self.jwt_validator else {
+            // Auth disabled
+            return Ok(());
+        };
+
+        // Get the authorization header
+        let auth_header = request
+            .metadata()
+            .get("authorization")
+            .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
+
+        let auth_str = auth_header
+            .to_str()
+            .map_err(|_| Status::unauthenticated("Invalid authorization header"))?;
+
+        // Extract Bearer token
+        let token = auth_str
+            .strip_prefix("Bearer ")
+            .ok_or_else(|| Status::unauthenticated("Invalid authorization format"))?;
+
+        // Validate the token
+        validator
+            .validate(token)
+            .map_err(|e| Status::unauthenticated(format!("Token validation failed: {}", e)))?;
+
+        Ok(())
+    }
+
+    /// Parse SQL query from a ticket.
+    fn parse_sql_ticket(ticket: &Ticket) -> Result<String, Status> {
+        let ticket_str = std::str::from_utf8(&ticket.ticket)
+            .map_err(|_| Status::invalid_argument("Invalid ticket encoding"))?;
+
+        // Support both "sql:SELECT ..." and plain SQL
+        let sql = if let Some(sql) = ticket_str.strip_prefix("sql:") {
+            sql.to_string()
+        } else {
+            ticket_str.to_string()
+        };
+
+        if sql.trim().is_empty() {
+            return Err(Status::invalid_argument("Empty SQL query"));
+        }
+
+        debug!("Parsed SQL from ticket: {}", sql);
+        Ok(sql)
+    }
+}
+
+#[tonic::async_trait]
+impl FlightService for FlightServiceImpl {
+    type HandshakeStream = BoxStream<'static, Result<HandshakeResponse, Status>>;
+    type ListFlightsStream = BoxStream<'static, Result<FlightInfo, Status>>;
+    type DoGetStream = BoxStream<'static, Result<FlightData, Status>>;
+    type DoPutStream = BoxStream<'static, Result<PutResult, Status>>;
+    type DoExchangeStream = BoxStream<'static, Result<FlightData, Status>>;
+    type DoActionStream = BoxStream<'static, Result<arrow_flight::Result, Status>>;
+    type ListActionsStream = BoxStream<'static, Result<ActionType, Status>>;
+
+    /// Handshake for authentication.
+    async fn handshake(
+        &self,
+        request: Request<Streaming<HandshakeRequest>>,
+    ) -> Result<Response<Self::HandshakeStream>, Status> {
+        debug!("Handshake request received");
+
+        // For JWT auth, the handshake is typically a no-op
+        // Authentication happens via the Authorization header on each request
+        let stream = futures::stream::once(async {
+            Ok(HandshakeResponse {
+                protocol_version: 0,
+                payload: vec![].into(),
+            })
+        });
+
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    /// List available flights (tables).
+    async fn list_flights(
+        &self,
+        request: Request<Criteria>,
+    ) -> Result<Response<Self::ListFlightsStream>, Status> {
+        self.validate_auth(&request)?;
+
+        debug!("Listing flights");
+
+        let catalog_client = self.catalog_client.clone();
+
+        let stream = async_stream::try_stream! {
+            // List all namespaces and their tables
+            let namespaces = catalog_client
+                .list_namespaces()
+                .await
+                .map_err(|e| Status::internal(format!("Failed to list namespaces: {}", e)))?;
+
+            for ns_parts in namespaces {
+                let namespace = ns_parts.join(".");
+
+                let tables = catalog_client
+                    .list_tables(&namespace)
+                    .await
+                    .map_err(|e| Status::internal(format!("Failed to list tables in {}: {}", namespace, e)))?;
+
+                for table in tables {
+                    let table_id = format!("{}.{}", namespace, table);
+
+                    let flight_info = FlightInfo::new()
+                        .with_descriptor(FlightDescriptor::new_path(vec![table_id.clone()]))
+                        .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(table_id.into_bytes())));
+
+                    yield flight_info;
+                }
+            }
+        };
+
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    /// Get flight info for a specific table or query.
+    async fn get_flight_info(
+        &self,
+        request: Request<FlightDescriptor>,
+    ) -> Result<Response<FlightInfo>, Status> {
+        self.validate_auth(&request)?;
+
+        let descriptor = request.into_inner();
+        debug!("Getting flight info for: {:?}", descriptor);
+
+        let flight_info = FlightInfo::new()
+            .with_descriptor(descriptor.clone())
+            .with_endpoint(
+                FlightEndpoint::new()
+                    .with_ticket(Ticket::new(descriptor.cmd.clone())),
+            );
+
+        Ok(Response::new(flight_info))
+    }
+
+    /// Execute a query and stream results.
+    ///
+    /// This is the primary endpoint for query execution.
+    /// The ticket contains the SQL query (optionally prefixed with "sql:").
+    async fn do_get(
+        &self,
+        request: Request<Ticket>,
+    ) -> Result<Response<Self::DoGetStream>, Status> {
+        self.validate_auth(&request)?;
+
+        let ticket = request.into_inner();
+        let sql = Self::parse_sql_ticket(&ticket)?;
+
+        info!("Executing query: {}", sql);
+
+        let executor = self.query_executor.clone();
+        let batch_size = self.config.flight.batch_size;
+
+        // Execute the query and stream results
+        let stream = async_stream::try_stream! {
+            let mut executor_guard = executor.write().await;
+
+            // Execute the query
+            let batches = executor_guard
+                .execute_sql(&sql)
+                .await
+                .map_err(|e| {
+                    error!("Query execution failed: {}", e);
+                    Status::internal(format!("Query execution failed: {}", e))
+                })?;
+
+            // Stream schema first
+            if let Some(first_batch) = batches.first() {
+                let schema = first_batch.schema();
+                let options = arrow_ipc::writer::IpcWriteOptions::default();
+                let schema_flight_data = arrow_flight::SchemaAsIpc::new(&schema, &options);
+
+                let flight_data: FlightData = schema_flight_data.into();
+                yield flight_data;
+            }
+
+            // Stream data batches
+            for batch in batches {
+                let options = arrow_ipc::writer::IpcWriteOptions::default();
+                let (dicts, data) = arrow_flight::utils::flight_data_from_arrow_batch(&batch, &options);
+
+                // Yield dictionaries first
+                for dict in dicts {
+                    yield dict;
+                }
+
+                yield data;
+            }
+        };
+
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    /// Put (upload) data - not implemented for read-only server.
+    async fn do_put(
+        &self,
+        _request: Request<Streaming<FlightData>>,
+    ) -> Result<Response<Self::DoPutStream>, Status> {
+        Err(Status::unimplemented("DoPut not supported - server is read-only"))
+    }
+
+    /// Exchange (bidirectional) - not implemented.
+    async fn do_exchange(
+        &self,
+        _request: Request<Streaming<FlightData>>,
+    ) -> Result<Response<Self::DoExchangeStream>, Status> {
+        Err(Status::unimplemented("DoExchange not supported"))
+    }
+
+    /// Execute an action.
+    async fn do_action(
+        &self,
+        request: Request<Action>,
+    ) -> Result<Response<Self::DoActionStream>, Status> {
+        self.validate_auth(&request)?;
+
+        let action = request.into_inner();
+        debug!("Action requested: {}", action.r#type);
+
+        match action.r#type.as_str() {
+            "healthcheck" => {
+                let result = arrow_flight::Result {
+                    body: b"OK".to_vec().into(),
+                };
+                let stream = futures::stream::once(async { Ok(result) });
+                Ok(Response::new(Box::pin(stream)))
+            }
+            "list_catalogs" => {
+                // Return catalog info
+                let catalogs = serde_json::json!({
+                    "catalogs": ["catalyst"]
+                });
+                let result = arrow_flight::Result {
+                    body: catalogs.to_string().into_bytes().into(),
+                };
+                let stream = futures::stream::once(async { Ok(result) });
+                Ok(Response::new(Box::pin(stream)))
+            }
+            _ => Err(Status::unimplemented(format!(
+                "Unknown action: {}",
+                action.r#type
+            ))),
+        }
+    }
+
+    /// List available actions.
+    async fn list_actions(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<Self::ListActionsStream>, Status> {
+        self.validate_auth(&request)?;
+
+        let actions = vec![
+            ActionType {
+                r#type: "healthcheck".to_string(),
+                description: "Check server health".to_string(),
+            },
+            ActionType {
+                r#type: "list_catalogs".to_string(),
+                description: "List available catalogs".to_string(),
+            },
+        ];
+
+        let stream = futures::stream::iter(actions.into_iter().map(Ok));
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    /// Get schema for a flight.
+    async fn get_schema(
+        &self,
+        request: Request<FlightDescriptor>,
+    ) -> Result<Response<SchemaResult>, Status> {
+        self.validate_auth(&request)?;
+
+        // For now, return empty schema - full implementation would load table schema
+        Err(Status::unimplemented("GetSchema not yet implemented"))
+    }
+
+    /// Poll for flight info (for long-running queries).
+    async fn poll_flight_info(
+        &self,
+        _request: Request<FlightDescriptor>,
+    ) -> Result<Response<PollInfo>, Status> {
+        Err(Status::unimplemented("PollFlightInfo not supported"))
+    }
+}

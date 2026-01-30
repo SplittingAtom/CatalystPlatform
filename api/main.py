@@ -46,11 +46,13 @@ from api.routes import (
     config_v2,
     data,
     databases,
+    domains,
     endpoint_security,
     functions,
     gists,
     groups,
     health,
+    iceberg_rest,
     ingestion,
     metrics,
     namespaces,
@@ -158,6 +160,7 @@ app.include_router(polars.router)
 app.include_router(bi.router)
 app.include_router(gists.router)
 app.include_router(views.router)
+app.include_router(domains.router)
 app.include_router(functions.router)
 app.include_router(storage.router)
 app.include_router(databases.router)
@@ -168,6 +171,7 @@ app.include_router(collections.router)
 app.include_router(audit.router)
 app.include_router(catalog_health.router)
 app.include_router(table_maintenance.router)
+app.include_router(iceberg_rest.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
@@ -230,7 +234,7 @@ async def startup_event():
     """Initialize catalog and metrics on startup."""
     import logging
     import os
-    from config.settings import is_feature_enabled
+    from config.settings import is_feature_enabled, get_settings
 
     logger = logging.getLogger(__name__)
     catalog = get_catalog()
@@ -247,6 +251,20 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start catalog health scheduler: {e}")
 
+    # Start Arrow Flight server if enabled
+    settings = get_settings()
+    if settings.flight.enabled:
+        try:
+            from api.services.flight_server import start_flight_server
+            flight_server = start_flight_server(catalog)
+            if flight_server:
+                logger.info(
+                    f"Arrow Flight server started on "
+                    f"{settings.flight.host}:{settings.flight.port}"
+                )
+        except Exception as e:
+            logger.warning(f"Failed to start Arrow Flight server: {e}")
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -258,6 +276,14 @@ async def shutdown_event():
 
     logger = logging.getLogger(__name__)
     logger.info("Shutting down API server...")
+
+    # Stop Arrow Flight server
+    try:
+        from api.services.flight_server import stop_flight_server
+        logger.info("Stopping Arrow Flight server...")
+        stop_flight_server()
+    except Exception as e:
+        logger.warning(f"Error stopping Flight server: {e}")
 
     # Stop health check scheduler
     try:

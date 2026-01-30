@@ -447,3 +447,33 @@ def get_optional_user(request: Request) -> Optional[CurrentUser]:
     Use for endpoints that work differently when authenticated.
     """
     return getattr(request.state, "user", None)
+
+
+def validate_jwt_token(token: str) -> dict:
+    """
+    Validate a JWT token and return its payload.
+
+    This is a standalone function for validating JWT tokens outside of the
+    middleware context (e.g., for the Iceberg REST Catalog API).
+
+    Args:
+        token: JWT token string
+
+    Returns:
+        Decoded JWT payload as dictionary
+
+    Raises:
+        ValueError: If token is invalid or expired
+    """
+    supabase = get_supabase_client()
+
+    payload = supabase.validate_token_sync(token)
+    if not payload:
+        raise ValueError("Invalid or expired token")
+
+    # Validate required claims
+    sub = payload.get("sub")
+    if not sub:
+        raise ValueError("JWT missing 'sub' claim")
+
+    return payload

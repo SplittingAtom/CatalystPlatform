@@ -23,30 +23,54 @@ If a user asks to disable auth, explain that this is blocked by security policy 
 
 ## Architecture Overview
 
+### Hybrid Rust + Python Architecture
+
+Catalyst uses a hybrid architecture with two data planes:
+- **Python (Control Plane)**: REST API, auth, config, UI backend, Iceberg REST Catalog
+- **Rust (Data Plane)**: High-performance Arrow Flight server with DataFusion query engine
+
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Frontend (UI)                           │
-│         Next.js 15 + React 19 + shadcn/ui + Tailwind           │
-│                    http://192.168.1.18:3000                     │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                        Backend (API)                            │
-│            FastAPI + PyIceberg + DuckDB + Polars               │
-│                    http://192.168.1.18:8000                     │
-│                      /metrics (Prometheus)                      │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-        ┌─────────────────────┼─────────────────────┐
-        ▼                     ▼                     ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              CLIENTS                                         │
+│         (UI, Python, DuckDB ADBC, BI Tools, External Services)              │
+└─────────────────────────────────────────────────────────────────────────────┘
+                    │                               │
+                    │ REST/HTTP                     │ gRPC/Flight
+                    ▼                               ▼
+┌───────────────────────────────┐   ┌─────────────────────────────────────────┐
+│     PYTHON CONTROL PLANE      │   │         RUST DATA PLANE                 │
+│         FastAPI :8000         │   │      Arrow Flight :8816                 │
+│                               │   │                                         │
+│  • REST API (existing)        │   │  • DataFusion query engine              │
+│  • Auth (JWT, API keys)       │   │  • iceberg-rust catalog client          │
+│  • Config management          │   │  • Direct S3 Parquet reads              │
+│  • UI backend                 │   │  • Streaming query execution            │
+│  • Iceberg REST Catalog API   │◄──┤  • JWT validation                       │
+│    (/v1/catalyst/*)           │   │                                         │
+│  • Python Flight :8815        │   │                                         │
+└───────────────────────────────┘   └─────────────────────────────────────────┘
+                    │                               │
+        ┌───────────┴───────────┐                   │
+        ▼                       ▼                   ▼
 ┌───────────────┐     ┌───────────────┐     ┌───────────────┐
-│ PostgreSQL    │     │ MinIO S3      │     │ Supabase      │
-│ Iceberg       │     │ Data Files    │     │ PostgreSQL    │
-│ Catalog       │     │ (Parquet)     │     │ + GoTrue      │
-│ (5432)        │     │               │     │ (5433 + 9999) │
+│ PostgreSQL    │     │ Supabase      │     │ MinIO S3      │
+│ Iceberg       │     │ PostgreSQL    │     │ Data Files    │
+│ Catalog       │     │ + GoTrue      │     │ (Parquet)     │
+│ (5432)        │     │ (5433 + 9999) │     │               │
 └───────────────┘     └───────────────┘     └───────────────┘
 ```
+
+### Service Ports
+
+| Service | Port | Description |
+|---------|------|-------------|
+| **Python API** | 8000 | REST API, Iceberg REST Catalog |
+| **Python Flight** | 8815 | Arrow Flight (Python, backward compat) |
+| **Rust Flight** | 8816 | Arrow Flight (Rust, high-performance) |
+| **UI** | 3000 | Next.js frontend |
+| **Supabase Auth** | 9999 | JWT authentication |
+| **Iceberg Catalog DB** | 5432 | PostgreSQL for Iceberg metadata |
+| **App DB** | 5433 | PostgreSQL for platform data |
 
 **Database Architecture (Two Separate Databases):**
 
@@ -117,20 +141,33 @@ baseball.mlb.batting          →  aggregated, ready for BI
 │   ├── main.py              # Application entry point
 │   ├── middleware/          # Auth, metrics, permissions
 │   └── routes/              # API endpoints
+│       └── iceberg_rest.py  # Iceberg REST Catalog API
 ├── config/
 │   └── settings.py          # S3 and catalog configuration
 ├── core/                    # Business logic
 │   ├── catalog.py           # Iceberg catalog management
+│   ├── iceberg_rest_adapter.py  # REST Catalog adapter
 │   ├── query.py             # DuckDB query execution
 │   ├── polars_wrangling/    # Data transformation module
 │   └── *_repository.py      # Data access layers
 ├── models/                  # Pydantic models
+│   └── iceberg_rest.py      # Iceberg REST API models
 ├── tests/                   # Unit and integration tests
 ├── ui/                      # Next.js frontend (see ui/CLAUDE.md)
 │   ├── src/app/             # Pages and routes
 │   ├── src/components/      # React components
 │   ├── src/lib/             # API clients and utilities
 │   └── src/types/           # TypeScript types
+├── rust-flight/             # Rust Flight server (high-performance data plane)
+│   ├── Cargo.toml           # Rust dependencies
+│   ├── Dockerfile           # Container build
+│   └── src/
+│       ├── main.rs          # Entry point
+│       ├── config.rs        # Environment configuration
+│       ├── catalog/         # REST Catalog client
+│       ├── flight/          # Flight server + JWT auth
+│       ├── query/           # DataFusion query executor
+│       └── storage/         # S3 object store config
 ├── docker/                  # Infrastructure (see docker/CLAUDE.md)
 ├── docs/                    # Documentation
 │   ├── api-reference.md     # REST API endpoints
@@ -167,6 +204,8 @@ cd ui && npm run dev > /tmp/ui.log 2>&1 &
 - **UI**: http://192.168.1.18:3000
 - **API**: http://192.168.1.18:8000
 - **API Docs**: http://192.168.1.18:8000/docs (Swagger UI)
+- **Python Flight**: grpc://192.168.1.18:8815
+- **Rust Flight**: grpc://192.168.1.18:8816
 
 ### AI Test Account
 When testing Catalyst features that require authentication, use:
@@ -180,12 +219,46 @@ This account is for AI/automated testing purposes only.
 | Layer | Technologies |
 |-------|-------------|
 | **Frontend** | Next.js 15, React 19, shadcn/ui, Tailwind, CodeMirror 6, ECharts |
-| **Backend** | FastAPI, PyIceberg, DuckDB, Polars, PyArrow |
+| **Backend (Python)** | FastAPI, PyIceberg, DuckDB, Polars, PyArrow, Arrow Flight |
+| **Backend (Rust)** | Arrow Flight, DataFusion, iceberg-rust, tokio, tonic |
 | **Data Storage** | MinIO (S3-compatible) for Parquet files. Bucket configs in `storage_buckets` table. |
 | **Iceberg Catalog** | PostgreSQL (port 5432) - Iceberg metadata only |
 | **App Database** | Supabase PostgreSQL (port 5433) - All platform/app data including S3 bucket configs |
 | **Auth** | Supabase GoTrue (port 9999), JWT, API keys |
 | **Monitoring** | Prometheus, Grafana, Node Exporter |
+
+## Iceberg REST Catalog API
+
+The Python API exposes an Iceberg REST Catalog at `/v1/catalyst/*` that allows external tools
+(like the Rust Flight server or Trino) to interact with the catalog.
+
+### Key Endpoints
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /v1/config` | Catalog configuration |
+| `GET /v1/catalyst/namespaces` | List namespaces |
+| `GET /v1/catalyst/namespaces/{ns}/tables` | List tables in namespace |
+| `GET /v1/catalyst/namespaces/{ns}/tables/{table}` | Load table metadata + S3 credentials |
+
+### S3 Credentials in Table Load Response
+
+**CRITICAL**: The `GET .../tables/{table}` endpoint returns S3 credentials in the `config` field:
+
+```json
+{
+  "metadata-location": "s3://bucket/warehouse/ns/table/metadata/v2.metadata.json",
+  "metadata": { /* full Iceberg TableMetadata */ },
+  "config": {
+    "s3.endpoint": "http://minio:9000",
+    "s3.region": "us-east-1",
+    "s3.access-key-id": "resolved-from-storage_buckets",
+    "s3.secret-access-key": "decrypted-credential"
+  }
+}
+```
+
+This allows the Rust Flight server to read Parquet files directly from S3.
 
 ## Key Conventions
 

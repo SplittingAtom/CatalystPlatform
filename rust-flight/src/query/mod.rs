@@ -1,0 +1,8 @@
+//! Query execution module using DataFusion.
+//!
+//! This module handles SQL query execution using Apache DataFusion,
+//! with tables loaded via the Iceberg REST Catalog.
+
+pub mod executor;
+
+pub use executor::QueryExecutor;

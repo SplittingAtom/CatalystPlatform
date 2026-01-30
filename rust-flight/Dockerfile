@@ -1,0 +1,74 @@
+# Catalyst Flight Server - Rust
+# Multi-stage build for minimal production image
+
+# ============================================================================
+# Build Stage
+# ============================================================================
+FROM rust:1.75-bookworm AS builder
+
+WORKDIR /build
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y \
+    cmake \
+    protobuf-compiler \
+    libssl-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create a new empty project for caching dependencies
+RUN USER=root cargo new --bin catalyst-flight
+WORKDIR /build/catalyst-flight
+
+# Copy Cargo files first for better layer caching
+COPY Cargo.toml Cargo.lock* ./
+
+# Build dependencies only (this layer will be cached)
+RUN cargo build --release || true
+RUN rm -rf src
+
+# Copy source code
+COPY src ./src
+
+# Build the actual application
+RUN cargo build --release
+
+# ============================================================================
+# Runtime Stage
+# ============================================================================
+FROM debian:bookworm-slim AS runtime
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN useradd -m -u 1000 -s /bin/bash catalyst
+
+WORKDIR /app
+
+# Copy the binary from builder
+COPY --from=builder /build/catalyst-flight/target/release/catalyst-flight /app/catalyst-flight
+
+# Set ownership
+RUN chown -R catalyst:catalyst /app
+
+USER catalyst
+
+# Expose Flight port
+EXPOSE 8816
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD /app/catalyst-flight healthcheck || exit 1
+
+# Environment variables with defaults
+ENV FLIGHT_RUST_HOST=0.0.0.0
+ENV FLIGHT_RUST_PORT=8816
+ENV ICEBERG_REST_URI=http://api:8000/v1/catalyst
+ENV RUST_LOG=info,catalyst_flight_rust=debug
+
+# Run the server
+CMD ["/app/catalyst-flight"]

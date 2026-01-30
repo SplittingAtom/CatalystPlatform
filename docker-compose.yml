@@ -225,6 +225,51 @@ services:
       - catalyst-network
     restart: unless-stopped
 
+  # Rust Flight Server (High-performance data plane)
+  # Provides Arrow Flight interface for streaming query results
+  catalyst-flight-rust:
+    build:
+      context: ./rust-flight
+      dockerfile: Dockerfile
+    container_name: catalyst-flight-rust
+    ports:
+      - "8816:8816"
+    environment:
+      # Flight server configuration
+      FLIGHT_RUST_HOST: "0.0.0.0"
+      FLIGHT_RUST_PORT: "8816"
+      FLIGHT_MAX_MESSAGE_SIZE: "67108864"  # 64MB
+      FLIGHT_BATCH_SIZE: "10000"
+
+      # Iceberg REST Catalog (Python API)
+      ICEBERG_REST_URI: "http://api:8000/v1/catalyst"
+      ICEBERG_CATALOG_PREFIX: "catalyst"
+      ICEBERG_TIMEOUT_SECONDS: "30"
+
+      # S3 fallback configuration
+      S3_ENDPOINT: "http://minio:9000"
+      S3_REGION: "us-east-1"
+
+      # Authentication (shared JWT secret with Python API)
+      FLIGHT_REQUIRE_AUTH: "${FLIGHT_REQUIRE_AUTH:-true}"
+      SUPABASE_JWT_SECRET: "${SUPABASE_JWT_SECRET}"
+
+      # Logging
+      RUST_LOG: "info,catalyst_flight_rust=debug"
+    healthcheck:
+      test: ["CMD", "/app/catalyst-flight", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+    # Note: Uncomment depends_on when api service is added to docker-compose
+    # depends_on:
+    #   - api
+    #   - minio
+
 volumes:
   postgres_data:
   prometheus_data:
