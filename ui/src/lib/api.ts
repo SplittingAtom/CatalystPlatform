@@ -264,11 +264,18 @@ export async function executeSql(sql: string) {
 }
 
 // Create Table As Select (CTAS)
+export interface PartitionFieldDefinition {
+  source_column: string;
+  transform: "identity" | "year" | "month" | "day" | "hour" | "bucket" | "truncate";
+  transform_arg?: number;
+}
+
 export interface CTASRequest {
   sql: string;
   target_table: string;
   mode: "create" | "replace" | "append";
   description?: string;
+  partition_by?: PartitionFieldDefinition[];
 }
 
 export interface CTASResponse {
@@ -609,7 +616,8 @@ export async function bulkMergeIngest(
   database: string,
   tableName: string,
   quality: string = "bronze",
-  mode: string = "overwrite"
+  mode: string = "overwrite",
+  partition_by?: PartitionFieldDefinition[]
 ) {
   const formData = new FormData();
   files.forEach((file) => formData.append("files", file));
@@ -626,6 +634,11 @@ export async function bulkMergeIngest(
     quality,
     mode,
   });
+
+  // Add partition_by as JSON string if provided
+  if (partition_by && partition_by.length > 0) {
+    params.set("partition_by", JSON.stringify(partition_by));
+  }
 
   const response = await fetch(
     `${API_BASE}/ingest/bulk/merge?${params}`,

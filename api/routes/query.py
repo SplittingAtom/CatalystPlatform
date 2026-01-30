@@ -5,6 +5,7 @@ This allows the server to handle more concurrent requests efficiently.
 """
 
 import asyncio
+import functools
 import logging
 import os
 import time
@@ -23,7 +24,7 @@ from core.query import (
     query_table,
     sanitize_for_json,
 )
-from models import Database, Domain, Quality, Table
+from models import Database, Domain, PartitionField, PartitionTransform, Quality, Table
 from models.storage import StorageTier
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,19 @@ class QueryRequest(BaseModel):
     limit: Optional[int] = None
 
 
+class PartitionFieldDefinition(BaseModel):
+    """Definition for a partition field in CTAS request."""
+    source_column: str = Field(..., description="Column name to partition by")
+    transform: str = Field(
+        default="identity",
+        description="Transform type: identity, year, month, day, hour, bucket, truncate",
+    )
+    transform_arg: Optional[int] = Field(
+        default=None,
+        description="Argument for bucket(N) or truncate(W) transforms",
+    )
+
+
 class CTASRequest(BaseModel):
     """Create Table As Select request."""
     sql: str = Field(..., description="SQL query to execute")
@@ -97,6 +111,10 @@ class CTASRequest(BaseModel):
         description="create: new table, replace: overwrite existing, append: add to existing",
     )
     description: Optional[str] = Field(default=None, description="Table description")
+    partition_by: list[PartitionFieldDefinition] = Field(
+        default_factory=list,
+        description="Optional partition specification for new tables",
+    )
 
 
 class CTASResponse(BaseModel):
@@ -273,6 +291,7 @@ def _execute_ctas_sync(
     target_table: str,
     mode: str,
     description: Optional[str],
+    partition_by: Optional[list[PartitionFieldDefinition]] = None,
 ) -> dict:
     """Execute CTAS operation synchronously (runs in thread pool)."""
     logger.info(f"CTAS: Executing SQL for target {target_table} with mode={mode}")
@@ -285,6 +304,28 @@ def _execute_ctas_sync(
             f"Invalid target table format: {target_table}. Expected 'catalog.namespace.table'"
         )
     catalog_name, namespace_name, table_name = parts
+
+    # Convert partition_by definitions to PartitionField objects
+    partition_fields: list[PartitionField] = []
+    if partition_by:
+        for pf_def in partition_by:
+            try:
+                transform = PartitionTransform(pf_def.transform)
+            except ValueError:
+                raise ValueError(f"Invalid partition transform: {pf_def.transform}")
+            # Validate transform_arg for bucket/truncate transforms
+            if transform in (PartitionTransform.BUCKET, PartitionTransform.TRUNCATE):
+                if not pf_def.transform_arg or pf_def.transform_arg < 1:
+                    raise ValueError(
+                        f"Transform '{transform.value}' requires a positive transform_arg"
+                    )
+            partition_fields.append(
+                PartitionField(
+                    source_column=pf_def.source_column,
+                    transform=transform,
+                    transform_arg=pf_def.transform_arg,
+                )
+            )
 
     # Execute the SQL query to get result data
     try:
@@ -319,10 +360,11 @@ def _execute_ctas_sync(
             arrow_schema=result_table.schema,
             properties={
                 "description": description or "",
-                "domain": domain_name,
-                "database": database_name,
+                "domain": catalog_name,
+                "database": namespace_name,
                 "created_by": "ctas",
             },
+            partition_by=partition_fields if partition_fields else None,
         )
         # Ingest the data
         rows = ingest_dataframe(catalog, target_table, result_table, "append")
@@ -343,11 +385,12 @@ def _execute_ctas_sync(
             arrow_schema=result_table.schema,
             properties={
                 "description": description or "",
-                "domain": domain_name,
-                "database": database_name,
+                "domain": catalog_name,
+                "database": namespace_name,
                 "created_by": "ctas",
             },
             force=True,
+            partition_by=partition_fields if partition_fields else None,
         )
         # Ingest the data
         rows = ingest_dataframe(catalog, target_table, result_table, "append")
@@ -357,7 +400,7 @@ def _execute_ctas_sync(
             raise ValueError(
                 f"Table {target_table} not found. Use 'create' mode to create a new table."
             )
-        # Append to existing table
+        # Append to existing table (partition_by is ignored for append mode)
         rows = ingest_dataframe(catalog, target_table, result_table, "append")
 
     else:
@@ -410,15 +453,17 @@ async def create_table_from_query(request: CTASRequest):
     loop = asyncio.get_event_loop()
 
     try:
-        result = await loop.run_in_executor(
-            _get_executor(),
+        # Use functools.partial to pass keyword argument partition_by
+        ctas_func = functools.partial(
             _execute_ctas_sync,
             catalog,
             request.sql,
             request.target_table,
             request.mode,
             request.description,
+            request.partition_by if request.partition_by else None,
         )
+        result = await loop.run_in_executor(_get_executor(), ctas_func)
         return result
     except ValueError as e:
         # Validation or business logic errors

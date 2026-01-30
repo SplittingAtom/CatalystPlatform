@@ -21,6 +21,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableSelector } from "@/components/ingestion/table-selector";
+import {
+  PartitionConfigPanel,
+  PartitionFieldConfig,
+} from "@/components/shared/partition-config-panel";
 import { createTableFromQuery, QueryResult } from "@/lib/api";
 
 interface CreateTableDialogProps {
@@ -47,6 +51,7 @@ export function CreateTableDialog({
   const [domain, setDomain] = useState("");
   const [database, setDatabase] = useState("");
   const [tableName, setTableName] = useState("");
+  const [partitionFields, setPartitionFields] = useState<PartitionFieldConfig[]>([]);
 
   // Existing table selection state
   const [selectedTable, setSelectedTable] = useState("");
@@ -104,28 +109,43 @@ export function CreateTableDialog({
 
     const targetTable = getTargetTable();
 
-    const response = await createTableFromQuery({
-      sql,
-      target_table: targetTable,
-      mode,
-    });
+    // Build partition_by for create/replace modes
+    const partition_by =
+      (mode === "create" || mode === "replace") && partitionFields.length > 0
+        ? partitionFields.map((pf) => ({
+            source_column: pf.source_column,
+            transform: pf.transform,
+            transform_arg: pf.transform_arg,
+          }))
+        : undefined;
 
-    setLoading(false);
-
-    if (response.error) {
-      // Parse error - FastAPI returns {"detail": "message"} format
-      try {
-        const parsed = JSON.parse(response.error);
-        setError(parsed.detail || response.error);
-      } catch {
-        setError(response.error);
-      }
-    } else if (response.data) {
-      setSuccess({
-        table: response.data.table,
-        rows: response.data.rows_written,
+    try {
+      const response = await createTableFromQuery({
+        sql,
+        target_table: targetTable,
+        mode,
+        partition_by,
       });
-      onSuccess?.(response.data.table, response.data.rows_written);
+
+      if (response.error) {
+        // Parse error - FastAPI returns {"detail": "message"} format
+        try {
+          const parsed = JSON.parse(response.error);
+          setError(parsed.detail || response.error);
+        } catch {
+          setError(response.error);
+        }
+      } else if (response.data) {
+        setSuccess({
+          table: response.data.table,
+          rows: response.data.rows_written,
+        });
+        onSuccess?.(response.data.table, response.data.rows_written);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -137,6 +157,7 @@ export function CreateTableDialog({
         setDomain("");
         setDatabase("");
         setTableName("");
+        setPartitionFields([]);
         setSelectedTable("");
         setMode("create");
         setError(null);
@@ -252,6 +273,16 @@ export function CreateTableDialog({
                 <span className="font-mono font-medium">{`${domain}.${database}.${tableName}`}</span>
               </p>
             )}
+
+            {/* Partition Configuration */}
+            {result && (
+              <PartitionConfigPanel
+                columns={result.schema}
+                partitionFields={partitionFields}
+                onChange={setPartitionFields}
+                disabled={loading}
+              />
+            )}
           </TabsContent>
 
           {/* Replace Tab */}
@@ -270,6 +301,16 @@ export function CreateTableDialog({
                 This will delete all existing data in the selected table and replace it with the query results.
               </AlertDescription>
             </Alert>
+
+            {/* Partition Configuration for Replace mode */}
+            {result && (
+              <PartitionConfigPanel
+                columns={result.schema}
+                partitionFields={partitionFields}
+                onChange={setPartitionFields}
+                disabled={loading}
+              />
+            )}
           </TabsContent>
 
           {/* Append Tab */}

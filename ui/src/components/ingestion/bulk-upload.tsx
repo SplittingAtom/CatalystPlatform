@@ -42,12 +42,17 @@ import {
   logWorkload,
 } from "@/lib/api";
 import { TableSelector } from "./table-selector";
+import {
+  PartitionConfigPanel,
+  PartitionFieldConfig,
+} from "@/components/shared/partition-config-panel";
 
 export function BulkUpload() {
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<BulkPreviewItem[]>([]);
   const [domain, setDomain] = useState("");
   const [database, setDatabase] = useState("");
+  const [partitionFields, setPartitionFields] = useState<PartitionFieldConfig[]>([]);
   const [tableName, setTableName] = useState("");
   const [quality, setQuality] = useState("bronze");
   const [mergeMode, setMergeMode] = useState(false);
@@ -179,7 +184,16 @@ export function BulkUpload() {
         writeMode = "overwrite";
       }
 
-      const result = await bulkMergeIngest(files, targetDomain, targetDatabase, targetTable, quality, writeMode);
+      // Build partition_by for new table creation (not append mode)
+      const partition_by = !appendMode && partitionFields.length > 0
+        ? partitionFields.map((pf) => ({
+            source_column: pf.source_column,
+            transform: pf.transform,
+            transform_arg: pf.transform_arg,
+          }))
+        : undefined;
+
+      const result = await bulkMergeIngest(files, targetDomain, targetDatabase, targetTable, quality, writeMode, partition_by);
 
       setLoading(false);
 
@@ -200,6 +214,7 @@ export function BulkUpload() {
         if (result.data.errors.length === 0) {
           setFiles([]);
           setPreviews([]);
+          setPartitionFields([]);
         }
       }
     } else {
@@ -225,6 +240,7 @@ export function BulkUpload() {
         if (result.data.total_errors === 0) {
           setFiles([]);
           setPreviews([]);
+          setPartitionFields([]);
         }
       }
     }
@@ -425,6 +441,16 @@ export function BulkUpload() {
                 </Select>
                 <p className="text-xs text-muted-foreground mt-1">Applied as schema metadata</p>
               </div>
+
+              {/* Partition Configuration - only for merge mode (create new) */}
+              {mergeMode && !appendMode && validFiles.length > 0 && validFiles[0].schema && (
+                <PartitionConfigPanel
+                  columns={validFiles[0].schema}
+                  partitionFields={partitionFields}
+                  onChange={setPartitionFields}
+                  disabled={loading}
+                />
+              )}
             </div>
           )}
 
@@ -540,6 +566,7 @@ export function BulkUpload() {
                   setMergeResult(null);
                   setFiles([]);
                   setPreviews([]);
+                  setPartitionFields([]);
                 }}
                 className="w-full"
               >
@@ -601,6 +628,7 @@ export function BulkUpload() {
                   setResults(null);
                   setFiles([]);
                   setPreviews([]);
+                  setPartitionFields([]);
                 }}
                 className="w-full"
               >
