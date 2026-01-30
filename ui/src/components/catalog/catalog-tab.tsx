@@ -36,6 +36,7 @@ import {
   SchemaHistoryDialog,
   DeleteRowsDialog,
   RollbackDialog,
+  UpdateRowsDialog,
 } from "@/components/tables";
 
 interface CatalogTree {
@@ -722,6 +723,7 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
 
   // Row operations dialog states
   const [deleteRowsOpen, setDeleteRowsOpen] = useState(false);
+  const [updateRowsOpen, setUpdateRowsOpen] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
 
   // Local schema state for optimistic updates
@@ -851,6 +853,22 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
             </TooltipProvider>
 
             <div className="flex-1" />
+
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setUpdateRowsOpen(true)}
+                  >
+                    <Edit className="h-4 w-4 mr-1" />
+                    Update Rows
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Update column values for matching rows</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
 
             <TooltipProvider>
               <Tooltip>
@@ -1090,6 +1108,15 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
     <DeleteRowsDialog
       open={deleteRowsOpen}
       onOpenChange={setDeleteRowsOpen}
+      namespace={namespace}
+      tableName={tableName}
+      columns={schema}
+      onSuccess={handleRowOperationSuccess}
+    />
+
+    <UpdateRowsDialog
+      open={updateRowsOpen}
+      onOpenChange={setUpdateRowsOpen}
       namespace={namespace}
       tableName={tableName}
       columns={schema}

@@ -7,4 +7,4 @@ export {
 } from "./schema-evolution";
 
 // Row Operations
-export { DeleteRowsDialog, RollbackDialog } from "./row-operations";
+export { DeleteRowsDialog, RollbackDialog, UpdateRowsDialog } from "./row-operations";
