@@ -19,7 +19,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from config.settings import get_app_db_uri
-from core.catalog_health import CatalogHealthChecker, get_catalog_health_checker
+from core.catalog_health import get_catalog_health_checker
 from core.catalog_health_repository import CatalogHealthRepository
 from models.catalog_health import (
     CatalogHealthSummary,
@@ -28,7 +28,6 @@ from models.catalog_health import (
     HealthRunDetail,
     HealthRunListResponse,
     HealthRunRequest,
-    HealthRunSummary,
     HealthStatus,
     IssueListResponse,
     IssueResolveRequest,

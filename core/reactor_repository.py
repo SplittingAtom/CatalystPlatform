@@ -16,7 +16,6 @@ from models.reactor import (
     ReactorListResponse,
     ReactorRegister,
     ReactorRegistrationResponse,
-    ReactorStatus,
     ReactorSummary,
     ReactorUpdate,
     Workload,

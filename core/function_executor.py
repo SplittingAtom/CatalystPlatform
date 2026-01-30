@@ -105,13 +105,11 @@ BLOCKED_ATTRIBUTES = {
 class FunctionValidationError(Exception):
     """Raised when function code validation fails."""
 
-    pass
 
 
 class FunctionExecutionError(Exception):
     """Raised when function execution fails."""
 
-    pass
 
 
 def validate_function_code(code: str) -> tuple[bool, str, list[str]]:

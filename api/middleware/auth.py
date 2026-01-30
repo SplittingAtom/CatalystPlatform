@@ -261,7 +261,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
         try:
             repo = self._get_endpoint_security_repository()
             if repo:
-                from models.endpoint_security import AuthMode
                 auth_mode = repo.get_auth_mode(module)
                 return auth_mode.value
         except Exception as e:

@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Optional
 
-from config.settings import get_app_db_uri, get_scheduler_config
+from config.settings import get_app_db_uri
 
 # Configure logging
 logging.basicConfig(

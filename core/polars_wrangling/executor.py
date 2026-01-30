@@ -1,6 +1,6 @@
 """Execute Polars operations on DataFrames."""
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 import polars as pl
 
@@ -27,7 +27,6 @@ from models.wrangling import (
     HeadConfig,
     JoinConfig,
     JoinType,
-    Operation,
     OperationType,
     PivotConfig,
     RenameConfig,

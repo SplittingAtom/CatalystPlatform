@@ -1,7 +1,7 @@
 """Execute Pandas operations on DataFrames."""
 
 import re
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -29,7 +29,6 @@ from models.wrangling import (
     HeadConfig,
     JoinConfig,
     JoinType,
-    Operation,
     OperationType,
     PivotConfig,
     RenameConfig,

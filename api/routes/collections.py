@@ -1,19 +1,17 @@
 """Dashboard Collections API routes."""
 
-from typing import Any, Optional
+from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Header, Query
 
 from config.settings import get_app_db_uri
 from core.collections_repository import CollectionsRepository
-from models.analytics import DashboardAccessLevel
 from models.collections import (
     Collection,
     CollectionCreate,
     CollectionItem,
     CollectionItemAdd,
-    CollectionPermission,
     CollectionPermissionsResponse,
     CollectionPermissionUpdate,
     CollectionSummary,

@@ -11,7 +11,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from pyiceberg.table import Table
 
 from core.table_health_analyzer import TableHealthAnalyzer, get_table_health_analyzer
 from core.table_maintenance_repository import (
@@ -28,7 +27,6 @@ from models.table_maintenance import (
     MaintenanceTriggerType,
     SnapshotExpirationOptions,
     TableHealthReport,
-    TableMetrics,
 )
 
 logger = logging.getLogger(__name__)

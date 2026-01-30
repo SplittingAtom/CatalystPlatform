@@ -9,7 +9,6 @@ from typing import Any, Optional
 import pyarrow as pa
 import pyarrow.compute as pc
 from pyiceberg.expressions import (
-    AlwaysTrue,
     And,
     GreaterThan,
     GreaterThanOrEqual,

@@ -110,7 +110,6 @@ def validate_source_url(url: str) -> str:
 class JobExecutionError(Exception):
     """Error during job execution."""
 
-    pass
 
 
 class JobExecutionResult:
@@ -300,7 +299,6 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     Returns:
         JobExecutionResult with row count and target table
     """
-    import polars as pl
 
     from core.catalog import Catalog
 
@@ -472,7 +470,6 @@ def _ingest_from_file(config: dict[str, Any]):
     Returns:
         Polars DataFrame with ingested data
     """
-    import polars as pl
 
     source_path = config.get("source_path")
     if not source_path:

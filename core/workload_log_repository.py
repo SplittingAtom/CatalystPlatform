@@ -1,8 +1,6 @@
 """Repository for Workload Log database operations."""
 
-import json
 import logging
-from datetime import datetime
 from typing import Any, Optional
 from uuid import UUID
 

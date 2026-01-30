@@ -3,12 +3,11 @@
 import json
 import logging
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Optional
 from uuid import UUID
 
 import bcrypt
-from psycopg2.extras import RealDictCursor
 
 from core.base_repository import BaseRepository
 from models.analytics import (

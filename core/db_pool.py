@@ -51,7 +51,6 @@ class PoolConfig:
 class PoolExhaustedError(Exception):
     """Raised when the connection pool is exhausted and timeout is reached."""
 
-    pass
 
 
 class ConnectionPoolManager:

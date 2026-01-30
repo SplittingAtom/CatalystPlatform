@@ -15,7 +15,7 @@ from typing import Any, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
-from config.settings import get_app_db_uri, get_scheduler_config
+from config.settings import get_app_db_uri
 
 logger = logging.getLogger(__name__)
 

@@ -4,7 +4,6 @@ import io
 import json
 import os
 from typing import Literal, Optional
-from uuid import UUID
 
 import httpx
 import polars as pl
@@ -22,10 +21,8 @@ from models.scheduler import (
     JobListFilters,
     JobListResponse,
     JobStatus,
-    JobSummary,
     JobType,
     ScheduledIngestionCreate,
-    ScheduledIngestionListFilters,
 )
 
 # Optional auth import for when auth is enabled
@@ -40,7 +37,6 @@ from core.scheduler.executors import (
     validate_source_path,
     validate_source_url,
     _read_single_file,
-    _ingest_from_directory,
     _normalize_dataframe_columns,
     ALLOWED_INGESTION_PATHS,
 )

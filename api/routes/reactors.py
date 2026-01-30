@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
 from config.settings import get_app_db_uri
-from core.dispatcher import DispatchError, NoReactorAvailableError, WorkloadDispatcher, get_dispatcher
+from core.dispatcher import DispatchError, NoReactorAvailableError, get_dispatcher
 from core.reactor_repository import ReactorRepository
 from core.workload_log_repository import WorkloadLogRepository
 from core.workload_log_service import WorkloadLogService
@@ -27,7 +27,6 @@ from models.reactor import (
     Workload,
     WorkloadCompleteCallback,
     WorkloadCreate,
-    WorkloadInput,
     WorkloadListFilters,
     WorkloadListResponse,
     WorkloadLogEntry,
@@ -35,8 +34,6 @@ from models.reactor import (
     WorkloadLogFilter,
     WorkloadLogList,
     WorkloadLogStats,
-    WorkloadOutput,
-    WorkloadPriority,
     WorkloadProgressCallback,
     WorkloadStatus,
 )

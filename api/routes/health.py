@@ -264,7 +264,6 @@ def get_storage_breakdown():
 
     try:
         from core.storage_repository import StorageRepository
-        import os
 
         connection_string = get_app_db_uri()
         if not connection_string:

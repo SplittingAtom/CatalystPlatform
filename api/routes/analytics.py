@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Header, Query, Response
+from fastapi import APIRouter, HTTPException, Header, Query
 from fastapi.responses import StreamingResponse
 import io
 
@@ -23,7 +23,6 @@ from core.analytics_export import (
     export_to_csv,
     export_to_excel,
     generate_filename,
-    get_content_type,
 )
 from core.analytics_repository import AnalyticsRepository
 from core.bi_repository import BiRepository
@@ -32,18 +31,13 @@ from models.analytics import (
     CacheInvalidateRequest,
     CacheInvalidateResponse,
     CacheStats,
-    DashboardAccessLevel,
-    DashboardPermission,
     DashboardPermissionsResponse,
     DashboardPermissionUpdate,
-    ExportFormat,
     ExportRequest,
-    ShareAccessType,
     ShareLink,
     ShareLinkCreate,
     ShareLinkVerifyRequest,
     ShareLinkVerifyResponse,
-    SharedContent,
     UsageStats,
 )
 

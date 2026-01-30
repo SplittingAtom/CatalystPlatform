@@ -4,7 +4,6 @@ import json
 import logging
 from typing import Any, Optional
 
-import psycopg2
 from psycopg2.extras import RealDictCursor
 
 from core.base_repository import BaseRepository

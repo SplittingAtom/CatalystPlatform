@@ -1,9 +1,8 @@
 """Permission guards for FastAPI route protection."""
 
 import logging
-from typing import Optional
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from config.settings import is_auth_enabled, get_app_db_uri
 from core.permissions import has_access

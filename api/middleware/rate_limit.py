@@ -6,7 +6,6 @@ workers. Falls back to in-memory rate limiting when Valkey is unavailable.
 """
 
 import logging
-import os
 import time
 from collections import defaultdict
 from typing import Optional, Protocol

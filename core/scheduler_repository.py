@@ -1,7 +1,7 @@
 """Repository for Scheduler module database operations."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Optional
 from uuid import UUID
 

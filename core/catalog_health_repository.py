@@ -9,7 +9,6 @@ Provides data access layer for:
 import json
 import logging
 import threading
-from datetime import datetime
 from typing import Any, Optional
 
 from config.settings import get_app_db_uri

@@ -26,13 +26,11 @@ logger = logging.getLogger(__name__)
 class NoReactorAvailableError(Exception):
     """Raised when no reactor is available for dispatch."""
 
-    pass
 
 
 class DispatchError(Exception):
     """Raised when workload dispatch fails."""
 
-    pass
 
 
 def _get_default_callback_url() -> str:

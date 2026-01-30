@@ -52,7 +52,6 @@ class BaseExecutor(ABC, Generic[DF]):
         Returns:
             Dictionary mapping OperationType to handler callable
         """
-        pass
 
     def execute_operation(self, df: DF, operation: Operation) -> DF:
         """Execute a single operation on a DataFrame.
