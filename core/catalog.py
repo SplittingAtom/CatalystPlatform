@@ -876,3 +876,492 @@ class Catalog:
             "rolled_back_to": snapshot_id,
             "success": True,
         }
+
+    # =========================================================================
+    # Schema Evolution Methods
+    # =========================================================================
+
+    def add_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        data_type: str,
+        nullable: bool = True,
+        doc: Optional[str] = None,
+        after: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Add a new column to a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the new column
+            data_type: Type of the column (string, long, double, etc.)
+            nullable: Whether the column allows nulls (default: True)
+            doc: Optional documentation for the column
+            after: Optional column name to position new column after
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column already exists or type is invalid
+        """
+        import re
+
+        # Validate column name format
+        if not re.match(r"^[a-z][a-z0-9_]*$", column_name):
+            raise ValueError(
+                f"Invalid column name '{column_name}': must be lowercase, start with a letter, "
+                "and contain only letters, numbers, and underscores"
+            )
+
+        table = self.get_table(table_identifier)
+
+        # Validate data type
+        iceberg_type = TYPE_MAP.get(data_type.lower())
+        if iceberg_type is None:
+            raise ValueError(f"Unknown data type: {data_type}")
+
+        # Check column doesn't already exist
+        existing_names = {f.name for f in table.schema().fields}
+        if column_name in existing_names:
+            raise ValueError(f"Column '{column_name}' already exists in table")
+
+        # Validate 'after' column exists if specified
+        if after and after not in existing_names:
+            raise ValueError(f"Column '{after}' not found in table schema")
+
+        # Build update schema transaction
+        with table.update_schema() as update:
+            # Add the column
+            update.add_column(
+                path=column_name,
+                field_type=iceberg_type,
+                doc=doc,
+                required=not nullable,
+            )
+
+            # Position after specified column if requested
+            if after:
+                update.move_after(column_name, after)
+
+        return self.get_table_schema(table_identifier)
+
+    def drop_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+    ) -> list[dict[str, Any]]:
+        """Drop a column from a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the column to drop
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column doesn't exist or is used in partition spec
+        """
+        table = self.get_table(table_identifier)
+
+        # Check column exists
+        existing_names = {f.name for f in table.schema().fields}
+        if column_name not in existing_names:
+            raise ValueError(f"Column '{column_name}' not found in table schema")
+
+        # Check column is not used in partition spec
+        spec = table.spec()
+        field_ids = {f.name: f.field_id for f in table.schema().fields}
+        column_id = field_ids.get(column_name)
+
+        for pf in spec.fields:
+            if pf.source_id == column_id:
+                raise ValueError(
+                    f"Cannot drop column '{column_name}': it is used in the partition spec"
+                )
+
+        # Drop the column
+        with table.update_schema() as update:
+            update.delete_column(column_name)
+
+        return self.get_table_schema(table_identifier)
+
+    def rename_column(
+        self,
+        table_identifier: str,
+        old_name: str,
+        new_name: str,
+    ) -> list[dict[str, Any]]:
+        """Rename a column in a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            old_name: Current name of the column
+            new_name: New name for the column
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If old column doesn't exist, new name already exists,
+                       or new name has invalid format
+        """
+        import re
+
+        table = self.get_table(table_identifier)
+
+        # Check old column exists
+        existing_names = {f.name for f in table.schema().fields}
+        if old_name not in existing_names:
+            raise ValueError(f"Column '{old_name}' not found in table schema")
+
+        # Check new name doesn't exist
+        if new_name in existing_names:
+            raise ValueError(f"Column '{new_name}' already exists in table")
+
+        # Validate new name format (lowercase, starts with letter, alphanumeric + underscore)
+        if not re.match(r"^[a-z][a-z0-9_]*$", new_name):
+            raise ValueError(
+                f"Invalid column name '{new_name}': must be lowercase, start with a letter, "
+                "and contain only letters, numbers, and underscores"
+            )
+
+        # Rename the column
+        with table.update_schema() as update:
+            update.rename_column(old_name, new_name)
+
+        return self.get_table_schema(table_identifier)
+
+    def update_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        new_type: Optional[str] = None,
+        doc: Optional[str] = None,
+        make_optional: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Update a column's properties (type widening, documentation, nullability).
+
+        Type widening is only allowed for:
+        - int/integer -> long
+        - float -> double
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the column to update
+            new_type: New type for the column (only type widening allowed)
+            doc: New documentation for the column
+            make_optional: If True, make a required column optional
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column doesn't exist or type change is not allowed
+        """
+        table = self.get_table(table_identifier)
+
+        # Find the column
+        field = None
+        for f in table.schema().fields:
+            if f.name == column_name:
+                field = f
+                break
+
+        if field is None:
+            raise ValueError(f"Column '{column_name}' not found in table schema")
+
+        # Validate type widening if requested
+        if new_type:
+            current_type = str(field.field_type).lower()
+            new_type_lower = new_type.lower()
+
+            # Allowed widenings per Iceberg spec
+            allowed_widenings = {
+                ("int", "long"),
+                ("integer", "long"),
+                ("float", "double"),
+            }
+
+            if (current_type, new_type_lower) not in allowed_widenings:
+                raise ValueError(
+                    f"Cannot change column '{column_name}' from {current_type} to {new_type}. "
+                    f"Only type widening is allowed: int->long, float->double"
+                )
+
+            iceberg_type = TYPE_MAP.get(new_type_lower)
+            if iceberg_type is None:
+                raise ValueError(f"Unknown data type: {new_type}")
+
+        # Build update transaction
+        with table.update_schema() as update:
+            if new_type:
+                # iceberg_type already validated and retrieved above
+                update.update_column(column_name, field_type=iceberg_type)
+
+            if doc is not None:
+                update.update_column(column_name, doc=doc)
+
+            if make_optional and field.required:
+                update.make_column_optional(column_name)
+
+        return self.get_table_schema(table_identifier)
+
+    def reorder_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        position: str,
+    ) -> list[dict[str, Any]]:
+        """Reorder a column in the table schema.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the column to move
+            position: Target position - either "first" or "after:{column_name}"
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column doesn't exist or position is invalid
+        """
+        table = self.get_table(table_identifier)
+
+        # Check column exists
+        existing_names = {f.name for f in table.schema().fields}
+        if column_name not in existing_names:
+            raise ValueError(f"Column '{column_name}' not found in table schema")
+
+        # Parse position
+        position_lower = position.lower().strip()
+
+        with table.update_schema() as update:
+            if position_lower == "first":
+                update.move_first(column_name)
+            elif position_lower.startswith("after:"):
+                # Extract column name from position (use original for case-sensitivity)
+                # Column names in Iceberg are case-sensitive, so preserve the user's input
+                after_column = position[6:].strip()
+                if not after_column:
+                    raise ValueError("Column name required after 'after:'")
+                if after_column not in existing_names:
+                    raise ValueError(f"Column '{after_column}' not found in table schema")
+                update.move_after(column_name, after_column)
+            else:
+                raise ValueError(
+                    f"Invalid position '{position}': must be 'first' or 'after:{{column_name}}'"
+                )
+
+        return self.get_table_schema(table_identifier)
+
+    def get_schema_history(self, table_identifier: str) -> list[dict[str, Any]]:
+        """Get the schema version history for a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+
+        Returns:
+            List of schema versions with fields information
+        """
+        table = self.get_table(table_identifier)
+        metadata = table.metadata
+
+        history = []
+        for schema in metadata.schemas:
+            fields = [
+                {
+                    "field_id": f.field_id,
+                    "name": f.name,
+                    "type": str(f.field_type),
+                    "nullable": not f.required,
+                    "doc": f.doc,
+                }
+                for f in schema.fields
+            ]
+            history.append({
+                "schema_id": schema.schema_id,
+                "fields": fields,
+                "field_count": len(fields),
+            })
+
+        return history
+
+    # =========================================================================
+    # Row-Level Operation Methods
+    # =========================================================================
+
+    def _validate_filter_expression(self, filter_expression: str) -> None:
+        """Validate filter expression format for safety.
+
+        PyIceberg expects expressions like:
+        - column = 'value'
+        - column > 100
+        - column IN ('a', 'b', 'c')
+
+        NOT full SQL statements.
+
+        Raises:
+            ValueError: If filter contains dangerous SQL patterns
+        """
+        import re
+
+        # Reject SQL comments
+        if "--" in filter_expression or "/*" in filter_expression:
+            raise ValueError("Filter expression cannot contain SQL comments")
+
+        # Reject semicolons (statement terminators)
+        if ";" in filter_expression:
+            raise ValueError("Filter expression cannot contain semicolons")
+
+        # Reject dangerous SQL keywords (case-insensitive)
+        dangerous_patterns = [
+            r"\bDROP\b",
+            r"\bDELETE\b",
+            r"\bINSERT\b",
+            r"\bUPDATE\b",
+            r"\bALTER\b",
+            r"\bCREATE\b",
+            r"\bEXEC\b",
+            r"\bUNION\b",
+            r"\bTRUNCATE\b",
+        ]
+        for pattern in dangerous_patterns:
+            if re.search(pattern, filter_expression, re.IGNORECASE):
+                raise ValueError("Filter expression contains forbidden SQL keyword")
+
+    def delete_rows(
+        self,
+        table_identifier: str,
+        filter_expression: str,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Delete rows from a table matching a filter expression.
+
+        WARNING: This operation modifies data. Deleted data can be recovered
+        by rolling back to a previous snapshot.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            filter_expression: SQL WHERE clause to identify rows to delete
+            confirm: Must be True to execute the delete (safety guard)
+
+        Returns:
+            Dict with operation result info including new snapshot_id
+
+        Raises:
+            ValueError: If filter is empty/None or confirm is False
+        """
+        # Safety guard: require non-empty filter
+        if not filter_expression or not filter_expression.strip():
+            raise ValueError(
+                "Filter expression is required. To delete all rows, use a filter "
+                "that matches all rows (e.g., '1=1') with confirm=True"
+            )
+
+        # Validate filter for SQL injection patterns
+        self._validate_filter_expression(filter_expression)
+
+        # Safety guard: require confirmation
+        if not confirm:
+            raise ValueError(
+                "Delete operation requires confirm=True. "
+                "This will permanently delete matching rows."
+            )
+
+        table = self.get_table(table_identifier)
+        old_snapshot = table.current_snapshot()
+        old_snapshot_id = old_snapshot.snapshot_id if old_snapshot else None
+
+        # Log the operation
+        logger.warning(
+            f"Deleting rows from {table_identifier} with filter: {filter_expression}"
+        )
+
+        # Perform the delete
+        table.delete(delete_filter=filter_expression)
+
+        # Get updated snapshot
+        table = self.get_table(table_identifier)
+        new_snapshot = table.current_snapshot()
+        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+        logger.info(
+            f"Delete completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
+        )
+
+        return {
+            "table": table_identifier,
+            "operation": "delete",
+            "filter": filter_expression,
+            "previous_snapshot_id": old_snapshot_id,
+            "snapshot_id": new_snapshot_id,
+            "success": True,
+        }
+
+    def overwrite_filtered(
+        self,
+        table_identifier: str,
+        arrow_table: pa.Table,
+        filter_expression: str,
+    ) -> dict[str, Any]:
+        """Overwrite rows matching a filter with new data.
+
+        This replaces all rows matching the filter with the provided data.
+        The new data does not need to match the filter - the filter only
+        determines which existing rows to remove.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            arrow_table: PyArrow Table with new data to write
+            filter_expression: SQL WHERE clause identifying rows to replace
+
+        Returns:
+            Dict with operation result info including new snapshot_id
+
+        Raises:
+            ValueError: If filter is empty/None or schema doesn't match
+        """
+        # Safety guard: require non-empty filter
+        if not filter_expression or not filter_expression.strip():
+            raise ValueError(
+                "Filter expression is required for overwrite_filtered. "
+                "Use table.overwrite() directly for full table overwrite."
+            )
+
+        # Validate filter for SQL injection patterns
+        self._validate_filter_expression(filter_expression)
+
+        table = self.get_table(table_identifier)
+        old_snapshot = table.current_snapshot()
+        old_snapshot_id = old_snapshot.snapshot_id if old_snapshot else None
+
+        # Log the operation
+        logger.warning(
+            f"Overwriting rows in {table_identifier} with filter: {filter_expression} "
+            f"({arrow_table.num_rows} rows)"
+        )
+
+        # Perform the overwrite with filter
+        table.overwrite(arrow_table, overwrite_filter=filter_expression)
+
+        # Get updated snapshot
+        table = self.get_table(table_identifier)
+        new_snapshot = table.current_snapshot()
+        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+        logger.info(
+            f"Overwrite completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
+        )
+
+        return {
+            "table": table_identifier,
+            "operation": "overwrite",
+            "filter": filter_expression,
+            "rows_written": arrow_table.num_rows,
+            "previous_snapshot_id": old_snapshot_id,
+            "snapshot_id": new_snapshot_id,
+            "success": True,
+        }
