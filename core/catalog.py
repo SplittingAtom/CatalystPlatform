@@ -34,6 +34,7 @@ from pyiceberg.types import (
 
 from config import get_settings
 from config.settings import get_app_db_uri
+from core.catalog_metrics import track_operation
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Table
 from models.storage import BucketResolution, StorageTier
 
@@ -266,6 +267,7 @@ class Catalog:
 
         return PartitionSpec(*partition_fields)
 
+    @track_operation()
     def create_namespace(self, namespace: str, properties: Optional[dict[str, str]] = None) -> str:
         """Create a namespace (catalog.namespace format)."""
         from pyiceberg.exceptions import NamespaceAlreadyExistsError
@@ -277,6 +279,7 @@ class Catalog:
 
         return namespace
 
+    @track_operation()
     def create_namespace_from_models(self, catalog: CatalogModel, namespace_model: Namespace) -> str:
         """Create a namespace from catalog/namespace models.
 
@@ -302,6 +305,7 @@ class Catalog:
 
         return namespace
 
+    @track_operation()
     def create_table(self, catalog: CatalogModel, namespace_model: Namespace, table: Table) -> str:
         """Create an Iceberg table from our Table model.
 
@@ -363,6 +367,7 @@ class Catalog:
         target_catalog.create_table(**create_kwargs)
         return full_name
 
+    @track_operation()
     def create_table_from_arrow(
         self,
         namespace: str,
@@ -463,6 +468,7 @@ class Catalog:
         target_catalog.create_table(**create_kwargs)
         return full_name
 
+    @track_operation()
     def get_table(self, table_identifier: str):
         """Get an Iceberg table by its full identifier (catalog.namespace.table).
 
@@ -570,6 +576,7 @@ class Catalog:
 
         return result
 
+    @track_operation()
     def list_namespaces(self) -> list[str]:
         """List all namespaces in the catalog (two-level: catalog.namespace)."""
         result = []
@@ -581,6 +588,7 @@ class Catalog:
                 result.append(".".join(ns))
         return result
 
+    @track_operation()
     def list_all_tables(self) -> list[str]:
         """List all tables across all namespaces."""
         result = []
@@ -589,10 +597,12 @@ class Catalog:
                 result.append(".".join(table_tuple))
         return result
 
+    @track_operation()
     def list_tables(self, namespace: str) -> list[str]:
         """List all tables in a namespace."""
         return [t[2] for t in self.catalog.list_tables(namespace)]
 
+    @track_operation()
     def drop_table(self, table_identifier: str) -> None:
         """Drop a table from the catalog."""
         self.catalog.drop_table(table_identifier)
@@ -605,6 +615,7 @@ class Catalog:
         except Exception:
             return False
 
+    @track_operation()
     def get_catalog_tree(self) -> dict[str, Any]:
         """Get full catalog hierarchy as a tree structure."""
         tree: dict[str, Any] = {}
@@ -786,6 +797,7 @@ class Catalog:
 
         return valid_snapshot.snapshot_id if valid_snapshot else None
 
+    @track_operation()
     def scan_table_at_snapshot(
         self,
         table_identifier: str,
@@ -831,6 +843,7 @@ class Catalog:
         scan = table.scan(**scan_kwargs)
         return scan.to_arrow()
 
+    @track_operation()
     def rollback_table(
         self,
         table_identifier: str,
@@ -881,6 +894,7 @@ class Catalog:
     # Schema Evolution Methods
     # =========================================================================
 
+    @track_operation()
     def add_column(
         self,
         table_identifier: str,
@@ -947,6 +961,7 @@ class Catalog:
 
         return self.get_table_schema(table_identifier)
 
+    @track_operation()
     def drop_column(
         self,
         table_identifier: str,
@@ -988,6 +1003,7 @@ class Catalog:
 
         return self.get_table_schema(table_identifier)
 
+    @track_operation()
     def rename_column(
         self,
         table_identifier: str,
@@ -1034,6 +1050,7 @@ class Catalog:
 
         return self.get_table_schema(table_identifier)
 
+    @track_operation()
     def update_column(
         self,
         table_identifier: str,
@@ -1232,6 +1249,7 @@ class Catalog:
             if re.search(pattern, filter_expression, re.IGNORECASE):
                 raise ValueError("Filter expression contains forbidden SQL keyword")
 
+    @track_operation()
     def delete_rows(
         self,
         table_identifier: str,
@@ -1301,6 +1319,7 @@ class Catalog:
             "success": True,
         }
 
+    @track_operation()
     def overwrite_filtered(
         self,
         table_identifier: str,
