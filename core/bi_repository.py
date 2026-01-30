@@ -647,13 +647,18 @@ class BiRepository(BaseRepository):
                 if update.filters is not None
                 else current["filters"]
             )
+            new_drill_down = (
+                update.drill_down.model_dump(mode="json")
+                if update.drill_down is not None
+                else current["drill_down"]
+            )
             new_cache_ttl = update.cache_ttl if update.cache_ttl is not None else current["cache_ttl"]
 
             cursor.execute(
                 """
                 UPDATE bi_charts
                 SET name = %s, description = %s, chart_type = %s, data_source = %s,
-                    chart_config = %s, layout_config = %s, filters = %s, cache_ttl = %s
+                    chart_config = %s, layout_config = %s, filters = %s, drill_down = %s, cache_ttl = %s
                 WHERE id = %s
                 RETURNING id, dashboard_id, name, description, chart_type, data_source,
                           chart_config, layout_config, filters, drill_down, cache_ttl,
@@ -667,6 +672,7 @@ class BiRepository(BaseRepository):
                     json.dumps(new_chart_config),
                     json.dumps(new_layout_config),
                     json.dumps(new_filters),
+                    json.dumps(new_drill_down) if new_drill_down else None,
                     new_cache_ttl,
                     str(chart_id),
                 ),

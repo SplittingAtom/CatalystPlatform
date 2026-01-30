@@ -40,6 +40,7 @@ Welcome to the Catalyst documentation.
 - [Views](views.md) - Saved SQL queries as reusable views
 - [Functions](functions.md) - Python functions for data processing
 - [Logs](logs.md) - Application log viewer
+- [Catalog Health](catalog-health.md) - Health checks, issue tracking, and auto-repair
 
 ### Reference
 - [Architecture](architecture.md) - System design and technology stack
@@ -48,6 +49,10 @@ Welcome to the Catalyst documentation.
 - [Datalake Storage](datalake-storage.md) - Multi-bucket S3 storage management and tier-based routing
 - [Authentication](authentication.md) - Supabase auth and RBAC
 - [API Reference](api-reference.md) - Complete API endpoint documentation
+
+### Strategy
+- [Competitive Positioning](competitive-positioning.md) - Comparison vs Dremio, Starburst, Cloudera
+- [Catalog Roadmap](CatalystCatalogNextSteps.md) - Strategic enhancement roadmap
 
 ## Feature Overview
 

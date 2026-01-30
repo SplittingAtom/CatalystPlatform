@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, Response
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
+from core.catalog_metrics import get_catalog_metrics_collector
 from core.metrics import CATALOG_TABLES_TOTAL, CATALOG_NAMESPACES_TOTAL
 
 router = APIRouter(tags=["Metrics"])
@@ -12,10 +13,18 @@ logger = logging.getLogger(__name__)
 
 
 def _update_catalog_metrics():
-    """Update catalog-related metrics before scrape."""
+    """Update catalog-related metrics before scrape.
+
+    Uses CatalogMetricsCollector for detailed domain/tier breakdowns,
+    and also updates the legacy total gauges for backwards compatibility.
+    """
     try:
-        from core.catalog import Catalog
-        catalog = Catalog()
+        # Collect detailed metrics (namespaces by domain, tables by tier)
+        collector = get_catalog_metrics_collector()
+        collector.collect_metrics()
+
+        # Reuse the collector's catalog for legacy total gauges
+        catalog = collector._get_catalog()
 
         table_count = 0
         namespace_count = 0

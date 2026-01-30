@@ -52,6 +52,18 @@ The Catalyst API exposes metrics at `/metrics` in Prometheus format.
 | `catalyst_catalog_tables_total` | Gauge | Total tables in the Iceberg catalog |
 | `catalyst_catalog_namespaces_total` | Gauge | Total namespaces in the catalog |
 
+### Catalog Health Metrics
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `catalyst_catalog_health_checks_total` | Counter | check_type, status | Total health checks by type and result |
+| `catalyst_catalog_health_check_duration_seconds` | Histogram | check_type | Health check duration |
+| `catalyst_catalog_issues_total` | Gauge | severity | Open issues by severity |
+| `catalyst_catalog_repairs_total` | Counter | action, status, dry_run | Repair attempts |
+| `catalyst_catalog_health_status` | Gauge | - | Overall status (0=unknown, 1=healthy, 2=warning, 3=error) |
+
+See [catalog-health.md](catalog-health.md) for full health check system documentation.
+
 ### Query Metrics
 
 | Metric | Type | Labels | Description |

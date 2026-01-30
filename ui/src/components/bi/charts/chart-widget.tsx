@@ -22,7 +22,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { deleteChart, executeChart } from "@/lib/bi-api";
-import type { Chart, ChartExecuteResponse } from "@/types/bi";
+import type { Chart, ChartExecuteResponse, DrillClickEvent } from "@/types/bi";
 import { ChartRenderer } from "./chart-renderer";
 
 interface ChartWidgetProps {
@@ -30,9 +30,10 @@ interface ChartWidgetProps {
   data?: ChartExecuteResponse;
   onEdit: () => void;
   onRefresh: () => void;
+  onDrillClick?: (event: DrillClickEvent) => void;
 }
 
-export function ChartWidget({ chart, data, onEdit, onRefresh }: ChartWidgetProps) {
+export function ChartWidget({ chart, data, onEdit, onRefresh, onDrillClick }: ChartWidgetProps) {
   const [isDeleting, setIsDeleting] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -174,6 +175,8 @@ export function ChartWidget({ chart, data, onEdit, onRefresh }: ChartWidgetProps
               data={localData.data}
               schema={localData.schema}
               config={chart.chart_config}
+              drillConfig={chart.drill_down}
+              onDrillClick={onDrillClick}
             />
           )}
         </CardContent>

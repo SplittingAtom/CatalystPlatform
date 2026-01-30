@@ -35,6 +35,10 @@ This document outlines a strategic roadmap to transform Catalyst's SQL Catalog f
 
 ### Competitive Positioning
 
+> **See Also**: [Comprehensive Competitive Positioning](competitive-positioning.md) for detailed comparison against Dremio, Starburst, Cloudera, and other on-premises lakehouse platforms.
+
+#### Catalog-Level Comparison
+
 | Feature | Catalyst (Current) | AWS Glue | Nessie | Hive Metastore |
 |---------|-------------------|----------|--------|----------------|
 | Multi-bucket routing | ✅ | ❌ | ❌ | ❌ |
@@ -45,7 +49,33 @@ This document outlines a strategic roadmap to transform Catalyst's SQL Catalog f
 | Self-hosted | ✅ | ❌ | ✅ | ✅ |
 | Cost model | Fixed | Variable | Fixed | Fixed |
 
-**Goal**: Fill all gaps while maintaining our unique strengths.
+#### Platform-Level Comparison (vs On-Prem Lakehouse Tools)
+
+| Feature | **Catalyst** | **Dremio** | **Starburst** | **Cloudera** |
+|---------|-------------|-----------|--------------|-------------|
+| **Self-Hosted** | ✅ Native | ⚠️ Hybrid only | ✅ Enterprise | ✅ Private Cloud |
+| **Open Source** | ✅ | ❌ | ❌ | ❌ |
+| **Multi-Bucket Routing** | ✅ Unique | ❌ | ❌ | ❌ |
+| **Schema Evolution** | ✅ | ✅ | ✅ | ✅ |
+| **Time Travel** | ✅ | ✅ | ✅ | ✅ |
+| **Data Wrangling** | ✅ 50+ ops | ✅ | ❌ | ✅ |
+| **BI Dashboards** | ✅ | ✅ | ❌ | ✅ |
+| **Federation** | ❌ | ⚠️ | ✅ 50+ connectors | ✅ |
+| **Multi-Format** | ❌ Iceberg only | ❌ | ✅ All three | ✅ |
+| **Setup Time** | ~30 min | Hours-Days | Hours-Days | Days-Weeks |
+| **Min Resources** | 4GB RAM | 16GB+ RAM | 32GB+ RAM | 100GB+ RAM |
+
+#### Strategic Position
+
+**Target Market**: Mid-size organizations (100-1000 employees) wanting on-premises lakehouse without vendor lock-in.
+
+**Key Differentiators**:
+1. **Lowest barrier to entry** - Docker Compose vs Kubernetes clusters
+2. **True open source** - No license costs ($0 vs $100K+/year)
+3. **Unique multi-bucket routing** - Data tiering not available elsewhere
+4. **Modern UX** - Next.js 15 / React 19 vs older enterprise UIs
+
+**Goal**: Fill catalog gaps while maintaining platform-level advantages.
 
 ---
 

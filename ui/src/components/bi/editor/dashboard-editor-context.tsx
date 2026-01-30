@@ -3,15 +3,14 @@
 import { createContext, useContext, useReducer, useCallback, type ReactNode } from "react";
 import type {
   Chart,
-  ChartType,
   Dashboard,
   DraggedItem,
   DropTarget,
-  LayoutConfig,
   ChartExecuteResponse,
   ChartSchemaResponse,
+  DrillClickEvent,
+  DrillHistoryEntry,
 } from "@/types/bi";
-import type { GistSummary } from "@/types/gists";
 
 // ============================================================================
 // State
@@ -41,7 +40,17 @@ interface DashboardEditorState {
   // Executing charts
   executingCharts: Set<string>;
   chartErrors: Record<string, string>;
+
+  // Global filters
+  filterValues: Record<string, unknown>;
+  isFiltersExpanded: boolean;
+
+  // Drill-through state
+  drillHistory: DrillHistoryEntry[];
 }
+
+// Maximum number of drill history entries to prevent unbounded memory growth
+const MAX_DRILL_HISTORY = 20;
 
 const initialState: DashboardEditorState = {
   dashboard: null,
@@ -56,6 +65,9 @@ const initialState: DashboardEditorState = {
   error: null,
   executingCharts: new Set(),
   chartErrors: {},
+  filterValues: {},
+  isFiltersExpanded: true,
+  drillHistory: [],
 };
 
 // ============================================================================
@@ -78,7 +90,14 @@ type DashboardEditorAction =
   | { type: "SET_CHART_ERROR"; payload: { chartId: string; error: string } }
   | { type: "CLEAR_CHART_ERROR"; payload: string }
   | { type: "SET_EXECUTING"; payload: { chartId: string; executing: boolean } }
-  | { type: "SET_REFRESHING"; payload: boolean };
+  | { type: "SET_REFRESHING"; payload: boolean }
+  | { type: "SET_FILTER_VALUE"; payload: { filterId: string; value: unknown } }
+  | { type: "CLEAR_FILTER_VALUES" }
+  | { type: "TOGGLE_FILTERS_EXPANDED" }
+  | { type: "PUSH_DRILL_HISTORY"; payload: DrillHistoryEntry }
+  | { type: "POP_DRILL_HISTORY" }
+  | { type: "NAVIGATE_DRILL_HISTORY"; payload: number }
+  | { type: "CLEAR_DRILL_HISTORY" };
 
 function dashboardEditorReducer(
   state: DashboardEditorState,
@@ -188,6 +207,61 @@ function dashboardEditorReducer(
     case "SET_REFRESHING":
       return { ...state, isRefreshing: action.payload };
 
+    case "SET_FILTER_VALUE":
+      return {
+        ...state,
+        filterValues: {
+          ...state.filterValues,
+          [action.payload.filterId]: action.payload.value,
+        },
+      };
+
+    case "CLEAR_FILTER_VALUES":
+      return { ...state, filterValues: {} };
+
+    case "TOGGLE_FILTERS_EXPANDED":
+      return { ...state, isFiltersExpanded: !state.isFiltersExpanded };
+
+    case "PUSH_DRILL_HISTORY":
+      return {
+        ...state,
+        // Limit history to prevent unbounded memory growth
+        drillHistory: [
+          ...state.drillHistory.slice(-(MAX_DRILL_HISTORY - 1)),
+          action.payload,
+        ],
+      };
+
+    case "POP_DRILL_HISTORY": {
+      if (state.drillHistory.length === 0) return state;
+      const newHistory = state.drillHistory.slice(0, -1);
+      const previousEntry = state.drillHistory[state.drillHistory.length - 1];
+      return {
+        ...state,
+        drillHistory: newHistory,
+        // Restore filter values from previous entry
+        filterValues: previousEntry?.filter_values || {},
+      };
+    }
+
+    case "NAVIGATE_DRILL_HISTORY": {
+      const index = action.payload;
+      // Navigate to root (index -1) clears history and filters
+      if (index < 0) {
+        return { ...state, drillHistory: [], filterValues: {} };
+      }
+      if (index >= state.drillHistory.length) return state;
+      const targetEntry = state.drillHistory[index];
+      return {
+        ...state,
+        drillHistory: state.drillHistory.slice(0, index),
+        filterValues: targetEntry?.filter_values || {},
+      };
+    }
+
+    case "CLEAR_DRILL_HISTORY":
+      return { ...state, drillHistory: [], filterValues: {} };
+
     default:
       return state;
   }
@@ -208,6 +282,14 @@ interface DashboardEditorContextValue {
   selectChart: (chartId: string | null) => void;
   setDraggedItem: (item: DraggedItem | null) => void;
   setDropTarget: (target: DropTarget | null) => void;
+  setFilterValue: (filterId: string, value: unknown) => void;
+  clearFilterValues: () => void;
+  toggleFiltersExpanded: () => void;
+
+  // Drill-through actions
+  handleDrillClick: (chartId: string, event: DrillClickEvent) => void;
+  navigateDrillHistory: (index: number) => void;
+  clearDrillHistory: () => void;
 }
 
 const DashboardEditorContext = createContext<DashboardEditorContextValue | null>(null);
@@ -229,6 +311,125 @@ export function DashboardEditorProvider({ children }: { children: ReactNode }) {
     dispatch({ type: "SET_DROP_TARGET", payload: target });
   }, []);
 
+  const setFilterValue = useCallback((filterId: string, value: unknown) => {
+    dispatch({ type: "SET_FILTER_VALUE", payload: { filterId, value } });
+  }, []);
+
+  const clearFilterValues = useCallback(() => {
+    dispatch({ type: "CLEAR_FILTER_VALUES" });
+  }, []);
+
+  const toggleFiltersExpanded = useCallback(() => {
+    dispatch({ type: "TOGGLE_FILTERS_EXPANDED" });
+  }, []);
+
+  // Drill-through: Handle click on chart element
+  const handleDrillClick = useCallback(
+    (chartId: string, event: DrillClickEvent) => {
+      const chart = state.charts.find((c) => c.id === chartId);
+      if (!chart?.drill_down?.enabled) return;
+
+      const drillConfig = chart.drill_down;
+
+      // Save current state to history before drilling
+      if (state.dashboard) {
+        dispatch({
+          type: "PUSH_DRILL_HISTORY",
+          payload: {
+            dashboard_id: state.dashboard.id,
+            dashboard_name: state.dashboard.name,
+            filter_values: { ...state.filterValues },
+            timestamp: Date.now(),
+          },
+        });
+      }
+
+      switch (drillConfig.target_type) {
+        case "filter": {
+          // Apply filter to current dashboard
+          const filterField = drillConfig.filter_field || event.dimension;
+          dispatch({
+            type: "SET_FILTER_VALUE",
+            payload: { filterId: filterField, value: event.value },
+          });
+          break;
+        }
+
+        case "dashboard": {
+          // Navigate to another dashboard (URL-based navigation)
+          if (drillConfig.target_dashboard_id) {
+            const params = new URLSearchParams();
+            params.set("drill_from", state.dashboard?.id || "");
+
+            // Apply parameter mapping
+            if (drillConfig.parameter_mapping) {
+              for (const [sourceField, targetFilter] of Object.entries(
+                drillConfig.parameter_mapping
+              )) {
+                if (sourceField === event.dimension) {
+                  params.set(`filter_${targetFilter}`, String(event.value));
+                }
+              }
+            } else {
+              // Default: pass the clicked value as a filter
+              params.set(`filter_${event.dimension}`, String(event.value));
+            }
+
+            // Navigate using window.location for cross-dashboard drill
+            const url = `/insights/${drillConfig.target_dashboard_id}?${params.toString()}`;
+            window.location.href = url;
+          }
+          break;
+        }
+
+        case "url": {
+          // Open external URL
+          if (drillConfig.url_template) {
+            const url = drillConfig.url_template
+              .replace("{value}", encodeURIComponent(String(event.value)))
+              .replace("{dimension}", encodeURIComponent(event.dimension))
+              .replace("{seriesName}", encodeURIComponent(event.seriesName || ""));
+
+            // Validate URL scheme to prevent javascript: injection
+            const allowedSchemes = ["http:", "https:"];
+            try {
+              const parsedUrl = new URL(url);
+              if (!allowedSchemes.includes(parsedUrl.protocol)) {
+                return; // Block unsafe URL schemes
+              }
+            } catch {
+              // If URL parsing fails, check for dangerous schemes in the raw string
+              const lowerUrl = url.toLowerCase().trim();
+              if (
+                lowerUrl.startsWith("javascript:") ||
+                lowerUrl.startsWith("data:") ||
+                lowerUrl.startsWith("vbscript:")
+              ) {
+                return; // Block unsafe URL schemes
+              }
+            }
+
+            if (drillConfig.open_in_new_tab) {
+              window.open(url, "_blank", "noopener,noreferrer");
+            } else {
+              window.location.href = url;
+            }
+          }
+          break;
+        }
+      }
+    },
+    [state.charts, state.dashboard, state.filterValues]
+  );
+
+  const navigateDrillHistory = useCallback((index: number) => {
+    dispatch({ type: "NAVIGATE_DRILL_HISTORY", payload: index });
+  }, []);
+
+  const clearDrillHistory = useCallback(() => {
+    dispatch({ type: "CLEAR_DRILL_HISTORY" });
+  }, []);
+
   const value: DashboardEditorContextValue = {
     state,
     dispatch,
@@ -236,6 +437,12 @@ export function DashboardEditorProvider({ children }: { children: ReactNode }) {
     selectChart,
     setDraggedItem,
     setDropTarget,
+    setFilterValue,
+    clearFilterValues,
+    toggleFiltersExpanded,
+    handleDrillClick,
+    navigateDrillHistory,
+    clearDrillHistory,
   };
 
   return (

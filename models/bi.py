@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any, Optional, Union
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ============================================================================
@@ -55,6 +55,14 @@ class ChangeType(str, Enum):
     CREATE = "create"
     UPDATE = "update"
     RESTORE = "restore"
+
+
+class DrillTargetType(str, Enum):
+    """Target types for drill-through navigation."""
+
+    FILTER = "filter"  # Apply filter to current dashboard
+    DASHBOARD = "dashboard"  # Navigate to another dashboard
+    URL = "url"  # Open external URL with parameters
 
 
 # ============================================================================
@@ -147,6 +155,40 @@ class FilterConfig(BaseModel):
     filter_type: str = Field(default="select", description="Filter type: select, multi-select, range, date")
     default_value: Optional[Any] = Field(default=None, description="Default filter value")
     options: Optional[list[Any]] = Field(default=None, description="Available options for select filters")
+
+
+class DrillThroughConfig(BaseModel):
+    """Configuration for drill-through navigation on chart elements."""
+
+    enabled: bool = Field(default=False, description="Whether drill-through is enabled")
+    target_type: DrillTargetType = Field(
+        default=DrillTargetType.FILTER, description="Type of drill action"
+    )
+    filter_field: Optional[str] = Field(
+        default=None, description="Filter field to apply (for filter target)"
+    )
+    target_dashboard_id: Optional[UUID] = Field(
+        default=None, description="Dashboard to navigate to (for dashboard target)"
+    )
+    parameter_mapping: Optional[dict[str, str]] = Field(
+        default=None, description="Mapping from source dimension to target filter"
+    )
+    url_template: Optional[str] = Field(
+        default=None, description="URL template with {value} placeholder (for URL target)"
+    )
+    open_in_new_tab: bool = Field(default=True, description="Open URL in new tab")
+
+    @field_validator("url_template")
+    @classmethod
+    def validate_url_template(cls, v: Optional[str]) -> Optional[str]:
+        """Validate URL template doesn't contain unsafe schemes."""
+        if v is None:
+            return v
+        v_lower = v.lower().strip()
+        unsafe_schemes = ("javascript:", "data:", "vbscript:")
+        if v_lower.startswith(unsafe_schemes):
+            raise ValueError("URL template contains unsafe scheme")
+        return v
 
 
 class DashboardSettings(BaseModel):
@@ -293,6 +335,7 @@ class ChartUpdate(BaseModel):
     chart_config: Optional[ChartConfig] = Field(default=None, description="Chart configuration")
     layout_config: Optional[LayoutConfig] = Field(default=None, description="Grid position")
     filters: Optional[list[FilterConfig]] = Field(default=None, description="Chart-specific filters")
+    drill_down: Optional[DrillThroughConfig] = Field(default=None, description="Drill-through configuration")
     cache_ttl: Optional[int] = Field(default=None, ge=0, description="Cache TTL in seconds")
 
 
@@ -452,3 +495,30 @@ class QuickChartCreate(BaseModel):
 
     chart_type: ChartType = Field(..., description="Type of chart")
     position: Optional[LayoutConfig] = Field(default=None, description="Grid position")
+
+
+# ============================================================================
+# Filter Options Models
+# ============================================================================
+
+
+class FilterOptionsRequest(BaseModel):
+    """Request model for fetching filter options."""
+
+    field: str = Field(
+        ...,
+        min_length=1,
+        max_length=128,
+        pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$',
+        description="Field name to get distinct values for (alphanumeric and underscores only)",
+    )
+    data_source: Optional[dict[str, Any]] = Field(default=None, description="Data source to query")
+    limit: int = Field(default=100, ge=1, le=1000, description="Maximum options to return")
+
+
+class FilterOptionsResponse(BaseModel):
+    """Response model for filter options."""
+
+    field: str
+    options: list[Any]
+    total_count: int

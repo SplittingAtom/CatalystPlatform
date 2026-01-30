@@ -1,13 +1,25 @@
 """Iceberg catalog management with multi-bucket support."""
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from typing import Any, Optional
 
 import pyarrow as pa
 from pyiceberg.catalog import load_catalog
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.partitioning import PartitionField as IcebergPartitionField, PartitionSpec
 from pyiceberg.schema import Schema
+from pyiceberg.transforms import (
+    BucketTransform,
+    DayTransform,
+    HourTransform,
+    IdentityTransform,
+    MonthTransform,
+    TruncateTransform,
+    YearTransform,
+)
 from pyiceberg.types import (
     BinaryType,
     BooleanType,
@@ -23,7 +35,9 @@ from pyiceberg.types import (
 
 from config import get_settings
 from config.settings import get_app_db_uri
-from models import Catalog as CatalogModel, Namespace, Table
+from core.catalog_metrics import track_operation
+from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Table
+from models.audit import AuditStatus, CatalogOperationType, CatalogResourceType
 from models.storage import BucketResolution, StorageTier
 
 logger = logging.getLogger(__name__)
@@ -93,6 +107,71 @@ class Catalog:
         self._catalog: Optional[SqlCatalog] = None
         self._bucket_catalogs: dict[str, SqlCatalog] = {}  # Cache catalogs by bucket
         self._storage_repo = None
+        self._auditor = None
+        self._audit_context: dict[str, Optional[str]] = {}  # User/request context for auditing
+
+    def _get_auditor(self):
+        """Lazy-load the catalog auditor."""
+        if self._auditor is None:
+            try:
+                db_uri = get_app_db_uri()
+                if db_uri:
+                    from core.catalog_auditor import CatalogAuditor
+                    self._auditor = CatalogAuditor(db_uri)
+            except Exception as e:
+                logger.warning(f"Failed to initialize catalog auditor: {e}")
+        return self._auditor
+
+    def set_audit_context(
+        self,
+        user_id: Optional[str] = None,
+        user_email: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> None:
+        """Set the audit context for subsequent operations.
+
+        Call this method at the start of a request to provide user context
+        for audit logging. The context will be used for all catalog operations
+        until cleared or overwritten.
+        """
+        self._audit_context = {
+            "user_id": user_id,
+            "user_email": user_email,
+            "ip_address": ip_address,
+            "user_agent": user_agent,
+        }
+
+    def clear_audit_context(self) -> None:
+        """Clear the audit context."""
+        self._audit_context = {}
+
+    def _audit_log(
+        self,
+        operation: CatalogOperationType,
+        resource_type: CatalogResourceType,
+        resource_id: str,
+        status: AuditStatus = AuditStatus.SUCCESS,
+        error_message: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        duration_ms: Optional[int] = None,
+    ) -> None:
+        """Log an audit entry using current context."""
+        auditor = self._get_auditor()
+        if auditor:
+            auditor.log_operation(
+                operation=operation,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                user_id=self._audit_context.get("user_id"),
+                user_email=self._audit_context.get("user_email"),
+                ip_address=self._audit_context.get("ip_address"),
+                user_agent=self._audit_context.get("user_agent"),
+                status=status,
+                error_message=error_message,
+                metadata=metadata,
+                duration_ms=duration_ms,
+            )
 
     def _get_storage_repository(self):
         """Lazy-load the storage repository."""
@@ -194,6 +273,68 @@ class Catalog:
             )
         return Schema(*fields)
 
+    def _build_partition_spec(self, table: Table, schema: Schema) -> Optional[PartitionSpec]:
+        """Build PyIceberg PartitionSpec from Table model.
+
+        Args:
+            table: Table model with partition_by fields
+            schema: Iceberg Schema (needed for field IDs)
+
+        Returns:
+            PartitionSpec or None if no partitions defined
+        """
+        if not table.partition_by:
+            return None
+
+        # Build field name to field ID mapping
+        field_ids = {f.name: f.field_id for f in schema.fields}
+
+        partition_fields = []
+        for i, pf in enumerate(table.partition_by):
+            # Ensure pf is a PartitionField (should already be converted in Table.__post_init__)
+            if isinstance(pf, str):
+                pf = PartitionField.from_string(pf)
+
+            # Validate source column exists
+            if pf.source_column not in field_ids:
+                raise ValueError(
+                    f"Partition column '{pf.source_column}' not found in table schema. "
+                    f"Available columns: {list(field_ids.keys())}"
+                )
+
+            source_id = field_ids[pf.source_column]
+
+            # Map transform type to PyIceberg transform
+            if pf.transform == PartitionTransform.IDENTITY:
+                transform = IdentityTransform()
+            elif pf.transform == PartitionTransform.YEAR:
+                transform = YearTransform()
+            elif pf.transform == PartitionTransform.MONTH:
+                transform = MonthTransform()
+            elif pf.transform == PartitionTransform.DAY:
+                transform = DayTransform()
+            elif pf.transform == PartitionTransform.HOUR:
+                transform = HourTransform()
+            elif pf.transform == PartitionTransform.BUCKET:
+                transform = BucketTransform(pf.transform_arg)
+            elif pf.transform == PartitionTransform.TRUNCATE:
+                transform = TruncateTransform(pf.transform_arg)
+            else:
+                raise ValueError(f"Unsupported partition transform: {pf.transform}")
+
+            # Partition field IDs start at 1000 by convention
+            partition_fields.append(
+                IcebergPartitionField(
+                    source_id=source_id,
+                    field_id=1000 + i,
+                    transform=transform,
+                    name=pf.name,
+                )
+            )
+
+        return PartitionSpec(*partition_fields)
+
+    @track_operation()
     def create_namespace(self, namespace: str, properties: Optional[dict[str, str]] = None) -> str:
         """Create a namespace (catalog.namespace format)."""
         from pyiceberg.exceptions import NamespaceAlreadyExistsError
@@ -205,11 +346,13 @@ class Catalog:
 
         return namespace
 
+    @track_operation()
     def create_namespace_from_models(self, catalog: CatalogModel, namespace_model: Namespace) -> str:
         """Create a namespace from catalog/namespace models.
 
         If multi-bucket storage is enabled, creates namespace in the appropriate bucket.
         """
+        start_time = time.perf_counter()
         namespace = f"{catalog.name}.{namespace_model.name}"
         properties = {
             "catalog": catalog.name,
@@ -225,17 +368,40 @@ class Catalog:
 
         try:
             target_catalog.create_namespace(namespace, properties=properties)
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_NAMESPACE,
+                resource_type=CatalogResourceType.NAMESPACE,
+                resource_id=namespace,
+                metadata={"tier": namespace_model.quality.value},
+                duration_ms=duration_ms,
+            )
         except NamespaceAlreadyExistsError:
             pass
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_NAMESPACE,
+                resource_type=CatalogResourceType.NAMESPACE,
+                resource_id=namespace,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
         return namespace
 
+    @track_operation()
     def create_table(self, catalog: CatalogModel, namespace_model: Namespace, table: Table) -> str:
         """Create an Iceberg table from our Table model.
 
         If multi-bucket storage is enabled, creates table in the bucket
         configured for the namespace's quality tier.
+
+        Supports partition specifications via table.partition_by.
         """
+        start_time = time.perf_counter()
         namespace = f"{catalog.name}.{namespace_model.name}"
         full_name = f"{namespace}.{table.name}"
 
@@ -253,6 +419,9 @@ class Catalog:
 
         schema = self._build_schema(table)
 
+        # Build partition spec
+        partition_spec = self._build_partition_spec(table, schema)
+
         # Build properties including bucket info if multi-bucket enabled
         properties = {
             "description": table.description or "",
@@ -267,13 +436,51 @@ class Catalog:
             properties["storage.bucket"] = bucket.bucket_name
             properties["storage.resolution_method"] = bucket.resolution_method
 
-        target_catalog.create_table(
-            identifier=full_name,
-            schema=schema,
-            properties=properties,
-        )
+        # Add partition info for metadata visibility
+        if table.partition_by:
+            properties["partition.spec"] = ",".join(
+                pf.to_spec_string() if isinstance(pf, PartitionField) else str(pf)
+                for pf in table.partition_by
+            )
+
+        # Create table with optional partition spec
+        create_kwargs: dict[str, Any] = {
+            "identifier": full_name,
+            "schema": schema,
+            "properties": properties,
+        }
+        if partition_spec:
+            create_kwargs["partition_spec"] = partition_spec
+
+        try:
+            target_catalog.create_table(**create_kwargs)
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=full_name,
+                metadata={
+                    "field_count": len(table.fields),
+                    "tier": namespace_model.quality.value,
+                    "partitioned": bool(table.partition_by),
+                },
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=full_name,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
         return full_name
 
+    @track_operation()
     def create_table_from_arrow(
         self,
         namespace: str,
@@ -282,6 +489,7 @@ class Catalog:
         properties: Optional[dict[str, str]] = None,
         tier: Optional[StorageTier] = None,
         force: bool = False,
+        partition_by: Optional[list[PartitionField]] = None,
     ) -> str:
         """Create an Iceberg table from an Arrow schema.
 
@@ -292,6 +500,7 @@ class Catalog:
             properties: Optional table properties
             tier: Optional quality tier for bucket routing (defaults to bronze)
             force: Skip existence check (use after dropping a table)
+            partition_by: Optional list of PartitionField objects for partitioning
         """
         # Determine tier from namespace or default to bronze
         if tier is None:
@@ -340,6 +549,13 @@ class Catalog:
 
         schema = Schema(*fields)
 
+        # Build partition spec if partitioning is specified
+        partition_spec = None
+        if partition_by:
+            # Create a temporary Table model to reuse _build_partition_spec
+            temp_table = Table(name=table_name, partition_by=partition_by)
+            partition_spec = self._build_partition_spec(temp_table, schema)
+
         # Build properties with bucket info
         table_properties = dict(properties or {})
         bucket = self.resolve_bucket_for_tier(tier, namespace)
@@ -347,13 +563,25 @@ class Catalog:
             table_properties["storage.bucket"] = bucket.bucket_name
             table_properties["storage.resolution_method"] = bucket.resolution_method
 
-        target_catalog.create_table(
-            identifier=full_name,
-            schema=schema,
-            properties=table_properties,
-        )
+        # Add partition info for metadata visibility
+        if partition_by:
+            table_properties["partition.spec"] = ",".join(
+                pf.to_spec_string() for pf in partition_by
+            )
+
+        # Create table with optional partition spec
+        create_kwargs: dict[str, Any] = {
+            "identifier": full_name,
+            "schema": schema,
+            "properties": table_properties,
+        }
+        if partition_spec:
+            create_kwargs["partition_spec"] = partition_spec
+
+        target_catalog.create_table(**create_kwargs)
         return full_name
 
+    @track_operation()
     def get_table(self, table_identifier: str):
         """Get an Iceberg table by its full identifier (catalog.namespace.table).
 
@@ -423,6 +651,45 @@ class Catalog:
             )
         return snapshots
 
+    def get_partition_spec(self, table_identifier: str) -> list[dict[str, Any]]:
+        """Get the partition specification for a table.
+
+        Returns:
+            List of partition field definitions with transform info.
+            Empty list if table is not partitioned.
+        """
+        table = self.get_table(table_identifier)
+        spec = table.spec()
+
+        if not spec.fields:
+            return []
+
+        schema = table.schema()
+        field_names = {f.field_id: f.name for f in schema.fields}
+
+        result = []
+        for pf in spec.fields:
+            source_name = field_names.get(pf.source_id, f"field_{pf.source_id}")
+            transform_name = type(pf.transform).__name__.replace("Transform", "").lower()
+
+            field_info: dict[str, Any] = {
+                "field_id": pf.field_id,
+                "source_column": source_name,
+                "transform": transform_name,
+                "name": pf.name,
+            }
+
+            # Add transform argument for bucket/truncate
+            if hasattr(pf.transform, "num_buckets"):
+                field_info["transform_arg"] = pf.transform.num_buckets
+            elif hasattr(pf.transform, "width"):
+                field_info["transform_arg"] = pf.transform.width
+
+            result.append(field_info)
+
+        return result
+
+    @track_operation()
     def list_namespaces(self) -> list[str]:
         """List all namespaces in the catalog (two-level: catalog.namespace)."""
         result = []
@@ -434,6 +701,7 @@ class Catalog:
                 result.append(".".join(ns))
         return result
 
+    @track_operation()
     def list_all_tables(self) -> list[str]:
         """List all tables across all namespaces."""
         result = []
@@ -442,13 +710,35 @@ class Catalog:
                 result.append(".".join(table_tuple))
         return result
 
+    @track_operation()
     def list_tables(self, namespace: str) -> list[str]:
         """List all tables in a namespace."""
         return [t[2] for t in self.catalog.list_tables(namespace)]
 
+    @track_operation()
     def drop_table(self, table_identifier: str) -> None:
         """Drop a table from the catalog."""
-        self.catalog.drop_table(table_identifier)
+        start_time = time.perf_counter()
+        try:
+            self.catalog.drop_table(table_identifier)
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
     def table_exists(self, table_identifier: str) -> bool:
         """Check if a table exists."""
@@ -458,6 +748,7 @@ class Catalog:
         except Exception:
             return False
 
+    @track_operation()
     def get_catalog_tree(self) -> dict[str, Any]:
         """Get full catalog hierarchy as a tree structure."""
         tree: dict[str, Any] = {}
@@ -607,3 +898,805 @@ class Catalog:
             "snapshot_count": len(snapshots),
             "snapshots": snapshots,
         }
+
+    # =========================================================================
+    # Time Travel Methods
+    # =========================================================================
+
+    def get_snapshot_at_timestamp(
+        self,
+        table_identifier: str,
+        timestamp: datetime,
+    ) -> Optional[int]:
+        """Get the snapshot ID that was current at a given timestamp.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            timestamp: Point in time to query
+
+        Returns:
+            Snapshot ID or None if no snapshot existed at that time
+        """
+        table = self.get_table(table_identifier)
+        timestamp_ms = int(timestamp.timestamp() * 1000)
+
+        # Find the snapshot that was current at the given timestamp
+        # (latest snapshot with timestamp <= requested timestamp)
+        valid_snapshot = None
+        for snapshot in table.snapshots():
+            if snapshot.timestamp_ms <= timestamp_ms:
+                if valid_snapshot is None or snapshot.timestamp_ms > valid_snapshot.timestamp_ms:
+                    valid_snapshot = snapshot
+
+        return valid_snapshot.snapshot_id if valid_snapshot else None
+
+    @track_operation()
+    def scan_table_at_snapshot(
+        self,
+        table_identifier: str,
+        snapshot_id: int,
+        columns: Optional[list[str]] = None,
+        row_filter: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> "pa.Table":
+        """Scan a table at a specific snapshot.
+
+        Args:
+            table_identifier: Full table path
+            snapshot_id: Snapshot ID to read from
+            columns: Columns to select (all if None)
+            row_filter: Filter expression
+            limit: Max rows to return
+
+        Returns:
+            PyArrow Table with query results
+        """
+        table = self.get_table(table_identifier)
+
+        # Validate snapshot exists
+        valid_ids = {s.snapshot_id for s in table.snapshots()}
+        if snapshot_id not in valid_ids:
+            raise ValueError(
+                f"Snapshot {snapshot_id} not found. "
+                f"Valid snapshots: {sorted(valid_ids)}"
+            )
+
+        # Build scan kwargs
+        scan_kwargs: dict[str, Any] = {"snapshot_id": snapshot_id}
+
+        if columns:
+            scan_kwargs["selected_fields"] = tuple(columns)
+
+        if row_filter:
+            scan_kwargs["row_filter"] = row_filter
+
+        if limit:
+            scan_kwargs["limit"] = limit
+
+        scan = table.scan(**scan_kwargs)
+        return scan.to_arrow()
+
+    @track_operation()
+    def rollback_table(
+        self,
+        table_identifier: str,
+        snapshot_id: int,
+    ) -> dict[str, Any]:
+        """Rollback a table to a previous snapshot.
+
+        WARNING: This operation modifies the table's current state.
+        All data written after the target snapshot will become invisible.
+
+        Args:
+            table_identifier: Full table path
+            snapshot_id: Snapshot to rollback to
+
+        Returns:
+            Dict with rollback result info
+        """
+        start_time = time.perf_counter()
+        table = self.get_table(table_identifier)
+
+        # Validate snapshot exists
+        valid_ids = {s.snapshot_id for s in table.snapshots()}
+        if snapshot_id not in valid_ids:
+            raise ValueError(
+                f"Snapshot {snapshot_id} not found. "
+                f"Valid snapshots: {sorted(valid_ids)}"
+            )
+
+        current_snapshot = table.current_snapshot()
+        old_snapshot_id = current_snapshot.snapshot_id if current_snapshot else None
+
+        try:
+            # Perform rollback using manage_snapshots
+            table.manage_snapshots().rollback_to_snapshot(snapshot_id).commit()
+
+            # Reload table to get updated state
+            table = self.get_table(table_identifier)
+            new_snapshot = table.current_snapshot()
+            new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ROLLBACK_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={
+                    "previous_snapshot_id": old_snapshot_id,
+                    "target_snapshot_id": snapshot_id,
+                    "new_snapshot_id": new_snapshot_id,
+                },
+                duration_ms=duration_ms,
+            )
+
+            return {
+                "table": table_identifier,
+                "previous_snapshot_id": old_snapshot_id,
+                "current_snapshot_id": new_snapshot_id,
+                "rolled_back_to": snapshot_id,
+                "success": True,
+            }
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ROLLBACK_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={"target_snapshot_id": snapshot_id},
+                duration_ms=duration_ms,
+            )
+            raise
+
+    # =========================================================================
+    # Schema Evolution Methods
+    # =========================================================================
+
+    @track_operation()
+    def add_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        data_type: str,
+        nullable: bool = True,
+        doc: Optional[str] = None,
+        after: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Add a new column to a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the new column
+            data_type: Type of the column (string, long, double, etc.)
+            nullable: Whether the column allows nulls (default: True)
+            doc: Optional documentation for the column
+            after: Optional column name to position new column after
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column already exists or type is invalid
+        """
+        import re
+
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{column_name}"
+
+        # Validate column name format
+        if not re.match(r"^[a-z][a-z0-9_]*$", column_name):
+            raise ValueError(
+                f"Invalid column name '{column_name}': must be lowercase, start with a letter, "
+                "and contain only letters, numbers, and underscores"
+            )
+
+        table = self.get_table(table_identifier)
+
+        # Validate data type
+        iceberg_type = TYPE_MAP.get(data_type.lower())
+        if iceberg_type is None:
+            raise ValueError(f"Unknown data type: {data_type}")
+
+        # Check column doesn't already exist
+        existing_names = {f.name for f in table.schema().fields}
+        if column_name in existing_names:
+            raise ValueError(f"Column '{column_name}' already exists in table")
+
+        # Validate 'after' column exists if specified
+        if after and after not in existing_names:
+            raise ValueError(f"Column '{after}' not found in table schema")
+
+        try:
+            # Build update schema transaction
+            with table.update_schema() as update:
+                # Add the column
+                update.add_column(
+                    path=column_name,
+                    field_type=iceberg_type,
+                    doc=doc,
+                    required=not nullable,
+                )
+
+                # Position after specified column if requested
+                if after:
+                    update.move_after(column_name, after)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ADD_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                metadata={"data_type": data_type, "nullable": nullable},
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ADD_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
+        return self.get_table_schema(table_identifier)
+
+    @track_operation()
+    def drop_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+    ) -> list[dict[str, Any]]:
+        """Drop a column from a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the column to drop
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column doesn't exist or is used in partition spec
+        """
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{column_name}"
+        table = self.get_table(table_identifier)
+
+        # Check column exists
+        existing_names = {f.name for f in table.schema().fields}
+        if column_name not in existing_names:
+            raise ValueError(f"Column '{column_name}' not found in table schema")
+
+        # Check column is not used in partition spec
+        spec = table.spec()
+        field_ids = {f.name: f.field_id for f in table.schema().fields}
+        column_id = field_ids.get(column_name)
+
+        for pf in spec.fields:
+            if pf.source_id == column_id:
+                raise ValueError(
+                    f"Cannot drop column '{column_name}': it is used in the partition spec"
+                )
+
+        try:
+            # Drop the column
+            with table.update_schema() as update:
+                update.delete_column(column_name)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
+        return self.get_table_schema(table_identifier)
+
+    @track_operation()
+    def rename_column(
+        self,
+        table_identifier: str,
+        old_name: str,
+        new_name: str,
+    ) -> list[dict[str, Any]]:
+        """Rename a column in a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            old_name: Current name of the column
+            new_name: New name for the column
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If old column doesn't exist, new name already exists,
+                       or new name has invalid format
+        """
+        import re
+
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{old_name}"
+        table = self.get_table(table_identifier)
+
+        # Check old column exists
+        existing_names = {f.name for f in table.schema().fields}
+        if old_name not in existing_names:
+            raise ValueError(f"Column '{old_name}' not found in table schema")
+
+        # Check new name doesn't exist
+        if new_name in existing_names:
+            raise ValueError(f"Column '{new_name}' already exists in table")
+
+        # Validate new name format (lowercase, starts with letter, alphanumeric + underscore)
+        if not re.match(r"^[a-z][a-z0-9_]*$", new_name):
+            raise ValueError(
+                f"Invalid column name '{new_name}': must be lowercase, start with a letter, "
+                "and contain only letters, numbers, and underscores"
+            )
+
+        try:
+            # Rename the column
+            with table.update_schema() as update:
+                update.rename_column(old_name, new_name)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.RENAME_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                metadata={"old_name": old_name, "new_name": new_name},
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.RENAME_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
+        return self.get_table_schema(table_identifier)
+
+    @track_operation()
+    def update_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        new_type: Optional[str] = None,
+        doc: Optional[str] = None,
+        make_optional: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Update a column's properties (type widening, documentation, nullability).
+
+        Type widening is only allowed for:
+        - int/integer -> long
+        - float -> double
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the column to update
+            new_type: New type for the column (only type widening allowed)
+            doc: New documentation for the column
+            make_optional: If True, make a required column optional
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column doesn't exist or type change is not allowed
+        """
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{column_name}"
+        table = self.get_table(table_identifier)
+
+        # Find the column
+        field = None
+        for f in table.schema().fields:
+            if f.name == column_name:
+                field = f
+                break
+
+        if field is None:
+            raise ValueError(f"Column '{column_name}' not found in table schema")
+
+        # Validate type widening if requested
+        iceberg_type = None
+        if new_type:
+            current_type = str(field.field_type).lower()
+            new_type_lower = new_type.lower()
+
+            # Allowed widenings per Iceberg spec
+            allowed_widenings = {
+                ("int", "long"),
+                ("integer", "long"),
+                ("float", "double"),
+            }
+
+            if (current_type, new_type_lower) not in allowed_widenings:
+                raise ValueError(
+                    f"Cannot change column '{column_name}' from {current_type} to {new_type}. "
+                    f"Only type widening is allowed: int->long, float->double"
+                )
+
+            iceberg_type = TYPE_MAP.get(new_type_lower)
+            if iceberg_type is None:
+                raise ValueError(f"Unknown data type: {new_type}")
+
+        try:
+            # Build update transaction
+            with table.update_schema() as update:
+                if new_type and iceberg_type:
+                    update.update_column(column_name, field_type=iceberg_type)
+
+                if doc is not None:
+                    update.update_column(column_name, doc=doc)
+
+                if make_optional and field.required:
+                    update.make_column_optional(column_name)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.UPDATE_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                metadata={
+                    "new_type": new_type,
+                    "doc_updated": doc is not None,
+                    "made_optional": make_optional,
+                },
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.UPDATE_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
+        return self.get_table_schema(table_identifier)
+
+    def reorder_column(
+        self,
+        table_identifier: str,
+        column_name: str,
+        position: str,
+    ) -> list[dict[str, Any]]:
+        """Reorder a column in the table schema.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            column_name: Name of the column to move
+            position: Target position - either "first" or "after:{column_name}"
+
+        Returns:
+            Updated schema as list of field dictionaries
+
+        Raises:
+            ValueError: If column doesn't exist or position is invalid
+        """
+        table = self.get_table(table_identifier)
+
+        # Check column exists
+        existing_names = {f.name for f in table.schema().fields}
+        if column_name not in existing_names:
+            raise ValueError(f"Column '{column_name}' not found in table schema")
+
+        # Parse position
+        position_lower = position.lower().strip()
+
+        with table.update_schema() as update:
+            if position_lower == "first":
+                update.move_first(column_name)
+            elif position_lower.startswith("after:"):
+                # Extract column name from position (use original for case-sensitivity)
+                # Column names in Iceberg are case-sensitive, so preserve the user's input
+                after_column = position[6:].strip()
+                if not after_column:
+                    raise ValueError("Column name required after 'after:'")
+                if after_column not in existing_names:
+                    raise ValueError(f"Column '{after_column}' not found in table schema")
+                update.move_after(column_name, after_column)
+            else:
+                raise ValueError(
+                    f"Invalid position '{position}': must be 'first' or 'after:{{column_name}}'"
+                )
+
+        return self.get_table_schema(table_identifier)
+
+    def get_schema_history(self, table_identifier: str) -> list[dict[str, Any]]:
+        """Get the schema version history for a table.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+
+        Returns:
+            List of schema versions with fields information
+        """
+        table = self.get_table(table_identifier)
+        metadata = table.metadata
+
+        history = []
+        for schema in metadata.schemas:
+            fields = [
+                {
+                    "field_id": f.field_id,
+                    "name": f.name,
+                    "type": str(f.field_type),
+                    "nullable": not f.required,
+                    "doc": f.doc,
+                }
+                for f in schema.fields
+            ]
+            history.append({
+                "schema_id": schema.schema_id,
+                "fields": fields,
+                "field_count": len(fields),
+            })
+
+        return history
+
+    # =========================================================================
+    # Row-Level Operation Methods
+    # =========================================================================
+
+    def _validate_filter_expression(self, filter_expression: str) -> None:
+        """Validate filter expression format for safety.
+
+        PyIceberg expects expressions like:
+        - column = 'value'
+        - column > 100
+        - column IN ('a', 'b', 'c')
+
+        NOT full SQL statements.
+
+        Raises:
+            ValueError: If filter contains dangerous SQL patterns
+        """
+        import re
+
+        # Reject SQL comments
+        if "--" in filter_expression or "/*" in filter_expression:
+            raise ValueError("Filter expression cannot contain SQL comments")
+
+        # Reject semicolons (statement terminators)
+        if ";" in filter_expression:
+            raise ValueError("Filter expression cannot contain semicolons")
+
+        # Reject dangerous SQL keywords (case-insensitive)
+        dangerous_patterns = [
+            r"\bDROP\b",
+            r"\bDELETE\b",
+            r"\bINSERT\b",
+            r"\bUPDATE\b",
+            r"\bALTER\b",
+            r"\bCREATE\b",
+            r"\bEXEC\b",
+            r"\bUNION\b",
+            r"\bTRUNCATE\b",
+        ]
+        for pattern in dangerous_patterns:
+            if re.search(pattern, filter_expression, re.IGNORECASE):
+                raise ValueError("Filter expression contains forbidden SQL keyword")
+
+    @track_operation()
+    def delete_rows(
+        self,
+        table_identifier: str,
+        filter_expression: str,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Delete rows from a table matching a filter expression.
+
+        WARNING: This operation modifies data. Deleted data can be recovered
+        by rolling back to a previous snapshot.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            filter_expression: SQL WHERE clause to identify rows to delete
+            confirm: Must be True to execute the delete (safety guard)
+
+        Returns:
+            Dict with operation result info including new snapshot_id
+
+        Raises:
+            ValueError: If filter is empty/None or confirm is False
+        """
+        start_time = time.perf_counter()
+
+        # Safety guard: require non-empty filter
+        if not filter_expression or not filter_expression.strip():
+            raise ValueError(
+                "Filter expression is required. To delete all rows, use a filter "
+                "that matches all rows (e.g., '1=1') with confirm=True"
+            )
+
+        # Validate filter for SQL injection patterns
+        self._validate_filter_expression(filter_expression)
+
+        # Safety guard: require confirmation
+        if not confirm:
+            raise ValueError(
+                "Delete operation requires confirm=True. "
+                "This will permanently delete matching rows."
+            )
+
+        table = self.get_table(table_identifier)
+        old_snapshot = table.current_snapshot()
+        old_snapshot_id = old_snapshot.snapshot_id if old_snapshot else None
+
+        # Log the operation
+        logger.warning(
+            f"Deleting rows from {table_identifier} with filter: {filter_expression}"
+        )
+
+        try:
+            # Perform the delete
+            table.delete(delete_filter=filter_expression)
+
+            # Get updated snapshot
+            table = self.get_table(table_identifier)
+            new_snapshot = table.current_snapshot()
+            new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+            logger.info(
+                f"Delete completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
+            )
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DELETE_ROWS,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={
+                    "filter": filter_expression,
+                    "previous_snapshot_id": old_snapshot_id,
+                    "new_snapshot_id": new_snapshot_id,
+                },
+                duration_ms=duration_ms,
+            )
+
+            return {
+                "table": table_identifier,
+                "operation": "delete",
+                "filter": filter_expression,
+                "previous_snapshot_id": old_snapshot_id,
+                "snapshot_id": new_snapshot_id,
+                "success": True,
+            }
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DELETE_ROWS,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={"filter": filter_expression},
+                duration_ms=duration_ms,
+            )
+            raise
+
+    @track_operation()
+    def overwrite_filtered(
+        self,
+        table_identifier: str,
+        arrow_table: pa.Table,
+        filter_expression: str,
+    ) -> dict[str, Any]:
+        """Overwrite rows matching a filter with new data.
+
+        This replaces all rows matching the filter with the provided data.
+        The new data does not need to match the filter - the filter only
+        determines which existing rows to remove.
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            arrow_table: PyArrow Table with new data to write
+            filter_expression: SQL WHERE clause identifying rows to replace
+
+        Returns:
+            Dict with operation result info including new snapshot_id
+
+        Raises:
+            ValueError: If filter is empty/None or schema doesn't match
+        """
+        start_time = time.perf_counter()
+
+        # Safety guard: require non-empty filter
+        if not filter_expression or not filter_expression.strip():
+            raise ValueError(
+                "Filter expression is required for overwrite_filtered. "
+                "Use table.overwrite() directly for full table overwrite."
+            )
+
+        # Validate filter for SQL injection patterns
+        self._validate_filter_expression(filter_expression)
+
+        table = self.get_table(table_identifier)
+        old_snapshot = table.current_snapshot()
+        old_snapshot_id = old_snapshot.snapshot_id if old_snapshot else None
+
+        # Log the operation
+        logger.warning(
+            f"Overwriting rows in {table_identifier} with filter: {filter_expression} "
+            f"({arrow_table.num_rows} rows)"
+        )
+
+        try:
+            # Perform the overwrite with filter
+            table.overwrite(arrow_table, overwrite_filter=filter_expression)
+
+            # Get updated snapshot
+            table = self.get_table(table_identifier)
+            new_snapshot = table.current_snapshot()
+            new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+
+            logger.info(
+                f"Overwrite completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
+            )
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.OVERWRITE_FILTERED,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={
+                    "filter": filter_expression,
+                    "rows_written": arrow_table.num_rows,
+                    "previous_snapshot_id": old_snapshot_id,
+                    "new_snapshot_id": new_snapshot_id,
+                },
+                duration_ms=duration_ms,
+            )
+
+            return {
+                "table": table_identifier,
+                "operation": "overwrite",
+                "filter": filter_expression,
+                "rows_written": arrow_table.num_rows,
+                "previous_snapshot_id": old_snapshot_id,
+                "snapshot_id": new_snapshot_id,
+                "success": True,
+            }
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.OVERWRITE_FILTERED,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={
+                    "filter": filter_expression,
+                    "rows_to_write": arrow_table.num_rows,
+                },
+                duration_ms=duration_ms,
+            )
+            raise

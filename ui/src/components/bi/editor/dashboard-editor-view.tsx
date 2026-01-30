@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useRef } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -10,12 +10,13 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { ArrowLeft, BarChart3, Database, Loader2, MoreVertical, RefreshCw, History, Settings } from "lucide-react";
+import { ArrowLeft, BarChart3, Database, Filter, Loader2, MoreVertical, RefreshCw, History, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -37,6 +38,8 @@ import { BiCanvas } from "./canvas/bi-canvas";
 import { ChartPropertiesPanel } from "./properties/chart-properties";
 import { DashboardSettingsDialog } from "../dashboard-settings-dialog";
 import { VersionHistoryDialog } from "../version-history-dialog";
+import { FilterPanel, FilterConfigDialog } from "../filters";
+import { DrillBreadcrumb } from "../drill";
 import type { ChartType, DraggedVisualization, DraggedGist, LayoutConfig } from "@/types/bi";
 import { useState } from "react";
 
@@ -76,15 +79,19 @@ interface EditorContentProps {
 }
 
 function EditorContent({ dashboardId, onBack }: EditorContentProps) {
-  const { state, dispatch, setDraggedItem } = useDashboardEditor();
+  const { state, dispatch, setDraggedItem, setFilterValue, clearFilterValues, toggleFiltersExpanded, navigateDrillHistory, clearDrillHistory } = useDashboardEditor();
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isFiltersConfigOpen, setIsFiltersConfigOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("bi-sidebar-collapsed") === "true";
     }
     return false;
   });
+
+  // Debounce timer for filter changes
+  const filterDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   const toggleSidebar = () => {
     const newValue = !isSidebarCollapsed;
@@ -124,31 +131,65 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
     }
   }, [dashboardId, dispatch]);
 
-  // Execute all charts
+  // Execute all charts with current filter values
   const executeCharts = useCallback(async () => {
     if (state.charts.length === 0) return;
 
     dispatch({ type: "SET_REFRESHING", payload: true });
 
-    const result = await executeAllCharts(dashboardId);
+    // Only pass filter values that have actual values
+    const activeFilters: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(state.filterValues)) {
+      if (value !== null && value !== undefined) {
+        activeFilters[key] = value;
+      }
+    }
+
+    const result = await executeAllCharts(
+      dashboardId,
+      Object.keys(activeFilters).length > 0 ? activeFilters : undefined
+    );
     if (result.data) {
       dispatch({ type: "SET_ALL_CHART_DATA", payload: result.data.results });
     }
 
     dispatch({ type: "SET_REFRESHING", payload: false });
-  }, [dashboardId, state.charts.length, dispatch]);
+  }, [dashboardId, state.charts.length, state.filterValues, dispatch]);
 
   // Load on mount
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
 
-  // Execute charts when they change
+  // Execute charts when they load
   useEffect(() => {
     if (state.charts.length > 0 && !state.isLoading) {
       executeCharts();
     }
-  }, [state.charts.length, state.isLoading, executeCharts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.charts.length, state.isLoading]);
+
+  // Re-execute charts when filter values change (debounced)
+  useEffect(() => {
+    if (state.charts.length === 0 || state.isLoading) return;
+
+    // Clear any pending debounce
+    if (filterDebounceRef.current) {
+      clearTimeout(filterDebounceRef.current);
+    }
+
+    // Debounce the execution by 300ms
+    filterDebounceRef.current = setTimeout(() => {
+      executeCharts();
+    }, 300);
+
+    return () => {
+      if (filterDebounceRef.current) {
+        clearTimeout(filterDebounceRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.filterValues]);
 
   // Handle drag start
   const handleDragStart = (event: DragStartEvent) => {
@@ -261,6 +302,12 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
     loadDashboard();
   };
 
+  // Handle filter config saved
+  const handleFiltersConfigSaved = () => {
+    setIsFiltersConfigOpen(false);
+    loadDashboard();
+  };
+
   // Loading state
   if (state.isLoading) {
     return (
@@ -327,6 +374,11 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
                   <Settings className="h-4 w-4 mr-2" />
                   Settings
                 </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setIsFiltersConfigOpen(true)}>
+                  <Filter className="h-4 w-4 mr-2" />
+                  Configure Filters
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => setIsHistoryOpen(true)}>
                   <History className="h-4 w-4 mr-2" />
                   Version History
@@ -335,6 +387,29 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
             </DropdownMenu>
           </div>
         </div>
+
+        {/* Drill Breadcrumb */}
+        {state.drillHistory.length > 0 && state.dashboard && (
+          <DrillBreadcrumb
+            history={state.drillHistory}
+            currentDashboardName={state.dashboard.name}
+            onNavigate={navigateDrillHistory}
+            onClear={clearDrillHistory}
+          />
+        )}
+
+        {/* Global Filters Panel */}
+        {state.dashboard.global_filters.length > 0 && (
+          <FilterPanel
+            filters={state.dashboard.global_filters}
+            filterValues={state.filterValues}
+            onFilterChange={setFilterValue}
+            onClearAll={clearFilterValues}
+            isExpanded={state.isFiltersExpanded}
+            onToggleExpanded={toggleFiltersExpanded}
+            dashboardId={dashboardId}
+          />
+        )}
 
         {/* Main Content */}
         <div className="flex-1 flex overflow-hidden">
@@ -385,6 +460,17 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
         dashboardId={dashboardId}
         onRestored={handleVersionRestored}
       />
+
+      {/* Filter Config Dialog */}
+      {state.dashboard && (
+        <FilterConfigDialog
+          open={isFiltersConfigOpen}
+          onOpenChange={setIsFiltersConfigOpen}
+          dashboard={state.dashboard}
+          chartSchemas={state.chartSchemas}
+          onSaved={handleFiltersConfigSaved}
+        />
+      )}
     </DndContext>
   );
 }

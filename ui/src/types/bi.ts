@@ -36,6 +36,36 @@ export type DataSourceType = "sql" | "visual" | "gist";
 export type ChangeType = "create" | "update" | "restore";
 
 // ============================================================================
+// Drill-Through Types
+// ============================================================================
+
+export type DrillTargetType = "filter" | "dashboard" | "url";
+
+export interface DrillThroughConfig {
+  enabled: boolean;
+  target_type: DrillTargetType;
+  filter_field?: string;
+  target_dashboard_id?: string;
+  parameter_mapping?: Record<string, string>;
+  url_template?: string;
+  open_in_new_tab?: boolean;
+}
+
+export interface DrillClickEvent {
+  dimension: string;
+  value: string | number;
+  dataIndex: number;
+  seriesName?: string;
+}
+
+export interface DrillHistoryEntry {
+  dashboard_id: string;
+  dashboard_name: string;
+  filter_values: Record<string, unknown>;
+  timestamp: number;
+}
+
+// ============================================================================
 // Layout & Configuration
 // ============================================================================
 
@@ -248,7 +278,7 @@ export interface Chart {
   chart_config: ChartConfig;
   layout_config: LayoutConfig;
   filters: FilterConfig[];
-  drill_down: Record<string, unknown> | null;
+  drill_down: DrillThroughConfig | null;
   cache_ttl: number;
   version: number;
   created_at: string;
@@ -274,6 +304,7 @@ export interface ChartUpdate {
   chart_config?: ChartConfig;
   layout_config?: LayoutConfig;
   filters?: FilterConfig[];
+  drill_down?: DrillThroughConfig | null;
   cache_ttl?: number;
 }
 

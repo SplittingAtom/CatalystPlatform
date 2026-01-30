@@ -917,6 +917,249 @@ Drop a table (admin only).
 {"status": "dropped"}
 ```
 
+## Schema Evolution
+
+Modify table schemas without rewriting data. All operations are metadata-only and create new schema versions.
+
+### POST /tables/{namespace}/{table}/schema/columns
+Add a new column to a table.
+
+**Request:**
+```json
+{
+  "name": "batting_avg",
+  "data_type": "double",
+  "nullable": true,
+  "doc": "Calculated batting average",
+  "after": "hits"
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| name | string | Yes | Column name (lowercase, alphanumeric + underscore) |
+| data_type | string | Yes | Iceberg type: string, long, int, double, float, boolean, timestamp, date, binary |
+| nullable | bool | No | Allow nulls (default: true) |
+| doc | string | No | Column documentation |
+| after | string | No | Position after this column |
+
+**Response:**
+```json
+{
+  "schema": [
+    {"name": "player_id", "type": "string", "nullable": true, "field_id": 1},
+    {"name": "hits", "type": "long", "nullable": true, "field_id": 2},
+    {"name": "batting_avg", "type": "double", "nullable": true, "field_id": 3}
+  ],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### DELETE /tables/{namespace}/{table}/schema/columns/{column}
+Drop a column from a table.
+
+**Restrictions:**
+- Cannot drop columns used in the partition spec
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### PUT /tables/{namespace}/{table}/schema/columns/{column}/rename
+Rename a column.
+
+**Request:**
+```json
+{
+  "new_name": "player_name"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### PATCH /tables/{namespace}/{table}/schema/columns/{column}
+Update column properties (type widening, documentation, nullability).
+
+**Request:**
+```json
+{
+  "new_type": "long",
+  "doc": "Total runs scored",
+  "make_optional": true
+}
+```
+
+**Type Widening Rules (per Iceberg spec):**
+| From | To |
+|------|-----|
+| int, integer | long |
+| float | double |
+
+All other type changes are rejected.
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### PUT /tables/{namespace}/{table}/schema/columns/{column}/position
+Reorder a column in the schema.
+
+**Request:**
+```json
+{
+  "position": "first"
+}
+```
+
+Or move after another column:
+```json
+{
+  "position": "after:player_id"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### GET /tables/{namespace}/{table}/schema/history
+Get all schema versions for a table.
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "schema_count": 3,
+  "schemas": [
+    {
+      "schema_id": 0,
+      "fields": [
+        {"field_id": 1, "name": "player_id", "type": "string", "nullable": true, "doc": null}
+      ],
+      "field_count": 1
+    },
+    {
+      "schema_id": 1,
+      "fields": [
+        {"field_id": 1, "name": "player_id", "type": "string", "nullable": true, "doc": null},
+        {"field_id": 2, "name": "hits", "type": "long", "nullable": true, "doc": "Total hits"}
+      ],
+      "field_count": 2
+    }
+  ]
+}
+```
+
+## Row-Level Operations
+
+Delete or overwrite specific rows in a table. All operations create new snapshots and can be rolled back.
+
+### DELETE /tables/{namespace}/{table}/data
+Delete rows matching a filter expression.
+
+**WARNING:** This permanently deletes matching rows. Data can be recovered by rolling back to a previous snapshot.
+
+**Request:**
+```json
+{
+  "filter": "year < 1900",
+  "confirm": true
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| filter | string | Yes | Filter expression (cannot be empty) |
+| confirm | bool | Yes | Must be `true` to execute |
+
+**Safety Guards:**
+- Empty filter is rejected (prevents accidental full table delete)
+- `confirm: true` is required
+- SQL injection patterns are blocked (UNION, DROP, DELETE, etc.)
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "operation": "delete",
+  "filter": "year < 1900",
+  "previous_snapshot_id": 123456789,
+  "snapshot_id": 987654321,
+  "success": true
+}
+```
+
+### PUT /tables/{namespace}/{table}/data
+Overwrite rows matching a filter with new data.
+
+**Request:**
+```json
+{
+  "filter": "country = 'US'",
+  "data": {
+    "id": [1, 2, 3],
+    "country": ["US", "US", "US"],
+    "value": [100, 200, 300]
+  }
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| filter | string | Yes | Filter expression identifying rows to replace |
+| data | object | Yes | Columnar data format: `{"col1": [...], "col2": [...]}` |
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "operation": "overwrite",
+  "filter": "country = 'US'",
+  "rows_written": 3,
+  "previous_snapshot_id": 123456789,
+  "snapshot_id": 987654321,
+  "success": true
+}
+```
+
+**Example - Delete old records:**
+```bash
+curl -X DELETE http://192.168.1.18:8000/tables/baseball/bronze/batting/data \
+  -H "Content-Type: application/json" \
+  -d '{"filter": "year < 1900", "confirm": true}'
+```
+
+**Example - Replace filtered rows:**
+```bash
+curl -X PUT http://192.168.1.18:8000/tables/baseball/bronze/batting/data \
+  -H "Content-Type: application/json" \
+  -d '{
+    "filter": "player_id = '\''abc123'\''",
+    "data": {"player_id": ["abc123"], "hits": [150], "runs": [75]}
+  }'
+```
+
 ## Catalog
 
 Catalog endpoints provide metadata about domains, databases, and tables. These endpoints automatically resolve the correct S3 bucket credentials based on the namespace's quality tier (bronze/silver/gold).
@@ -1893,4 +2136,234 @@ Get execution history (owner only).
   }
 ]
 ```
+
+---
+
+## Business Intelligence (Insights)
+
+Dashboard and chart management for data visualization.
+
+### GET /bi/dashboards
+List all dashboards for the current user.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| include_templates | bool | false | Include template dashboards |
+| limit | int | 50 | Max results (max 100) |
+| offset | int | 0 | Offset for pagination |
+
+**Response:**
+```json
+{
+  "dashboards": [
+    {
+      "id": "uuid",
+      "name": "Sales Dashboard",
+      "description": "Monthly sales metrics",
+      "owner_id": "anon:session-id",
+      "chart_count": 4,
+      "is_template": false,
+      "is_public": false,
+      "version": 1,
+      "created_at": "2026-01-24T10:00:00Z",
+      "updated_at": "2026-01-24T10:00:00Z"
+    }
+  ],
+  "total": 1
+}
+```
+
+### POST /bi/dashboards
+Create a new dashboard.
+
+**Request:**
+```json
+{
+  "name": "Sales Dashboard",
+  "description": "Monthly sales metrics",
+  "is_public": false
+}
+```
+
+### GET /bi/dashboards/{id}
+Get dashboard details including global filters.
+
+**Response:**
+```json
+{
+  "id": "uuid",
+  "name": "Sales Dashboard",
+  "description": "Monthly sales metrics",
+  "owner_id": "anon:session-id",
+  "layout": [],
+  "settings": {
+    "refresh_interval": 0,
+    "theme": "system",
+    "columns": 12,
+    "row_height": 80,
+    "compact_type": "vertical"
+  },
+  "global_filters": [
+    {
+      "id": "region_filter",
+      "field": "region",
+      "label": "Region",
+      "filter_type": "select",
+      "default_value": null,
+      "options": ["North", "South", "East", "West"]
+    }
+  ],
+  "is_template": false,
+  "is_public": false,
+  "version": 1,
+  "created_at": "2026-01-24T10:00:00Z",
+  "updated_at": "2026-01-24T10:00:00Z"
+}
+```
+
+### PUT /bi/dashboards/{id}
+Update dashboard (including global filters).
+
+**Request:**
+```json
+{
+  "name": "Updated Dashboard",
+  "global_filters": [
+    {
+      "id": "year_filter",
+      "field": "year",
+      "label": "Year",
+      "filter_type": "select"
+    },
+    {
+      "id": "amount_filter",
+      "field": "amount",
+      "label": "Amount Range",
+      "filter_type": "range"
+    }
+  ]
+}
+```
+
+### POST /bi/dashboards/{id}/filter-options
+Get distinct values for a filter dropdown.
+
+**Request:**
+```json
+{
+  "field": "region",
+  "data_source": null,
+  "limit": 100
+}
+```
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| field | string | required | Column name (alphanumeric + underscore only) |
+| data_source | object | null | Optional data source to query (uses first chart's source if null) |
+| limit | int | 100 | Max options to return (max 1000) |
+
+**Response:**
+```json
+{
+  "field": "region",
+  "options": ["North", "South", "East", "West"],
+  "total_count": 4
+}
+```
+
+### POST /bi/dashboards/{id}/execute-all
+Execute all charts in a dashboard with optional filter values.
+
+**Request:**
+```json
+{
+  "filter_values": {
+    "region_filter": "North",
+    "year_filter": 2024,
+    "amount_filter": {"min": 100, "max": 1000}
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "dashboard_id": "uuid",
+  "results": {
+    "chart-uuid-1": {
+      "chart_id": "chart-uuid-1",
+      "schema": [{"name": "month", "type": "VARCHAR"}],
+      "data": {"month": ["Jan", "Feb"], "sales": [100, 200]},
+      "row_count": 2,
+      "cached": false,
+      "executed_at": "2026-01-24T10:00:00Z"
+    }
+  },
+  "executed_at": "2026-01-24T10:00:00Z"
+}
+```
+
+### POST /bi/charts/{id}/execute
+Execute a single chart's query.
+
+**Request:**
+```json
+{
+  "filter_values": {
+    "region_filter": "North"
+  },
+  "limit": 10000
+}
+```
+
+**Response Headers:**
+| Header | Values | Description |
+|--------|--------|-------------|
+| X-Cache-Status | HIT, MISS, BYPASS, ERROR | Cache status |
+
+### POST /bi/charts/{id}/attach-gist
+Attach a SQL gist to a chart as its data source.
+
+**Request:**
+```json
+{
+  "gist_id": "uuid-of-sql-gist",
+  "version": null
+}
+```
+
+**Response:**
+```json
+{
+  "chart_id": "uuid",
+  "gist_id": "uuid",
+  "gist_title": "Monthly Sales",
+  "gist_version": 1,
+  "schema": [
+    {"name": "month", "type": "VARCHAR"},
+    {"name": "revenue", "type": "DOUBLE"}
+  ],
+  "sample_data": {"month": ["Jan"], "revenue": [1000]},
+  "row_count": 12
+}
+```
+
+### Filter Types
+
+Global filters support four types:
+
+| Type | Filter Value Format | Generated SQL |
+|------|---------------------|---------------|
+| `select` | `"value"` or `123` | `WHERE field = 'value'` |
+| `multi-select` | `["a", "b", "c"]` | `WHERE field IN ('a', 'b', 'c')` |
+| `range` | `{"min": 0, "max": 100}` | `WHERE field BETWEEN 0 AND 100` |
+| `date` | `{"start": "2024-01-01", "end": "2024-12-31"}` | `WHERE field >= '2024-01-01' AND field <= '2024-12-31'` |
+
+**Notes:**
+- Date values must be in `YYYY-MM-DD` format
+- Range values must be numeric (integers or floats)
+- All values are properly escaped to prevent SQL injection
 

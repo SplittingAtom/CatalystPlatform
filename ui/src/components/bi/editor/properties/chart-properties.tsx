@@ -8,6 +8,7 @@ import {
   Eye,
   FileCode,
   Loader2,
+  MousePointerClick,
   Palette,
   Play,
   RefreshCw,
@@ -34,7 +35,8 @@ import { cn } from "@/lib/utils";
 import { updateChart, executeChart, getChartSchema, attachGistToChart } from "@/lib/bi-api";
 import { listSqlGists, getGist } from "@/lib/gists-api";
 import { useDashboardEditor } from "../dashboard-editor-context";
-import type { Chart, ChartConfig, ChartSchemaResponse, DataSource, SqlDataSource, GistDataSource } from "@/types/bi";
+import { DrillThroughSection } from "./drill-through-section";
+import type { Chart, ChartConfig, ChartSchemaResponse, DataSource, SqlDataSource, GistDataSource, DrillThroughConfig } from "@/types/bi";
 import type { GistSummary } from "@/types/gists";
 
 // ============================================================================
@@ -97,6 +99,9 @@ export function ChartPropertiesPanel() {
   const [isExecuting, setIsExecuting] = useState(false);
   const [dataSourceChanged, setDataSourceChanged] = useState(false);
 
+  // Drill-through state
+  const [localDrillConfig, setLocalDrillConfig] = useState<DrillThroughConfig | null>(null);
+
   // Load available SQL gists
   useEffect(() => {
     async function loadGists() {
@@ -119,8 +124,12 @@ export function ChartPropertiesPanel() {
       setSelectedGistId(null);
       setDataSourceType("sql");
       setDataSourceChanged(false);
+      setLocalDrillConfig(null);
       return;
     }
+
+    // Initialize drill config from chart
+    setLocalDrillConfig(selectedChart.drill_down || null);
 
     // Initialize data source from chart
     const dataSource = selectedChart.data_source;
@@ -245,6 +254,7 @@ export function ChartPropertiesPanel() {
 
     const result = await updateChart(selectedChart.id, {
       chart_config: localConfig as ChartConfig,
+      drill_down: localDrillConfig,
     });
 
     if (result.data) {
@@ -261,7 +271,7 @@ export function ChartPropertiesPanel() {
     }
 
     setIsSaving(false);
-  }, [selectedChart, localConfig, dispatch]);
+  }, [selectedChart, localConfig, localDrillConfig, dispatch]);
 
   // Update local config
   const updateConfig = useCallback(
@@ -1144,6 +1154,19 @@ export function ChartPropertiesPanel() {
                 </div>
               )}
             </div>
+          </Section>
+
+          <Separator />
+
+          {/* Drill-Through */}
+          <Section title="Drill-Through" icon={MousePointerClick}>
+            <DrillThroughSection
+              config={localDrillConfig}
+              schema={schema}
+              dashboardFilters={state.dashboard?.global_filters || []}
+              currentDashboardId={state.dashboard?.id || ""}
+              onChange={setLocalDrillConfig}
+            />
           </Section>
         </div>
       </ScrollArea>

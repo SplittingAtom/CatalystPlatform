@@ -51,7 +51,7 @@ from core.ingestion import (
 )
 from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
 from core.query import sanitize_for_json
-from models import Catalog as CatalogModel, Namespace, Quality, Table
+from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Quality, Table
 from models.storage import BucketResolution, StorageTier
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
@@ -474,6 +474,10 @@ async def bulk_merge_import(
     table_name: str = Query(..., description="Target table name"),
     quality: str = Query("bronze", description="Quality tier"),
     mode: str = Query("overwrite", description="Write mode: append or overwrite"),
+    partition_by: Optional[str] = Query(
+        None,
+        description="JSON array of partition field definitions",
+    ),
 ):
     """Merge multiple files into a single table.
 
@@ -481,8 +485,40 @@ async def bulk_merge_import(
     Data from all files is concatenated and written to the target table.
     This endpoint validates that a bucket is configured for the specified
     tier before proceeding with ingestion.
+
+    Optional partitioning can be specified via the partition_by parameter as a JSON array:
+    [{"source_column": "year", "transform": "identity"}, {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}]
     """
     catalog = get_catalog()
+
+    # Parse partition_by JSON if provided
+    partition_fields: list[PartitionField] = []
+    if partition_by:
+        try:
+            partition_defs = json.loads(partition_by)
+            if not isinstance(partition_defs, list):
+                raise ValueError("partition_by must be a JSON array")
+            for pf_def in partition_defs:
+                try:
+                    transform = PartitionTransform(pf_def.get("transform", "identity"))
+                except ValueError:
+                    raise ValueError(f"Invalid partition transform: {pf_def.get('transform')}")
+                # Validate transform_arg for bucket/truncate transforms
+                transform_arg = pf_def.get("transform_arg")
+                if transform in (PartitionTransform.BUCKET, PartitionTransform.TRUNCATE):
+                    if not transform_arg or transform_arg < 1:
+                        raise ValueError(
+                            f"Transform '{transform.value}' requires a positive transform_arg"
+                        )
+                partition_fields.append(
+                    PartitionField(
+                        source_column=pf_def["source_column"],
+                        transform=transform,
+                        transform_arg=transform_arg,
+                    )
+                )
+        except json.JSONDecodeError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid partition_by JSON: {str(e)}")
 
     catalog_obj = CatalogModel(name=domain)
     quality_enum = Quality(quality)
@@ -572,6 +608,7 @@ async def bulk_merge_import(
                 "quality": quality,
             },
             force=True,
+            partition_by=partition_fields if partition_fields else None,
         )
     elif not table_exists:
         table_identifier = catalog.create_table_from_arrow(
@@ -584,6 +621,7 @@ async def bulk_merge_import(
                 "database": database,
                 "quality": quality,
             },
+            partition_by=partition_fields if partition_fields else None,
         )
 
     # Ingest the combined data (use append since we just created/recreated the table)

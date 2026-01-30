@@ -1,16 +1,16 @@
 # Iceberg Features Implementation Plan: Phase 1 & 2
 
-**Status**: Planning
+**Status**: Phase 2 Backend Complete (UI pending)
 **Target**: Bring Catalyst table capabilities to full Iceberg V2 compliance
 
 ---
 
 ## Overview
 
-| Phase | Features | Effort | Dependencies |
-|-------|----------|--------|--------------|
-| **Phase 1** | Partitioning + Time Travel | 2-3 weeks | None |
-| **Phase 2** | Schema Evolution + Row-Level Operations | 3-4 weeks | Phase 1 |
+| Phase | Features | Effort | Status |
+|-------|----------|--------|--------|
+| **Phase 1** | Partitioning + Time Travel | 2-3 weeks | Complete |
+| **Phase 2** | Schema Evolution + Row-Level Operations | 3-4 weeks | Backend Complete, UI Pending |
 
 **Total Estimated Effort**: 5-7 weeks
 
@@ -326,75 +326,75 @@ Schemas are immutable after table creation. No API exists to add, remove, or mod
 #### Tasks
 
 ```
-[ ] 2.1.1 Implement add_column()
+[x] 2.1.1 Implement add_column()
     - Validate column name doesn't exist
     - Convert data_type to Iceberg type
     - Use table.update_schema() context manager
     - Support 'after' positioning
     - Return updated schema
 
-[ ] 2.1.2 Implement drop_column()
+[x] 2.1.2 Implement drop_column()
     - Validate column exists
     - Check column not used in partition spec
     - Use update_schema().delete_column()
     - Return updated schema
 
-[ ] 2.1.3 Implement rename_column()
+[x] 2.1.3 Implement rename_column()
     - Validate old column exists
     - Validate new name doesn't exist
     - Validate new name format
     - Use update_schema().rename_column()
     - Return updated schema
 
-[ ] 2.1.4 Implement update_column()
+[x] 2.1.4 Implement update_column()
     - Support type widening (int→long, float→double)
     - Support doc update
     - Support make_optional
     - Validate type widening is allowed
     - Return updated schema
 
-[ ] 2.1.5 Implement reorder_columns()
+[x] 2.1.5 Implement reorder_columns()
     - Support "first" position
     - Support "after:{column}" position
     - Use move_first() or move_after()
     - Return updated schema
 
-[ ] 2.1.6 Implement get_schema_history()
+[x] 2.1.6 Implement get_schema_history()
     - Read all schema versions from table metadata
     - Include field IDs, names, types, docs
     - Return list of schema versions
 
-[ ] 2.1.7 Create Pydantic request models
+[x] 2.1.7 Create Pydantic request models
     - AddColumnRequest
     - RenameColumnRequest
     - UpdateColumnRequest
     - ReorderColumnRequest
 
-[ ] 2.1.8 Add POST /tables/{table}/schema/columns endpoint
+[x] 2.1.8 Add POST /tables/{table}/schema/columns endpoint
     - Add new column
     - Return updated schema
 
-[ ] 2.1.9 Add DELETE /tables/{table}/schema/columns/{column} endpoint
+[x] 2.1.9 Add DELETE /tables/{table}/schema/columns/{column} endpoint
     - Drop column
     - Return updated schema
 
-[ ] 2.1.10 Add PUT /tables/{table}/schema/columns/{column}/rename endpoint
+[x] 2.1.10 Add PUT /tables/{table}/schema/columns/{column}/rename endpoint
     - Rename column
     - Return updated schema
 
-[ ] 2.1.11 Add PATCH /tables/{table}/schema/columns/{column} endpoint
+[x] 2.1.11 Add PATCH /tables/{table}/schema/columns/{column} endpoint
     - Update column properties
     - Return updated schema
 
-[ ] 2.1.12 Add PUT /tables/{table}/schema/columns/{column}/position endpoint
+[x] 2.1.12 Add PUT /tables/{table}/schema/columns/{column}/position endpoint
     - Reorder column
     - Return updated schema
 
-[ ] 2.1.13 Add GET /tables/{table}/schema/history endpoint
+[x] 2.1.13 Add GET /tables/{table}/schema/history endpoint
     - Return all schema versions
     - Include version count
 
-[ ] 2.1.14 Write unit tests
+[x] 2.1.14 Write unit tests
     - test_add_column()
     - test_add_column_duplicate()
     - test_drop_column()
@@ -486,18 +486,18 @@ Catalyst only supports `append()` and `overwrite()`. Cannot delete or update spe
 #### Tasks
 
 ```
-[ ] 2.2.1 Research PyIceberg row-level support
+[x] 2.2.1 Research PyIceberg row-level support
     - Check current PyIceberg version capabilities
     - Determine COW vs MOR support
     - Document limitations
 
-[ ] 2.2.2 Implement delete_rows()
+[x] 2.2.2 Implement delete_rows()
     - Accept filter expression (SQL WHERE clause)
     - Call table.delete() with filter
     - Return count of affected rows (if available)
     - Handle empty filter (reject to prevent accidental full delete)
 
-[ ] 2.2.3 Implement overwrite_filtered()
+[x] 2.2.3 Implement overwrite_filtered()
     - Accept DataFrame and filter expression
     - Use table.overwrite() with overwrite_filter
     - Return result summary
@@ -507,22 +507,22 @@ Catalyst only supports `append()` and `overwrite()`. Cannot delete or update spe
     - Perform merge logic
     - Return insert/update counts
 
-[ ] 2.2.5 Add DELETE /tables/{table}/data endpoint
+[x] 2.2.5 Add DELETE /tables/{table}/data endpoint
     - Accept filter in request body
     - Require filter to prevent accidental full delete
     - Return operation result
 
-[ ] 2.2.6 Add PUT /tables/{table}/data endpoint
+[x] 2.2.6 Add PUT /tables/{table}/data endpoint
     - Accept data and optional filter
     - If filter: overwrite matching rows
     - If no filter: full overwrite (existing behavior)
 
-[ ] 2.2.7 Add safety guards
+[x] 2.2.7 Add safety guards
     - Confirm before deleting >N rows
     - Require explicit flag for full table operations
     - Add audit logging for row-level ops
 
-[ ] 2.2.8 Write unit tests
+[x] 2.2.8 Write unit tests
     - test_delete_with_filter()
     - test_delete_without_filter_rejected()
     - test_overwrite_filtered()
@@ -671,7 +671,7 @@ def table_with_snapshots():
 # Documentation Updates
 
 ```
-[ ] Update docs/api-reference.md
+[x] Update docs/api-reference.md
     - Add partition endpoints
     - Add time travel parameters
     - Add schema evolution endpoints

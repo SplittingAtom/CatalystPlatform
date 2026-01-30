@@ -9,11 +9,11 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Path
+from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
-from models import Catalog as CatalogModel, Namespace, Quality, Table
+from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Quality, Table
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
 
@@ -58,11 +58,27 @@ class FieldDefinition(BaseModel):
     description: Optional[str] = None
 
 
+class PartitionFieldDefinition(BaseModel):
+    """Partition field definition for table creation.
+
+    Examples:
+        {"source_column": "country"}  # identity partition
+        {"source_column": "created_at", "transform": "year"}
+        {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}
+        {"source_column": "zip_code", "transform": "truncate", "transform_arg": 5}
+    """
+    source_column: str
+    transform: str = "identity"
+    transform_arg: Optional[int] = None
+    name: Optional[str] = None
+
+
 class TableDefinition(BaseModel):
     """Table definition for API requests."""
     name: str
     fields: list[FieldDefinition]
     description: Optional[str] = None
+    partition_by: list[PartitionFieldDefinition] = []
 
 
 class CatalogDefinition(BaseModel):
@@ -357,7 +373,14 @@ async def get_full_table_info(catalog_name: str, namespace_name: str, table_name
 
 @router.post("")
 def create_table(request: CreateTableRequest):
-    """Create a new table."""
+    """Create a new table with optional partitioning.
+
+    Partition examples:
+        - Identity: {"source_column": "country"}
+        - Year: {"source_column": "created_at", "transform": "year"}
+        - Bucket: {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}
+        - Truncate: {"source_column": "zip_code", "transform": "truncate", "transform_arg": 5}
+    """
     catalog = get_catalog()
 
     try:
@@ -369,7 +392,21 @@ def create_table(request: CreateTableRequest):
             description=request.namespace.description,
         )
 
-        table = Table(name=request.table.name, description=request.table.description)
+        # Build partition fields from request
+        partition_fields: list[PartitionField] = []
+        for pf in request.table.partition_by:
+            partition_fields.append(PartitionField(
+                source_column=pf.source_column,
+                transform=PartitionTransform(pf.transform),
+                transform_arg=pf.transform_arg,
+                name=pf.name,
+            ))
+
+        table = Table(
+            name=request.table.name,
+            description=request.table.description,
+            partition_by=partition_fields,
+        )
         for field in request.table.fields:
             table.add_field(
                 name=field.name,
@@ -445,6 +482,386 @@ async def get_table_snapshots(namespace: str, table_name: str):
         return {"snapshots": snapshots, "table": table_identifier}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+@router.get("/{namespace:path}/{table_name}/partitions")
+async def get_table_partitions(namespace: str, table_name: str):
+    """Get table partition specification.
+
+    Returns the partition fields with their transforms. Empty list if table is not partitioned.
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        partitions = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_partition_spec,
+            table_identifier
+        )
+        return {
+            "table": table_identifier,
+            "partition_spec": partitions,
+            "is_partitioned": len(partitions) > 0,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+class RollbackRequest(BaseModel):
+    """Request to rollback a table to a previous snapshot."""
+    snapshot_id: int
+
+
+# =========================================================================
+# Schema Evolution Request Models
+# =========================================================================
+
+
+# Column name pattern: lowercase, starts with letter, alphanumeric + underscore
+COLUMN_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
+
+
+class AddColumnRequest(BaseModel):
+    """Request to add a new column to a table."""
+    name: str = Field(..., min_length=1, max_length=128, pattern=COLUMN_NAME_PATTERN)
+    data_type: str = Field(..., min_length=1, max_length=32)
+    nullable: bool = True
+    doc: Optional[str] = Field(None, max_length=1024)
+    after: Optional[str] = Field(None, max_length=128)
+
+
+class RenameColumnRequest(BaseModel):
+    """Request to rename a column."""
+    new_name: str = Field(..., min_length=1, max_length=128, pattern=COLUMN_NAME_PATTERN)
+
+
+class UpdateColumnRequest(BaseModel):
+    """Request to update a column's properties."""
+    new_type: Optional[str] = Field(None, max_length=32)
+    doc: Optional[str] = Field(None, max_length=1024)
+    make_optional: bool = False
+
+
+class ReorderColumnRequest(BaseModel):
+    """Request to reorder a column.
+
+    Position can be:
+    - "first" to move column to the beginning
+    - "after:{column_name}" to move column after another column
+    """
+    position: str = Field(..., min_length=1, max_length=140)
+
+
+# =========================================================================
+# Row-Level Operation Request Models
+# =========================================================================
+
+
+class DeleteRowsRequest(BaseModel):
+    """Request to delete rows matching a filter.
+
+    WARNING: This operation permanently deletes matching rows.
+    Data can be recovered by rolling back to a previous snapshot.
+    """
+    filter: str = Field(..., min_length=1, max_length=4096)
+    confirm: bool = Field(default=False)
+
+
+class OverwriteRowsRequest(BaseModel):
+    """Request to overwrite rows matching a filter.
+
+    The data replaces all rows matching the filter.
+    """
+    filter: str = Field(..., min_length=1, max_length=4096)
+    data: dict  # Columnar format: {"col1": [...], "col2": [...]}
+
+
+@router.post("/{namespace:path}/{table_name}/rollback")
+async def rollback_table(namespace: str, table_name: str, request: RollbackRequest):
+    """Rollback table to a previous snapshot.
+
+    WARNING: This operation modifies the table's current state.
+    All data written after the target snapshot will become invisible
+    (but not deleted - it can be recovered by rolling forward).
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.rollback_table(table_identifier, request.snapshot_id)
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================================
+# Schema Evolution Endpoints
+# =========================================================================
+
+
+@router.post("/{namespace:path}/{table_name}/schema/columns")
+async def add_column(namespace: str, table_name: str, request: AddColumnRequest):
+    """Add a new column to a table.
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        schema = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.add_column(
+                table_identifier,
+                column_name=request.name,
+                data_type=request.data_type,
+                nullable=request.nullable,
+                doc=request.doc,
+                after=request.after,
+            )
+        )
+        return {"schema": schema, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{namespace:path}/{table_name}/schema/columns/{column_name}")
+async def drop_column(
+    namespace: str,
+    table_name: str,
+    column_name: str = Path(..., pattern=COLUMN_NAME_PATTERN),
+):
+    """Drop a column from a table.
+
+    Cannot drop columns that are used in the partition spec.
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        schema = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.drop_column(table_identifier, column_name)
+        )
+        return {"schema": schema, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/rename")
+async def rename_column(
+    namespace: str,
+    table_name: str,
+    column_name: str = Path(..., pattern=COLUMN_NAME_PATTERN),
+    request: RenameColumnRequest = ...,
+):
+    """Rename a column in a table.
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        schema = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.rename_column(table_identifier, column_name, request.new_name)
+        )
+        return {"schema": schema, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.patch("/{namespace:path}/{table_name}/schema/columns/{column_name}")
+async def update_column(
+    namespace: str,
+    table_name: str,
+    column_name: str = Path(..., pattern=COLUMN_NAME_PATTERN),
+    request: UpdateColumnRequest = ...,
+):
+    """Update a column's properties (type, doc, nullability).
+
+    Type widening is only allowed for:
+    - int/integer -> long
+    - float -> double
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        schema = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.update_column(
+                table_identifier,
+                column_name,
+                new_type=request.new_type,
+                doc=request.doc,
+                make_optional=request.make_optional,
+            )
+        )
+        return {"schema": schema, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/position")
+async def reorder_column(
+    namespace: str,
+    table_name: str,
+    column_name: str = Path(..., pattern=COLUMN_NAME_PATTERN),
+    request: ReorderColumnRequest = ...,
+):
+    """Reorder a column in the table schema.
+
+    Position can be:
+    - "first" to move column to the beginning
+    - "after:{column_name}" to move column after another column
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        schema = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.reorder_column(table_identifier, column_name, request.position)
+        )
+        return {"schema": schema, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{namespace:path}/{table_name}/schema/history")
+async def get_schema_history(namespace: str, table_name: str):
+    """Get the schema version history for a table.
+
+    Returns all schema versions with field information.
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        history = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_schema_history,
+            table_identifier
+        )
+        return {
+            "table": table_identifier,
+            "schema_count": len(history),
+            "schemas": history,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+# =========================================================================
+# Row-Level Operation Endpoints
+# =========================================================================
+
+
+@router.delete("/{namespace:path}/{table_name}/data")
+async def delete_rows(namespace: str, table_name: str, request: DeleteRowsRequest):
+    """Delete rows from a table matching a filter expression.
+
+    WARNING: This operation permanently deletes matching rows.
+    Data can be recovered by rolling back to a previous snapshot.
+
+    Requires:
+    - A non-empty filter expression (to prevent accidental full table delete)
+    - confirm=True in the request body
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.delete_rows(
+                table_identifier,
+                filter_expression=request.filter,
+                confirm=request.confirm,
+            )
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/data")
+async def overwrite_rows(namespace: str, table_name: str, request: OverwriteRowsRequest):
+    """Overwrite rows matching a filter with new data.
+
+    The provided data replaces all rows matching the filter.
+    Requires a non-empty filter expression.
+
+    Data format: {"col1": [val1, val2, ...], "col2": [val1, val2, ...]}
+
+    Runs in thread pool to avoid blocking.
+    """
+    import pyarrow as pa
+
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        # Convert columnar data to PyArrow table
+        arrow_table = pa.table(request.data)
+
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.overwrite_filtered(
+                table_identifier,
+                arrow_table=arrow_table,
+                filter_expression=request.filter,
+            )
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/{namespace:path}/{table_name}")
