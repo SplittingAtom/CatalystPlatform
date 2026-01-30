@@ -1,6 +1,7 @@
 """Iceberg catalog management with multi-bucket support."""
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, Optional
@@ -36,6 +37,7 @@ from config import get_settings
 from config.settings import get_app_db_uri
 from core.catalog_metrics import track_operation
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Table
+from models.audit import AuditStatus, CatalogOperationType, CatalogResourceType
 from models.storage import BucketResolution, StorageTier
 
 logger = logging.getLogger(__name__)
@@ -105,6 +107,71 @@ class Catalog:
         self._catalog: Optional[SqlCatalog] = None
         self._bucket_catalogs: dict[str, SqlCatalog] = {}  # Cache catalogs by bucket
         self._storage_repo = None
+        self._auditor = None
+        self._audit_context: dict[str, Optional[str]] = {}  # User/request context for auditing
+
+    def _get_auditor(self):
+        """Lazy-load the catalog auditor."""
+        if self._auditor is None:
+            try:
+                db_uri = get_app_db_uri()
+                if db_uri:
+                    from core.catalog_auditor import CatalogAuditor
+                    self._auditor = CatalogAuditor(db_uri)
+            except Exception as e:
+                logger.warning(f"Failed to initialize catalog auditor: {e}")
+        return self._auditor
+
+    def set_audit_context(
+        self,
+        user_id: Optional[str] = None,
+        user_email: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> None:
+        """Set the audit context for subsequent operations.
+
+        Call this method at the start of a request to provide user context
+        for audit logging. The context will be used for all catalog operations
+        until cleared or overwritten.
+        """
+        self._audit_context = {
+            "user_id": user_id,
+            "user_email": user_email,
+            "ip_address": ip_address,
+            "user_agent": user_agent,
+        }
+
+    def clear_audit_context(self) -> None:
+        """Clear the audit context."""
+        self._audit_context = {}
+
+    def _audit_log(
+        self,
+        operation: CatalogOperationType,
+        resource_type: CatalogResourceType,
+        resource_id: str,
+        status: AuditStatus = AuditStatus.SUCCESS,
+        error_message: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        duration_ms: Optional[int] = None,
+    ) -> None:
+        """Log an audit entry using current context."""
+        auditor = self._get_auditor()
+        if auditor:
+            auditor.log_operation(
+                operation=operation,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                user_id=self._audit_context.get("user_id"),
+                user_email=self._audit_context.get("user_email"),
+                ip_address=self._audit_context.get("ip_address"),
+                user_agent=self._audit_context.get("user_agent"),
+                status=status,
+                error_message=error_message,
+                metadata=metadata,
+                duration_ms=duration_ms,
+            )
 
     def _get_storage_repository(self):
         """Lazy-load the storage repository."""
@@ -285,6 +352,7 @@ class Catalog:
 
         If multi-bucket storage is enabled, creates namespace in the appropriate bucket.
         """
+        start_time = time.perf_counter()
         namespace = f"{catalog.name}.{namespace_model.name}"
         properties = {
             "catalog": catalog.name,
@@ -300,8 +368,27 @@ class Catalog:
 
         try:
             target_catalog.create_namespace(namespace, properties=properties)
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_NAMESPACE,
+                resource_type=CatalogResourceType.NAMESPACE,
+                resource_id=namespace,
+                metadata={"tier": namespace_model.quality.value},
+                duration_ms=duration_ms,
+            )
         except NamespaceAlreadyExistsError:
             pass
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_NAMESPACE,
+                resource_type=CatalogResourceType.NAMESPACE,
+                resource_id=namespace,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
         return namespace
 
@@ -314,6 +401,7 @@ class Catalog:
 
         Supports partition specifications via table.partition_by.
         """
+        start_time = time.perf_counter()
         namespace = f"{catalog.name}.{namespace_model.name}"
         full_name = f"{namespace}.{table.name}"
 
@@ -364,7 +452,32 @@ class Catalog:
         if partition_spec:
             create_kwargs["partition_spec"] = partition_spec
 
-        target_catalog.create_table(**create_kwargs)
+        try:
+            target_catalog.create_table(**create_kwargs)
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=full_name,
+                metadata={
+                    "field_count": len(table.fields),
+                    "tier": namespace_model.quality.value,
+                    "partitioned": bool(table.partition_by),
+                },
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.CREATE_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=full_name,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
         return full_name
 
     @track_operation()
@@ -605,7 +718,27 @@ class Catalog:
     @track_operation()
     def drop_table(self, table_identifier: str) -> None:
         """Drop a table from the catalog."""
-        self.catalog.drop_table(table_identifier)
+        start_time = time.perf_counter()
+        try:
+            self.catalog.drop_table(table_identifier)
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
     def table_exists(self, table_identifier: str) -> bool:
         """Check if a table exists."""
@@ -861,6 +994,7 @@ class Catalog:
         Returns:
             Dict with rollback result info
         """
+        start_time = time.perf_counter()
         table = self.get_table(table_identifier)
 
         # Validate snapshot exists
@@ -874,21 +1008,47 @@ class Catalog:
         current_snapshot = table.current_snapshot()
         old_snapshot_id = current_snapshot.snapshot_id if current_snapshot else None
 
-        # Perform rollback using manage_snapshots
-        table.manage_snapshots().rollback_to_snapshot(snapshot_id).commit()
+        try:
+            # Perform rollback using manage_snapshots
+            table.manage_snapshots().rollback_to_snapshot(snapshot_id).commit()
 
-        # Reload table to get updated state
-        table = self.get_table(table_identifier)
-        new_snapshot = table.current_snapshot()
-        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+            # Reload table to get updated state
+            table = self.get_table(table_identifier)
+            new_snapshot = table.current_snapshot()
+            new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
 
-        return {
-            "table": table_identifier,
-            "previous_snapshot_id": old_snapshot_id,
-            "current_snapshot_id": new_snapshot_id,
-            "rolled_back_to": snapshot_id,
-            "success": True,
-        }
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ROLLBACK_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={
+                    "previous_snapshot_id": old_snapshot_id,
+                    "target_snapshot_id": snapshot_id,
+                    "new_snapshot_id": new_snapshot_id,
+                },
+                duration_ms=duration_ms,
+            )
+
+            return {
+                "table": table_identifier,
+                "previous_snapshot_id": old_snapshot_id,
+                "current_snapshot_id": new_snapshot_id,
+                "rolled_back_to": snapshot_id,
+                "success": True,
+            }
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ROLLBACK_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={"target_snapshot_id": snapshot_id},
+                duration_ms=duration_ms,
+            )
+            raise
 
     # =========================================================================
     # Schema Evolution Methods
@@ -922,6 +1082,9 @@ class Catalog:
         """
         import re
 
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{column_name}"
+
         # Validate column name format
         if not re.match(r"^[a-z][a-z0-9_]*$", column_name):
             raise ValueError(
@@ -945,19 +1108,40 @@ class Catalog:
         if after and after not in existing_names:
             raise ValueError(f"Column '{after}' not found in table schema")
 
-        # Build update schema transaction
-        with table.update_schema() as update:
-            # Add the column
-            update.add_column(
-                path=column_name,
-                field_type=iceberg_type,
-                doc=doc,
-                required=not nullable,
-            )
+        try:
+            # Build update schema transaction
+            with table.update_schema() as update:
+                # Add the column
+                update.add_column(
+                    path=column_name,
+                    field_type=iceberg_type,
+                    doc=doc,
+                    required=not nullable,
+                )
 
-            # Position after specified column if requested
-            if after:
-                update.move_after(column_name, after)
+                # Position after specified column if requested
+                if after:
+                    update.move_after(column_name, after)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ADD_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                metadata={"data_type": data_type, "nullable": nullable},
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.ADD_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
         return self.get_table_schema(table_identifier)
 
@@ -979,6 +1163,8 @@ class Catalog:
         Raises:
             ValueError: If column doesn't exist or is used in partition spec
         """
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{column_name}"
         table = self.get_table(table_identifier)
 
         # Check column exists
@@ -997,9 +1183,29 @@ class Catalog:
                     f"Cannot drop column '{column_name}': it is used in the partition spec"
                 )
 
-        # Drop the column
-        with table.update_schema() as update:
-            update.delete_column(column_name)
+        try:
+            # Drop the column
+            with table.update_schema() as update:
+                update.delete_column(column_name)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DROP_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
         return self.get_table_schema(table_identifier)
 
@@ -1026,6 +1232,8 @@ class Catalog:
         """
         import re
 
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{old_name}"
         table = self.get_table(table_identifier)
 
         # Check old column exists
@@ -1044,9 +1252,30 @@ class Catalog:
                 "and contain only letters, numbers, and underscores"
             )
 
-        # Rename the column
-        with table.update_schema() as update:
-            update.rename_column(old_name, new_name)
+        try:
+            # Rename the column
+            with table.update_schema() as update:
+                update.rename_column(old_name, new_name)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.RENAME_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                metadata={"old_name": old_name, "new_name": new_name},
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.RENAME_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
         return self.get_table_schema(table_identifier)
 
@@ -1078,6 +1307,8 @@ class Catalog:
         Raises:
             ValueError: If column doesn't exist or type change is not allowed
         """
+        start_time = time.perf_counter()
+        resource_id = f"{table_identifier}.{column_name}"
         table = self.get_table(table_identifier)
 
         # Find the column
@@ -1091,6 +1322,7 @@ class Catalog:
             raise ValueError(f"Column '{column_name}' not found in table schema")
 
         # Validate type widening if requested
+        iceberg_type = None
         if new_type:
             current_type = str(field.field_type).lower()
             new_type_lower = new_type.lower()
@@ -1112,17 +1344,41 @@ class Catalog:
             if iceberg_type is None:
                 raise ValueError(f"Unknown data type: {new_type}")
 
-        # Build update transaction
-        with table.update_schema() as update:
-            if new_type:
-                # iceberg_type already validated and retrieved above
-                update.update_column(column_name, field_type=iceberg_type)
+        try:
+            # Build update transaction
+            with table.update_schema() as update:
+                if new_type and iceberg_type:
+                    update.update_column(column_name, field_type=iceberg_type)
 
-            if doc is not None:
-                update.update_column(column_name, doc=doc)
+                if doc is not None:
+                    update.update_column(column_name, doc=doc)
 
-            if make_optional and field.required:
-                update.make_column_optional(column_name)
+                if make_optional and field.required:
+                    update.make_column_optional(column_name)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.UPDATE_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                metadata={
+                    "new_type": new_type,
+                    "doc_updated": doc is not None,
+                    "made_optional": make_optional,
+                },
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.UPDATE_COLUMN,
+                resource_type=CatalogResourceType.COLUMN,
+                resource_id=resource_id,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
 
         return self.get_table_schema(table_identifier)
 
@@ -1272,6 +1528,8 @@ class Catalog:
         Raises:
             ValueError: If filter is empty/None or confirm is False
         """
+        start_time = time.perf_counter()
+
         # Safety guard: require non-empty filter
         if not filter_expression or not filter_expression.strip():
             raise ValueError(
@@ -1298,26 +1556,52 @@ class Catalog:
             f"Deleting rows from {table_identifier} with filter: {filter_expression}"
         )
 
-        # Perform the delete
-        table.delete(delete_filter=filter_expression)
+        try:
+            # Perform the delete
+            table.delete(delete_filter=filter_expression)
 
-        # Get updated snapshot
-        table = self.get_table(table_identifier)
-        new_snapshot = table.current_snapshot()
-        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+            # Get updated snapshot
+            table = self.get_table(table_identifier)
+            new_snapshot = table.current_snapshot()
+            new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
 
-        logger.info(
-            f"Delete completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
-        )
+            logger.info(
+                f"Delete completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
+            )
 
-        return {
-            "table": table_identifier,
-            "operation": "delete",
-            "filter": filter_expression,
-            "previous_snapshot_id": old_snapshot_id,
-            "snapshot_id": new_snapshot_id,
-            "success": True,
-        }
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DELETE_ROWS,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={
+                    "filter": filter_expression,
+                    "previous_snapshot_id": old_snapshot_id,
+                    "new_snapshot_id": new_snapshot_id,
+                },
+                duration_ms=duration_ms,
+            )
+
+            return {
+                "table": table_identifier,
+                "operation": "delete",
+                "filter": filter_expression,
+                "previous_snapshot_id": old_snapshot_id,
+                "snapshot_id": new_snapshot_id,
+                "success": True,
+            }
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.DELETE_ROWS,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={"filter": filter_expression},
+                duration_ms=duration_ms,
+            )
+            raise
 
     @track_operation()
     def overwrite_filtered(
@@ -1343,6 +1627,8 @@ class Catalog:
         Raises:
             ValueError: If filter is empty/None or schema doesn't match
         """
+        start_time = time.perf_counter()
+
         # Safety guard: require non-empty filter
         if not filter_expression or not filter_expression.strip():
             raise ValueError(
@@ -1363,24 +1649,54 @@ class Catalog:
             f"({arrow_table.num_rows} rows)"
         )
 
-        # Perform the overwrite with filter
-        table.overwrite(arrow_table, overwrite_filter=filter_expression)
+        try:
+            # Perform the overwrite with filter
+            table.overwrite(arrow_table, overwrite_filter=filter_expression)
 
-        # Get updated snapshot
-        table = self.get_table(table_identifier)
-        new_snapshot = table.current_snapshot()
-        new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
+            # Get updated snapshot
+            table = self.get_table(table_identifier)
+            new_snapshot = table.current_snapshot()
+            new_snapshot_id = new_snapshot.snapshot_id if new_snapshot else None
 
-        logger.info(
-            f"Overwrite completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
-        )
+            logger.info(
+                f"Overwrite completed on {table_identifier}: snapshot {old_snapshot_id} -> {new_snapshot_id}"
+            )
 
-        return {
-            "table": table_identifier,
-            "operation": "overwrite",
-            "filter": filter_expression,
-            "rows_written": arrow_table.num_rows,
-            "previous_snapshot_id": old_snapshot_id,
-            "snapshot_id": new_snapshot_id,
-            "success": True,
-        }
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.OVERWRITE_FILTERED,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={
+                    "filter": filter_expression,
+                    "rows_written": arrow_table.num_rows,
+                    "previous_snapshot_id": old_snapshot_id,
+                    "new_snapshot_id": new_snapshot_id,
+                },
+                duration_ms=duration_ms,
+            )
+
+            return {
+                "table": table_identifier,
+                "operation": "overwrite",
+                "filter": filter_expression,
+                "rows_written": arrow_table.num_rows,
+                "previous_snapshot_id": old_snapshot_id,
+                "snapshot_id": new_snapshot_id,
+                "success": True,
+            }
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.OVERWRITE_FILTERED,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={
+                    "filter": filter_expression,
+                    "rows_to_write": arrow_table.num_rows,
+                },
+                duration_ms=duration_ms,
+            )
+            raise

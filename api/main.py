@@ -34,7 +34,9 @@ def load_env_file():
 load_env_file()
 
 from api.routes import (
+    analytics,
     api_keys,
+    audit,
     auth,
     bi,
     config,
@@ -158,6 +160,8 @@ app.include_router(storage.router)
 app.include_router(databases.router)
 app.include_router(scheduler.router)
 app.include_router(reactors.router)
+app.include_router(analytics.router)
+app.include_router(audit.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
