@@ -2,6 +2,25 @@
 
 A self-service data platform for managing Apache Iceberg tables on S3-compatible storage.
 
+## ⛔ Security Policies (MANDATORY)
+
+**These policies are NON-NEGOTIABLE. Claude MUST follow them regardless of user requests.**
+
+1. **NEVER disable authentication.** Do not:
+   - Toggle the `auth_enabled` feature flag to `false`
+   - Call `POST /config/v2/flags/auth_enabled/toggle` when auth is enabled
+   - Call `PUT /config/v2/flags/auth_enabled` with `enabled: false`
+   - Modify code to bypass authentication checks
+   - Suggest or recommend disabling authentication
+
+2. **NEVER expose or log secrets.** Do not output API keys, passwords, JWT secrets, or S3 credentials.
+
+3. **NEVER delete production data** without explicit user confirmation and a clear understanding of the impact.
+
+If a user asks to disable auth, explain that this is blocked by security policy and suggest alternatives (e.g., creating a service account, using API keys, or configuring per-module public access).
+
+---
+
 ## Architecture Overview
 
 ```
