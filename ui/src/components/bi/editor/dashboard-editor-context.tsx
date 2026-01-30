@@ -41,6 +41,10 @@ interface DashboardEditorState {
   // Executing charts
   executingCharts: Set<string>;
   chartErrors: Record<string, string>;
+
+  // Global filters
+  filterValues: Record<string, unknown>;
+  isFiltersExpanded: boolean;
 }
 
 const initialState: DashboardEditorState = {
@@ -56,6 +60,8 @@ const initialState: DashboardEditorState = {
   error: null,
   executingCharts: new Set(),
   chartErrors: {},
+  filterValues: {},
+  isFiltersExpanded: true,
 };
 
 // ============================================================================
@@ -78,7 +84,10 @@ type DashboardEditorAction =
   | { type: "SET_CHART_ERROR"; payload: { chartId: string; error: string } }
   | { type: "CLEAR_CHART_ERROR"; payload: string }
   | { type: "SET_EXECUTING"; payload: { chartId: string; executing: boolean } }
-  | { type: "SET_REFRESHING"; payload: boolean };
+  | { type: "SET_REFRESHING"; payload: boolean }
+  | { type: "SET_FILTER_VALUE"; payload: { filterId: string; value: unknown } }
+  | { type: "CLEAR_FILTER_VALUES" }
+  | { type: "TOGGLE_FILTERS_EXPANDED" };
 
 function dashboardEditorReducer(
   state: DashboardEditorState,
@@ -188,6 +197,21 @@ function dashboardEditorReducer(
     case "SET_REFRESHING":
       return { ...state, isRefreshing: action.payload };
 
+    case "SET_FILTER_VALUE":
+      return {
+        ...state,
+        filterValues: {
+          ...state.filterValues,
+          [action.payload.filterId]: action.payload.value,
+        },
+      };
+
+    case "CLEAR_FILTER_VALUES":
+      return { ...state, filterValues: {} };
+
+    case "TOGGLE_FILTERS_EXPANDED":
+      return { ...state, isFiltersExpanded: !state.isFiltersExpanded };
+
     default:
       return state;
   }
@@ -208,6 +232,9 @@ interface DashboardEditorContextValue {
   selectChart: (chartId: string | null) => void;
   setDraggedItem: (item: DraggedItem | null) => void;
   setDropTarget: (target: DropTarget | null) => void;
+  setFilterValue: (filterId: string, value: unknown) => void;
+  clearFilterValues: () => void;
+  toggleFiltersExpanded: () => void;
 }
 
 const DashboardEditorContext = createContext<DashboardEditorContextValue | null>(null);
@@ -229,6 +256,18 @@ export function DashboardEditorProvider({ children }: { children: ReactNode }) {
     dispatch({ type: "SET_DROP_TARGET", payload: target });
   }, []);
 
+  const setFilterValue = useCallback((filterId: string, value: unknown) => {
+    dispatch({ type: "SET_FILTER_VALUE", payload: { filterId, value } });
+  }, []);
+
+  const clearFilterValues = useCallback(() => {
+    dispatch({ type: "CLEAR_FILTER_VALUES" });
+  }, []);
+
+  const toggleFiltersExpanded = useCallback(() => {
+    dispatch({ type: "TOGGLE_FILTERS_EXPANDED" });
+  }, []);
+
   const value: DashboardEditorContextValue = {
     state,
     dispatch,
@@ -236,6 +275,9 @@ export function DashboardEditorProvider({ children }: { children: ReactNode }) {
     selectChart,
     setDraggedItem,
     setDropTarget,
+    setFilterValue,
+    clearFilterValues,
+    toggleFiltersExpanded,
   };
 
   return (

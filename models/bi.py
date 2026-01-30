@@ -452,3 +452,30 @@ class QuickChartCreate(BaseModel):
 
     chart_type: ChartType = Field(..., description="Type of chart")
     position: Optional[LayoutConfig] = Field(default=None, description="Grid position")
+
+
+# ============================================================================
+# Filter Options Models
+# ============================================================================
+
+
+class FilterOptionsRequest(BaseModel):
+    """Request model for fetching filter options."""
+
+    field: str = Field(
+        ...,
+        min_length=1,
+        max_length=128,
+        pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$',
+        description="Field name to get distinct values for (alphanumeric and underscores only)",
+    )
+    data_source: Optional[dict[str, Any]] = Field(default=None, description="Data source to query")
+    limit: int = Field(default=100, ge=1, le=1000, description="Maximum options to return")
+
+
+class FilterOptionsResponse(BaseModel):
+    """Response model for filter options."""
+
+    field: str
+    options: list[Any]
+    total_count: int

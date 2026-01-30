@@ -60,6 +60,13 @@ ui/src/
 │   │   │       ├── bar-option.ts     # Bar chart options
 │   │   │       └── line-option.ts    # Line chart options
 │   │   └── filters/         # Global filters
+│   │       ├── filter-panel.tsx      # Main filter bar
+│   │       ├── select-filter.tsx     # Single select dropdown
+│   │       ├── multi-select-filter.tsx # Multi-select with checkboxes
+│   │       ├── range-filter.tsx      # Number range inputs
+│   │       ├── date-filter.tsx       # Date range picker
+│   │       ├── filter-config-dialog.tsx # Admin config dialog
+│   │       └── index.ts              # Public exports
 │   ├── functions/           # Python functions
 │   │   ├── functions-tab.tsx     # Main tab with list + editor/playground
 │   │   ├── function-playground.tsx # Playground mode for testing code
@@ -611,12 +618,54 @@ interface DashboardEditorState {
   chartSchemas: Record<string, ChartSchemaResponse>;
   executingCharts: Set<string>;
   chartErrors: Record<string, string>;
+  // Global filters
+  filterValues: Record<string, unknown>;
+  isFiltersExpanded: boolean;
 }
 
 type DraggedItem =
   | { type: "visualization"; chartType: ChartType }
   | { type: "gist"; gistId: string; gistTitle: string };
 ```
+
+### Global Filters (`components/bi/filters/`)
+
+Filter panel for dashboard-wide data filtering.
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│ [Filter] Filters (2)                          [Clear] [─/+]    │
+├─────────────────────────────────────────────────────────────────┤
+│ Region: [Select ▼]   Year: [2020 ▼]   Amount: [100] - [1000]  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+**Filter Components:**
+
+| Component | Purpose |
+|-----------|---------|
+| `filter-panel.tsx` | Main filter bar with collapse/expand |
+| `select-filter.tsx` | Single-select dropdown |
+| `multi-select-filter.tsx` | Multi-select with checkboxes |
+| `range-filter.tsx` | Min/max number inputs |
+| `date-filter.tsx` | Date range picker |
+| `filter-config-dialog.tsx` | Admin dialog to configure filters |
+| `index.ts` | Public exports |
+
+**Filter Types:**
+
+| Type | UI Control | Filter Value |
+|------|------------|--------------|
+| `select` | Dropdown | `"value"` |
+| `multi-select` | Checkbox popover | `["a", "b"]` |
+| `range` | Two number inputs | `{min: 0, max: 100}` |
+| `date` | Two date inputs | `{start: "2024-01-01", end: "2024-12-31"}` |
+
+**Filter Flow:**
+1. User changes filter value
+2. Context dispatches `SET_FILTER_VALUE`
+3. Debounced (300ms) re-execution of all charts
+4. Backend applies filter clauses to SQL queries
 
 ### Chart Widget States
 

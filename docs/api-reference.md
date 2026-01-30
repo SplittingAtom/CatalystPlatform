@@ -2137,3 +2137,233 @@ Get execution history (owner only).
 ]
 ```
 
+---
+
+## Business Intelligence (Insights)
+
+Dashboard and chart management for data visualization.
+
+### GET /bi/dashboards
+List all dashboards for the current user.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| include_templates | bool | false | Include template dashboards |
+| limit | int | 50 | Max results (max 100) |
+| offset | int | 0 | Offset for pagination |
+
+**Response:**
+```json
+{
+  "dashboards": [
+    {
+      "id": "uuid",
+      "name": "Sales Dashboard",
+      "description": "Monthly sales metrics",
+      "owner_id": "anon:session-id",
+      "chart_count": 4,
+      "is_template": false,
+      "is_public": false,
+      "version": 1,
+      "created_at": "2026-01-24T10:00:00Z",
+      "updated_at": "2026-01-24T10:00:00Z"
+    }
+  ],
+  "total": 1
+}
+```
+
+### POST /bi/dashboards
+Create a new dashboard.
+
+**Request:**
+```json
+{
+  "name": "Sales Dashboard",
+  "description": "Monthly sales metrics",
+  "is_public": false
+}
+```
+
+### GET /bi/dashboards/{id}
+Get dashboard details including global filters.
+
+**Response:**
+```json
+{
+  "id": "uuid",
+  "name": "Sales Dashboard",
+  "description": "Monthly sales metrics",
+  "owner_id": "anon:session-id",
+  "layout": [],
+  "settings": {
+    "refresh_interval": 0,
+    "theme": "system",
+    "columns": 12,
+    "row_height": 80,
+    "compact_type": "vertical"
+  },
+  "global_filters": [
+    {
+      "id": "region_filter",
+      "field": "region",
+      "label": "Region",
+      "filter_type": "select",
+      "default_value": null,
+      "options": ["North", "South", "East", "West"]
+    }
+  ],
+  "is_template": false,
+  "is_public": false,
+  "version": 1,
+  "created_at": "2026-01-24T10:00:00Z",
+  "updated_at": "2026-01-24T10:00:00Z"
+}
+```
+
+### PUT /bi/dashboards/{id}
+Update dashboard (including global filters).
+
+**Request:**
+```json
+{
+  "name": "Updated Dashboard",
+  "global_filters": [
+    {
+      "id": "year_filter",
+      "field": "year",
+      "label": "Year",
+      "filter_type": "select"
+    },
+    {
+      "id": "amount_filter",
+      "field": "amount",
+      "label": "Amount Range",
+      "filter_type": "range"
+    }
+  ]
+}
+```
+
+### POST /bi/dashboards/{id}/filter-options
+Get distinct values for a filter dropdown.
+
+**Request:**
+```json
+{
+  "field": "region",
+  "data_source": null,
+  "limit": 100
+}
+```
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| field | string | required | Column name (alphanumeric + underscore only) |
+| data_source | object | null | Optional data source to query (uses first chart's source if null) |
+| limit | int | 100 | Max options to return (max 1000) |
+
+**Response:**
+```json
+{
+  "field": "region",
+  "options": ["North", "South", "East", "West"],
+  "total_count": 4
+}
+```
+
+### POST /bi/dashboards/{id}/execute-all
+Execute all charts in a dashboard with optional filter values.
+
+**Request:**
+```json
+{
+  "filter_values": {
+    "region_filter": "North",
+    "year_filter": 2024,
+    "amount_filter": {"min": 100, "max": 1000}
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "dashboard_id": "uuid",
+  "results": {
+    "chart-uuid-1": {
+      "chart_id": "chart-uuid-1",
+      "schema": [{"name": "month", "type": "VARCHAR"}],
+      "data": {"month": ["Jan", "Feb"], "sales": [100, 200]},
+      "row_count": 2,
+      "cached": false,
+      "executed_at": "2026-01-24T10:00:00Z"
+    }
+  },
+  "executed_at": "2026-01-24T10:00:00Z"
+}
+```
+
+### POST /bi/charts/{id}/execute
+Execute a single chart's query.
+
+**Request:**
+```json
+{
+  "filter_values": {
+    "region_filter": "North"
+  },
+  "limit": 10000
+}
+```
+
+**Response Headers:**
+| Header | Values | Description |
+|--------|--------|-------------|
+| X-Cache-Status | HIT, MISS, BYPASS, ERROR | Cache status |
+
+### POST /bi/charts/{id}/attach-gist
+Attach a SQL gist to a chart as its data source.
+
+**Request:**
+```json
+{
+  "gist_id": "uuid-of-sql-gist",
+  "version": null
+}
+```
+
+**Response:**
+```json
+{
+  "chart_id": "uuid",
+  "gist_id": "uuid",
+  "gist_title": "Monthly Sales",
+  "gist_version": 1,
+  "schema": [
+    {"name": "month", "type": "VARCHAR"},
+    {"name": "revenue", "type": "DOUBLE"}
+  ],
+  "sample_data": {"month": ["Jan"], "revenue": [1000]},
+  "row_count": 12
+}
+```
+
+### Filter Types
+
+Global filters support four types:
+
+| Type | Filter Value Format | Generated SQL |
+|------|---------------------|---------------|
+| `select` | `"value"` or `123` | `WHERE field = 'value'` |
+| `multi-select` | `["a", "b", "c"]` | `WHERE field IN ('a', 'b', 'c')` |
+| `range` | `{"min": 0, "max": 100}` | `WHERE field BETWEEN 0 AND 100` |
+| `date` | `{"start": "2024-01-01", "end": "2024-12-31"}` | `WHERE field >= '2024-01-01' AND field <= '2024-12-31'` |
+
+**Notes:**
+- Date values must be in `YYYY-MM-DD` format
+- Range values must be numeric (integers or floats)
+- All values are properly escaped to prevent SQL injection
+

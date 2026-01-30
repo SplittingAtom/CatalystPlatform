@@ -375,6 +375,44 @@ export async function getTemplate(
 }
 
 // ============================================================================
+// Filter Options API
+// ============================================================================
+
+export interface FilterOptionsRequest {
+  field: string;
+  data_source?: Record<string, unknown>;
+  limit?: number;
+}
+
+export interface FilterOptionsResponse {
+  field: string;
+  options: unknown[];
+  total_count: number;
+}
+
+/**
+ * Get distinct values for a filter dropdown
+ */
+export async function getFilterOptions(
+  dashboardId: string,
+  field: string,
+  dataSource?: Record<string, unknown>,
+  limit?: number
+): Promise<ApiResponse<FilterOptionsResponse>> {
+  return fetchBiApi<FilterOptionsResponse>(
+    `/bi/dashboards/${dashboardId}/filter-options`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        field,
+        data_source: dataSource,
+        limit: limit ?? 100,
+      }),
+    }
+  );
+}
+
+// ============================================================================
 // Health Check
 // ============================================================================
 

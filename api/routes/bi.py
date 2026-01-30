@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Header, Query
+from fastapi import APIRouter, HTTPException, Header, Query, Response
 
 from config.settings import get_app_db_uri
 from core.bi_repository import BiRepository
@@ -28,6 +28,8 @@ from models.bi import (
     DashboardVersion,
     DuplicateDashboardRequest,
     ExecuteAllResponse,
+    FilterOptionsRequest,
+    FilterOptionsResponse,
     LayoutConfig,
     QuickChartCreate,
     RestoreVersionRequest,
@@ -315,7 +317,127 @@ def resolve_gist_sql(gist_id: str, version: Optional[int] = None) -> tuple[str, 
     return gist.content, gist.title, gist.version
 
 
-def execute_chart_query(data_source: dict, filter_values: Optional[dict] = None, limit: int = 10000) -> tuple[list, dict, int, str]:
+import math
+import re
+
+# Pattern for validating date strings (YYYY-MM-DD format)
+DATE_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+# Pattern for validating field names
+VALID_FIELD_PATTERN = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+
+
+def _is_valid_numeric(value) -> bool:
+    """Check if value is a valid numeric (not NaN or Infinity)."""
+    if not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return False
+    return True
+
+
+def _is_valid_date(value: str) -> bool:
+    """Check if value matches YYYY-MM-DD date format."""
+    return bool(DATE_PATTERN.match(value))
+
+
+def build_filter_clause(global_filters: list[dict], filter_values: dict) -> str:
+    """Build WHERE clause additions from global filter values.
+
+    Supports filter types:
+    - select: WHERE field = 'value'
+    - multi-select: WHERE field IN ('a', 'b', 'c')
+    - range: WHERE field BETWEEN min AND max
+    - date: WHERE field >= 'start' AND field <= 'end'
+
+    All values are properly escaped to prevent SQL injection.
+    """
+    if not filter_values:
+        return ""
+
+    clauses = []
+    filter_map = {f.get("id"): f for f in global_filters}
+
+    for filter_id, value in filter_values.items():
+        if value is None:
+            continue
+
+        filter_config = filter_map.get(filter_id, {})
+        field = filter_config.get("field", filter_id)
+        filter_type = filter_config.get("filter_type", "select")
+
+        # Escape field name for safety (double quotes escape in SQL identifiers)
+        safe_field = field.replace('"', '""')
+
+        if filter_type == "select":
+            if isinstance(value, str):
+                safe_value = value.replace("'", "''")
+                clauses.append(f'"{safe_field}" = \'{safe_value}\'')
+            elif _is_valid_numeric(value):
+                clauses.append(f'"{safe_field}" = {value}')
+
+        elif filter_type == "multi-select":
+            if isinstance(value, list) and len(value) > 0:
+                escaped_values = []
+                for v in value:
+                    if isinstance(v, str):
+                        escaped_values.append(f"'{v.replace(chr(39), chr(39)+chr(39))}'")
+                    elif _is_valid_numeric(v):
+                        escaped_values.append(str(v))
+                    # Skip invalid values
+                if escaped_values:
+                    clauses.append(f'"{safe_field}" IN ({", ".join(escaped_values)})')
+
+        elif filter_type == "range":
+            if isinstance(value, dict):
+                min_val = value.get("min")
+                max_val = value.get("max")
+
+                # Validate that values are valid numbers
+                min_valid = min_val is not None and _is_valid_numeric(min_val)
+                max_valid = max_val is not None and _is_valid_numeric(max_val)
+
+                if min_valid and max_valid:
+                    clauses.append(f'"{safe_field}" BETWEEN {min_val} AND {max_val}')
+                elif min_valid:
+                    clauses.append(f'"{safe_field}" >= {min_val}')
+                elif max_valid:
+                    clauses.append(f'"{safe_field}" <= {max_val}')
+
+        elif filter_type == "date":
+            if isinstance(value, dict):
+                start = value.get("start")
+                end = value.get("end")
+
+                # Validate date formats and escape values
+                start_valid = start and isinstance(start, str) and _is_valid_date(start)
+                end_valid = end and isinstance(end, str) and _is_valid_date(end)
+
+                if start_valid:
+                    safe_start = start.replace("'", "''")
+                if end_valid:
+                    safe_end = end.replace("'", "''")
+
+                if start_valid and end_valid:
+                    clauses.append(f'"{safe_field}" >= \'{safe_start}\' AND "{safe_field}" <= \'{safe_end}\'')
+                elif start_valid:
+                    clauses.append(f'"{safe_field}" >= \'{safe_start}\'')
+                elif end_valid:
+                    clauses.append(f'"{safe_field}" <= \'{safe_end}\'')
+
+            elif isinstance(value, str) and _is_valid_date(value):
+                # Single date value
+                safe_value = value.replace("'", "''")
+                clauses.append(f'"{safe_field}" = \'{safe_value}\'')
+
+    return " AND ".join(clauses) if clauses else ""
+
+
+def execute_chart_query(
+    data_source: dict,
+    filter_values: Optional[dict] = None,
+    limit: int = 10000,
+    global_filters: Optional[list[dict]] = None
+) -> tuple[list, dict, int, str]:
     """Execute a chart's data source query and return schema, data, row_count, and SQL."""
     catalog = get_catalog()
 
@@ -380,16 +502,48 @@ def execute_chart_query(data_source: dict, filter_values: Optional[dict] = None,
 
         sql = f"SELECT {select_cols} FROM {table}{where_clause}{group_clause}{order_clause} LIMIT {query_limit}"
 
-    # Apply filter values if provided
+    # Apply global filter values if provided
+    if filter_values and global_filters:
+        filter_clause = build_filter_clause(global_filters, filter_values)
+        if filter_clause:
+            # Inject filter clause into SQL
+            sql_upper = sql.upper()
+            if " WHERE " in sql_upper:
+                # Find the WHERE clause and append to it
+                where_idx = sql_upper.find(" WHERE ")
+                # Find end of WHERE clause (before GROUP BY, ORDER BY, LIMIT, etc.)
+                end_markers = [" GROUP BY", " ORDER BY", " LIMIT", " HAVING"]
+                end_idx = len(sql)
+                for marker in end_markers:
+                    marker_idx = sql_upper.find(marker, where_idx)
+                    if marker_idx != -1 and marker_idx < end_idx:
+                        end_idx = marker_idx
+                # Insert additional conditions
+                sql = sql[:end_idx] + " AND " + filter_clause + sql[end_idx:]
+            else:
+                # No WHERE clause, need to add one
+                # Find position before GROUP BY, ORDER BY, LIMIT, etc.
+                end_markers = [" GROUP BY", " ORDER BY", " LIMIT", " HAVING"]
+                end_idx = len(sql)
+                for marker in end_markers:
+                    marker_idx = sql_upper.find(marker)
+                    if marker_idx != -1 and marker_idx < end_idx:
+                        end_idx = marker_idx
+                sql = sql[:end_idx] + " WHERE " + filter_clause + sql[end_idx:]
+
+    # Also support simple placeholder replacement for backwards compatibility
     if filter_values:
         for key, value in filter_values.items():
             if value is not None:
-                # Simple placeholder replacement
                 placeholder = f":{key}"
-                if isinstance(value, str):
-                    sql = sql.replace(placeholder, f"'{value}'")
-                else:
-                    sql = sql.replace(placeholder, str(value))
+                if placeholder in sql:
+                    if isinstance(value, str):
+                        # Escape single quotes to prevent SQL injection
+                        safe_value = value.replace("'", "''")
+                        sql = sql.replace(placeholder, f"'{safe_value}'")
+                    elif _is_valid_numeric(value):
+                        sql = sql.replace(placeholder, str(value))
+                    # Skip invalid values
 
     # Apply limit if not already in query
     sql_upper = sql.upper()
@@ -405,20 +559,80 @@ def execute_chart_query(data_source: dict, filter_values: Optional[dict] = None,
 
 
 @router.post("/charts/{chart_id}/execute", response_model=ChartExecuteResponse)
-def execute_chart(chart_id: UUID, request: ChartExecuteRequest):
-    """Execute a chart's query and return the data."""
+def execute_chart(chart_id: UUID, request: ChartExecuteRequest, response: Response):
+    """Execute a chart's query and return the data.
+
+    Caching is enabled when the chart has a cache_ttl > 0 and Valkey is available.
+    Response includes X-Cache-Status header (HIT/MISS/BYPASS).
+    """
+    from core.analytics_cache import get_analytics_cache
+    import json
+
     repo = get_repository()
     chart = repo.get_chart(chart_id)
 
     if not chart:
         raise HTTPException(status_code=404, detail=f"Chart not found: {chart_id}")
 
+    # Check if caching is enabled for this chart
+    cache_ttl = chart.cache_ttl or 0
+    use_cache = cache_ttl > 0
+
+    if use_cache:
+        try:
+            cache = get_analytics_cache()
+
+            # Build cache key from data source and filters
+            cache_key_data = json.dumps(chart.data_source, sort_keys=True, default=str)
+            query_hash = cache.compute_hash(cache_key_data, request.filter_values)
+
+            # Try to get from cache
+            cached_result = cache.get(query_hash)
+            if cached_result:
+                response.headers["X-Cache-Status"] = "HIT"
+                return ChartExecuteResponse(
+                    chart_id=chart_id,
+                    schema_=cached_result.get("schema", []),
+                    data=cached_result.get("data", {}),
+                    row_count=cached_result.get("row_count", 0),
+                    cached=True,
+                    executed_at=datetime.utcnow(),
+                )
+
+            response.headers["X-Cache-Status"] = "MISS"
+        except Exception as e:
+            # Cache errors shouldn't block query execution
+            import logging
+            logging.getLogger(__name__).warning(f"Cache error: {e}")
+            response.headers["X-Cache-Status"] = "ERROR"
+            use_cache = False
+    else:
+        response.headers["X-Cache-Status"] = "BYPASS"
+
     try:
-        schema, data, row_count, _ = execute_chart_query(
+        schema, data, row_count, sql = execute_chart_query(
             chart.data_source,
             request.filter_values,
             request.limit,
         )
+
+        # Cache the result if caching is enabled
+        if use_cache and cache_ttl > 0:
+            try:
+                # Extract table identifiers from SQL for cache invalidation
+                table_identifiers = extract_table_identifiers(sql)
+
+                cache.set(
+                    query_hash,
+                    {"schema": schema, "data": data, "row_count": row_count},
+                    ttl=cache_ttl,
+                    chart_id=chart_id,
+                    dashboard_id=chart.dashboard_id,
+                    table_identifiers=table_identifiers,
+                )
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Failed to cache result: {e}")
 
         return ChartExecuteResponse(
             chart_id=chart_id,
@@ -430,6 +644,26 @@ def execute_chart(chart_id: UUID, request: ChartExecuteRequest):
         )
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Query execution failed: {str(e)}")
+
+
+def extract_table_identifiers(sql: str) -> list[str]:
+    """Extract table identifiers from SQL query.
+
+    Simple regex-based extraction for common patterns:
+    - FROM catalog.namespace.table
+    - JOIN catalog.namespace.table
+    """
+    import re
+
+    tables = []
+    # Match FROM/JOIN followed by table identifier
+    pattern = r'(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*){0,2})'
+    matches = re.findall(pattern, sql, re.IGNORECASE)
+    for match in matches:
+        if match and match not in tables:
+            tables.append(match)
+
+    return tables
 
 
 @router.post("/charts/preview", response_model=ChartPreviewResponse)
@@ -609,6 +843,69 @@ def create_quick_chart(dashboard_id: UUID, request: QuickChartCreate):
     return repo.create_chart(dashboard_id, chart_create)
 
 
+@router.post("/dashboards/{dashboard_id}/filter-options", response_model=FilterOptionsResponse)
+def get_filter_options(
+    dashboard_id: UUID,
+    request: FilterOptionsRequest,
+):
+    """Get distinct values for a filter dropdown."""
+    repo = get_repository()
+    catalog = get_catalog()
+
+    # Verify dashboard exists
+    dashboard = repo.get_dashboard(dashboard_id)
+    if not dashboard:
+        raise HTTPException(status_code=404, detail=f"Dashboard not found: {dashboard_id}")
+
+    # If data_source provided, use it. Otherwise, get from first chart with a valid source
+    data_source = request.data_source
+    if not data_source:
+        charts = repo.list_charts(dashboard_id)
+        for chart in charts:
+            if chart.data_source and chart.data_source.get("type") in ("sql", "gist"):
+                data_source = chart.data_source
+                break
+
+    if not data_source:
+        return FilterOptionsResponse(field=request.field, options=[], total_count=0)
+
+    try:
+        # Build SQL to get distinct values
+        source_type = data_source.get("type", "sql")
+
+        if source_type == "gist":
+            gist_id = data_source.get("gist_id", "")
+            gist_version = data_source.get("gist_version")
+            resolved_sql = data_source.get("resolved_sql")
+            if resolved_sql:
+                base_sql = resolved_sql
+            else:
+                base_sql, _, _ = resolve_gist_sql(gist_id, gist_version)
+        elif source_type == "sql":
+            base_sql = data_source.get("sql", "")
+        else:
+            # Visual builder - use table
+            table = data_source.get("table", "")
+            base_sql = f"SELECT * FROM {table}"
+
+        # Escape field name
+        safe_field = request.field.replace('"', '""')
+
+        # Wrap the base SQL as a subquery and select distinct values
+        sql = f'SELECT DISTINCT "{safe_field}" AS value FROM ({base_sql}) sub WHERE "{safe_field}" IS NOT NULL ORDER BY "{safe_field}" LIMIT {request.limit}'
+
+        result = query_sql(catalog, sql)
+        options = [row[0] for row in result.to_pylist()]
+
+        return FilterOptionsResponse(
+            field=request.field,
+            options=options,
+            total_count=len(options),
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to get filter options: {str(e)}")
+
+
 @router.post("/dashboards/{dashboard_id}/execute-all", response_model=ExecuteAllResponse)
 def execute_all_charts(
     dashboard_id: UUID,
@@ -617,9 +914,13 @@ def execute_all_charts(
     """Execute all charts in a dashboard."""
     repo = get_repository()
 
-    # Verify dashboard exists
-    if not repo.get_dashboard(dashboard_id):
+    # Get dashboard to access global_filters
+    dashboard = repo.get_dashboard(dashboard_id)
+    if not dashboard:
         raise HTTPException(status_code=404, detail=f"Dashboard not found: {dashboard_id}")
+
+    # Convert FilterConfig objects to dicts for the filter builder
+    global_filters = [f.model_dump() if hasattr(f, 'model_dump') else f for f in dashboard.global_filters]
 
     charts = repo.list_charts(dashboard_id)
     results = {}
@@ -630,6 +931,7 @@ def execute_all_charts(
                 chart.data_source,
                 filter_values,
                 10000,
+                global_filters,
             )
             results[str(chart.id)] = ChartExecuteResponse(
                 chart_id=chart.id,

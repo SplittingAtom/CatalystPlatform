@@ -209,11 +209,103 @@ Query built from visual configuration (advanced).
 }
 ```
 
+## Global Filters
+
+Global filters allow users to dynamically filter dashboard data without modifying individual chart queries. When a filter value changes, all charts in the dashboard automatically refresh with the filtered data.
+
+### Filter Panel
+
+When filters are configured, a filter bar appears below the dashboard header:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│ [Filter] Filters (2)                          [Clear] [─/+]    │
+├─────────────────────────────────────────────────────────────────┤
+│ Region: [Select ▼]   Year: [2020 ▼]   Amount: [100] - [1000]  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+- **Collapse/Expand**: Click the chevron button to show/hide filter controls
+- **Clear All**: Reset all filters to their default state
+- **Filter Count**: Badge shows number of active filters
+
+### Filter Types
+
+| Type | Description | UI Control |
+|------|-------------|------------|
+| **Select** | Single value from dropdown | Dropdown with "All" option |
+| **Multi-Select** | Multiple values | Popover with checkboxes |
+| **Range** | Numeric min/max | Two number inputs |
+| **Date** | Date range | Two date pickers |
+
+### Configuring Filters
+
+1. Open the dashboard editor
+2. Click the menu button (⋮) → **Configure Filters**
+3. Add filters with:
+   - **Field**: Column name from chart data
+   - **Label**: Display name (optional)
+   - **Filter Type**: Select, Multi-Select, Range, or Date
+   - **Default Value**: Initial filter value (optional)
+4. Click **Save Filters**
+
+### How Filters Work
+
+Global filters inject WHERE clauses into chart queries:
+
+| Filter Type | Generated SQL |
+|-------------|---------------|
+| Select | `WHERE field = 'value'` |
+| Multi-Select | `WHERE field IN ('a', 'b', 'c')` |
+| Range | `WHERE field BETWEEN min AND max` |
+| Date | `WHERE field >= 'start' AND field <= 'end'` |
+
+Filters are applied when:
+- User changes a filter value (debounced 300ms)
+- User clicks the Refresh button
+- Dashboard loads with default filter values
+
+### Filter Options API
+
+Dropdowns automatically load distinct values from the data:
+
+```
+POST /bi/dashboards/{dashboard_id}/filter-options
+{
+  "field": "region",
+  "limit": 100
+}
+```
+
+**Response:**
+```json
+{
+  "field": "region",
+  "options": ["North", "South", "East", "West"],
+  "total_count": 4
+}
+```
+
+### Static Options
+
+For better performance, configure static options directly on the filter instead of fetching from the database:
+
+```json
+{
+  "id": "region_filter",
+  "field": "region",
+  "label": "Region",
+  "filter_type": "select",
+  "options": ["North", "South", "East", "West"]
+}
+```
+
 ## Dashboard Settings
 
 Access via the menu button (⋮) in the dashboard header:
 
-- **Settings**: Edit name, description
+- **Settings**: Edit name, description, auto-refresh interval, theme
+- **Configure Filters**: Add/remove global filters
 - **Version History**: View and restore previous versions
 
 ## Tips
