@@ -99,16 +99,8 @@ def main():
     print("\n1. Creating 'Team Details' dashboard...")
     team_details_dashboard = create_dashboard(
         name="Team Details",
-        description="Detailed batting statistics filtered by team. Navigate here by clicking on the Team Analytics pie chart.",
-        global_filters=[
-            {
-                "id": "team_filter",
-                "field": "team_id",
-                "label": "Team",
-                "filter_type": "select",
-                "default_value": None,
-            }
-        ],
+        description="Detailed batting statistics. Navigate here by clicking on charts in the Team Analytics dashboard.",
+        global_filters=[],  # No filters - drill params passed via URL
     )
     print(f"   Created dashboard: {team_details_dashboard['id']}")
 
