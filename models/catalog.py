@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import Optional, Union
 import re
 
 
@@ -12,6 +12,18 @@ class Quality(Enum):
     BRONZE = "bronze"  # Raw, unprocessed data
     SILVER = "silver"  # Cleaned, validated data
     GOLD = "gold"  # Aggregated, business-ready data
+
+
+class PartitionTransform(str, Enum):
+    """Supported partition transform types for Iceberg tables."""
+
+    IDENTITY = "identity"  # Exact value partitioning
+    YEAR = "year"  # Extract year from timestamp/date
+    MONTH = "month"  # Extract year-month from timestamp/date
+    DAY = "day"  # Extract year-month-day from timestamp/date
+    HOUR = "hour"  # Extract year-month-day-hour from timestamp
+    BUCKET = "bucket"  # Hash into N buckets
+    TRUNCATE = "truncate"  # Truncate to width W
 
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -40,16 +52,129 @@ class Field:
 
 
 @dataclass
+class PartitionField:
+    """Defines a partition field with transform for Iceberg tables.
+
+    Examples:
+        PartitionField("country")  # identity partition
+        PartitionField("created_at", transform=PartitionTransform.YEAR)
+        PartitionField("user_id", transform=PartitionTransform.BUCKET, transform_arg=16)
+        PartitionField("zip_code", transform=PartitionTransform.TRUNCATE, transform_arg=5)
+    """
+
+    source_column: str
+    transform: PartitionTransform = PartitionTransform.IDENTITY
+    transform_arg: Optional[int] = None  # For bucket(N) and truncate(W)
+    name: Optional[str] = None  # Partition field name (defaults to source_column)
+
+    def __post_init__(self):
+        # Validate transform_arg is provided for bucket/truncate
+        if self.transform in (PartitionTransform.BUCKET, PartitionTransform.TRUNCATE):
+            if self.transform_arg is None or self.transform_arg < 1:
+                raise ValueError(
+                    f"{self.transform.value} transform requires a positive integer argument"
+                )
+        # Set default name if not provided
+        if self.name is None:
+            if self.transform == PartitionTransform.IDENTITY:
+                self.name = self.source_column
+            else:
+                self.name = f"{self.source_column}_{self.transform.value}"
+
+    def to_spec_string(self) -> str:
+        """Convert to human-readable spec string for API responses.
+
+        Examples:
+            "country"                    -> identity partition on country
+            "year(created_at)"           -> year transform on created_at
+            "bucket(16, user_id)"        -> bucket into 16 partitions
+            "truncate(5, zip_code)"      -> truncate to 5 characters
+        """
+        if self.transform == PartitionTransform.IDENTITY:
+            return self.source_column
+        elif self.transform in (PartitionTransform.BUCKET, PartitionTransform.TRUNCATE):
+            return f"{self.transform.value}({self.transform_arg}, {self.source_column})"
+        else:
+            return f"{self.transform.value}({self.source_column})"
+
+    @classmethod
+    def from_string(cls, spec: str) -> "PartitionField":
+        """Parse a partition spec string.
+
+        Supports:
+            "country"                    -> identity(country)
+            "year(created_at)"           -> year transform
+            "bucket(16, user_id)"        -> bucket transform with N=16
+            "truncate(5, zip_code)"      -> truncate transform with W=5
+        """
+        spec = spec.strip()
+
+        # Check for transform function pattern: func(args)
+        match = re.match(r"^(\w+)\((.+)\)$", spec)
+        if match:
+            transform_name = match.group(1).lower()
+            args = match.group(2)
+
+            try:
+                transform = PartitionTransform(transform_name)
+            except ValueError:
+                raise ValueError(f"Unknown partition transform: {transform_name}")
+
+            if transform in (PartitionTransform.BUCKET, PartitionTransform.TRUNCATE):
+                # Parse: N, column_name
+                parts = [p.strip() for p in args.split(",")]
+                if len(parts) != 2:
+                    raise ValueError(
+                        f"{transform_name} requires format: {transform_name}(N, column)"
+                    )
+                try:
+                    transform_arg = int(parts[0])
+                except ValueError:
+                    raise ValueError(f"First argument to {transform_name} must be an integer")
+                return cls(
+                    source_column=parts[1],
+                    transform=transform,
+                    transform_arg=transform_arg,
+                )
+            else:
+                # Temporal transforms: year(col), month(col), etc.
+                return cls(source_column=args.strip(), transform=transform)
+        else:
+            # Simple column name -> identity transform
+            return cls(source_column=spec, transform=PartitionTransform.IDENTITY)
+
+
+@dataclass
 class Table:
     """Represents an Iceberg table."""
 
     name: str
     fields: list[Field] = field(default_factory=list)
     description: Optional[str] = None
-    partition_by: list[str] = field(default_factory=list)
+    partition_by: list[Union[str, PartitionField]] = field(default_factory=list)
 
     def __post_init__(self):
         validate_name(self.name, "Table")
+        # Convert string partition specs to PartitionField objects
+        if self.partition_by:
+            converted: list[PartitionField] = []
+            for p in self.partition_by:
+                if isinstance(p, str):
+                    converted.append(PartitionField.from_string(p))
+                elif isinstance(p, PartitionField):
+                    converted.append(p)
+                elif isinstance(p, dict):
+                    # Handle dict input from API (e.g., {"source_column": "x", "transform": "year"})
+                    transform = PartitionTransform(p.get("transform", "identity"))
+                    converted.append(PartitionField(
+                        source_column=p["source_column"],
+                        transform=transform,
+                        transform_arg=p.get("transform_arg"),
+                        name=p.get("name"),
+                    ))
+                else:
+                    raise ValueError(f"Invalid partition spec type: {type(p)}")
+            self.partition_by = converted
 
     def add_field(
         self,

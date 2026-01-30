@@ -1,5 +1,6 @@
 """Data exploration endpoints with filtering, sorting, and pagination."""
 
+from datetime import datetime
 from typing import Any, Optional, Union
 
 import pyarrow as pa
@@ -44,6 +45,9 @@ class DataExploreRequest(BaseModel):
     sort_desc: Optional[list[bool]] = None
     limit: int = 1000
     offset: int = 0
+    # Time travel options
+    snapshot_id: Optional[int] = None
+    as_of: Optional[str] = None  # ISO timestamp
 
 
 def _parse_filter_value(value_str: str) -> Any:
@@ -140,21 +144,56 @@ def explore_data_get(
     sort: Optional[str] = Query(None, description="Comma-separated columns (prefix with - for desc)"),
     limit: int = Query(1000, ge=1, le=10000),
     offset: int = Query(0, ge=0),
+    snapshot_id: Optional[int] = Query(None, description="Query at specific snapshot ID (time travel)"),
+    as_of: Optional[str] = Query(None, description="Query as of ISO timestamp, e.g. 2024-01-15T12:00:00Z (time travel)"),
 ):
     """
-    Explore table data with filtering, sorting, and pagination.
+    Explore table data with filtering, sorting, pagination, and time travel.
 
     Filter syntax: column:operator:value
 
     Operators: eq, ne, gt, gte, lt, lte, contains, startswith, endswith, in, isnull, notnull, between
+
+    Time travel: Use snapshot_id OR as_of (not both) to query historical data.
     """
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
+    # Validate time travel params
+    if snapshot_id is not None and as_of is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot specify both snapshot_id and as_of. Use one or the other."
+        )
+
+    # Parse as_of timestamp to snapshot_id
+    resolved_snapshot_id = snapshot_id
+    as_of_timestamp = None
+    if as_of:
+        try:
+            as_of_timestamp = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+            resolved_snapshot_id = catalog.get_snapshot_at_timestamp(table_identifier, as_of_timestamp)
+            if resolved_snapshot_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"No snapshot found for timestamp {as_of}. Table may not have existed at that time."
+                )
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid timestamp format: {as_of}. Use ISO format (e.g., 2024-01-15T12:00:00Z)."
+            )
+
     try:
         iceberg_table = catalog.get_table(table_identifier)
-        arrow_table = iceberg_table.scan().to_arrow()
+        # Use time travel if snapshot specified
+        if resolved_snapshot_id is not None:
+            arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
+        else:
+            arrow_table = iceberg_table.scan().to_arrow()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
@@ -219,7 +258,7 @@ def explore_data_get(
     schema = [{"name": f.name, "type": str(f.type)} for f in arrow_table.schema]
     data = sanitize_for_json(arrow_table.to_pydict())
 
-    return {
+    response = {
         "table": table_identifier,
         "schema": schema,
         "data": data,
@@ -229,6 +268,14 @@ def explore_data_get(
         "offset": offset,
     }
 
+    # Include time travel info if used
+    if resolved_snapshot_id is not None:
+        response["snapshot_id"] = resolved_snapshot_id
+    if as_of_timestamp is not None:
+        response["as_of"] = as_of_timestamp.isoformat()
+
+    return response
+
 
 @router.post("/{catalog_name}/{namespace_name}/{table_name}")
 def explore_data_post(
@@ -237,14 +284,48 @@ def explore_data_post(
     table_name: str,
     request: DataExploreRequest,
 ):
-    """Explore table data with complex filters via POST body."""
+    """Explore table data with complex filters via POST body.
+
+    Supports time travel via snapshot_id or as_of in request body.
+    """
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
+    # Validate time travel params
+    if request.snapshot_id is not None and request.as_of is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot specify both snapshot_id and as_of. Use one or the other."
+        )
+
+    # Parse as_of timestamp to snapshot_id
+    resolved_snapshot_id = request.snapshot_id
+    as_of_timestamp = None
+    if request.as_of:
+        try:
+            as_of_timestamp = datetime.fromisoformat(request.as_of.replace("Z", "+00:00"))
+            resolved_snapshot_id = catalog.get_snapshot_at_timestamp(table_identifier, as_of_timestamp)
+            if resolved_snapshot_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"No snapshot found for timestamp {request.as_of}. Table may not have existed at that time."
+                )
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid timestamp format: {request.as_of}. Use ISO format (e.g., 2024-01-15T12:00:00Z)."
+            )
+
     try:
         iceberg_table = catalog.get_table(table_identifier)
-        arrow_table = iceberg_table.scan().to_arrow()
+        # Use time travel if snapshot specified
+        if resolved_snapshot_id is not None:
+            arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
+        else:
+            arrow_table = iceberg_table.scan().to_arrow()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
@@ -288,7 +369,7 @@ def explore_data_post(
     schema = [{"name": f.name, "type": str(f.type)} for f in arrow_table.schema]
     data = sanitize_for_json(arrow_table.to_pydict())
 
-    return {
+    response = {
         "table": table_identifier,
         "schema": schema,
         "data": data,
@@ -297,6 +378,14 @@ def explore_data_post(
         "limit": request.limit,
         "offset": request.offset,
     }
+
+    # Include time travel info if used
+    if resolved_snapshot_id is not None:
+        response["snapshot_id"] = resolved_snapshot_id
+    if as_of_timestamp is not None:
+        response["as_of"] = as_of_timestamp.isoformat()
+
+    return response
 
 
 @router.get("/{catalog_name}/{namespace_name}/{table_name}/schema")

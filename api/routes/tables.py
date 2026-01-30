@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from core.catalog import Catalog
-from models import Catalog as CatalogModel, Namespace, Quality, Table
+from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Quality, Table
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
 
@@ -58,11 +58,27 @@ class FieldDefinition(BaseModel):
     description: Optional[str] = None
 
 
+class PartitionFieldDefinition(BaseModel):
+    """Partition field definition for table creation.
+
+    Examples:
+        {"source_column": "country"}  # identity partition
+        {"source_column": "created_at", "transform": "year"}
+        {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}
+        {"source_column": "zip_code", "transform": "truncate", "transform_arg": 5}
+    """
+    source_column: str
+    transform: str = "identity"
+    transform_arg: Optional[int] = None
+    name: Optional[str] = None
+
+
 class TableDefinition(BaseModel):
     """Table definition for API requests."""
     name: str
     fields: list[FieldDefinition]
     description: Optional[str] = None
+    partition_by: list[PartitionFieldDefinition] = []
 
 
 class CatalogDefinition(BaseModel):
@@ -357,7 +373,14 @@ async def get_full_table_info(catalog_name: str, namespace_name: str, table_name
 
 @router.post("")
 def create_table(request: CreateTableRequest):
-    """Create a new table."""
+    """Create a new table with optional partitioning.
+
+    Partition examples:
+        - Identity: {"source_column": "country"}
+        - Year: {"source_column": "created_at", "transform": "year"}
+        - Bucket: {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}
+        - Truncate: {"source_column": "zip_code", "transform": "truncate", "transform_arg": 5}
+    """
     catalog = get_catalog()
 
     try:
@@ -369,7 +392,21 @@ def create_table(request: CreateTableRequest):
             description=request.namespace.description,
         )
 
-        table = Table(name=request.table.name, description=request.table.description)
+        # Build partition fields from request
+        partition_fields: list[PartitionField] = []
+        for pf in request.table.partition_by:
+            partition_fields.append(PartitionField(
+                source_column=pf.source_column,
+                transform=PartitionTransform(pf.transform),
+                transform_arg=pf.transform_arg,
+                name=pf.name,
+            ))
+
+        table = Table(
+            name=request.table.name,
+            description=request.table.description,
+            partition_by=partition_fields,
+        )
         for field in request.table.fields:
             table.add_field(
                 name=field.name,
@@ -445,6 +482,64 @@ async def get_table_snapshots(namespace: str, table_name: str):
         return {"snapshots": snapshots, "table": table_identifier}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+@router.get("/{namespace:path}/{table_name}/partitions")
+async def get_table_partitions(namespace: str, table_name: str):
+    """Get table partition specification.
+
+    Returns the partition fields with their transforms. Empty list if table is not partitioned.
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        partitions = await loop.run_in_executor(
+            _get_executor(),
+            catalog.get_partition_spec,
+            table_identifier
+        )
+        return {
+            "table": table_identifier,
+            "partition_spec": partitions,
+            "is_partitioned": len(partitions) > 0,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
+class RollbackRequest(BaseModel):
+    """Request to rollback a table to a previous snapshot."""
+    snapshot_id: int
+
+
+@router.post("/{namespace:path}/{table_name}/rollback")
+async def rollback_table(namespace: str, table_name: str, request: RollbackRequest):
+    """Rollback table to a previous snapshot.
+
+    WARNING: This operation modifies the table's current state.
+    All data written after the target snapshot will become invisible
+    (but not deleted - it can be recovered by rolling forward).
+
+    Runs in thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.rollback_table(table_identifier, request.snapshot_id)
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/{namespace:path}/{table_name}")
