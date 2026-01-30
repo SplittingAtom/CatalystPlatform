@@ -917,6 +917,249 @@ Drop a table (admin only).
 {"status": "dropped"}
 ```
 
+## Schema Evolution
+
+Modify table schemas without rewriting data. All operations are metadata-only and create new schema versions.
+
+### POST /tables/{namespace}/{table}/schema/columns
+Add a new column to a table.
+
+**Request:**
+```json
+{
+  "name": "batting_avg",
+  "data_type": "double",
+  "nullable": true,
+  "doc": "Calculated batting average",
+  "after": "hits"
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| name | string | Yes | Column name (lowercase, alphanumeric + underscore) |
+| data_type | string | Yes | Iceberg type: string, long, int, double, float, boolean, timestamp, date, binary |
+| nullable | bool | No | Allow nulls (default: true) |
+| doc | string | No | Column documentation |
+| after | string | No | Position after this column |
+
+**Response:**
+```json
+{
+  "schema": [
+    {"name": "player_id", "type": "string", "nullable": true, "field_id": 1},
+    {"name": "hits", "type": "long", "nullable": true, "field_id": 2},
+    {"name": "batting_avg", "type": "double", "nullable": true, "field_id": 3}
+  ],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### DELETE /tables/{namespace}/{table}/schema/columns/{column}
+Drop a column from a table.
+
+**Restrictions:**
+- Cannot drop columns used in the partition spec
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### PUT /tables/{namespace}/{table}/schema/columns/{column}/rename
+Rename a column.
+
+**Request:**
+```json
+{
+  "new_name": "player_name"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### PATCH /tables/{namespace}/{table}/schema/columns/{column}
+Update column properties (type widening, documentation, nullability).
+
+**Request:**
+```json
+{
+  "new_type": "long",
+  "doc": "Total runs scored",
+  "make_optional": true
+}
+```
+
+**Type Widening Rules (per Iceberg spec):**
+| From | To |
+|------|-----|
+| int, integer | long |
+| float | double |
+
+All other type changes are rejected.
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### PUT /tables/{namespace}/{table}/schema/columns/{column}/position
+Reorder a column in the schema.
+
+**Request:**
+```json
+{
+  "position": "first"
+}
+```
+
+Or move after another column:
+```json
+{
+  "position": "after:player_id"
+}
+```
+
+**Response:**
+```json
+{
+  "schema": [...],
+  "table": "baseball.bronze.batting"
+}
+```
+
+### GET /tables/{namespace}/{table}/schema/history
+Get all schema versions for a table.
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "schema_count": 3,
+  "schemas": [
+    {
+      "schema_id": 0,
+      "fields": [
+        {"field_id": 1, "name": "player_id", "type": "string", "nullable": true, "doc": null}
+      ],
+      "field_count": 1
+    },
+    {
+      "schema_id": 1,
+      "fields": [
+        {"field_id": 1, "name": "player_id", "type": "string", "nullable": true, "doc": null},
+        {"field_id": 2, "name": "hits", "type": "long", "nullable": true, "doc": "Total hits"}
+      ],
+      "field_count": 2
+    }
+  ]
+}
+```
+
+## Row-Level Operations
+
+Delete or overwrite specific rows in a table. All operations create new snapshots and can be rolled back.
+
+### DELETE /tables/{namespace}/{table}/data
+Delete rows matching a filter expression.
+
+**WARNING:** This permanently deletes matching rows. Data can be recovered by rolling back to a previous snapshot.
+
+**Request:**
+```json
+{
+  "filter": "year < 1900",
+  "confirm": true
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| filter | string | Yes | Filter expression (cannot be empty) |
+| confirm | bool | Yes | Must be `true` to execute |
+
+**Safety Guards:**
+- Empty filter is rejected (prevents accidental full table delete)
+- `confirm: true` is required
+- SQL injection patterns are blocked (UNION, DROP, DELETE, etc.)
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "operation": "delete",
+  "filter": "year < 1900",
+  "previous_snapshot_id": 123456789,
+  "snapshot_id": 987654321,
+  "success": true
+}
+```
+
+### PUT /tables/{namespace}/{table}/data
+Overwrite rows matching a filter with new data.
+
+**Request:**
+```json
+{
+  "filter": "country = 'US'",
+  "data": {
+    "id": [1, 2, 3],
+    "country": ["US", "US", "US"],
+    "value": [100, 200, 300]
+  }
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| filter | string | Yes | Filter expression identifying rows to replace |
+| data | object | Yes | Columnar data format: `{"col1": [...], "col2": [...]}` |
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "operation": "overwrite",
+  "filter": "country = 'US'",
+  "rows_written": 3,
+  "previous_snapshot_id": 123456789,
+  "snapshot_id": 987654321,
+  "success": true
+}
+```
+
+**Example - Delete old records:**
+```bash
+curl -X DELETE http://192.168.1.18:8000/tables/baseball/bronze/batting/data \
+  -H "Content-Type: application/json" \
+  -d '{"filter": "year < 1900", "confirm": true}'
+```
+
+**Example - Replace filtered rows:**
+```bash
+curl -X PUT http://192.168.1.18:8000/tables/baseball/bronze/batting/data \
+  -H "Content-Type: application/json" \
+  -d '{
+    "filter": "player_id = '\''abc123'\''",
+    "data": {"player_id": ["abc123"], "hits": [150], "runs": [75]}
+  }'
+```
+
 ## Catalog
 
 Catalog endpoints provide metadata about domains, databases, and tables. These endpoints automatically resolve the correct S3 bucket credentials based on the namespace's quality tier (bronze/silver/gold).
