@@ -8,3 +8,6 @@ export {
 
 // Row Operations
 export { DeleteRowsDialog, RollbackDialog, UpdateRowsDialog } from "./row-operations";
+
+// Time Travel
+export { TimeTravelViewer } from "./time-travel";

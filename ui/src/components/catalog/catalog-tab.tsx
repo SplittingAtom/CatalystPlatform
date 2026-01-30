@@ -19,6 +19,7 @@ import {
   getCatalogStorage,
   getNamespaceInfo,
   getFullTableInfo,
+  getTablePartitionSpec,
   logWorkload,
   CatalogInfo,
   CatalogStorageInfo,
@@ -27,7 +28,7 @@ import {
 } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import type { ViewSummary } from "@/types/views";
-import type { ColumnDefinition, SnapshotInfo } from "@/types/tables";
+import type { ColumnDefinition, SnapshotInfo, PartitionSpec } from "@/types/tables";
 import { useAuth } from "@/components/auth/auth-provider";
 import {
   AddColumnDialog,
@@ -37,6 +38,7 @@ import {
   DeleteRowsDialog,
   RollbackDialog,
   UpdateRowsDialog,
+  TimeTravelViewer,
 } from "@/components/tables";
 
 interface CatalogTree {
@@ -117,6 +119,7 @@ export function CatalogTab() {
   const [storageLoading, setStorageLoading] = useState(false);
   const [namespaceInfo, setNamespaceInfo] = useState<NamespaceInfo | null>(null);
   const [tableInfo, setTableInfo] = useState<FullTableInfo | null>(null);
+  const [partitionSpec, setPartitionSpec] = useState<PartitionSpec | null>(null);
   const [selectedView, setSelectedView] = useState<ViewSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -235,13 +238,23 @@ export function CatalogTab() {
     setCatalogStorage(null);
     setNamespaceInfo(null);
     setTableInfo(null);
+    setPartitionSpec(null);
     setSelectedView(null);
 
     logWorkload("catalog", "table_selected", { table: `${catalogName}.${namespaceName}.${table}` });
 
-    const result = await getFullTableInfo(catalogName, namespaceName, table);
-    if (result.data) {
-      setTableInfo(result.data);
+    // Fetch table info and partition spec in parallel
+    const namespace = `${catalogName}.${namespaceName}`;
+    const [tableResult, partitionResult] = await Promise.all([
+      getFullTableInfo(catalogName, namespaceName, table),
+      getTablePartitionSpec(namespace, table),
+    ]);
+
+    if (tableResult.data) {
+      setTableInfo(tableResult.data);
+    }
+    if (partitionResult.data) {
+      setPartitionSpec(partitionResult.data);
     }
     setDetailLoading(false);
   }
@@ -470,6 +483,7 @@ export function CatalogTab() {
             <TablePanel
               info={tableInfo}
               tablePath={`${selection.catalog}.${selection.namespace}.${selection.table}`}
+              partitionSpec={partitionSpec}
               onRefresh={() => selectTable(selection.catalog!, selection.namespace!, selection.table!)}
             />
           ) : selection.type === "view" && selectedView ? (
@@ -708,10 +722,11 @@ function NamespacePanel({ info, views }: { info: NamespaceInfo; views: ViewSumma
 interface TablePanelProps {
   info: FullTableInfo;
   tablePath: string;
+  partitionSpec: PartitionSpec | null;
   onRefresh?: () => void;
 }
 
-function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
+function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelProps) {
   const [copied, setCopied] = useState(false);
 
   // Schema evolution dialog states
@@ -725,6 +740,7 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
   const [deleteRowsOpen, setDeleteRowsOpen] = useState(false);
   const [updateRowsOpen, setUpdateRowsOpen] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
+  const [timeTravelOpen, setTimeTravelOpen] = useState(false);
 
   // Local schema state for optimistic updates
   const [schema, setSchema] = useState<ColumnDefinition[]>(info.schema);
@@ -734,8 +750,10 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
     setSchema(info.schema);
   }, [info.schema]);
 
-  // Parse table path for API calls
+  // Parse table path for API calls: catalog.namespace.table
   const pathParts = tablePath.split(".");
+  const catalogName = pathParts[0];
+  const namespaceName = pathParts.slice(1, -1).join(".");
   const namespace = pathParts.slice(0, -1).join(".");
   const tableName = pathParts[pathParts.length - 1];
 
@@ -979,6 +997,42 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
           </div>
 
           <div>
+            <h4 className="font-medium mb-3">Partitioning</h4>
+            {partitionSpec?.is_partitioned ? (
+              <div className="border rounded-md overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted">
+                    <tr>
+                      <th className="px-4 py-2 text-left font-medium">Source Column</th>
+                      <th className="px-4 py-2 text-left font-medium">Transform</th>
+                      <th className="px-4 py-2 text-left font-medium">Arg</th>
+                      <th className="px-4 py-2 text-left font-medium">Name</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {partitionSpec.partition_spec.map((field, idx) => (
+                      <tr key={idx} className="border-t">
+                        <td className="px-4 py-2 font-mono">{field.source_column}</td>
+                        <td className="px-4 py-2">
+                          <Badge variant="secondary">{field.transform}</Badge>
+                        </td>
+                        <td className="px-4 py-2 font-mono">
+                          {field.transform_arg ?? "—"}
+                        </td>
+                        <td className="px-4 py-2 font-mono text-muted-foreground">
+                          {field.name}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Badge variant="outline">Not Partitioned</Badge>
+            )}
+          </div>
+
+          <div>
             <h4 className="font-medium mb-3">Properties</h4>
             <div className="space-y-2 text-sm">
               {Object.entries(info.properties).length > 0 ? (
@@ -997,9 +1051,26 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
       </TabsContent>
 
       <TabsContent value="snapshots">
-        {/* Rollback Button */}
-        {info.snapshots.length > 1 && (
-          <div className="flex justify-end mb-4">
+        {/* Time Travel and Rollback Buttons */}
+        <div className="flex justify-end gap-2 mb-4">
+          {info.snapshots.length > 0 && (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setTimeTravelOpen(true)}
+                  >
+                    <History className="h-4 w-4 mr-1" />
+                    Time Travel
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>View data at a historical snapshot</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+          {info.snapshots.length > 1 && (
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -1015,8 +1086,8 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
                 <TooltipContent>Rollback to a previous snapshot</TooltipContent>
               </Tooltip>
             </TooltipProvider>
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="border rounded-md overflow-hidden">
           <table className="w-full text-sm">
@@ -1131,6 +1202,16 @@ function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
       currentSnapshotId={info.current_snapshot_id}
       snapshots={info.snapshots as SnapshotInfo[]}
       onSuccess={handleRowOperationSuccess}
+    />
+
+    <TimeTravelViewer
+      open={timeTravelOpen}
+      onOpenChange={setTimeTravelOpen}
+      catalog={catalogName}
+      namespace={namespaceName}
+      tableName={tableName}
+      currentSnapshotId={info.current_snapshot_id}
+      snapshots={info.snapshots as SnapshotInfo[]}
     />
   </>
   );

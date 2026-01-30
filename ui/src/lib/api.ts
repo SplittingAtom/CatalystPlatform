@@ -1389,6 +1389,7 @@ import type {
   OverwriteRowsResponse,
   RollbackRequest,
   RollbackResponse,
+  PartitionSpec,
 } from "@/types/tables";
 
 /**
@@ -1551,5 +1552,50 @@ export async function rollbackTable(
       method: "POST",
       body: JSON.stringify(request),
     }
+  );
+}
+
+// ============================================================================
+// Partition Spec API (Iceberg Phase 1)
+// ============================================================================
+
+/**
+ * Get the partition specification for a table.
+ * Returns partition fields with transforms, or empty array if not partitioned.
+ */
+export async function getTablePartitionSpec(
+  namespace: string,
+  tableName: string
+): Promise<ApiResponse<PartitionSpec>> {
+  return fetchApi<PartitionSpec>(`/tables/${namespace}/${tableName}/partitions`);
+}
+
+// ============================================================================
+// Time Travel Query API (Iceberg Phase 1)
+// ============================================================================
+
+/**
+ * Get table data with optional time travel parameters.
+ * Query data at a specific snapshot or timestamp.
+ *
+ * @param catalog - Catalog name
+ * @param namespace - Namespace name
+ * @param tableName - Table name
+ * @param params - Query parameters including limit, snapshot_id, as_of timestamp
+ */
+export async function getTableDataWithTimeTravel(
+  catalog: string,
+  namespace: string,
+  tableName: string,
+  params?: { limit?: number; snapshot_id?: number; as_of?: string }
+): Promise<ApiResponse<QueryResult & { total_count: number }>> {
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set("limit", String(params.limit));
+  if (params?.snapshot_id) searchParams.set("snapshot_id", String(params.snapshot_id));
+  if (params?.as_of) searchParams.set("as_of", params.as_of);
+
+  const query = searchParams.toString();
+  return fetchApi<QueryResult & { total_count: number }>(
+    `/data/${catalog}/${namespace}/${tableName}${query ? `?${query}` : ""}`
   );
 }
