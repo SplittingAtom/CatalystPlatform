@@ -1358,3 +1358,185 @@ export async function scheduleFromConfig(
     body: JSON.stringify(config),
   });
 }
+
+// ============================================================================
+// Schema Evolution API (Iceberg Phase 2)
+// ============================================================================
+
+import type {
+  AddColumnRequest,
+  RenameColumnRequest,
+  UpdateColumnRequest,
+  ReorderColumnRequest,
+  SchemaUpdateResponse,
+  SchemaHistoryResponse,
+  DeleteRowsRequest,
+  DeleteRowsResponse,
+  OverwriteRowsRequest,
+  OverwriteRowsResponse,
+  RollbackRequest,
+  RollbackResponse,
+} from "@/types/tables";
+
+/**
+ * Add a new column to a table.
+ */
+export async function addColumn(
+  namespace: string,
+  tableName: string,
+  request: AddColumnRequest
+): Promise<ApiResponse<SchemaUpdateResponse>> {
+  return fetchApi<SchemaUpdateResponse>(
+    `/tables/${namespace}/${tableName}/schema/columns`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Drop a column from a table.
+ * Cannot drop columns used in partition spec.
+ */
+export async function dropColumn(
+  namespace: string,
+  tableName: string,
+  columnName: string
+): Promise<ApiResponse<SchemaUpdateResponse>> {
+  return fetchApi<SchemaUpdateResponse>(
+    `/tables/${namespace}/${tableName}/schema/columns/${columnName}`,
+    {
+      method: "DELETE",
+    }
+  );
+}
+
+/**
+ * Rename a column in a table.
+ */
+export async function renameColumn(
+  namespace: string,
+  tableName: string,
+  columnName: string,
+  request: RenameColumnRequest
+): Promise<ApiResponse<SchemaUpdateResponse>> {
+  return fetchApi<SchemaUpdateResponse>(
+    `/tables/${namespace}/${tableName}/schema/columns/${columnName}/rename`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Update a column's properties (type, doc, nullability).
+ * Type widening is only allowed for int→long, float→double.
+ */
+export async function updateColumn(
+  namespace: string,
+  tableName: string,
+  columnName: string,
+  request: UpdateColumnRequest
+): Promise<ApiResponse<SchemaUpdateResponse>> {
+  return fetchApi<SchemaUpdateResponse>(
+    `/tables/${namespace}/${tableName}/schema/columns/${columnName}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Reorder a column in the table schema.
+ * Position can be "first" or "after:{column_name}".
+ */
+export async function reorderColumn(
+  namespace: string,
+  tableName: string,
+  columnName: string,
+  request: ReorderColumnRequest
+): Promise<ApiResponse<SchemaUpdateResponse>> {
+  return fetchApi<SchemaUpdateResponse>(
+    `/tables/${namespace}/${tableName}/schema/columns/${columnName}/position`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Get the schema version history for a table.
+ */
+export async function getSchemaHistory(
+  namespace: string,
+  tableName: string
+): Promise<ApiResponse<SchemaHistoryResponse>> {
+  return fetchApi<SchemaHistoryResponse>(
+    `/tables/${namespace}/${tableName}/schema/history`
+  );
+}
+
+// ============================================================================
+// Row-Level Operations API (Iceberg Phase 2)
+// ============================================================================
+
+/**
+ * Delete rows from a table matching a filter expression.
+ * Requires a non-empty filter and explicit confirmation.
+ */
+export async function deleteRows(
+  namespace: string,
+  tableName: string,
+  request: DeleteRowsRequest
+): Promise<ApiResponse<DeleteRowsResponse>> {
+  return fetchApi<DeleteRowsResponse>(
+    `/tables/${namespace}/${tableName}/data`,
+    {
+      method: "DELETE",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+/**
+ * Overwrite rows matching a filter with new data.
+ * Data format is columnar: {"col1": [...], "col2": [...]}
+ */
+export async function overwriteRows(
+  namespace: string,
+  tableName: string,
+  request: OverwriteRowsRequest
+): Promise<ApiResponse<OverwriteRowsResponse>> {
+  return fetchApi<OverwriteRowsResponse>(
+    `/tables/${namespace}/${tableName}/data`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    }
+  );
+}
+
+// ============================================================================
+// Time Travel API (Iceberg Phase 1)
+// ============================================================================
+
+/**
+ * Rollback a table to a previous snapshot.
+ */
+export async function rollbackTable(
+  namespace: string,
+  tableName: string,
+  request: RollbackRequest
+): Promise<ApiResponse<RollbackResponse>> {
+  return fetchApi<RollbackResponse>(
+    `/tables/${namespace}/${tableName}/rollback`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    }
+  );
+}

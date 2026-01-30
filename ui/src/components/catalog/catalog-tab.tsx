@@ -1,11 +1,18 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive } from "lucide-react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import {
   getCatalogTree,
   getCatalogInfo,
@@ -20,7 +27,16 @@ import {
 } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import type { ViewSummary } from "@/types/views";
+import type { ColumnDefinition, SnapshotInfo } from "@/types/tables";
 import { useAuth } from "@/components/auth/auth-provider";
+import {
+  AddColumnDialog,
+  EditColumnDialog,
+  DropColumnDialog,
+  SchemaHistoryDialog,
+  DeleteRowsDialog,
+  RollbackDialog,
+} from "@/components/tables";
 
 interface CatalogTree {
   [catalog: string]: {
@@ -450,7 +466,11 @@ export function CatalogTab() {
               views={getNamespaceViews(selection.catalog!, selection.namespace!)}
             />
           ) : selection.type === "table" && tableInfo ? (
-            <TablePanel info={tableInfo} tablePath={`${selection.catalog}.${selection.namespace}.${selection.table}`} />
+            <TablePanel
+              info={tableInfo}
+              tablePath={`${selection.catalog}.${selection.namespace}.${selection.table}`}
+              onRefresh={() => selectTable(selection.catalog!, selection.namespace!, selection.table!)}
+            />
           ) : selection.type === "view" && selectedView ? (
             <ViewPanel view={selectedView} viewPath={`${selection.catalog}.${selection.namespace}.${selection.view}`} />
           ) : (
@@ -684,16 +704,44 @@ function NamespacePanel({ info, views }: { info: NamespaceInfo; views: ViewSumma
   );
 }
 
-function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: string }) {
+interface TablePanelProps {
+  info: FullTableInfo;
+  tablePath: string;
+  onRefresh?: () => void;
+}
+
+function TablePanel({ info, tablePath, onRefresh }: TablePanelProps) {
   const [copied, setCopied] = useState(false);
+
+  // Schema evolution dialog states
+  const [addColumnOpen, setAddColumnOpen] = useState(false);
+  const [editColumnOpen, setEditColumnOpen] = useState(false);
+  const [dropColumnOpen, setDropColumnOpen] = useState(false);
+  const [schemaHistoryOpen, setSchemaHistoryOpen] = useState(false);
+  const [selectedColumn, setSelectedColumn] = useState<ColumnDefinition | null>(null);
+
+  // Row operations dialog states
+  const [deleteRowsOpen, setDeleteRowsOpen] = useState(false);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
+
+  // Local schema state for optimistic updates
+  const [schema, setSchema] = useState<ColumnDefinition[]>(info.schema);
+
+  // Update local schema when info changes
+  useEffect(() => {
+    setSchema(info.schema);
+  }, [info.schema]);
+
+  // Parse table path for API calls
+  const pathParts = tablePath.split(".");
+  const namespace = pathParts.slice(0, -1).join(".");
+  const tableName = pathParts[pathParts.length - 1];
 
   const handleCopyPath = useCallback(() => {
     try {
-      // Try modern clipboard API first
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(tablePath);
       } else {
-        // Fallback for non-HTTPS contexts
         const textArea = document.createElement("textarea");
         textArea.value = tablePath;
         textArea.style.position = "fixed";
@@ -706,78 +754,187 @@ function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: strin
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Silent fail for clipboard - button state already provides feedback
+      // Silent fail
     }
   }, [tablePath]);
 
-  return (
-    <Tabs defaultValue="schema" className="space-y-4">
-      <TabsList>
-        <TabsTrigger value="schema" className="flex items-center gap-2">
-          <FileText className="h-4 w-4" />
-          Schema
-        </TabsTrigger>
-        <TabsTrigger value="metadata" className="flex items-center gap-2">
-          <Database className="h-4 w-4" />
-          Metadata
-        </TabsTrigger>
-        <TabsTrigger value="snapshots" className="flex items-center gap-2">
-          <Clock className="h-4 w-4" />
-          Snapshots ({info.snapshot_count})
-        </TabsTrigger>
-      </TabsList>
+  function handleEditColumn(column: ColumnDefinition) {
+    setSelectedColumn(column);
+    setEditColumnOpen(true);
+  }
 
-      <TabsContent value="schema">
-        <div className="mb-4">
-          <h4 className="text-sm font-medium text-muted-foreground mb-2">Table Path</h4>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleCopyPath}
-              className="p-2 hover:bg-accent rounded-md transition-colors"
-              title={copied ? "Copied!" : "Copy to clipboard"}
-            >
-              {copied ? (
-                <Check className="h-4 w-4 text-green-500" />
-              ) : (
-                <Copy className="h-4 w-4 text-muted-foreground" />
-              )}
-            </button>
-            <code className="flex-1 px-3 py-2 bg-muted rounded-md font-mono text-sm">
-              {tablePath}
-            </code>
+  function handleDropColumn(column: ColumnDefinition) {
+    setSelectedColumn(column);
+    setDropColumnOpen(true);
+  }
+
+  function handleSchemaUpdate(newSchema: ColumnDefinition[]) {
+    setSchema(newSchema);
+    onRefresh?.();
+  }
+
+  function handleRowOperationSuccess() {
+    onRefresh?.();
+  }
+
+  return (
+    <>
+      <Tabs defaultValue="schema" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="schema" className="flex items-center gap-2">
+            <FileText className="h-4 w-4" />
+            Schema
+          </TabsTrigger>
+          <TabsTrigger value="metadata" className="flex items-center gap-2">
+            <Database className="h-4 w-4" />
+            Metadata
+          </TabsTrigger>
+          <TabsTrigger value="snapshots" className="flex items-center gap-2">
+            <Clock className="h-4 w-4" />
+            Snapshots ({info.snapshot_count})
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="schema">
+          <div className="mb-4">
+            <h4 className="text-sm font-medium text-muted-foreground mb-2">Table Path</h4>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleCopyPath}
+                className="p-2 hover:bg-accent rounded-md transition-colors"
+                title={copied ? "Copied!" : "Copy to clipboard"}
+              >
+                {copied ? (
+                  <Check className="h-4 w-4 text-green-500" />
+                ) : (
+                  <Copy className="h-4 w-4 text-muted-foreground" />
+                )}
+              </button>
+              <code className="flex-1 px-3 py-2 bg-muted rounded-md font-mono text-sm">
+                {tablePath}
+              </code>
+            </div>
           </div>
-        </div>
-        <div className="border rounded-md overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-muted">
-              <tr>
-                <th className="px-4 py-2 text-left font-medium">ID</th>
-                <th className="px-4 py-2 text-left font-medium">Column</th>
-                <th className="px-4 py-2 text-left font-medium">Type</th>
-                <th className="px-4 py-2 text-left font-medium">Nullable</th>
-              </tr>
-            </thead>
-            <tbody>
-              {info.schema.map((field) => (
-                <tr key={field.field_id} className="border-t">
-                  <td className="px-4 py-2 text-muted-foreground">{field.field_id}</td>
-                  <td className="px-4 py-2 font-mono">{field.name}</td>
-                  <td className="px-4 py-2">
-                    <Badge variant="secondary">{field.type}</Badge>
-                  </td>
-                  <td className="px-4 py-2">
-                    {field.nullable ? (
-                      <Badge variant="outline">Yes</Badge>
-                    ) : (
-                      <Badge variant="default">No</Badge>
-                    )}
-                  </td>
+
+          {/* Schema Evolution Toolbar */}
+          <div className="flex items-center gap-2 mb-4">
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setAddColumnOpen(true)}
+                  >
+                    <Plus className="h-4 w-4 mr-1" />
+                    Add Column
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Add a new column to the table</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSchemaHistoryOpen(true)}
+                  >
+                    <History className="h-4 w-4 mr-1" />
+                    History
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>View schema version history</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+
+            <div className="flex-1" />
+
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDeleteRowsOpen(true)}
+                  >
+                    <Trash2 className="h-4 w-4 mr-1" />
+                    Delete Rows
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Delete rows matching a filter</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          </div>
+
+          <div className="border rounded-md overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-muted">
+                <tr>
+                  <th className="px-4 py-2 text-left font-medium">ID</th>
+                  <th className="px-4 py-2 text-left font-medium">Column</th>
+                  <th className="px-4 py-2 text-left font-medium">Type</th>
+                  <th className="px-4 py-2 text-left font-medium">Nullable</th>
+                  <th className="px-4 py-2 text-right font-medium">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </TabsContent>
+              </thead>
+              <tbody>
+                {schema.map((field) => (
+                  <tr key={field.field_id} className="border-t group hover:bg-accent/30">
+                    <td className="px-4 py-2 text-muted-foreground">{field.field_id}</td>
+                    <td className="px-4 py-2 font-mono">{field.name}</td>
+                    <td className="px-4 py-2">
+                      <Badge variant="secondary">{field.type}</Badge>
+                    </td>
+                    <td className="px-4 py-2">
+                      {field.nullable ? (
+                        <Badge variant="outline">Yes</Badge>
+                      ) : (
+                        <Badge variant="default">No</Badge>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                onClick={() => handleEditColumn(field)}
+                              >
+                                <Edit className="h-3.5 w-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Edit column</TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-destructive hover:text-destructive"
+                                onClick={() => handleDropColumn(field)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Drop column</TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </TabsContent>
 
       <TabsContent value="metadata">
         <div className="space-y-6">
@@ -822,6 +979,27 @@ function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: strin
       </TabsContent>
 
       <TabsContent value="snapshots">
+        {/* Rollback Button */}
+        {info.snapshots.length > 1 && (
+          <div className="flex justify-end mb-4">
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRollbackOpen(true)}
+                  >
+                    <RotateCcw className="h-4 w-4 mr-1" />
+                    Rollback
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Rollback to a previous snapshot</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          </div>
+        )}
+
         <div className="border rounded-md overflow-hidden">
           <table className="w-full text-sm">
             <thead className="bg-muted">
@@ -871,6 +1049,63 @@ function TablePanel({ info, tablePath }: { info: FullTableInfo; tablePath: strin
         </div>
       </TabsContent>
     </Tabs>
+
+    {/* Schema Evolution Dialogs */}
+    <AddColumnDialog
+      open={addColumnOpen}
+      onOpenChange={setAddColumnOpen}
+      namespace={namespace}
+      tableName={tableName}
+      existingColumns={schema}
+      onSuccess={handleSchemaUpdate}
+    />
+
+    <EditColumnDialog
+      open={editColumnOpen}
+      onOpenChange={setEditColumnOpen}
+      namespace={namespace}
+      tableName={tableName}
+      column={selectedColumn}
+      existingColumns={schema}
+      onSuccess={handleSchemaUpdate}
+    />
+
+    <DropColumnDialog
+      open={dropColumnOpen}
+      onOpenChange={setDropColumnOpen}
+      namespace={namespace}
+      tableName={tableName}
+      column={selectedColumn}
+      onSuccess={handleSchemaUpdate}
+    />
+
+    <SchemaHistoryDialog
+      open={schemaHistoryOpen}
+      onOpenChange={setSchemaHistoryOpen}
+      namespace={namespace}
+      tableName={tableName}
+    />
+
+    {/* Row Operations Dialogs */}
+    <DeleteRowsDialog
+      open={deleteRowsOpen}
+      onOpenChange={setDeleteRowsOpen}
+      namespace={namespace}
+      tableName={tableName}
+      columns={schema}
+      onSuccess={handleRowOperationSuccess}
+    />
+
+    <RollbackDialog
+      open={rollbackOpen}
+      onOpenChange={setRollbackOpen}
+      namespace={namespace}
+      tableName={tableName}
+      currentSnapshotId={info.current_snapshot_id}
+      snapshots={info.snapshots as SnapshotInfo[]}
+      onSuccess={handleRowOperationSuccess}
+    />
+  </>
   );
 }
 
