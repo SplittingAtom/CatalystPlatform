@@ -264,6 +264,9 @@ services:
       start_period: 10s
     networks:
       - catalyst-network
+    extra_hosts:
+      - "api:host-gateway"
+      - "minio:192.168.1.5"
     restart: unless-stopped
     # Note: Uncomment depends_on when api service is added to docker-compose
     # depends_on:

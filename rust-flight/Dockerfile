@@ -4,7 +4,7 @@
 # ============================================================================
 # Build Stage
 # ============================================================================
-FROM rust:1.75-bookworm AS builder
+FROM rustlang/rust:nightly-bookworm AS builder
 
 WORKDIR /build
 
@@ -25,13 +25,15 @@ COPY Cargo.toml Cargo.lock* ./
 
 # Build dependencies only (this layer will be cached)
 RUN cargo build --release || true
-RUN rm -rf src
+
+# Remove dummy source AND binary to force rebuild with real source
+RUN rm -rf src target/release/catalyst-flight target/release/deps/catalyst*
 
 # Copy source code
 COPY src ./src
 
-# Build the actual application
-RUN cargo build --release
+# Touch source files to ensure cargo detects changes and rebuild
+RUN touch src/main.rs && cargo build --release
 
 # ============================================================================
 # Runtime Stage

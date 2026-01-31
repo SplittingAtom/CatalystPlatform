@@ -101,6 +101,13 @@ struct FlightServiceImpl {
 }
 
 impl FlightServiceImpl {
+    /// Extract the bearer token from a request's authorization header.
+    fn extract_token<T>(&self, request: &Request<T>) -> Option<String> {
+        let auth_header = request.metadata().get("authorization")?;
+        let auth_str = auth_header.to_str().ok()?;
+        auth_str.strip_prefix("Bearer ").map(String::from)
+    }
+
     /// Validate the request if authentication is enabled.
     fn validate_auth(&self, request: &Request<impl std::fmt::Debug>) -> Result<(), Status> {
         let Some(validator) = &self.jwt_validator else {
@@ -129,6 +136,12 @@ impl FlightServiceImpl {
             .map_err(|e| Status::unauthenticated(format!("Token validation failed: {}", e)))?;
 
         Ok(())
+    }
+
+    /// Validate auth and return the token if valid.
+    fn validate_auth_and_get_token<T: std::fmt::Debug>(&self, request: &Request<T>) -> Result<Option<String>, Status> {
+        self.validate_auth(request)?;
+        Ok(self.extract_token(request))
     }
 
     /// Parse SQL query from a ticket.
@@ -186,16 +199,17 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        self.validate_auth(&request)?;
+        let token = self.validate_auth_and_get_token(&request)?;
 
         debug!("Listing flights");
 
         let catalog_client = self.catalog_client.clone();
 
         let stream = async_stream::try_stream! {
-            // List all namespaces and their tables
+            // List all namespaces and their tables (pass token for auth)
+            let token_ref = token.as_deref();
             let namespaces = catalog_client
-                .list_namespaces()
+                .list_namespaces_with_token(token_ref)
                 .await
                 .map_err(|e| Status::internal(format!("Failed to list namespaces: {}", e)))?;
 
@@ -203,7 +217,7 @@ impl FlightService for FlightServiceImpl {
                 let namespace = ns_parts.join(".");
 
                 let tables = catalog_client
-                    .list_tables(&namespace)
+                    .list_tables_with_token(&namespace, token_ref)
                     .await
                     .map_err(|e| Status::internal(format!("Failed to list tables in {}: {}", namespace, e)))?;
 
@@ -250,7 +264,8 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Ticket>,
     ) -> Result<Response<Self::DoGetStream>, Status> {
-        self.validate_auth(&request)?;
+        // Extract token before validating (validate_auth_and_get_token also validates)
+        let token = self.validate_auth_and_get_token(&request)?;
 
         let ticket = request.into_inner();
         let sql = Self::parse_sql_ticket(&ticket)?;
@@ -258,15 +273,15 @@ impl FlightService for FlightServiceImpl {
         info!("Executing query: {}", sql);
 
         let executor = self.query_executor.clone();
-        let batch_size = self.config.flight.batch_size;
+        let _batch_size = self.config.flight.batch_size;
 
         // Execute the query and stream results
         let stream = async_stream::try_stream! {
             let mut executor_guard = executor.write().await;
 
-            // Execute the query
+            // Execute the query (pass token for catalog API authentication)
             let batches = executor_guard
-                .execute_sql(&sql)
+                .execute_sql_with_token(&sql, token.as_deref())
                 .await
                 .map_err(|e| {
                     error!("Query execution failed: {}", e);

@@ -7,9 +7,12 @@ use anyhow::{Context, Result};
 use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
 use datafusion::execution::context::SessionContext;
+use datafusion::datasource::listing::ListingOptions;
+use object_store::aws::AmazonS3Builder;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
+use url::Url;
 
 use crate::catalog::{RestCatalogClient, rest::S3Credentials};
 use crate::config::Config;
@@ -50,24 +53,40 @@ impl QueryExecutor {
 
     /// Execute a SQL query and return results as Arrow RecordBatches.
     pub async fn execute_sql(&mut self, sql: &str) -> Result<Vec<RecordBatch>> {
+        self.execute_sql_with_token(sql, None).await
+    }
+
+    /// Execute a SQL query with explicit authentication token.
+    pub async fn execute_sql_with_token(&mut self, sql: &str, token: Option<&str>) -> Result<Vec<RecordBatch>> {
         info!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL
         let table_refs = self.extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
 
+        // Transform SQL to use safe table names (dots -> underscores)
+        let mut transformed_sql = sql.to_string();
+        for table_ref in &table_refs {
+            let safe_name = table_ref.replace('.', "_");
+            // Replace the table reference with the safe name in SQL
+            // Handle both quoted and unquoted forms
+            transformed_sql = transformed_sql.replace(&format!("\"{}\"", table_ref), &safe_name);
+            transformed_sql = transformed_sql.replace(table_ref, &safe_name);
+        }
+        debug!("Transformed SQL: {}", transformed_sql);
+
         // Register each referenced table if not already registered
         for table_ref in &table_refs {
             if !self.registered_tables.contains_key(table_ref) {
-                if let Err(e) = self.register_table(table_ref).await {
+                if let Err(e) = self.register_table_with_token(table_ref, token).await {
                     warn!("Failed to register table {}: {}", table_ref, e);
                     // Continue - table might not exist or query might not actually need it
                 }
             }
         }
 
-        // Execute the query
-        let df = self.ctx.sql(sql).await.context("Failed to parse SQL")?;
+        // Execute the transformed query
+        let df = self.ctx.sql(&transformed_sql).await.context("Failed to parse SQL")?;
 
         // Collect results
         let batches = df.collect().await.context("Failed to execute query")?;
@@ -78,6 +97,11 @@ impl QueryExecutor {
 
     /// Register a table with DataFusion using REST Catalog metadata.
     async fn register_table(&mut self, table_id: &str) -> Result<()> {
+        self.register_table_with_token(table_id, None).await
+    }
+
+    /// Register a table with explicit authentication token.
+    async fn register_table_with_token(&mut self, table_id: &str, token: Option<&str>) -> Result<()> {
         debug!("Registering table: {}", table_id);
 
         // Parse table identifier
@@ -88,7 +112,7 @@ impl QueryExecutor {
         // Load table metadata from REST catalog
         let table_response = self
             .catalog_client
-            .load_table(&namespace, &table_name)
+            .load_table_with_token(&namespace, &table_name, token)
             .await
             .context("Failed to load table from catalog")?;
 
@@ -122,17 +146,32 @@ impl QueryExecutor {
         let data_path = format!("{}/data/", table_location);
 
         debug!(
-            "Registering Parquet table {} from {}",
-            table_id, data_path
+            "Registering Parquet table {} from {} with endpoint {}",
+            table_id, data_path, creds.endpoint
         );
 
-        // Configure S3 options for object_store
-        let mut options = HashMap::new();
-        options.insert("aws_access_key_id".to_string(), creds.access_key_id.clone());
-        options.insert("aws_secret_access_key".to_string(), creds.secret_access_key.clone());
-        options.insert("aws_region".to_string(), creds.region.clone());
-        options.insert("aws_endpoint".to_string(), creds.endpoint.clone());
-        options.insert("aws_allow_http".to_string(), "true".to_string());
+        // Parse the S3 URL to get bucket name
+        let url = Url::parse(&data_path).context("Invalid S3 URL")?;
+        let bucket = url.host_str().ok_or_else(|| anyhow::anyhow!("No bucket in S3 URL"))?;
+
+        // Build S3 object store with credentials
+        // Note: MinIO requires path-style access (virtual_hosted_style_request = false)
+        let s3_store = AmazonS3Builder::new()
+            .with_bucket_name(bucket)
+            .with_region(&creds.region)
+            .with_access_key_id(&creds.access_key_id)
+            .with_secret_access_key(&creds.secret_access_key)
+            .with_endpoint(&creds.endpoint)
+            .with_allow_http(true)
+            .with_virtual_hosted_style_request(false)  // Required for MinIO
+            .build()
+            .context("Failed to build S3 object store")?;
+
+        // Register the object store with the session context
+        let s3_url = Url::parse(&format!("s3://{}/", bucket)).context("Invalid bucket URL")?;
+        self.ctx.runtime_env().register_object_store(&s3_url, Arc::new(s3_store));
+
+        info!("Registered S3 object store for bucket: {}", bucket);
 
         // Create listing table options for Parquet files
         let listing_options = ListingOptions::new(Arc::new(
@@ -140,15 +179,21 @@ impl QueryExecutor {
         ))
         .with_file_extension(".parquet");
 
+        // DataFusion interprets dots as schema separators, so replace with underscores
+        // for internal table naming. We'll map back when querying.
+        let safe_table_id = table_id.replace('.', "_");
+
         // Register the table
         // Note: This is a simplified approach. For production, we would:
         // 1. Use iceberg-datafusion to read the actual Iceberg manifest
         // 2. Handle schema evolution properly
         // 3. Support time travel queries
         self.ctx
-            .register_listing_table(table_id, &data_path, listing_options, None, None)
+            .register_listing_table(&safe_table_id, &data_path, listing_options, None, None)
             .await
             .context("Failed to register listing table")?;
+
+        info!("Registered table {} as {} from {}", table_id, safe_table_id, data_path);
 
         Ok(())
     }

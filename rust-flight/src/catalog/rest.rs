@@ -27,6 +27,9 @@ pub struct RestCatalogClient {
 
     /// Request timeout
     timeout: Duration,
+
+    /// Service auth token (for internal requests)
+    service_token: Option<String>,
 }
 
 /// Table metadata response from the REST API.
@@ -166,7 +169,41 @@ impl RestCatalogClient {
             base_uri,
             prefix: config.prefix.clone(),
             timeout: Duration::from_secs(config.timeout_seconds),
+            service_token: None,
         })
+    }
+
+    /// Create a new REST catalog client with a service token for authentication.
+    pub fn with_token(config: &CatalogConfig, token: String) -> Result<Self> {
+        let mut client = Self::new(config)?;
+        client.service_token = Some(token);
+        Ok(client)
+    }
+
+    /// Set the authentication token for subsequent requests.
+    pub fn set_token(&mut self, token: Option<String>) {
+        self.service_token = token;
+    }
+
+    /// Build a request with optional authentication.
+    fn build_request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+        self.build_request_with_token(method, url, None)
+    }
+
+    /// Build a request with a specific token (overrides service token).
+    fn build_request_with_token(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        token: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let mut request = self.client.request(method, url);
+        // Use provided token or fall back to service token
+        let auth_token = token.map(String::from).or_else(|| self.service_token.clone());
+        if let Some(t) = auth_token {
+            request = request.header("Authorization", format!("Bearer {}", t));
+        }
+        request
     }
 
     /// Load table metadata including S3 credentials.
@@ -178,6 +215,16 @@ impl RestCatalogClient {
         namespace: &str,
         table: &str,
     ) -> Result<LoadTableResponse> {
+        self.load_table_with_token(namespace, table, None).await
+    }
+
+    /// Load table metadata with explicit authentication token.
+    pub async fn load_table_with_token(
+        &self,
+        namespace: &str,
+        table: &str,
+        token: Option<&str>,
+    ) -> Result<LoadTableResponse> {
         let url = format!(
             "{}/namespaces/{}/tables/{}",
             self.base_uri, namespace, table
@@ -186,8 +233,7 @@ impl RestCatalogClient {
         debug!("Loading table from REST API: {}", url);
 
         let response = self
-            .client
-            .get(&url)
+            .build_request_with_token(reqwest::Method::GET, &url, token)
             .send()
             .await
             .context("Failed to send request to REST catalog")?;
@@ -237,11 +283,15 @@ impl RestCatalogClient {
 
     /// List all namespaces.
     pub async fn list_namespaces(&self) -> Result<Vec<Vec<String>>> {
+        self.list_namespaces_with_token(None).await
+    }
+
+    /// List all namespaces with explicit authentication token.
+    pub async fn list_namespaces_with_token(&self, token: Option<&str>) -> Result<Vec<Vec<String>>> {
         let url = format!("{}/namespaces", self.base_uri);
 
         let response = self
-            .client
-            .get(&url)
+            .build_request_with_token(reqwest::Method::GET, &url, token)
             .send()
             .await
             .context("Failed to list namespaces")?;
@@ -258,11 +308,15 @@ impl RestCatalogClient {
 
     /// List tables in a namespace.
     pub async fn list_tables(&self, namespace: &str) -> Result<Vec<String>> {
+        self.list_tables_with_token(namespace, None).await
+    }
+
+    /// List tables in a namespace with explicit authentication token.
+    pub async fn list_tables_with_token(&self, namespace: &str, token: Option<&str>) -> Result<Vec<String>> {
         let url = format!("{}/namespaces/{}/tables", self.base_uri, namespace);
 
         let response = self
-            .client
-            .get(&url)
+            .build_request_with_token(reqwest::Method::GET, &url, token)
             .send()
             .await
             .context("Failed to list tables")?;
@@ -293,7 +347,7 @@ impl RestCatalogClient {
             self.base_uri, namespace, table
         );
 
-        let response = self.client.head(&url).send().await?;
+        let response = self.build_request(reqwest::Method::HEAD, &url).send().await?;
 
         Ok(response.status().is_success())
     }

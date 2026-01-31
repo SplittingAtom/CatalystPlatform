@@ -422,8 +422,9 @@ class IcebergRestAdapter:
             )
 
         # Convert partition specs
+        # Note: metadata.specs() returns a dict {spec_id: PartitionSpec}
         partition_specs = []
-        for spec in metadata.specs():
+        for spec in metadata.specs().values():
             part_fields = []
             for field in spec.fields:
                 transform_str = self._transform_to_string(field.transform)
