@@ -29,7 +29,7 @@ ui/src/
 │   ├── query/               # Query builder
 │   │   ├── query-tab.tsx    # Main query interface
 │   │   ├── table-tree.tsx   # Hierarchical table browser
-│   │   ├── sql-editor.tsx   # CodeMirror SQL editor
+│   │   ├── sql-editor.tsx   # CodeMirror SQL editor with backend toggle (Python/Rust)
 │   │   ├── tokyo-night-theme.ts # Custom CodeMirror theme
 │   │   ├── results-panel.tsx    # Query results display
 │   │   ├── create-table-dialog.tsx  # Create Table from query (CTAS)
@@ -876,6 +876,22 @@ Access at http://192.168.1.18:3000
 
 ```bash
 NEXT_PUBLIC_API_URL=http://192.168.1.18:8000
+NEXT_PUBLIC_RUST_API_URL=http://192.168.1.18:8817
 NEXT_PUBLIC_SUPABASE_URL=http://192.168.1.18:9999
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
 ```
+
+## Query Backend Toggle
+
+The SQL Editor includes a backend toggle allowing users to switch between:
+
+| Backend | Icon | Engine | Best For |
+|---------|------|--------|----------|
+| **DuckDB** | Cpu | DuckDB | Complex SQL, aggregations, CTAS, Views |
+| **DataFusion** | Zap | DataFusion | Large datasets, streaming results (tables only) |
+
+The toggle is located in the SQL Editor card header, before the Execute button.
+
+**DataFusion Limitations:**
+- Only SELECT queries on **tables** (Views not supported)
+- DDL/DML statements are blocked

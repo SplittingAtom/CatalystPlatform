@@ -1,17 +1,18 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2 } from "lucide-react";
+import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2, Cpu, Zap } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { executeSql, QueryResult, logWorkload, getCatalogTree, getFullTableInfo } from "@/lib/api";
+import { executeSql, executeSqlViaRust, QueryResult, logWorkload, getCatalogTree, getFullTableInfo } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
 import { CreateViewDialog } from "./create-view-dialog";
 import { SelectFieldsDialog } from "./select-fields-dialog";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { addToQueryHistory } from "./query-history";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
@@ -55,6 +56,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const [elapsedTime, setElapsedTime] = useState<number>(0);
   const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
   const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
+  const [queryBackend, setQueryBackend] = useState<"rest" | "rust">("rest");
   const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [columnPickerTable, setColumnPickerTable] = useState<string | null>(null);
   const [columnPickerColumns, setColumnPickerColumns] = useState<Array<{ name: string; type: string }>>([]);
@@ -272,7 +274,10 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     setQueryTime(null);
 
     const startTime = Date.now();
-    const response = await executeSql(sqlValue);
+    // Execute via selected backend
+    const response = queryBackend === "rust"
+      ? await executeSqlViaRust(sqlValue)
+      : await executeSql(sqlValue);
     const endTime = Date.now();
     const durationMs = endTime - startTime;
 
@@ -282,6 +287,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       logWorkload("query", "query_failed", {
         sql: sqlValue.substring(0, 100),
         error: response.error,
+        backend: queryBackend,
       });
       // Add to history even on error
       addToQueryHistory({
@@ -299,6 +305,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         sql: sqlValue.substring(0, 100),
         rows: response.data.row_count,
         duration_ms: durationMs,
+        backend: queryBackend,
       });
       // Add to history on success
       addToQueryHistory({
@@ -528,6 +535,51 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
                 )}
                 {copied ? "Copied" : "Copy"}
               </Button>
+              <div className="w-px h-6 bg-border mx-1" />
+              <TooltipProvider>
+                <div className="flex mr-1">
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setQueryBackend("rest")}
+                        className={`text-xs px-2 h-7 gap-1 rounded-r-none border ${
+                          queryBackend === "rest"
+                            ? "bg-blue-600 text-white hover:bg-blue-700 hover:text-white border-blue-600"
+                            : "text-muted-foreground border-input"
+                        }`}
+                      >
+                        <Cpu className="h-3 w-3" />
+                        DuckDB
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      <p>Python + DuckDB backend</p>
+                    </TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setQueryBackend("rust")}
+                        className={`text-xs px-2 h-7 gap-1 rounded-l-none border-l-0 border ${
+                          queryBackend === "rust"
+                            ? "bg-orange-500 text-white hover:bg-orange-600 hover:text-white border-orange-500"
+                            : "text-muted-foreground border-input"
+                        }`}
+                      >
+                        <Zap className="h-3 w-3" />
+                        DataFusion
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      <p>Rust + DataFusion backend (faster for large datasets)</p>
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
+              </TooltipProvider>
               <Button
                 onClick={handleExecute}
                 disabled={!sqlValue.trim() || loading}

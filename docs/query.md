@@ -284,15 +284,74 @@ ORDER BY t0.h DESC
 LIMIT 1000
 ```
 
+## Query Backend Toggle
+
+The SQL Editor includes a **backend toggle** in the toolbar that allows switching between two query execution engines:
+
+| Backend | Icon | Engine | Port | Best For |
+|---------|------|--------|------|----------|
+| **DuckDB** | Cpu | DuckDB | 8000 | Complex SQL, aggregations, CTAS, Views |
+| **DataFusion** | Zap | DataFusion | 8817 | Large datasets, streaming results (tables only) |
+
+### Backend Selection
+
+The toggle appears in the SQL Editor card header, between the Copy button and Execute button:
+
+```
+[Format] [Copy] | [DuckDB ▪] [DataFusion] | [Execute]
+```
+
+- **DuckDB (default)**: Uses the Python API with DuckDB. Supports all features including CTAS (Create Table As Select), Views, and complex SQL.
+- **DataFusion**: Uses the Rust Flight HTTP endpoint with DataFusion. Optimized for large datasets and high-performance queries. Only supports SELECT queries on tables (Views and DDL/DML are not supported).
+
+### When to Use Each Backend
+
+**Use DuckDB for:**
+- Creating tables from queries (CTAS)
+- Creating and querying Views
+- Complex aggregations and window functions
+- Queries with many JOINs
+- Full SQL feature support
+
+**Use DataFusion for:**
+- Large datasets (millions of rows)
+- Simple SELECT queries on **tables only**
+- Performance-critical queries
+- Streaming query results
+
+> **Note:** DataFusion does not support Views. If you query a View with DataFusion, you will get an error. Use DuckDB for any queries involving Views.
+
+### DataFusion Limitations
+
+The DataFusion backend has the following limitations:
+- **Tables only** - Views are not supported (use DuckDB for Views)
+- **Only SELECT queries** are allowed
+- DDL statements (CREATE, DROP, ALTER) are blocked
+- DML statements (INSERT, UPDATE, DELETE) are blocked
+- Maximum query length: 100KB
+
 ## SQL Execution
 
-Queries are executed using DuckDB against Iceberg tables:
+Queries are executed using DuckDB or DataFusion against Iceberg tables:
+
+### DuckDB Backend
 
 1. All Iceberg tables are loaded and converted to Arrow format
 2. Tables are registered as DuckDB views
-3. Table names are converted: `catalog.namespace.table` → `catalog_namespace_table`
-4. SQL is preprocessed to handle both formats
-5. Results are returned as JSON
+3. **Views are automatically expanded** to CTEs (Common Table Expressions)
+4. Table names are converted: `catalog.namespace.table` → `catalog_namespace_table`
+5. SQL is preprocessed to handle both formats
+6. Results are returned as JSON
+
+### DataFusion Backend
+
+1. SQL is parsed to extract table references
+2. Table metadata and S3 credentials are fetched from the Iceberg REST Catalog
+3. Parquet files are read directly from S3 using object_store
+4. Query is executed using DataFusion
+5. Results are converted to columnar JSON
+
+> **Important:** DataFusion only supports tables. Views are not resolved - querying a View will result in an error.
 
 ### Table Name Formats
 
