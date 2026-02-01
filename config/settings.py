@@ -864,6 +864,23 @@ def is_auth_enabled() -> bool:
     return is_feature_enabled("auth_enabled")
 
 
+def is_dev_super_admin_bypass() -> bool:
+    """
+    Check if dev super admin bypass is enabled.
+
+    When enabled AND auth is enabled:
+    - Login flow still works (UI can authenticate)
+    - API endpoints skip token validation
+    - All requests treated as super admin
+
+    This is for DEVELOPMENT ONLY. Never enable in production.
+
+    Returns:
+        True if dev_super_admin_bypass flag is enabled
+    """
+    return is_feature_enabled("dev_super_admin_bypass")
+
+
 def get_auth_config() -> AuthConfig:
     """
     Get the authentication configuration.

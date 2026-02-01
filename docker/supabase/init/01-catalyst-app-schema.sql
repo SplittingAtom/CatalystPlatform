@@ -1107,6 +1107,7 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('maintenance_mode', FALSE, 'Put the application in maintenance mode'),
     ('api_rate_limiting', TRUE, 'Enable API rate limiting'),
     ('auth_enabled', FALSE, 'Enable authentication and RBAC'),
+    ('dev_super_admin_bypass', FALSE, 'DEV ONLY: Skip API token validation, treat all requests as super admin'),
     ('gists_enabled', FALSE, 'Enable the Gists module'),
     ('scheduler_enabled', TRUE, 'Enable the Scheduler module')
 ON CONFLICT (flag_key) DO NOTHING;

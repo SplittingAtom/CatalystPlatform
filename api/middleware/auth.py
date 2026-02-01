@@ -8,7 +8,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from config.settings import is_auth_enabled, get_app_db_uri
+from config.settings import is_auth_enabled, is_dev_super_admin_bypass, get_app_db_uri
 from core.permissions import ANONYMOUS_USER
 from core.supabase_client import get_supabase_client
 from models.auth import AccessLevel, CurrentUser, PermissionMatrix
@@ -285,6 +285,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if is_public_endpoint(request.url.path):
             request.state.user = None
             return await call_next(request)
+
+        # Dev mode: bypass token validation, treat everyone as super admin
+        # Auth endpoints still work normally so login flow is preserved
+        if is_dev_super_admin_bypass():
+            # Still validate tokens on auth endpoints so login works
+            if not request.url.path.startswith("/auth"):
+                logger.debug("Dev super admin bypass: granting full access")
+                request.state.user = ANONYMOUS_USER
+                return await call_next(request)
 
         # Check if module allows anonymous access via endpoint security policy
         module = get_module_for_endpoint(request.url.path)
