@@ -20,6 +20,7 @@ import { autocompletion, CompletionContext, CompletionResult } from "@codemirror
 import { EditorView } from "@codemirror/view";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { tokyoNight } from "./tokyo-night-theme";
+import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
 import { useTheme } from "next-themes";
 
 type RightPanel = "history" | "saved" | null;
@@ -475,11 +476,35 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     customAutocompletion,
     customKeymap,
     EditorView.lineWrapping,
+    createSqlLinter(300),  // Real-time SQL syntax validation with 300ms debounce
+    lintGutter(),          // Gutter markers for lint errors
     EditorView.theme({
       "&": { fontSize: "14px" },
       ".cm-content": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" },
       ".cm-gutters": { minWidth: "40px" },
       "&.cm-focused": { outline: "none" },
+      // Linting styles
+      ".cm-lintRange-error": {
+        backgroundImage: "none",
+        textDecoration: "underline wavy #f7768e",
+        textUnderlineOffset: "3px",
+      },
+      ".cm-lint-marker-error": {
+        content: '""',
+        width: "6px",
+        height: "6px",
+        borderRadius: "50%",
+        backgroundColor: "#f7768e",
+        display: "inline-block",
+      },
+      ".cm-tooltip-lint": {
+        backgroundColor: "#1a1b26",
+        border: "1px solid #3b4261",
+        borderRadius: "4px",
+        padding: "4px 8px",
+        fontSize: "12px",
+        color: "#a9b1d6",
+      },
     }),
   ], [customAutocompletion, customKeymap]);
 

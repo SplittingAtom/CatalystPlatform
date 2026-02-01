@@ -115,6 +115,53 @@ const tokyoNightTheme = EditorView.theme(
       fontWeight: "bold",
       textDecoration: "none",
     },
+    // Linting styles
+    ".cm-lintRange-error": {
+      backgroundImage: "none",
+      textDecoration: "underline wavy",
+      textDecorationColor: colors.red,
+      textUnderlineOffset: "3px",
+    },
+    ".cm-lintRange-warning": {
+      backgroundImage: "none",
+      textDecoration: "underline wavy",
+      textDecorationColor: colors.yellow,
+      textUnderlineOffset: "3px",
+    },
+    ".cm-lint-marker-error": {
+      content: '""',
+      width: "6px",
+      height: "6px",
+      borderRadius: "50%",
+      backgroundColor: colors.red,
+      display: "inline-block",
+    },
+    ".cm-lint-marker-warning": {
+      content: '""',
+      width: "6px",
+      height: "6px",
+      borderRadius: "50%",
+      backgroundColor: colors.yellow,
+      display: "inline-block",
+    },
+    ".cm-tooltip-lint": {
+      backgroundColor: colors.bgDark,
+      border: `1px solid ${colors.border}`,
+      borderRadius: "4px",
+      padding: "4px 8px",
+      fontSize: "12px",
+      color: colors.fg,
+    },
+    ".cm-panel.cm-panel-lint": {
+      backgroundColor: colors.bgDark,
+      borderTop: `1px solid ${colors.border}`,
+    },
+    ".cm-panel.cm-panel-lint ul": {
+      maxHeight: "150px",
+    },
+    ".cm-panel.cm-panel-lint [aria-selected]": {
+      backgroundColor: colors.bgHighlight,
+    },
   },
   { dark: true }
 );
