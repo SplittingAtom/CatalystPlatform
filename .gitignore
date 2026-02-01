@@ -64,3 +64,4 @@ backups/*.sql
 backups/catalog/
 screenshot.mjs
 ui/screenshot.mjs
+.coordination/

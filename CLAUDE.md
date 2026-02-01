@@ -66,7 +66,8 @@ Catalyst uses a hybrid architecture with two data planes:
 |---------|------|-------------|
 | **Python API** | 8000 | REST API, Iceberg REST Catalog |
 | **Python Flight** | 8815 | Arrow Flight (Python, backward compat) |
-| **Rust Flight** | 8816 | Arrow Flight (Rust, high-performance) |
+| **Rust Flight** | 8816 | Arrow Flight (Rust, high-performance, gRPC) |
+| **Rust HTTP** | 8817 | HTTP REST API (browser access to Rust data plane) |
 | **UI** | 3000 | Next.js frontend |
 | **Supabase Auth** | 9999 | JWT authentication |
 | **Iceberg Catalog DB** | 5432 | PostgreSQL for Iceberg metadata |
@@ -338,3 +339,55 @@ All data endpoints return JSON with columnar data:
 - **API Logs**: `/tmp/api.log` - `tail -f /tmp/api.log`
 - **UI Logs**: `/tmp/ui.log` - `tail -f /tmp/ui.log`
 - Or use the Logs tab in the UI
+
+## Multi-Agent Coordination
+
+When multiple Claude Code agents work on Catalyst simultaneously, use the coordination system to avoid conflicts.
+
+### Before Restarting Services
+
+```bash
+# Option 1: Use coordinated restart script (recommended)
+./scripts/restart-api.sh "reason for restart"
+
+# Option 2: Manual coordination
+./scripts/coord.sh restart api "updating auth middleware"
+# ... restart the service ...
+./scripts/coord.sh ready api
+```
+
+### Before API-Dependent Operations
+
+```bash
+# Check if another agent is restarting the API
+./scripts/coord.sh status api
+
+# Or wait for API to be ready
+./scripts/coord.sh wait api
+```
+
+### Coordination Commands
+
+| Command | Description |
+|---------|-------------|
+| `./scripts/coord.sh restart <svc> "reason"` | Announce service restart |
+| `./scripts/coord.sh ready <svc>` | Mark service as ready |
+| `./scripts/coord.sh status <svc>` | Check service status |
+| `./scripts/coord.sh wait <svc>` | Wait for service to be ready |
+| `./scripts/coord.sh list` | List all service statuses |
+
+Services: `api`, `rust`, `db`, `ui`
+
+### Port Isolation for Parallel Work
+
+Run separate API instances to avoid conflicts:
+
+```bash
+# Agent working on backend (uses :8000)
+./scripts/restart-api.sh "backend changes" 8000
+
+# Agent working on frontend (stable API on :8001)
+./scripts/restart-api.sh "stable for UI testing" 8001
+```
+
+Status files are stored in `.coordination/` (gitignored).
