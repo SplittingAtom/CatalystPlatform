@@ -1,0 +1,738 @@
+//! HTTP server module for browser-based SQL query execution.
+//!
+//! This module provides an HTTP endpoint for executing SQL queries via DataFusion,
+//! allowing browsers to access the Rust data plane without gRPC/Flight.
+
+use axum::{
+    extract::State,
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    routing::post,
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::env;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tower_http::cors::CorsLayer;
+use tracing::{debug, error, info, warn};
+
+use arrow::array::Array;
+use crate::flight::auth::JwtValidator;
+use crate::query::executor::QueryExecutor;
+
+/// Request body for SQL query execution.
+#[derive(Debug, Deserialize)]
+pub struct SqlRequest {
+    /// SQL query to execute
+    sql: String,
+}
+
+/// Request body for SQL EXPLAIN.
+#[derive(Debug, Deserialize)]
+pub struct ExplainRequest {
+    /// SQL query to explain
+    sql: String,
+    /// Whether to use EXPLAIN ANALYZE (includes execution metrics)
+    #[serde(default)]
+    analyze: bool,
+}
+
+/// EXPLAIN result.
+#[derive(Debug, Serialize)]
+pub struct ExplainResult {
+    /// Query execution plan as text
+    plan: String,
+    /// Execution time in milliseconds (only for EXPLAIN ANALYZE)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_time_ms: Option<u64>,
+    /// Whether this was an EXPLAIN ANALYZE
+    analyze: bool,
+}
+
+/// Column information in the result schema.
+#[derive(Debug, Serialize)]
+pub struct ColumnInfo {
+    name: String,
+    #[serde(rename = "type")]
+    data_type: String,
+}
+
+/// Query execution result.
+#[derive(Debug, Serialize)]
+pub struct QueryResult {
+    /// Schema describing the columns
+    schema: Vec<ColumnInfo>,
+    /// Columnar data (column_name -> values)
+    data: HashMap<String, Vec<serde_json::Value>>,
+    /// Number of rows returned
+    row_count: usize,
+    /// Execution time in milliseconds
+    execution_time_ms: u64,
+}
+
+/// Error response.
+#[derive(Debug, Serialize)]
+struct ErrorResponse {
+    error: String,
+}
+
+/// Shared application state.
+#[derive(Clone)]
+pub struct AppState {
+    executor: Arc<RwLock<QueryExecutor>>,
+    jwt_validator: Option<Arc<JwtValidator>>,
+}
+
+/// Create the HTTP router for query execution.
+pub fn create_router(
+    executor: Arc<RwLock<QueryExecutor>>,
+    jwt_validator: Option<JwtValidator>,
+) -> Router {
+    let state = AppState {
+        executor,
+        jwt_validator: jwt_validator.map(Arc::new),
+    };
+
+    // Configure CORS with explicit allowed origins
+    let cors = build_cors_layer();
+
+    Router::new()
+        .route("/query", post(execute_sql))
+        .route("/explain", post(explain_sql))
+        .route("/health", axum::routing::get(health_check))
+        .layer(cors)
+        .with_state(state)
+}
+
+/// Build CORS layer with configured allowed origins.
+/// Reads CORS_ALLOWED_ORIGINS env var (comma-separated list) or defaults to localhost:3000.
+fn build_cors_layer() -> CorsLayer {
+    let origins_str = env::var("CORS_ALLOWED_ORIGINS")
+        .unwrap_or_else(|_| "http://localhost:3000,http://192.168.1.18:3000".to_string());
+
+    let allowed_origins: Vec<HeaderValue> = origins_str
+        .split(',')
+        .filter_map(|origin| {
+            origin.trim().parse::<HeaderValue>().ok().or_else(|| {
+                warn!("Invalid CORS origin: {}", origin);
+                None
+            })
+        })
+        .collect();
+
+    if allowed_origins.is_empty() {
+        warn!("No valid CORS origins configured, defaulting to localhost:3000");
+        CorsLayer::new()
+            .allow_origin("http://localhost:3000".parse::<HeaderValue>().unwrap())
+            .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+            .allow_headers([
+                axum::http::header::AUTHORIZATION,
+                axum::http::header::CONTENT_TYPE,
+            ])
+            .allow_credentials(true)
+    } else {
+        info!("CORS allowed origins: {:?}", allowed_origins);
+        CorsLayer::new()
+            .allow_origin(allowed_origins)
+            .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+            .allow_headers([
+                axum::http::header::AUTHORIZATION,
+                axum::http::header::CONTENT_TYPE,
+            ])
+            .allow_credentials(true)
+    }
+}
+
+/// Health check endpoint.
+async fn health_check() -> &'static str {
+    "OK"
+}
+
+/// Extract JWT token from Authorization header.
+fn extract_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(String::from)
+}
+
+/// Validate authentication if enabled.
+fn validate_auth(
+    headers: &HeaderMap,
+    validator: &Option<Arc<JwtValidator>>,
+) -> Result<Option<String>, (StatusCode, Json<ErrorResponse>)> {
+    let Some(validator) = validator else {
+        // Auth disabled
+        return Ok(extract_token(headers));
+    };
+
+    let token = extract_token(headers).ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorResponse {
+                error: "Missing Authorization header".to_string(),
+            }),
+        )
+    })?;
+
+    validator.validate(&token).map_err(|e| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorResponse {
+                error: format!("Token validation failed: {}", e),
+            }),
+        )
+    })?;
+
+    Ok(Some(token))
+}
+
+/// Convert Arrow DataType to string representation.
+fn arrow_type_to_string(data_type: &arrow::datatypes::DataType) -> String {
+    use arrow::datatypes::DataType;
+    match data_type {
+        DataType::Null => "null".to_string(),
+        DataType::Boolean => "boolean".to_string(),
+        DataType::Int8 => "int8".to_string(),
+        DataType::Int16 => "int16".to_string(),
+        DataType::Int32 => "int32".to_string(),
+        DataType::Int64 => "int64".to_string(),
+        DataType::UInt8 => "uint8".to_string(),
+        DataType::UInt16 => "uint16".to_string(),
+        DataType::UInt32 => "uint32".to_string(),
+        DataType::UInt64 => "uint64".to_string(),
+        DataType::Float16 => "float16".to_string(),
+        DataType::Float32 => "float32".to_string(),
+        DataType::Float64 => "float64".to_string(),
+        DataType::Timestamp(_, _) => "timestamp".to_string(),
+        DataType::Date32 => "date".to_string(),
+        DataType::Date64 => "date".to_string(),
+        DataType::Time32(_) => "time".to_string(),
+        DataType::Time64(_) => "time".to_string(),
+        DataType::Duration(_) => "duration".to_string(),
+        DataType::Interval(_) => "interval".to_string(),
+        DataType::Binary => "binary".to_string(),
+        DataType::FixedSizeBinary(_) => "binary".to_string(),
+        DataType::LargeBinary => "binary".to_string(),
+        DataType::Utf8 => "string".to_string(),
+        DataType::LargeUtf8 => "string".to_string(),
+        DataType::List(_) => "list".to_string(),
+        DataType::FixedSizeList(_, _) => "list".to_string(),
+        DataType::LargeList(_) => "list".to_string(),
+        DataType::Struct(_) => "struct".to_string(),
+        DataType::Union(_, _) => "union".to_string(),
+        DataType::Dictionary(_, _) => "dictionary".to_string(),
+        DataType::Decimal128(_, _) => "decimal".to_string(),
+        DataType::Decimal256(_, _) => "decimal".to_string(),
+        DataType::Map(_, _) => "map".to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+/// Convert Arrow array to JSON values.
+fn array_to_json_values(
+    array: &dyn arrow::array::Array,
+) -> Vec<serde_json::Value> {
+    use arrow::array::*;
+    use arrow::datatypes::DataType;
+    use serde_json::Value;
+
+    let len = array.len();
+    let mut values = Vec::with_capacity(len);
+
+    match array.data_type() {
+        DataType::Null => {
+            for _ in 0..len {
+                values.push(Value::Null);
+            }
+        }
+        DataType::Boolean => {
+            let arr = array.as_any().downcast_ref::<BooleanArray>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Bool(arr.value(i)));
+                }
+            }
+        }
+        DataType::Int8 => {
+            let arr = array.as_any().downcast_ref::<Int8Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::Int16 => {
+            let arr = array.as_any().downcast_ref::<Int16Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::Int32 => {
+            let arr = array.as_any().downcast_ref::<Int32Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::Int64 => {
+            let arr = array.as_any().downcast_ref::<Int64Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::UInt8 => {
+            let arr = array.as_any().downcast_ref::<UInt8Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::UInt16 => {
+            let arr = array.as_any().downcast_ref::<UInt16Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::UInt32 => {
+            let arr = array.as_any().downcast_ref::<UInt32Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::UInt64 => {
+            let arr = array.as_any().downcast_ref::<UInt64Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::Number(arr.value(i).into()));
+                }
+            }
+        }
+        DataType::Float32 => {
+            let arr = array.as_any().downcast_ref::<Float32Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    let v = arr.value(i) as f64;
+                    values.push(serde_json::Number::from_f64(v)
+                        .map(Value::Number)
+                        .unwrap_or(Value::Null));
+                }
+            }
+        }
+        DataType::Float64 => {
+            let arr = array.as_any().downcast_ref::<Float64Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    let v = arr.value(i);
+                    values.push(serde_json::Number::from_f64(v)
+                        .map(Value::Number)
+                        .unwrap_or(Value::Null));
+                }
+            }
+        }
+        DataType::Utf8 => {
+            let arr = array.as_any().downcast_ref::<StringArray>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::String(arr.value(i).to_string()));
+                }
+            }
+        }
+        DataType::LargeUtf8 => {
+            let arr = array.as_any().downcast_ref::<LargeStringArray>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::String(arr.value(i).to_string()));
+                }
+            }
+        }
+        DataType::Date32 => {
+            let arr = array.as_any().downcast_ref::<Date32Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    // Convert days since epoch to date string
+                    let days = arr.value(i);
+                    let date = chrono::NaiveDate::from_num_days_from_ce_opt(days + 719163);
+                    values.push(date
+                        .map(|d| Value::String(d.to_string()))
+                        .unwrap_or(Value::Null));
+                }
+            }
+        }
+        DataType::Date64 => {
+            let arr = array.as_any().downcast_ref::<Date64Array>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    // Convert milliseconds since epoch to date string
+                    let ms = arr.value(i);
+                    let dt = chrono::DateTime::from_timestamp_millis(ms);
+                    values.push(dt
+                        .map(|d| Value::String(d.format("%Y-%m-%d").to_string()))
+                        .unwrap_or(Value::Null));
+                }
+            }
+        }
+        DataType::Timestamp(_, _) => {
+            // Handle timestamps by converting to string
+            let arr = array.as_any().downcast_ref::<TimestampMicrosecondArray>();
+            if let Some(arr) = arr {
+                for i in 0..len {
+                    if arr.is_null(i) {
+                        values.push(Value::Null);
+                    } else {
+                        let us = arr.value(i);
+                        let dt = chrono::DateTime::from_timestamp_micros(us);
+                        values.push(dt
+                            .map(|d| Value::String(d.to_rfc3339()))
+                            .unwrap_or(Value::Null));
+                    }
+                }
+            } else {
+                // Try other timestamp types
+                for i in 0..len {
+                    if array.is_null(i) {
+                        values.push(Value::Null);
+                    } else {
+                        values.push(Value::String("<timestamp>".to_string()));
+                    }
+                }
+            }
+        }
+        DataType::Decimal128(_, scale) => {
+            let arr = array.as_any().downcast_ref::<Decimal128Array>().unwrap();
+            let scale = *scale as i32;
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    let v = arr.value(i);
+                    // Convert to f64 with proper scale
+                    let f = v as f64 / 10_f64.powi(scale);
+                    values.push(serde_json::Number::from_f64(f)
+                        .map(Value::Number)
+                        .unwrap_or(Value::Null));
+                }
+            }
+        }
+        _ => {
+            // Fallback: convert to string representation
+            for i in 0..len {
+                if array.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::String("<complex>".to_string()));
+                }
+            }
+        }
+    }
+
+    values
+}
+
+/// Maximum query length in bytes (100KB).
+const MAX_QUERY_LENGTH: usize = 100_000;
+
+/// SQL keywords that are blocked via HTTP endpoint (DDL/DML).
+/// Only SELECT queries are allowed.
+const BLOCKED_SQL_KEYWORDS: &[&str] = &[
+    "DROP", "DELETE", "TRUNCATE", "ALTER", "CREATE", "INSERT", "UPDATE",
+    "GRANT", "REVOKE", "VACUUM", "ANALYZE",
+];
+
+/// Validate SQL query for safety.
+fn validate_sql(sql: &str) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    // Check length
+    if sql.len() > MAX_QUERY_LENGTH {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: format!("Query exceeds maximum length ({} bytes)", MAX_QUERY_LENGTH),
+            }),
+        ));
+    }
+
+    // Check for blocked keywords (DDL/DML)
+    let sql_upper = sql.to_uppercase();
+    let first_word = sql_upper.split_whitespace().next().unwrap_or("");
+
+    for keyword in BLOCKED_SQL_KEYWORDS {
+        if first_word == *keyword {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    error: format!("DDL/DML statement '{}' not allowed via HTTP endpoint. Only SELECT queries are permitted.", keyword),
+                }),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Sanitize error message for client response.
+/// Prevents leaking internal details while providing useful feedback.
+fn sanitize_error(error: &str) -> String {
+    let error_lower = error.to_lowercase();
+
+    if error_lower.contains("table not found") || error_lower.contains("relation") && error_lower.contains("does not exist") {
+        "Table not found".to_string()
+    } else if error_lower.contains("permission denied") || error_lower.contains("access denied") {
+        "Access denied".to_string()
+    } else if error_lower.contains("column") && error_lower.contains("not found") {
+        "Column not found".to_string()
+    } else if error_lower.contains("syntax error") {
+        "SQL syntax error".to_string()
+    } else if error_lower.contains("timeout") {
+        "Query timed out".to_string()
+    } else if error_lower.contains("connection") {
+        "Database connection error".to_string()
+    } else {
+        // Generic message for unknown errors
+        "Query execution failed".to_string()
+    }
+}
+
+/// Execute SQL query and return results as JSON.
+async fn execute_sql(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SqlRequest>,
+) -> Result<Json<QueryResult>, (StatusCode, Json<ErrorResponse>)> {
+    // Validate authentication
+    let token = validate_auth(&headers, &state.jwt_validator)?;
+
+    let sql = request.sql.trim();
+    if sql.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "Empty SQL query".to_string(),
+            }),
+        ));
+    }
+
+    // Validate SQL for safety (block DDL/DML, check length)
+    validate_sql(sql)?;
+
+    info!("HTTP query: {}", sql);
+    let start = std::time::Instant::now();
+
+    // Execute the query
+    let batches = {
+        let mut executor = state.executor.write().await;
+        executor
+            .execute_sql_with_token(sql, token.as_deref())
+            .await
+            .map_err(|e| {
+                let error_str = e.to_string();
+                error!("Query execution failed: {}", error_str);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: sanitize_error(&error_str),
+                    }),
+                )
+            })?
+    };
+
+    let execution_time_ms = start.elapsed().as_millis() as u64;
+
+    // Convert Arrow batches to columnar JSON
+    let mut schema = Vec::new();
+    let mut data: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+    let mut row_count = 0;
+
+    // Extract schema from first batch
+    if let Some(first_batch) = batches.first() {
+        for field in first_batch.schema().fields() {
+            schema.push(ColumnInfo {
+                name: field.name().clone(),
+                data_type: arrow_type_to_string(field.data_type()),
+            });
+            data.insert(field.name().clone(), Vec::new());
+        }
+    }
+
+    // Extract data from all batches
+    for batch in &batches {
+        row_count += batch.num_rows();
+        for (i, field) in batch.schema().fields().iter().enumerate() {
+            let column = batch.column(i);
+            let values = array_to_json_values(column.as_ref());
+            if let Some(col_data) = data.get_mut(field.name()) {
+                col_data.extend(values);
+            }
+        }
+    }
+
+    debug!(
+        "Query returned {} rows in {}ms",
+        row_count, execution_time_ms
+    );
+
+    Ok(Json(QueryResult {
+        schema,
+        data,
+        row_count,
+        execution_time_ms,
+    }))
+}
+
+/// Get execution plan for SQL query.
+async fn explain_sql(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ExplainRequest>,
+) -> Result<Json<ExplainResult>, (StatusCode, Json<ErrorResponse>)> {
+    // Validate authentication
+    let token = validate_auth(&headers, &state.jwt_validator)?;
+
+    let sql = request.sql.trim();
+    if sql.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "Empty SQL query".to_string(),
+            }),
+        ));
+    }
+
+    // Validate SQL for safety (block DDL/DML, check length)
+    validate_sql(sql)?;
+
+    // Build EXPLAIN query
+    let explain_prefix = if request.analyze {
+        "EXPLAIN ANALYZE"
+    } else {
+        "EXPLAIN"
+    };
+    let explain_sql = format!("{} {}", explain_prefix, sql);
+
+    info!("HTTP explain: {}", explain_sql);
+    let start = std::time::Instant::now();
+
+    // Execute the EXPLAIN query
+    let batches = {
+        let mut executor = state.executor.write().await;
+        executor
+            .execute_sql_with_token(&explain_sql, token.as_deref())
+            .await
+            .map_err(|e| {
+                let error_str = e.to_string();
+                error!("Explain execution failed: {}", error_str);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: sanitize_error(&error_str),
+                    }),
+                )
+            })?
+    };
+
+    let execution_time_ms = start.elapsed().as_millis() as u64;
+
+    // Extract plan text from result batches
+    // DataFusion EXPLAIN returns two columns: plan_type (logical/physical) and plan (text)
+    let mut plan_sections: Vec<String> = Vec::new();
+
+    for batch in &batches {
+        // DataFusion returns (plan_type, plan) - we need column 1 for the actual plan
+        let plan_col_idx = if batch.num_columns() > 1 { 1 } else { 0 };
+        let type_col_idx = 0;
+
+        let plan_column = batch.column(plan_col_idx);
+        let type_column = if batch.num_columns() > 1 {
+            Some(batch.column(type_col_idx))
+        } else {
+            None
+        };
+
+        // Extract plan text
+        if let Some(plan_array) = plan_column.as_any().downcast_ref::<arrow::array::StringArray>() {
+            let type_array = type_column.and_then(|c| c.as_any().downcast_ref::<arrow::array::StringArray>());
+
+            for i in 0..plan_array.len() {
+                if !plan_array.is_null(i) {
+                    let plan_text = plan_array.value(i);
+                    // Include plan type header if available
+                    if let Some(types) = type_array {
+                        if !types.is_null(i) {
+                            let plan_type = types.value(i);
+                            plan_sections.push(format!("== {} ==\n{}", plan_type.to_uppercase(), plan_text));
+                        } else {
+                            plan_sections.push(plan_text.to_string());
+                        }
+                    } else {
+                        plan_sections.push(plan_text.to_string());
+                    }
+                }
+            }
+        } else if let Some(plan_array) = plan_column.as_any().downcast_ref::<arrow::array::LargeStringArray>() {
+            for i in 0..plan_array.len() {
+                if !plan_array.is_null(i) {
+                    plan_sections.push(plan_array.value(i).to_string());
+                }
+            }
+        }
+    }
+
+    let plan = plan_sections.join("\n\n");
+
+    debug!(
+        "Explain returned {} sections in {}ms",
+        plan_sections.len(),
+        execution_time_ms
+    );
+
+    Ok(Json(ExplainResult {
+        plan,
+        execution_time_ms: if request.analyze {
+            Some(execution_time_ms)
+        } else {
+            None
+        },
+        analyze: request.analyze,
+    }))
+}

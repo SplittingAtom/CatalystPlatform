@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2, Cpu, Zap } from "lucide-react";
+import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2, Cpu, Zap, FileSearch } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,6 +12,7 @@ import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
 import { CreateViewDialog } from "./create-view-dialog";
 import { SelectFieldsDialog } from "./select-fields-dialog";
+import { ExplainDialog } from "./explain-dialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { addToQueryHistory } from "./query-history";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
@@ -57,6 +58,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const [elapsedTime, setElapsedTime] = useState<number>(0);
   const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
   const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
+  const [explainDialogOpen, setExplainDialogOpen] = useState(false);
   const [queryBackend, setQueryBackend] = useState<"rest" | "rust">("rest");
   const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [columnPickerTable, setColumnPickerTable] = useState<string | null>(null);
@@ -606,6 +608,16 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
                 </div>
               </TooltipProvider>
               <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setExplainDialogOpen(true)}
+                disabled={!sqlValue.trim()}
+                title="Show Execution Plan"
+              >
+                <FileSearch className="h-4 w-4 mr-1" />
+                Explain
+              </Button>
+              <Button
                 onClick={handleExecute}
                 disabled={!sqlValue.trim() || loading}
                 size="sm"
@@ -716,6 +728,14 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         columns={columnPickerColumns}
         onInsert={handleInsertColumns}
         mode="columns-only"
+      />
+
+      {/* Explain Dialog */}
+      <ExplainDialog
+        open={explainDialogOpen}
+        onOpenChange={setExplainDialogOpen}
+        sql={sqlValue}
+        backend={queryBackend}
       />
     </div>
   );

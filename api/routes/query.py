@@ -76,6 +76,19 @@ class SQLQueryRequest(BaseModel):
     sql: str
 
 
+class ExplainRequest(BaseModel):
+    """Request for SQL EXPLAIN query."""
+    sql: str
+    analyze: bool = False
+
+
+class ExplainResponse(BaseModel):
+    """Response from SQL EXPLAIN query."""
+    plan: str
+    execution_time_ms: Optional[float] = None
+    analyze: bool
+
+
 class QueryRequest(BaseModel):
     """Request for table query with filters."""
     table_identifier: str
@@ -204,6 +217,172 @@ async def execute_sql_query(request: SQLQueryRequest):
         raise HTTPException(status_code=500, detail=str(e))
     except Exception as e:
         logger.error(f"Query error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _execute_explain_sync(catalog: Catalog, sql: str, analyze: bool) -> dict:
+    """Execute EXPLAIN query synchronously (runs in thread pool)."""
+    import duckdb
+    from config.settings import get_duckdb_config
+    from core.query import (
+        _get_available_views,
+        _expand_view_references,
+        _extract_table_references,
+        _extract_timestamp_filters,
+    )
+
+    duckdb_config = get_duckdb_config()
+
+    # Expand view references before processing
+    available_views = _get_available_views()
+    expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
+
+    if expanded_sql != sql:
+        sql = expanded_sql
+
+    con = duckdb.connect()
+    start_time = time.perf_counter()
+
+    try:
+        # Configure DuckDB memory and performance settings
+        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
+        if duckdb_config.threads > 0:
+            con.execute(f"SET threads={duckdb_config.threads}")
+        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
+
+        # Check if SQL appears to reference any tables
+        sql_upper = sql.upper()
+        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
+
+        # Start with tables referenced by views
+        referenced_tables: set[str] = set(tables_from_views)
+
+        if has_table_refs:
+            try:
+                available_tables: set[str] = set()
+                for namespace in catalog.list_namespaces():
+                    for table_name in catalog.list_tables(namespace):
+                        available_tables.add(f"{namespace}.{table_name}".lower())
+
+                referenced_tables = _extract_table_references(sql, available_tables)
+            except Exception as e:
+                logger.warning(f"Error enumerating catalog tables: {e}")
+
+        created_databases: set[str] = set()
+        created_schemas: set[str] = set()
+
+        # Load only referenced tables
+        for full_table_name in referenced_tables:
+            parts = full_table_name.split(".")
+            if len(parts) != 3:
+                continue
+
+            db_name, schema_name, table_name = parts
+
+            if db_name not in created_databases:
+                con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
+                created_databases.add(db_name)
+
+            schema_key = f"{db_name}.{schema_name}"
+            if schema_key not in created_schemas:
+                con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
+                created_schemas.add(schema_key)
+
+            try:
+                iceberg_table = catalog.get_table(full_table_name)
+                schema = iceberg_table.schema()
+                column_names = {field.name for field in schema.fields}
+                row_filter = _extract_timestamp_filters(sql, column_names)
+
+                if row_filter is not None:
+                    scan = iceberg_table.scan(row_filter=row_filter)
+                else:
+                    scan = iceberg_table.scan()
+
+                arrow_table = scan.to_arrow()
+                temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
+                con.register(temp_name, arrow_table)
+                con.execute(
+                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
+                    f"AS SELECT * FROM {temp_name}"
+                )
+                con.execute(f"DROP VIEW {temp_name}")
+            except Exception as e:
+                logger.error(f"Failed to load table {full_table_name}: {e}")
+                raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
+
+        # Execute EXPLAIN (or EXPLAIN ANALYZE)
+        explain_prefix = "EXPLAIN ANALYZE" if analyze else "EXPLAIN"
+        explain_sql = f"{explain_prefix} {sql}"
+        result = con.execute(explain_sql).fetchall()
+
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
+
+        # Combine all rows of the plan into a single string
+        # DuckDB EXPLAIN returns (explain_key, explain_value) tuples
+        # We want the explain_value (index 1) which contains the plan text
+        plan_lines = [str(row[1]) if len(row) > 1 else str(row[0]) for row in result]
+        plan = "\n".join(plan_lines)
+
+        return {
+            "plan": plan,
+            "execution_time_ms": round(execution_time_ms, 2) if analyze else None,
+            "analyze": analyze,
+        }
+    finally:
+        con.close()
+
+
+MAX_QUERY_LENGTH = 100_000  # 100KB limit
+
+# SQL keywords that are blocked (DDL/DML). Only SELECT queries are allowed.
+BLOCKED_SQL_KEYWORDS = {
+    "DROP", "DELETE", "TRUNCATE", "ALTER", "CREATE", "INSERT", "UPDATE",
+    "GRANT", "REVOKE", "VACUUM",
+}
+
+
+@router.post("/explain", response_model=ExplainResponse)
+async def explain_sql_query(request: ExplainRequest):
+    """Get the execution plan for a SQL query.
+
+    Returns the query plan from DuckDB. Use `analyze=true` to get actual
+    execution metrics (EXPLAIN ANALYZE).
+
+    The query runs in a thread pool to avoid blocking other requests.
+    """
+    sql = request.sql.strip()
+    if not sql:
+        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
+
+    if len(request.sql) > MAX_QUERY_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
+        )
+
+    # Block DDL/DML statements
+    first_word = sql.upper().split()[0] if sql.split() else ""
+    if first_word in BLOCKED_SQL_KEYWORDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
+        )
+
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            functools.partial(_execute_explain_sync, catalog, request.sql, request.analyze)
+        )
+        return result
+    except RuntimeError as e:
+        logger.error(f"Explain failed (table loading): {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.error(f"Explain error: {e}")
         raise HTTPException(status_code=400, detail=str(e))
 
 

@@ -266,6 +266,100 @@ export async function executeSql(sql: string) {
   });
 }
 
+// Rust Flight HTTP API (high-performance data plane)
+const RUST_API_BASE = process.env.NEXT_PUBLIC_RUST_API_URL || "http://localhost:8817";
+
+/**
+ * Execute SQL via Rust Flight HTTP endpoint.
+ * Uses DataFusion for query execution - handles large datasets better than Python.
+ */
+export async function executeSqlViaRust(sql: string): Promise<ApiResponse<QueryResult>> {
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+
+    // Add auth token if available
+    if (globalAuthToken) {
+      headers["Authorization"] = `Bearer ${globalAuthToken}`;
+    }
+
+    const response = await fetch(`${RUST_API_BASE}/query`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sql }),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => null);
+      const errorMessage = errorData?.error || `HTTP ${response.status}`;
+      return { error: errorMessage };
+    }
+
+    const data = await response.json();
+    // Map execution_time_ms to match Python API response format
+    return {
+      data: {
+        schema: data.schema.map((col: { name: string; type: string }) => ({
+          name: col.name,
+          type: col.type,
+        })),
+        data: data.data,
+        row_count: data.row_count,
+        execution_time_ms: data.execution_time_ms,
+      },
+    };
+  } catch (error) {
+    return { error: String(error) };
+  }
+}
+
+// EXPLAIN Query
+export interface ExplainResult {
+  plan: string;
+  execution_time_ms?: number;
+  analyze: boolean;
+}
+
+export async function explainSql(sql: string, analyze = false): Promise<ApiResponse<ExplainResult>> {
+  return fetchApi<ExplainResult>("/query/explain", {
+    method: "POST",
+    body: JSON.stringify({ sql, analyze }),
+  });
+}
+
+/**
+ * Get execution plan via Rust DataFusion HTTP endpoint.
+ */
+export async function explainSqlViaRust(sql: string, analyze = false): Promise<ApiResponse<ExplainResult>> {
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+
+    if (globalAuthToken) {
+      headers["Authorization"] = `Bearer ${globalAuthToken}`;
+    }
+
+    const response = await fetch(`${RUST_API_BASE}/explain`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sql, analyze }),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => null);
+      const errorMessage = errorData?.error || `HTTP ${response.status}`;
+      return { error: errorMessage };
+    }
+
+    const data = await response.json();
+    return { data };
+  } catch (error) {
+    return { error: String(error) };
+  }
+}
+
 // Create Table As Select (CTAS)
 export interface PartitionFieldDefinition {
   source_column: string;
@@ -1601,4 +1695,78 @@ export async function getTableDataWithTimeTravel(
   return fetchApi<QueryResult & { total_count: number }>(
     `/data/${catalog}/${namespace}/${tableName}${query ? `?${query}` : ""}`
   );
+}
+
+// ============================================================================
+// Personal API Keys
+// ============================================================================
+
+import type {
+  PersonalApiKey,
+  PersonalApiKeyCreate,
+  PersonalApiKeyWithKey,
+  PersonalApiKeyListResponse,
+} from "@/types/api-keys";
+
+// UUID validation for API key IDs
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUUID(id: string): boolean {
+  return UUID_REGEX.test(id);
+}
+
+/**
+ * List all personal API keys for the current user.
+ */
+export async function listPersonalApiKeys() {
+  return fetchApi<PersonalApiKeyListResponse>("/api-keys");
+}
+
+/**
+ * Create a new personal API key.
+ * The full key is only returned once - store it securely!
+ */
+export async function createPersonalApiKey(data: PersonalApiKeyCreate) {
+  return fetchApi<PersonalApiKeyWithKey>("/api-keys", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+/**
+ * Get details of a specific personal API key.
+ * Note: The actual key value is not returned.
+ */
+export async function getPersonalApiKey(keyId: string) {
+  if (!isValidUUID(keyId)) {
+    return { error: "Invalid key ID format" };
+  }
+  return fetchApi<PersonalApiKey>(`/api-keys/${keyId}`);
+}
+
+/**
+ * Rotate an existing API key.
+ * Generates a new key secret; the old key immediately becomes invalid.
+ * The new key is only returned once - store it securely!
+ */
+export async function rotatePersonalApiKey(keyId: string) {
+  if (!isValidUUID(keyId)) {
+    return { error: "Invalid key ID format" };
+  }
+  return fetchApi<PersonalApiKeyWithKey>(`/api-keys/${keyId}/rotate`, {
+    method: "POST",
+  });
+}
+
+/**
+ * Revoke (delete) a personal API key.
+ * This action cannot be undone.
+ */
+export async function revokePersonalApiKey(keyId: string) {
+  if (!isValidUUID(keyId)) {
+    return { error: "Invalid key ID format" };
+  }
+  return fetchApi<{ success: boolean }>(`/api-keys/${keyId}`, {
+    method: "DELETE",
+  });
 }
