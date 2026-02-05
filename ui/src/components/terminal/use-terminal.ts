@@ -16,12 +16,19 @@ function toWsUrl(httpUrl: string): string {
   return httpUrl.replace(/^http/, "ws");
 }
 
-/** Build a ttyd resize message (command byte 2 + JSON payload). */
+// ttyd protocol uses ASCII character command bytes:
+// Client->Server: '0' (0x30) = input, '1' (0x31) = resize
+// Server->Client: '0' (0x30) = output, '1' (0x31) = window title, '2' (0x32) = options
+const TTYD_INPUT = 0x30; // ASCII '0'
+const TTYD_RESIZE = 0x31; // ASCII '1'
+const TTYD_OUTPUT = 0x30; // ASCII '0'
+
+/** Build a ttyd resize message (command byte '1' + JSON payload). */
 function buildResizeMessage(cols: number, rows: number): ArrayBuffer {
   const encoder = new TextEncoder();
   const payload = encoder.encode(JSON.stringify({ columns: cols, rows: rows }));
   const buf = new Uint8Array(payload.length + 1);
-  buf[0] = 2;
+  buf[0] = TTYD_RESIZE;
   buf.set(payload, 1);
   return buf.buffer;
 }
@@ -89,10 +96,11 @@ export function useTerminal(containerRef: React.RefObject<HTMLDivElement | null>
       if (!mountedRef.current) return;
       if (event.data instanceof ArrayBuffer) {
         const data = new Uint8Array(event.data);
-        if (data.length > 0 && data[0] === 1) {
-          // Output data (command byte 1)
+        if (data.length > 0 && data[0] === TTYD_OUTPUT) {
+          // Output data (ttyd command byte '0')
           term.write(data.slice(1));
         }
+        // Ignore window title (0x31) and options (0x32) messages
       } else if (typeof event.data === "string") {
         term.write(event.data);
       }
@@ -136,7 +144,7 @@ export function useTerminal(containerRef: React.RefObject<HTMLDivElement | null>
       if (ws.readyState === WebSocket.OPEN) {
         const encoded = new TextEncoder().encode(data);
         const buf = new Uint8Array(encoded.length + 1);
-        buf[0] = 0; // input command
+        buf[0] = TTYD_INPUT; // ttyd input command byte '0'
         buf.set(encoded, 1);
         ws.send(buf.buffer);
       }

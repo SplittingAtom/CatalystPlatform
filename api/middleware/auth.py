@@ -134,6 +134,7 @@ PUBLIC_ENDPOINTS = {
     "/auth/webhook/password-changed",  # Supabase webhook for password changes
     "/metrics",
     "/terminal/status",
+    "/terminal/ws",
 }
 
 # Prefixes for public share links (analytics module)

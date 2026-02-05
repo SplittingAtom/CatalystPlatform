@@ -287,6 +287,8 @@ services:
       dockerfile: Dockerfile
     container_name: catalyst-terminal
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:7681:7681"   # Only localhost — auth handled by API proxy
     networks:
       - catalyst-network
     volumes:

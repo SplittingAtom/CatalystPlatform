@@ -26,7 +26,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/terminal", tags=["Terminal"])
 
-TTYD_WS_URL = "ws://terminal:7681/ws"
+import os
+
+TTYD_WS_URL = os.environ.get("TTYD_WS_URL", "ws://localhost:7681/ws")
 MAX_CLIENT_MESSAGE_SIZE = 1_048_576  # 1MB
 
 
@@ -71,7 +73,8 @@ async def terminal_status():
 
     try:
         async with httpx.AsyncClient() as client:
-            resp = await client.get("http://terminal:7681/", timeout=3)
+            health_url = TTYD_WS_URL.replace("ws://", "http://").replace("/ws", "/")
+            resp = await client.get(health_url, timeout=3)
             healthy = resp.status_code == 200
     except Exception:
         healthy = False
@@ -124,13 +127,16 @@ async def terminal_ws(websocket: WebSocket):
     user_email = payload.get("email", "unknown")
     logger.info(f"Terminal session started for {user_email}")
 
-    # Connect to ttyd
+    # Connect to ttyd (requires 'tty' subprotocol)
     try:
         ttyd_ws = await ws_connect(
             TTYD_WS_URL,
             additional_headers={"Origin": "http://localhost"},
+            subprotocols=["tty"],
             max_size=MAX_CLIENT_MESSAGE_SIZE,
         )
+        # Complete ttyd auth handshake (no auth configured, send empty token)
+        await ttyd_ws.send(json.dumps({"AuthToken": ""}))
     except Exception as e:
         logger.error(f"Failed to connect to ttyd: {e}")
         await websocket.send_text("\r\nError: Terminal container is not available.\r\n")
