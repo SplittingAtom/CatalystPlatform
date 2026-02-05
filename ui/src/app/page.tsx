@@ -34,6 +34,7 @@ import { BiTab } from "@/components/bi/bi-tab";
 import { FunctionsTab } from "@/components/functions";
 import { SchedulerTab } from "@/components/scheduler/scheduler-tab";
 import { StorageBreakdownDialog } from "@/components/storage";
+import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
 import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -47,6 +48,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import type { Module } from "@/types/auth";
+import { AppInitSkeleton } from "@/components/ui/loading-skeletons";
 
 const STORAGE_KEY = "catalyst-active-tab";
 const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "logs", "scheduler"];
@@ -74,6 +76,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<string>("home");
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [storageDialogOpen, setStorageDialogOpen] = useState(false);
+  const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
 
   const openGistsWindow = () => {
     const width = 1200;
@@ -150,6 +153,30 @@ export default function Home() {
     return () => clearInterval(interval);
   }, []);
 
+  // Global keyboard shortcut: ? opens keyboard shortcuts dialog
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      // Don't trigger when typing in inputs, textareas, or contenteditable
+      const target = e.target as HTMLElement;
+      if (
+        target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable ||
+        target.closest("[role='textbox']")
+      ) {
+        return;
+      }
+
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsDialogOpen(true);
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   // Count workload tabs that are accessible
   const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "functions"].filter(
     (tab) => accessibleTabs.includes(tab)
@@ -167,11 +194,7 @@ export default function Home() {
 
   // Show loading while checking auth
   if (isLoading) {
-    return (
-      <div className="h-screen flex items-center justify-center bg-background">
-        <div className="animate-pulse text-muted-foreground">Loading...</div>
-      </div>
-    );
+    return <AppInitSkeleton />;
   }
 
   // Don't render if auth is required and user is not logged in
@@ -420,6 +443,12 @@ export default function Home() {
       <StorageBreakdownDialog
         open={storageDialogOpen}
         onOpenChange={setStorageDialogOpen}
+      />
+
+      {/* Keyboard Shortcuts Dialog */}
+      <KeyboardShortcutsDialog
+        open={shortcutsDialogOpen}
+        onOpenChange={setShortcutsDialogOpen}
       />
     </Tabs>
   );

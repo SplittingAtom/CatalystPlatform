@@ -9,6 +9,7 @@ import { CreateDashboardDialog } from "./create-dashboard-dialog";
 import { DashboardSearch } from "./dashboard-search";
 import { listDashboards, deleteDashboard, duplicateDashboard, updateDashboard } from "@/lib/bi-api";
 import type { DashboardSummary } from "@/types/bi";
+import { CardGridSkeleton } from "@/components/ui/loading-skeletons";
 
 type View = "list" | "edit";
 
@@ -143,8 +144,8 @@ export function BiTab() {
       {/* Content */}
       <div className="flex-1 overflow-auto">
         {isLoading ? (
-          <div className="flex items-center justify-center h-64">
-            <div className="text-muted-foreground">Loading dashboards...</div>
+          <div className="px-1">
+            <CardGridSkeleton count={4} />
           </div>
         ) : error ? (
           <div className="flex items-center justify-center h-64">

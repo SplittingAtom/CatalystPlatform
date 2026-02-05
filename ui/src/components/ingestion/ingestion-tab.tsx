@@ -13,6 +13,7 @@ import { BulkUpload } from "./bulk-upload";
 import { TableSelector } from "./table-selector";
 import { ServerSourceIngestion } from "./server-source-ingestion";
 import { ScheduledIngestions } from "./scheduled-ingestions";
+import { TableSkeleton } from "@/components/ui/loading-skeletons";
 
 function SingleFileUpload() {
   const [file, setFile] = useState<File | null>(null);
@@ -315,7 +316,7 @@ function SingleFileUpload() {
         </CardHeader>
         <CardContent className="flex-1 overflow-auto">
           {loading ? (
-            <div className="text-center py-12 text-muted-foreground">Loading preview...</div>
+            <TableSkeleton rows={5} cols={4} />
           ) : preview ? (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

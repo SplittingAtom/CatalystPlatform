@@ -44,6 +44,7 @@ import { useDraggable } from "@dnd-kit/core";
 import { CatalogTree, DRAG_TYPES, DragTableData, QueryMode } from "./types";
 import { useAuth } from "@/components/auth/auth-provider";
 import { SelectFieldsDialog } from "./select-fields-dialog";
+import { TreeSkeleton } from "@/components/ui/loading-skeletons";
 
 interface TableTreeProps {
   onTableClick?: (domain: string, database: string, table: string) => void;
@@ -593,7 +594,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-muted-foreground">Loading...</div>
+          <TreeSkeleton />
         </CardContent>
       </Card>
     );

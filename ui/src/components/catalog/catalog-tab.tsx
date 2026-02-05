@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw } from "lucide-react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw, Search, X } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Input } from "@/components/ui/input";
 import {
   Tooltip,
   TooltipContent,
@@ -40,6 +41,7 @@ import {
   UpdateRowsDialog,
   TimeTravelViewer,
 } from "@/components/tables";
+import { TreeSkeleton, DetailPanelSkeleton } from "@/components/ui/loading-skeletons";
 
 interface CatalogTree {
   [catalog: string]: {
@@ -111,6 +113,7 @@ export function CatalogTab() {
   const [expandedCatalogs, setExpandedCatalogs] = useState<Set<string>>(new Set());
   const [expandedNamespaces, setExpandedNamespaces] = useState<Set<string>>(new Set());
   const [viewCache, setViewCache] = useState<ViewCache>({});
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Selection state
   const [selection, setSelection] = useState<Selection>({ type: "none" });
@@ -319,6 +322,66 @@ export function CatalogTab() {
       .filter(Boolean);
   }
 
+  // Filter tree based on search query
+  const filteredTree = useMemo(() => {
+    if (!searchQuery.trim()) return tree;
+
+    const query = searchQuery.toLowerCase();
+    const filtered: CatalogTree = {};
+
+    for (const [catalog, catalogData] of Object.entries(tree)) {
+      const filteredNamespaces: CatalogTree[string]["namespaces"] = {};
+
+      for (const [namespace, nsData] of Object.entries(catalogData.namespaces)) {
+        const filteredTables = nsData.tables.filter(
+          (table) =>
+            table.toLowerCase().includes(query) ||
+            namespace.toLowerCase().includes(query) ||
+            catalog.toLowerCase().includes(query)
+        );
+
+        const filteredViews = (nsData.views || []).filter(
+          (view) =>
+            view.toLowerCase().includes(query) ||
+            namespace.toLowerCase().includes(query) ||
+            catalog.toLowerCase().includes(query)
+        );
+
+        if (filteredTables.length > 0 || filteredViews.length > 0) {
+          filteredNamespaces[namespace] = {
+            ...nsData,
+            tables: filteredTables,
+            views: filteredViews,
+          };
+        }
+      }
+
+      if (Object.keys(filteredNamespaces).length > 0) {
+        filtered[catalog] = { namespaces: filteredNamespaces };
+      }
+    }
+
+    return filtered;
+  }, [tree, searchQuery]);
+
+  // Auto-expand all nodes when search is active
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      const newExpandedCatalogs = new Set<string>();
+      const newExpandedNamespaces = new Set<string>();
+
+      for (const catalog of Object.keys(filteredTree)) {
+        newExpandedCatalogs.add(catalog);
+        for (const namespace of Object.keys(filteredTree[catalog].namespaces)) {
+          newExpandedNamespaces.add(`${catalog}.${namespace}`);
+        }
+      }
+
+      setExpandedCatalogs(newExpandedCatalogs);
+      setExpandedNamespaces(newExpandedNamespaces);
+    }
+  }, [filteredTree, searchQuery]);
+
   return (
     <div className="flex gap-6 h-full">
       {/* Catalog Tree */}
@@ -330,17 +393,36 @@ export function CatalogTab() {
           </CardTitle>
           <CardDescription>Browse catalogs, namespaces, and tables</CardDescription>
         </CardHeader>
-        <CardContent className="flex-1 overflow-hidden">
-          <ScrollArea className="h-full">
+        <CardContent className="flex-1 overflow-hidden flex flex-col gap-2">
+          {/* Search input */}
+          <div className="relative flex-shrink-0">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search catalog..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-8 h-9 text-sm"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2 top-2.5 text-muted-foreground hover:text-foreground"
+                aria-label="Clear search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <ScrollArea className="flex-1 min-h-0">
             {loading ? (
-              <div className="text-center py-8 text-muted-foreground">Loading...</div>
-            ) : Object.keys(tree).length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground">
-                No tables found. Use the Ingestion tab to add data.
+              <TreeSkeleton />
+            ) : Object.keys(filteredTree).length === 0 ? (
+              <div className="text-center py-8 text-muted-foreground text-sm">
+                {searchQuery ? "No results match your search" : "No tables found. Use the Ingestion tab to add data."}
               </div>
             ) : (
               <div className="space-y-1">
-                {Object.entries(tree).map(([catalogName, data]) => (
+                {Object.entries(filteredTree).map(([catalogName, data]) => (
                   <div key={catalogName}>
                     <button
                       onClick={() => selectCatalog(catalogName)}
@@ -467,7 +549,7 @@ export function CatalogTab() {
         </CardHeader>
         <CardContent className="flex-1 overflow-auto">
           {detailLoading ? (
-            <div className="text-center py-12 text-muted-foreground">Loading...</div>
+            <DetailPanelSkeleton />
           ) : selection.type === "none" ? (
             <div className="text-center py-12 text-muted-foreground">
               Select a catalog, namespace, or table from the tree to view its metadata.
