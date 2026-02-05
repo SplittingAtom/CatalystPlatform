@@ -60,7 +60,7 @@ The terminal container provides a browser-based shell with Claude CLI for AI-ass
 **Architecture**: UI (xterm.js) → Python API WebSocket proxy → ttyd (container)
 
 **Key design decisions**:
-- **No host port binding** — only accessible via `catalyst-network` through the API proxy
+- **No host port binding by default** — only accessible via `catalyst-network` through the API proxy. For development (API on host), use `docker-compose.dev.yml` to expose `127.0.0.1:7681`
 - **ttyd `--once` flag** — each WebSocket connection spawns a fresh bash process (user isolation)
 - **File-based secrets** — ANTHROPIC_API_KEY mounted at `/run/secrets/anthropic_api_key` (not env var)
 - **First-message auth** — JWT sent as first WebSocket frame, not in URL query params

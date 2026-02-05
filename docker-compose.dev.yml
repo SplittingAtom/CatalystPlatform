@@ -1,0 +1,12 @@
+# Development overrides — use with:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# Exposes ports that are intentionally hidden in production.
+
+services:
+  terminal:
+    # Expose ttyd on localhost so the host-based API can proxy to it.
+    # In production the API runs on catalyst-network and reaches ttyd
+    # via ws://terminal:7681/ws without any host port mapping.
+    ports:
+      - "127.0.0.1:7681:7681"

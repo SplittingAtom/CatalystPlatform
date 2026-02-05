@@ -12,13 +12,16 @@ import asyncio
 import json
 import logging
 import os
-from typing import Optional
+import time
+from pathlib import Path
+from typing import Literal, Optional
 from urllib.parse import urlparse, urlunparse
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import websockets
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from websockets.asyncio.client import connect as ws_connect
 
 from config.settings import is_feature_enabled, is_auth_enabled, get_app_db_uri
@@ -28,10 +31,46 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/terminal", tags=["Terminal"])
 
-# Default: localhost (API runs on host, ttyd port mapped via docker-compose).
-# In containerized API deployment, set TTYD_WS_URL=ws://terminal:7681/ws
+# Default: localhost (API runs on host, ttyd port mapped via docker-compose.dev.yml).
+# In containerized/production deployment, set TTYD_WS_URL=ws://terminal:7681/ws
 TTYD_WS_URL = os.environ.get("TTYD_WS_URL", "ws://localhost:7681/ws")
 MAX_CLIENT_MESSAGE_SIZE = 1_048_576  # 1MB
+
+# ── Terminal config file management ─────────────────────────────
+
+# Resolve docker/terminal/ directory relative to project root
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_TERMINAL_DIR = _PROJECT_ROOT / "docker" / "terminal"
+
+# Map logical names to actual filenames
+_FILE_MAP: dict[str, str] = {
+    "dockerfile": "Dockerfile",
+    "entrypoint": "entrypoint.sh",
+    "bashrc": ".bashrc",
+}
+
+# Max file content size: 100KB
+_MAX_FILE_SIZE = 102_400
+
+
+class TerminalFileUpdate(BaseModel):
+    file: Literal["dockerfile", "entrypoint", "bashrc"]
+    content: str = Field(..., max_length=_MAX_FILE_SIZE)
+
+
+class BuildState(BaseModel):
+    build_id: str
+    status: Literal["building", "success", "failed"]
+    logs: str = ""
+    started_at: float
+    completed_at: Optional[float] = None
+    duration_seconds: Optional[float] = None
+
+
+# In-memory build state (single concurrent build allowed)
+_build_states: dict[str, BuildState] = {}
+_build_lock = asyncio.Lock()
+_BUILD_TTL_SECONDS = 3600  # auto-cleanup after 1 hour
 
 
 def _validate_token(token: str) -> Optional[dict]:
@@ -64,6 +103,189 @@ def _validate_token(token: str) -> Optional[dict]:
     except Exception as e:
         logger.warning(f"Terminal JWT validation failed: {e}")
     return None
+
+
+def _validate_http_auth(authorization: Optional[str]) -> dict:
+    """Validate Authorization header for REST endpoints. Raises HTTPException."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
+    token = authorization.removeprefix("Bearer ")
+    payload = _validate_token(token)
+    if not payload:
+        raise HTTPException(status_code=403, detail="Insufficient permissions (super_admin required)")
+    return payload
+
+
+def _cleanup_stale_builds() -> None:
+    """Remove build states older than TTL."""
+    now = time.time()
+    stale = [
+        bid for bid, state in _build_states.items()
+        if now - state.started_at > _BUILD_TTL_SECONDS
+    ]
+    for bid in stale:
+        del _build_states[bid]
+
+
+@router.get("/config/files")
+async def get_terminal_files(authorization: Optional[str] = Header(None)):
+    """Read the terminal container's editable config files."""
+    _validate_http_auth(authorization)
+
+    result: dict[str, str] = {}
+    for key, filename in _FILE_MAP.items():
+        filepath = _TERMINAL_DIR / filename
+        try:
+            result[key] = filepath.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            result[key] = ""
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to read {filename}: {exc}")
+    return result
+
+
+@router.put("/config/files")
+async def update_terminal_file(
+    body: TerminalFileUpdate,
+    authorization: Optional[str] = Header(None),
+):
+    """Save a modified terminal config file (atomic write)."""
+    payload = _validate_http_auth(authorization)
+    user_email = payload.get("email", "unknown")
+
+    filename = _FILE_MAP[body.file]
+    filepath = _TERMINAL_DIR / filename
+    tmp_path = filepath.with_suffix(".tmp")
+
+    try:
+        tmp_path.write_text(body.content, encoding="utf-8")
+        tmp_path.rename(filepath)
+    except OSError as exc:
+        # Clean up temp file on failure
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Failed to write {filename}: {exc}")
+
+    logger.info(f"Terminal config '{filename}' updated by {user_email}")
+    return {"success": True, "file": body.file, "size": len(body.content)}
+
+
+@router.post("/rebuild")
+async def trigger_rebuild(authorization: Optional[str] = Header(None)):
+    """Trigger docker compose rebuild of the terminal container."""
+    payload = _validate_http_auth(authorization)
+    user_email = payload.get("email", "unknown")
+
+    _cleanup_stale_builds()
+
+    # Check no build already in progress
+    for state in _build_states.values():
+        if state.status == "building":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Build {state.build_id} already in progress",
+            )
+
+    build_id = str(uuid4())
+    state = BuildState(
+        build_id=build_id,
+        status="building",
+        started_at=time.time(),
+    )
+    _build_states[build_id] = state
+
+    logger.info(f"Terminal rebuild triggered by {user_email} (build_id={build_id})")
+
+    # Launch build in background
+    asyncio.create_task(_run_build(build_id))
+
+    return {"build_id": build_id, "status": "building"}
+
+
+async def _run_build(build_id: str) -> None:
+    """Execute docker compose build + up in a subprocess."""
+    state = _build_states.get(build_id)
+    if not state:
+        return
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "compose",
+            "-f", str(_PROJECT_ROOT / "docker-compose.yml"),
+            "build", "--no-cache", "terminal",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=str(_PROJECT_ROOT),
+        )
+
+        logs_parts: list[str] = []
+        assert proc.stdout is not None
+        async for line in proc.stdout:
+            decoded = line.decode("utf-8", errors="replace")
+            logs_parts.append(decoded)
+            state.logs = "".join(logs_parts)
+
+        await proc.wait()
+
+        if proc.returncode != 0:
+            state.status = "failed"
+            state.completed_at = time.time()
+            state.duration_seconds = state.completed_at - state.started_at
+            logger.error(f"Terminal build {build_id} failed (exit {proc.returncode})")
+            return
+
+        # Build succeeded — now bring the container up
+        up_proc = await asyncio.create_subprocess_exec(
+            "docker", "compose",
+            "-f", str(_PROJECT_ROOT / "docker-compose.yml"),
+            "up", "-d", "terminal",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=str(_PROJECT_ROOT),
+        )
+
+        assert up_proc.stdout is not None
+        async for line in up_proc.stdout:
+            decoded = line.decode("utf-8", errors="replace")
+            logs_parts.append(decoded)
+            state.logs = "".join(logs_parts)
+
+        await up_proc.wait()
+
+        if up_proc.returncode == 0:
+            state.status = "success"
+        else:
+            state.status = "failed"
+
+    except Exception as exc:
+        state.status = "failed"
+        state.logs += f"\nInternal error: {exc}\n"
+        logger.exception(f"Terminal build {build_id} error")
+    finally:
+        state.completed_at = time.time()
+        state.duration_seconds = state.completed_at - state.started_at
+
+
+@router.get("/rebuild/{build_id}")
+async def get_build_status(
+    build_id: str,
+    authorization: Optional[str] = Header(None),
+):
+    """Poll build status and logs."""
+    _validate_http_auth(authorization)
+    _cleanup_stale_builds()
+
+    state = _build_states.get(build_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Build not found")
+
+    return {
+        "build_id": state.build_id,
+        "status": state.status,
+        "logs": state.logs,
+        "started_at": state.started_at,
+        "completed_at": state.completed_at,
+        "duration_seconds": state.duration_seconds,
+    }
 
 
 @router.get("/status")
