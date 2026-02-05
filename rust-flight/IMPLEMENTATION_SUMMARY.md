@@ -111,9 +111,10 @@ The `GET .../tables/{table}` endpoint returns S3 credentials in the `config` fie
 
 1. All Iceberg REST endpoints require authentication when `auth_enabled=true`
 2. JWT validation uses shared `SUPABASE_JWT_SECRET` with Python API
-3. Namespace input validated (lowercase, starts with letter, alphanumeric + underscore)
-4. S3 credentials resolved per-table based on namespace tier
-5. Thread-safe singleton pattern for adapter
+3. JWT library: `jsonwebtoken` v10.3+ with `aws_lc_rs` crypto backend (upgraded from v9 to fix CVE-2026-25537 type confusion in `exp`/`nbf` claim validation)
+4. Namespace input validated (lowercase, starts with letter, alphanumeric + underscore)
+5. S3 credentials resolved per-table based on namespace tier
+6. Thread-safe singleton pattern for adapter
 
 ## Next Steps
 

@@ -36,11 +36,15 @@ async-stream = "0.3"
 tonic = { version = "0.12", features = ["tls"] }
 prost = "0.13"
 
+# HTTP server (for browser access)
+axum = "0.7"
+tower-http = { version = "0.5", features = ["cors"] }
+
 # HTTP client for REST catalog
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
 # JWT authentication
-jsonwebtoken = "9"
+jsonwebtoken = { version = "10.3", features = ["aws_lc_rs"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
