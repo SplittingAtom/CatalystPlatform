@@ -1,7 +1,8 @@
 """Docker service for infrastructure management.
 
 Provides a wrapper around the docker-py library for listing containers,
-retrieving stats, and accessing logs. Used by the infrastructure dashboard.
+retrieving stats, accessing logs, and container lifecycle control.
+Used by the infrastructure dashboard.
 """
 
 import logging
@@ -13,6 +14,13 @@ import docker
 from docker.errors import DockerException, NotFound
 
 logger = logging.getLogger(__name__)
+
+# Containers that cannot be controlled via the UI (critical infrastructure)
+PROTECTED_CONTAINERS = frozenset({
+    "catalyst-supabase-db",
+    "catalyst-iceberg-catalog",
+    "catalyst-postgres",
+})
 
 # Patterns for environment variable keys that indicate secrets
 SECRET_KEY_PATTERNS = re.compile(
@@ -400,3 +408,238 @@ class DockerService:
             "memory_limit_mb": round(memory_limit_mb, 2),
             "memory_percent": round(memory_percent, 2),
         }
+
+    # =========================================================================
+    # Container Lifecycle Control (Phase 2)
+    # =========================================================================
+
+    @classmethod
+    def is_protected(cls, container_name: str) -> bool:
+        """Check if a container is protected from control operations.
+
+        Args:
+            container_name: Container name to check
+
+        Returns:
+            True if container is protected, False otherwise
+        """
+        return container_name in PROTECTED_CONTAINERS
+
+    @classmethod
+    def start_container(cls, container_id: str) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        """Start a stopped container.
+
+        Args:
+            container_id: Container ID or name
+
+        Returns:
+            Tuple of (success, message, container_info)
+        """
+        client = cls.get_client()
+        if not client:
+            return False, "Docker daemon not available", None
+
+        try:
+            container = client.containers.get(container_id)
+            container_name = container.name
+            previous_state = container.status
+
+            # Check if protected
+            if cls.is_protected(container_name):
+                return False, f"Container '{container_name}' is protected and cannot be controlled via the UI", None
+
+            # Check if already running
+            if previous_state == "running":
+                return False, f"Container '{container_name}' is already running", None
+
+            container.start()
+            container.reload()
+
+            return True, f"Container '{container_name}' started successfully", {
+                "container_id": container.short_id,
+                "container_name": container_name,
+                "previous_state": previous_state,
+                "current_state": container.status,
+            }
+
+        except NotFound:
+            return False, f"Container not found: {container_id}", None
+        except DockerException as e:
+            logger.error(f"Failed to start container {container_id}: {e}")
+            return False, f"Failed to start container: {str(e)}", None
+
+    @classmethod
+    def stop_container(
+        cls, container_id: str, timeout: int = 10
+    ) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        """Stop a running container gracefully.
+
+        After timeout seconds, Docker sends SIGKILL.
+
+        Args:
+            container_id: Container ID or name
+            timeout: Seconds to wait for graceful shutdown (default 10)
+
+        Returns:
+            Tuple of (success, message, container_info)
+        """
+        client = cls.get_client()
+        if not client:
+            return False, "Docker daemon not available", None
+
+        try:
+            container = client.containers.get(container_id)
+            container_name = container.name
+            previous_state = container.status
+
+            # Check if protected
+            if cls.is_protected(container_name):
+                return False, f"Container '{container_name}' is protected and cannot be controlled via the UI", None
+
+            # Check if already stopped
+            if previous_state in ("exited", "dead", "created"):
+                return False, f"Container '{container_name}' is already stopped", None
+
+            container.stop(timeout=timeout)
+            container.reload()
+
+            return True, f"Container '{container_name}' stopped successfully", {
+                "container_id": container.short_id,
+                "container_name": container_name,
+                "previous_state": previous_state,
+                "current_state": container.status,
+            }
+
+        except NotFound:
+            return False, f"Container not found: {container_id}", None
+        except DockerException as e:
+            logger.error(f"Failed to stop container {container_id}: {e}")
+            return False, f"Failed to stop container: {str(e)}", None
+
+    @classmethod
+    def restart_container(
+        cls, container_id: str, timeout: int = 10
+    ) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        """Restart a container.
+
+        Args:
+            container_id: Container ID or name
+            timeout: Seconds to wait for graceful shutdown before restart (default 10)
+
+        Returns:
+            Tuple of (success, message, container_info)
+        """
+        client = cls.get_client()
+        if not client:
+            return False, "Docker daemon not available", None
+
+        try:
+            container = client.containers.get(container_id)
+            container_name = container.name
+            previous_state = container.status
+
+            # Check if protected
+            if cls.is_protected(container_name):
+                return False, f"Container '{container_name}' is protected and cannot be controlled via the UI", None
+
+            container.restart(timeout=timeout)
+            container.reload()
+
+            return True, f"Container '{container_name}' restarted successfully", {
+                "container_id": container.short_id,
+                "container_name": container_name,
+                "previous_state": previous_state,
+                "current_state": container.status,
+            }
+
+        except NotFound:
+            return False, f"Container not found: {container_id}", None
+        except DockerException as e:
+            logger.error(f"Failed to restart container {container_id}: {e}")
+            return False, f"Failed to restart container: {str(e)}", None
+
+    @classmethod
+    def restart_stack(
+        cls, stack_name: str, timeout: int = 30
+    ) -> tuple[bool, list[dict[str, Any]], str]:
+        """Restart all containers in a stack sequentially.
+
+        Containers are restarted one at a time for safety.
+
+        Args:
+            stack_name: Docker Compose project name
+            timeout: Seconds to wait for each container shutdown (default 30)
+
+        Returns:
+            Tuple of (all_success, results_list, summary_message)
+        """
+        client = cls.get_client()
+        if not client:
+            return False, [], "Docker daemon not available"
+
+        try:
+            # Get all containers in this stack
+            containers = client.containers.list(
+                all=True,
+                filters={"label": f"com.docker.compose.project={stack_name}"},
+            )
+
+            if not containers:
+                return False, [], f"No containers found in stack '{stack_name}'"
+
+            results = []
+            success_count = 0
+            failure_count = 0
+
+            for container in containers:
+                container_name = container.name
+
+                # Skip protected containers
+                if cls.is_protected(container_name):
+                    results.append({
+                        "container_id": container.short_id,
+                        "container_name": container_name,
+                        "success": False,
+                        "action": "skipped",
+                        "message": "Protected container - skipped",
+                    })
+                    continue
+
+                try:
+                    previous_state = container.status
+                    container.restart(timeout=timeout)
+                    container.reload()
+
+                    results.append({
+                        "container_id": container.short_id,
+                        "container_name": container_name,
+                        "success": True,
+                        "action": "restarted",
+                        "previous_state": previous_state,
+                        "current_state": container.status,
+                        "message": "Restarted successfully",
+                    })
+                    success_count += 1
+
+                except DockerException as e:
+                    logger.error(f"Failed to restart container {container_name}: {e}")
+                    results.append({
+                        "container_id": container.short_id,
+                        "container_name": container_name,
+                        "success": False,
+                        "action": "restart_failed",
+                        "message": str(e),
+                    })
+                    failure_count += 1
+
+            all_success = failure_count == 0
+            total = len(containers)
+            summary = f"Stack '{stack_name}': {success_count}/{total} containers restarted"
+            if failure_count > 0:
+                summary += f" ({failure_count} failed)"
+
+            return all_success, results, summary
+
+        except DockerException as e:
+            logger.error(f"Failed to restart stack {stack_name}: {e}")
+            return False, [], f"Failed to restart stack: {str(e)}"

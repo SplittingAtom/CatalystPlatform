@@ -7,6 +7,7 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  RotateCw,
   XCircle,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,8 +16,9 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { listStacks } from "@/lib/infrastructure-api";
-import type { DockerStack } from "@/types/infrastructure";
+import { listStacks, listContainers } from "@/lib/infrastructure-api";
+import { StackRestartDialog } from "./stack-restart-dialog";
+import type { DockerStack, ContainerSummary } from "@/types/infrastructure";
 
 interface StacksTabProps {
   onSelectStack?: (stackName: string) => void;
@@ -24,9 +26,12 @@ interface StacksTabProps {
 
 export function StacksTab({ onSelectStack }: StacksTabProps) {
   const [stacks, setStacks] = useState<DockerStack[]>([]);
+  const [containers, setContainers] = useState<ContainerSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [selectedStack, setSelectedStack] = useState<DockerStack | null>(null);
+  const [restartDialogOpen, setRestartDialogOpen] = useState(false);
 
   const loadStacks = useCallback(async () => {
     const result = await listStacks();
@@ -39,17 +44,39 @@ export function StacksTab({ onSelectStack }: StacksTabProps) {
     setLoading(false);
   }, []);
 
+  const loadContainers = useCallback(async () => {
+    const result = await listContainers({ all: true });
+    if (result.data) {
+      setContainers(result.data.containers);
+    }
+  }, []);
+
   // Initial load
   useEffect(() => {
     loadStacks();
-  }, [loadStacks]);
+    loadContainers();
+  }, [loadStacks, loadContainers]);
 
   // Auto-refresh polling
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(loadStacks, 5000);
+    const interval = setInterval(() => {
+      loadStacks();
+      loadContainers();
+    }, 5000);
     return () => clearInterval(interval);
-  }, [autoRefresh, loadStacks]);
+  }, [autoRefresh, loadStacks, loadContainers]);
+
+  const handleRestartStack = (stack: DockerStack, e: React.MouseEvent) => {
+    e.stopPropagation(); // Prevent card click
+    setSelectedStack(stack);
+    setRestartDialogOpen(true);
+  };
+
+  const handleRestartSuccess = () => {
+    loadStacks();
+    loadContainers();
+  };
 
   const getStatusIcon = (status: string) => {
     switch (status) {
@@ -184,7 +211,7 @@ export function StacksTab({ onSelectStack }: StacksTabProps) {
                   {stack.services_count} {stack.services_count === 1 ? "service" : "services"}
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     {getStatusBadge(stack.status)}
@@ -193,11 +220,30 @@ export function StacksTab({ onSelectStack }: StacksTabProps) {
                     {stack.running_count}/{stack.services_count} running
                   </div>
                 </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  onClick={(e) => handleRestartStack(stack, e)}
+                  disabled={stack.status === "stopped"}
+                >
+                  <RotateCw className="h-4 w-4 mr-2" />
+                  Restart Stack
+                </Button>
               </CardContent>
             </Card>
           ))}
         </div>
       )}
+
+      {/* Stack Restart Dialog */}
+      <StackRestartDialog
+        stack={selectedStack}
+        containers={containers}
+        open={restartDialogOpen}
+        onOpenChange={setRestartDialogOpen}
+        onSuccess={handleRestartSuccess}
+      />
     </div>
   );
 }

@@ -415,6 +415,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             "/redoc",
         }
 
+        # Endpoint prefixes excluded from rate limiting (high-frequency polling)
+        self.excluded_prefixes = (
+            "/infrastructure/status",
+            "/infrastructure/stacks",
+            "/infrastructure/containers",
+        )
+
     def _get_rate_limit_key(self, request: Request) -> str:
         """Get the rate limiting key for a request."""
         # Try to get user from request state (set by auth middleware)
@@ -441,6 +448,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         # Skip excluded endpoints
         if request.url.path in self.excluded_endpoints:
+            return await call_next(request)
+
+        # Skip excluded prefixes for GET requests (high-frequency polling endpoints)
+        # POST/PUT/DELETE requests to these paths are still rate limited
+        if request.method == "GET" and request.url.path.startswith(self.excluded_prefixes):
             return await call_next(request)
 
         # Skip preflight requests

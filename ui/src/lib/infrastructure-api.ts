@@ -9,6 +9,9 @@ import type {
   ContainerDetails,
   ContainerStats,
   ContainerLogsResponse,
+  ContainerActionResponse,
+  StackActionResponse,
+  ProtectedContainersResponse,
 } from "@/types/infrastructure";
 
 import { getAuthToken } from "./api";
@@ -115,7 +118,7 @@ export async function getContainer(containerId: string): Promise<{
   error?: string;
 }> {
   return fetchInfrastructureApi<ContainerDetails>(
-    `/infrastructure/containers/${containerId}`
+    `/infrastructure/containers/${encodeURIComponent(containerId)}`
   );
 }
 
@@ -128,7 +131,7 @@ export async function getContainerStats(containerId: string): Promise<{
   error?: string;
 }> {
   return fetchInfrastructureApi<ContainerStats>(
-    `/infrastructure/containers/${containerId}/stats`
+    `/infrastructure/containers/${encodeURIComponent(containerId)}/stats`
   );
 }
 
@@ -150,6 +153,91 @@ export async function getContainerLogs(
 
   const query = searchParams.toString();
   return fetchInfrastructureApi<ContainerLogsResponse>(
-    `/infrastructure/containers/${containerId}/logs${query ? `?${query}` : ""}`
+    `/infrastructure/containers/${encodeURIComponent(containerId)}/logs${query ? `?${query}` : ""}`
+  );
+}
+
+// ============================================================================
+// Container Control (Phase 2)
+// ============================================================================
+
+/**
+ * Get list of protected containers.
+ * Protected containers cannot be controlled via the UI.
+ * Requires super_admin access.
+ */
+export async function getProtectedContainers(): Promise<{
+  data?: ProtectedContainersResponse;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<ProtectedContainersResponse>(
+    "/infrastructure/protected-containers"
+  );
+}
+
+/**
+ * Start a stopped container.
+ * Requires super_admin access.
+ */
+export async function startContainer(
+  containerId: string
+): Promise<{ data?: ContainerActionResponse; error?: string }> {
+  return fetchInfrastructureApi<ContainerActionResponse>(
+    `/infrastructure/containers/${encodeURIComponent(containerId)}/start`,
+    { method: "POST" }
+  );
+}
+
+/**
+ * Stop a running container.
+ * Requires super_admin access.
+ */
+export async function stopContainer(
+  containerId: string,
+  timeout?: number
+): Promise<{ data?: ContainerActionResponse; error?: string }> {
+  const searchParams = new URLSearchParams();
+  if (timeout !== undefined) searchParams.set("timeout", String(timeout));
+
+  const query = searchParams.toString();
+  return fetchInfrastructureApi<ContainerActionResponse>(
+    `/infrastructure/containers/${encodeURIComponent(containerId)}/stop${query ? `?${query}` : ""}`,
+    { method: "POST" }
+  );
+}
+
+/**
+ * Restart a container.
+ * Requires super_admin access.
+ */
+export async function restartContainer(
+  containerId: string,
+  timeout?: number
+): Promise<{ data?: ContainerActionResponse; error?: string }> {
+  const searchParams = new URLSearchParams();
+  if (timeout !== undefined) searchParams.set("timeout", String(timeout));
+
+  const query = searchParams.toString();
+  return fetchInfrastructureApi<ContainerActionResponse>(
+    `/infrastructure/containers/${encodeURIComponent(containerId)}/restart${query ? `?${query}` : ""}`,
+    { method: "POST" }
+  );
+}
+
+/**
+ * Restart all containers in a stack sequentially.
+ * Requires super_admin access.
+ */
+export async function restartStack(
+  stackName: string,
+  timeout?: number
+): Promise<{ data?: StackActionResponse; error?: string }> {
+  const searchParams = new URLSearchParams();
+  if (timeout !== undefined) searchParams.set("timeout", String(timeout));
+
+  const query = searchParams.toString();
+  return fetchInfrastructureApi<StackActionResponse>(
+    `/infrastructure/stacks/${encodeURIComponent(stackName)}/restart${query ? `?${query}` : ""}`,
+    { method: "POST" }
   );
 }

@@ -83,3 +83,57 @@ export interface ContainerLogsResponse {
   logs: string;
   lines: number;
 }
+
+// ============================================================================
+// Phase 2: Container Control Types
+// ============================================================================
+
+/**
+ * Response for container control actions (start/stop/restart).
+ */
+export interface ContainerActionResponse {
+  success: boolean;
+  container_id: string;
+  container_name: string;
+  action: "started" | "stopped" | "restarted";
+  message: string;
+  previous_state?: string;
+  current_state?: string;
+}
+
+/**
+ * Result for a single container in stack operations.
+ */
+export interface ContainerActionResult {
+  container_id: string;
+  container_name: string;
+  success: boolean;
+  action: string;
+  message: string;
+  previous_state?: string;
+  current_state?: string;
+}
+
+/**
+ * Response for stack control actions.
+ */
+export interface StackActionResponse {
+  success: boolean;
+  stack_name: string;
+  action: string;
+  results: ContainerActionResult[];
+  message: string;
+}
+
+/**
+ * Response for protected containers list.
+ */
+export interface ProtectedContainersResponse {
+  containers: string[];
+  count: number;
+}
+
+/**
+ * Container action type for UI components.
+ */
+export type ContainerAction = "start" | "stop" | "restart";

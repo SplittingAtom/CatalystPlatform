@@ -7,9 +7,11 @@ import {
   ExternalLink,
   FileText,
   Loader2,
+  MoreHorizontal,
   Pause,
   Play,
   RefreshCw,
+  RotateCw,
   Search,
   Square,
   XCircle,
@@ -37,9 +39,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { listContainers, getContainerStats } from "@/lib/infrastructure-api";
 import { ContainerLogsDialog } from "./container-logs-dialog";
-import type { ContainerSummary, ContainerStats } from "@/types/infrastructure";
+import { ContainerActionDialog } from "./container-action-dialog";
+import type { ContainerSummary, ContainerStats, ContainerAction } from "@/types/infrastructure";
 
 interface ContainersTabProps {
   filterStack?: string;
@@ -56,6 +66,8 @@ export function ContainersTab({ filterStack, onClearStackFilter }: ContainersTab
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedContainer, setSelectedContainer] = useState<ContainerSummary | null>(null);
   const [logsDialogOpen, setLogsDialogOpen] = useState(false);
+  const [actionDialogOpen, setActionDialogOpen] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<ContainerAction>("restart");
 
   const loadContainers = useCallback(async () => {
     const result = await listContainers({
@@ -188,6 +200,18 @@ export function ContainersTab({ filterStack, onClearStackFilter }: ContainersTab
   const handleViewLogs = (container: ContainerSummary) => {
     setSelectedContainer(container);
     setLogsDialogOpen(true);
+  };
+
+  const handleAction = (container: ContainerSummary, action: ContainerAction) => {
+    setSelectedContainer(container);
+    setSelectedAction(action);
+    setActionDialogOpen(true);
+  };
+
+  const handleActionSuccess = () => {
+    // Refresh container list after action
+    loadContainers();
+    loadStats();
   };
 
   if (loading) {
@@ -409,15 +433,51 @@ export function ContainersTab({ filterStack, onClearStackFilter }: ContainersTab
                       </TableCell>
                       <TableCell>{formatPorts(container.ports)}</TableCell>
                       <TableCell>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleViewLogs(container)}
-                          title="View logs"
-                          aria-label={`View logs for ${container.name}`}
-                        >
-                          <FileText className="h-4 w-4" />
-                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Actions for ${container.name}`}
+                            >
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onClick={() => handleViewLogs(container)}
+                            >
+                              <FileText className="mr-2 h-4 w-4" />
+                              View Logs
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            {container.status !== "running" && (
+                              <DropdownMenuItem
+                                onClick={() => handleAction(container, "start")}
+                              >
+                                <Play className="mr-2 h-4 w-4" />
+                                Start
+                              </DropdownMenuItem>
+                            )}
+                            {container.status === "running" && (
+                              <>
+                                <DropdownMenuItem
+                                  onClick={() => handleAction(container, "restart")}
+                                >
+                                  <RotateCw className="mr-2 h-4 w-4" />
+                                  Restart
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onClick={() => handleAction(container, "stop")}
+                                >
+                                  <Square className="mr-2 h-4 w-4" />
+                                  Stop
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </TableCell>
                     </TableRow>
                   );
@@ -433,6 +493,15 @@ export function ContainersTab({ filterStack, onClearStackFilter }: ContainersTab
         container={selectedContainer}
         open={logsDialogOpen}
         onOpenChange={setLogsDialogOpen}
+      />
+
+      {/* Action Dialog */}
+      <ContainerActionDialog
+        container={selectedContainer}
+        action={selectedAction}
+        open={actionDialogOpen}
+        onOpenChange={setActionDialogOpen}
+        onSuccess={handleActionSuccess}
       />
     </div>
   );
