@@ -15,8 +15,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Catalyst Data Platform",
+  title: "Catalyst Data Lake",
   description: "Self-service data platform for Apache Iceberg tables",
+  icons: {
+    icon: "/favicon.svg",
+  },
 };
 
 export default function RootLayout({

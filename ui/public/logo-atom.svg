@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <!-- Nucleus -->
+  <circle cx="500" cy="500" r="94" fill="#7aa2f7"/>
+
+  <!-- Electron orbits -->
+  <ellipse cx="500" cy="500" rx="438" ry="156" fill="none" stroke="#7aa2f7" stroke-width="24" opacity="0.8"/>
+  <ellipse cx="500" cy="500" rx="438" ry="156" fill="none" stroke="#7dcfff" stroke-width="24" opacity="0.8" transform="rotate(60 500 500)"/>
+  <ellipse cx="500" cy="500" rx="438" ry="156" fill="none" stroke="#9ece6a" stroke-width="24" opacity="0.8" transform="rotate(-60 500 500)"/>
+
+  <!-- Electrons -->
+  <circle cx="938" cy="500" r="62" fill="#7aa2f7"/>
+  <circle cx="281" cy="125" r="62" fill="#7dcfff"/>
+  <circle cx="281" cy="875" r="62" fill="#9ece6a"/>
+</svg>
