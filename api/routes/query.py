@@ -20,7 +20,9 @@ from core.ingestion import ingest_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
 from core.query import (
     count_rows,
+    query_column_stats,
     query_sql,
+    query_sql_paginated,
     query_table,
     sanitize_for_json,
 )
@@ -87,6 +89,21 @@ class ExplainResponse(BaseModel):
     plan: str
     execution_time_ms: Optional[float] = None
     analyze: bool
+
+
+class PaginatedSQLRequest(BaseModel):
+    """Request for paginated SQL query execution."""
+    sql: str = Field(..., max_length=100_000)
+    limit: int = Field(default=100, ge=1, le=10000)
+    offset: int = Field(default=0, ge=0)
+    sort_column: Optional[str] = Field(default=None, max_length=256)
+    sort_direction: Literal["asc", "desc"] = "asc"
+
+
+class ColumnStatsRequest(BaseModel):
+    """Request for column statistics from a SQL query."""
+    sql: str = Field(..., max_length=100_000)
+    column: str = Field(..., min_length=1, max_length=256)
 
 
 class QueryRequest(BaseModel):
@@ -220,100 +237,182 @@ async def execute_sql_query(request: SQLQueryRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _execute_explain_sync(catalog: Catalog, sql: str, analyze: bool) -> dict:
-    """Execute EXPLAIN query synchronously (runs in thread pool)."""
-    import duckdb
-    from config.settings import get_duckdb_config
-    from core.query import (
-        _get_available_views,
-        _expand_view_references,
-        _extract_table_references,
-        _extract_timestamp_filters,
-    )
-
-    duckdb_config = get_duckdb_config()
-
-    # Expand view references before processing
-    available_views = _get_available_views()
-    expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
-
-    if expanded_sql != sql:
-        sql = expanded_sql
-
-    con = duckdb.connect()
+def _execute_paginated_sql_sync(
+    catalog: Catalog,
+    sql: str,
+    limit: int,
+    offset: int,
+    sort_column: Optional[str],
+    sort_direction: str,
+) -> dict:
+    """Execute paginated SQL query synchronously (runs in thread pool)."""
+    logger.info(f"Executing paginated SQL: {sql[:100]}{'...' if len(sql) > 100 else ''}")
     start_time = time.perf_counter()
 
     try:
-        # Configure DuckDB memory and performance settings
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
+        result, total_count = query_sql_paginated(
+            catalog, sql, limit, offset, sort_column, sort_direction
+        )
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
 
-        # Check if SQL appears to reference any tables
-        sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
+        schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
+        data = sanitize_for_json(result.to_pydict())
 
-        # Start with tables referenced by views
-        referenced_tables: set[str] = set(tables_from_views)
+        page = offset // limit if limit > 0 else 0
 
-        if has_table_refs:
-            try:
-                available_tables: set[str] = set()
-                for namespace in catalog.list_namespaces():
-                    for table_name in catalog.list_tables(namespace):
-                        available_tables.add(f"{namespace}.{table_name}".lower())
+        logger.info(
+            f"Paginated query completed: {result.num_rows} rows "
+            f"(page {page}, total {total_count}) in {execution_time_ms:.1f}ms"
+        )
+        QUERY_EXECUTION_TOTAL.labels(status="success").inc()
+        return {
+            "schema": schema,
+            "data": data,
+            "row_count": result.num_rows,
+            "total_count": total_count,
+            "page": page,
+            "page_size": limit,
+            "execution_time_ms": round(execution_time_ms, 2),
+        }
+    except Exception as e:
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
+        logger.error(f"Paginated query failed after {execution_time_ms:.1f}ms: {e}")
+        QUERY_EXECUTION_TOTAL.labels(status="error").inc()
+        raise
 
-                referenced_tables = _extract_table_references(sql, available_tables)
-            except Exception as e:
-                logger.warning(f"Error enumerating catalog tables: {e}")
 
-        created_databases: set[str] = set()
-        created_schemas: set[str] = set()
+def _execute_column_stats_sync(catalog: Catalog, sql: str, column: str) -> dict:
+    """Execute column stats query synchronously (runs in thread pool)."""
+    logger.info(f"Computing column stats for '{column}'")
+    start_time = time.perf_counter()
 
-        # Load only referenced tables
-        for full_table_name in referenced_tables:
-            parts = full_table_name.split(".")
-            if len(parts) != 3:
-                continue
+    try:
+        stats = query_column_stats(catalog, sql, column)
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
+        logger.info(f"Column stats completed in {execution_time_ms:.1f}ms")
+        return stats
+    except Exception as e:
+        execution_time_ms = (time.perf_counter() - start_time) * 1000
+        logger.error(f"Column stats failed after {execution_time_ms:.1f}ms: {e}")
+        raise
 
-            db_name, schema_name, table_name = parts
 
-            if db_name not in created_databases:
-                con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
-                created_databases.add(db_name)
+@router.post("/sql/paginated")
+async def execute_paginated_sql_query(request: PaginatedSQLRequest):
+    """Execute a paginated SQL query with server-side sorting.
 
-            schema_key = f"{db_name}.{schema_name}"
-            if schema_key not in created_schemas:
-                con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
-                created_schemas.add(schema_key)
+    Returns one page of results plus the total row count. Supports server-side
+    sorting by specifying sort_column and sort_direction.
 
-            try:
-                iceberg_table = catalog.get_table(full_table_name)
-                schema = iceberg_table.schema()
-                column_names = {field.name for field in schema.fields}
-                row_filter = _extract_timestamp_filters(sql, column_names)
+    The query runs in a thread pool to avoid blocking other requests.
+    """
+    sql = request.sql.strip()
+    if not sql:
+        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
 
-                if row_filter is not None:
-                    scan = iceberg_table.scan(row_filter=row_filter)
-                else:
-                    scan = iceberg_table.scan()
+    if len(request.sql) > MAX_QUERY_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
+        )
 
-                arrow_table = scan.to_arrow()
-                temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                con.register(temp_name, arrow_table)
-                con.execute(
-                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
-                    f"AS SELECT * FROM {temp_name}"
-                )
-                con.execute(f"DROP VIEW {temp_name}")
-            except Exception as e:
-                logger.error(f"Failed to load table {full_table_name}: {e}")
-                raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
+    # Block DDL/DML statements
+    first_word = sql.upper().split()[0] if sql.split() else ""
+    if first_word in BLOCKED_SQL_KEYWORDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
+        )
 
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            functools.partial(
+                _execute_paginated_sql_sync,
+                catalog,
+                request.sql,
+                request.limit,
+                request.offset,
+                request.sort_column,
+                request.sort_direction,
+            ),
+        )
+        return result
+    except RuntimeError as e:
+        logger.error(f"Paginated query failed (table loading): {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.error(f"Paginated query error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/sql/column-stats")
+async def get_sql_column_stats(request: ColumnStatsRequest):
+    """Compute statistics for a single column from a SQL query result.
+
+    Returns count, null count, distinct count, and type-dependent stats:
+    - Numeric: min, max, mean, stddev, histogram (20 bins)
+    - Categorical: top 10 values with counts
+
+    The query runs in a thread pool to avoid blocking other requests.
+    """
+    sql = request.sql.strip()
+    if not sql:
+        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
+
+    if len(request.sql) > MAX_QUERY_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
+        )
+
+    if not request.column.strip():
+        raise HTTPException(status_code=400, detail="Column name cannot be empty")
+
+    # Block DDL/DML statements
+    first_word = sql.upper().split()[0] if sql.split() else ""
+    if first_word in BLOCKED_SQL_KEYWORDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
+        )
+
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+
+    try:
+        result = await loop.run_in_executor(
+            _get_executor(),
+            functools.partial(
+                _execute_column_stats_sync,
+                catalog,
+                request.sql,
+                request.column,
+            ),
+        )
+        return result
+    except RuntimeError as e:
+        logger.error(f"Column stats failed (table loading): {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.error(f"Column stats error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _execute_explain_sync(catalog: Catalog, sql: str, analyze: bool) -> dict:
+    """Execute EXPLAIN query synchronously (runs in thread pool)."""
+    from core.query import _setup_duckdb_with_tables
+
+    start_time = time.perf_counter()
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
+
+    try:
         # Execute EXPLAIN (or EXPLAIN ANALYZE)
         explain_prefix = "EXPLAIN ANALYZE" if analyze else "EXPLAIN"
-        explain_sql = f"{explain_prefix} {sql}"
+        explain_sql = f"{explain_prefix} {expanded_sql}"
         result = con.execute(explain_sql).fetchall()
 
         execution_time_ms = (time.perf_counter() - start_time) * 1000

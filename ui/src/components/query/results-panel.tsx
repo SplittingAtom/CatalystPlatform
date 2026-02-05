@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { toast } from "sonner";
 import {
   Download,
   ChevronUp,
@@ -23,6 +24,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -36,13 +38,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { QueryResult } from "@/lib/api";
+import { type PaginatedQueryResult, type QueryResult, executeSqlPaginated } from "@/lib/api";
+import { ColumnStatsPopover } from "./column-stats-popover";
 
 interface ResultsPanelProps {
-  result: QueryResult | null;
+  result: PaginatedQueryResult | QueryResult | null;
   loading?: boolean;
   queryTime?: number | null;
   emptyMessage?: string;
+  currentSql?: string;
+  queryBackend?: string;
   onCreateTable?: () => void;
   onCreateView?: () => void;
 }
@@ -54,11 +59,17 @@ interface SortState {
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 250, 500];
 
+function isPaginated(result: PaginatedQueryResult | QueryResult): result is PaginatedQueryResult {
+  return "total_count" in result && "page" in result;
+}
+
 export function ResultsPanel({
   result,
   loading = false,
   queryTime,
   emptyMessage = "Execute a query to see results",
+  currentSql,
+  queryBackend,
   onCreateTable,
   onCreateView,
 }: ResultsPanelProps) {
@@ -67,107 +78,181 @@ export function ResultsPanel({
   const [pageSize, setPageSize] = useState(100);
   const [copied, setCopied] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [paginationLoading, setPaginationLoading] = useState(false);
+  const [serverResult, setServerResult] = useState<PaginatedQueryResult | null>(null);
+  const [jumpPageInput, setJumpPageInput] = useState("");
+  const requestIdRef = useRef(0);
 
-  // Sort and paginate data
-  const { sortedData, totalRows } = useMemo(() => {
-    if (!result || !result.schema || result.schema.length === 0) {
-      return { sortedData: null, totalRows: 0 };
+  // Use server result if we've done server-side pagination/sorting, else use prop
+  const activeResult = serverResult ?? result;
+
+  // Determine if server-side pagination is available
+  const isServerPaginated = currentSql && queryBackend !== "rust";
+
+  // For server-paginated results, data is already one page
+  // For client-side results, we sort/paginate in memory
+  const { displayData, totalRows } = useMemo(() => {
+    if (!activeResult || !activeResult.schema || activeResult.schema.length === 0) {
+      return { displayData: null, totalRows: 0 };
     }
 
-    const firstCol = result.schema[0].name;
-    const totalRows = result.data[firstCol]?.length || 0;
-
-    if (!sort.column) {
-      return { sortedData: result.data, totalRows };
+    // Server-paginated: data is already the correct page
+    if (isServerPaginated && isPaginated(activeResult)) {
+      return { displayData: activeResult.data, totalRows: activeResult.total_count };
     }
 
-    // Create indices array and sort it
-    const indices = Array.from({ length: totalRows }, (_, i) => i);
-    const columnData = result.data[sort.column];
+    // Client-side: sort + paginate
+    const firstCol = activeResult.schema[0].name;
+    const rowCount = activeResult.data[firstCol]?.length || 0;
 
-    if (!columnData) {
-      return { sortedData: result.data, totalRows };
-    }
+    let data = activeResult.data;
 
-    indices.sort((a, b) => {
-      const valA = columnData[a];
-      const valB = columnData[b];
+    // Client-side sorting
+    if (sort.column) {
+      const indices = Array.from({ length: rowCount }, (_, i) => i);
+      const columnData = data[sort.column];
 
-      // Handle nulls - always sort to end
-      if (valA === null || valA === undefined) return 1;
-      if (valB === null || valB === undefined) return -1;
+      if (columnData) {
+        indices.sort((a, b) => {
+          const valA = columnData[a];
+          const valB = columnData[b];
+          if (valA === null || valA === undefined) return 1;
+          if (valB === null || valB === undefined) return -1;
+          let comparison = 0;
+          if (typeof valA === "number" && typeof valB === "number") {
+            comparison = valA - valB;
+          } else {
+            comparison = String(valA).localeCompare(String(valB));
+          }
+          return sort.direction === "asc" ? comparison : -comparison;
+        });
 
-      // Compare values
-      let comparison = 0;
-      if (typeof valA === "number" && typeof valB === "number") {
-        comparison = valA - valB;
-      } else {
-        comparison = String(valA).localeCompare(String(valB));
+        const sortedData: Record<string, unknown[]> = {};
+        for (const col of activeResult.schema) {
+          const colData = data[col.name];
+          if (colData) {
+            sortedData[col.name] = indices.map((i) => colData[i]);
+          }
+        }
+        data = sortedData;
       }
-
-      return sort.direction === "asc" ? comparison : -comparison;
-    });
-
-    // Reorder all columns based on sorted indices
-    const sortedData: Record<string, unknown[]> = {};
-    for (const col of result.schema) {
-      const colData = result.data[col.name];
-      if (colData) {
-        sortedData[col.name] = indices.map((i) => colData[i]);
-      }
     }
 
-    return { sortedData, totalRows };
-  }, [result, sort]);
-
-  // Paginated view
-  const paginatedData = useMemo(() => {
-    if (!sortedData || !result) return null;
-
+    // Client-side pagination
     const start = page * pageSize;
-    const end = Math.min(start + pageSize, totalRows);
-
+    const end = Math.min(start + pageSize, rowCount);
     const paginated: Record<string, unknown[]> = {};
-    for (const col of result.schema) {
-      const colData = sortedData[col.name];
+    for (const col of activeResult.schema) {
+      const colData = data[col.name];
       if (colData) {
         paginated[col.name] = colData.slice(start, end);
       }
     }
 
-    return paginated;
-  }, [sortedData, result, page, pageSize, totalRows]);
+    return { displayData: paginated, totalRows: rowCount };
+  }, [activeResult, sort, page, pageSize, isServerPaginated]);
 
   // Pagination calculations
-  const totalPages = Math.ceil(totalRows / pageSize);
-  const startRow = page * pageSize + 1;
-  const endRow = Math.min((page + 1) * pageSize, totalRows);
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const currentPage = isServerPaginated && activeResult && isPaginated(activeResult) ? activeResult.page : page;
+  const startRow = currentPage * pageSize + 1;
+  const endRow = Math.min((currentPage + 1) * pageSize, totalRows);
+
+  // Reset state when result prop changes (new query)
+  useEffect(() => {
+    setServerResult(null);
+    setSort({ column: null, direction: "asc" });
+    setPage(0);
+    setJumpPageInput("");
+  }, [result]);
+
+  // Server-side fetch helper with request counter to prevent race conditions
+  const fetchPage = useCallback(async (
+    newPage: number,
+    newPageSize: number,
+    sortCol: string | null,
+    sortDir: "asc" | "desc",
+  ) => {
+    if (!currentSql) return;
+    const currentRequestId = ++requestIdRef.current;
+    setPaginationLoading(true);
+
+    const response = await executeSqlPaginated(
+      currentSql,
+      newPageSize,
+      newPage * newPageSize,
+      sortCol ?? undefined,
+      sortDir,
+    );
+
+    // Only apply if this is still the most recent request
+    if (currentRequestId !== requestIdRef.current) return;
+
+    if (response.data) {
+      setServerResult(response.data);
+    } else if (response.error) {
+      toast.error("Failed to fetch page: " + response.error);
+    }
+    setPaginationLoading(false);
+  }, [currentSql]);
 
   // Handle column header click for sorting
   function handleSort(column: string) {
-    setSort((prev) => {
-      if (prev.column === column) {
-        return {
-          column,
-          direction: prev.direction === "asc" ? "desc" : "asc",
-        };
-      }
-      return { column, direction: "asc" };
-    });
-    setPage(0); // Reset to first page on sort change
+    const newDirection =
+      sort.column === column && sort.direction === "asc" ? "desc" : "asc";
+    const newSort = { column, direction: newDirection as "asc" | "desc" };
+    setSort(newSort);
+
+    if (isServerPaginated) {
+      // Server-side sort: reset to page 0
+      setPage(0);
+      fetchPage(0, pageSize, column, newDirection as "asc" | "desc");
+    } else {
+      setPage(0);
+    }
   }
+
+  // Handle page change
+  function handlePageChange(newPage: number) {
+    setPage(newPage);
+    if (isServerPaginated) {
+      fetchPage(newPage, pageSize, sort.column, sort.direction);
+    }
+  }
+
+  // Handle page size change
+  function handlePageSizeChange(value: string) {
+    const newPageSize = parseInt(value, 10);
+    setPageSize(newPageSize);
+    setPage(0);
+    if (isServerPaginated) {
+      fetchPage(0, newPageSize, sort.column, sort.direction);
+    }
+  }
+
+  // Handle jump to page
+  function handleJumpToPage() {
+    const target = parseInt(jumpPageInput, 10);
+    if (isNaN(target) || target < 1 || target > totalPages) return;
+    const newPage = target - 1;
+    handlePageChange(newPage);
+    setJumpPageInput("");
+  }
+
+  // Use the currently visible data for exports (current page)
+  const exportData = displayData;
 
   // Export to CSV
   function handleExportCSV() {
-    if (!result || !sortedData) return;
+    if (!activeResult || !exportData) return;
 
-    const headers = result.schema.map((col) => col.name);
+    const headers = activeResult.schema.map((col) => col.name);
     const rows: string[] = [];
 
-    const numRows = sortedData[headers[0]]?.length || 0;
+    const numRows = exportData[headers[0]]?.length || 0;
     for (let i = 0; i < numRows; i++) {
       const row = headers.map((col) => {
-        const val = sortedData[col]?.[i];
+        const val = exportData[col]?.[i];
         if (val === null || val === undefined) return "";
         const str = String(val);
         if (str.includes(",") || str.includes('"') || str.includes("\n")) {
@@ -184,16 +269,16 @@ export function ResultsPanel({
 
   // Export to JSON
   function handleExportJSON() {
-    if (!result || !sortedData) return;
+    if (!activeResult || !exportData) return;
 
-    const headers = result.schema.map((col) => col.name);
-    const numRows = sortedData[headers[0]]?.length || 0;
+    const headers = activeResult.schema.map((col) => col.name);
+    const numRows = exportData[headers[0]]?.length || 0;
 
     const rows: Record<string, unknown>[] = [];
     for (let i = 0; i < numRows; i++) {
       const row: Record<string, unknown> = {};
       for (const col of headers) {
-        row[col] = sortedData[col]?.[i] ?? null;
+        row[col] = exportData[col]?.[i] ?? null;
       }
       rows.push(row);
     }
@@ -212,17 +297,17 @@ export function ResultsPanel({
     URL.revokeObjectURL(url);
   }
 
-  // Copy all to clipboard
+  // Copy all to clipboard (current page)
   async function handleCopyAll() {
-    if (!result || !sortedData) return;
+    if (!activeResult || !exportData) return;
 
-    const headers = result.schema.map((col) => col.name);
+    const headers = activeResult.schema.map((col) => col.name);
     const rows: string[] = [headers.join("\t")];
 
-    const numRows = sortedData[headers[0]]?.length || 0;
+    const numRows = exportData[headers[0]]?.length || 0;
     for (let i = 0; i < numRows; i++) {
       const row = headers.map((col) => {
-        const val = sortedData[col]?.[i];
+        const val = exportData[col]?.[i];
         if (val === null || val === undefined) return "";
         return String(val);
       });
@@ -245,16 +330,12 @@ export function ResultsPanel({
       }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error("Failed to copy:", err);
+    } catch {
+      toast.error("Failed to copy to clipboard");
     }
   }
 
-  // Handle page size change
-  function handlePageSizeChange(value: string) {
-    setPageSize(parseInt(value, 10));
-    setPage(0); // Reset to first page
-  }
+  const showLoading = loading || paginationLoading;
 
   return (
     <Card className={`flex flex-col overflow-hidden min-h-0 ${collapsed ? "flex-none" : "flex-1"}`}>
@@ -262,7 +343,7 @@ export function ResultsPanel({
         <div className="flex items-center justify-between">
           <CardTitle className="text-base flex items-center gap-2">
             Results
-            {result && (
+            {activeResult && (
               <Badge variant="secondary" className="text-xs">
                 {totalRows.toLocaleString()} rows
               </Badge>
@@ -282,14 +363,14 @@ export function ResultsPanel({
               )}
             </Button>
           </CardTitle>
-          {result && !collapsed && (
+          {activeResult && !collapsed && (
             <div className="flex items-center gap-3">
               {/* Server execution time (from API response) */}
-              {result.execution_time_ms !== undefined && (
+              {activeResult.execution_time_ms !== undefined && (
                 <span className="text-sm text-muted-foreground">
-                  Server: {result.execution_time_ms < 1000
-                    ? `${Math.round(result.execution_time_ms)}ms`
-                    : `${(result.execution_time_ms / 1000).toFixed(2)}s`}
+                  Server: {activeResult.execution_time_ms < 1000
+                    ? `${Math.round(activeResult.execution_time_ms)}ms`
+                    : `${(activeResult.execution_time_ms / 1000).toFixed(2)}s`}
                 </span>
               )}
               {/* Total time including network */}
@@ -349,20 +430,20 @@ export function ResultsPanel({
         </div>
       </CardHeader>
       {!collapsed && (
-      <CardContent className="flex-1 overflow-hidden flex flex-col">
-        {loading ? (
+      <CardContent className="flex-1 overflow-hidden flex flex-col relative">
+        {loading && !paginationLoading ? (
           <div className="flex flex-col items-center justify-center py-8 gap-3">
             <Loader2 className="h-8 w-8 animate-spin text-primary" />
             <span className="text-muted-foreground">Executing query...</span>
           </div>
-        ) : result && paginatedData ? (
+        ) : activeResult && displayData ? (
           <>
             {/* Table */}
-            <div className="flex-1 overflow-auto">
+            <div className={`flex-1 overflow-auto ${paginationLoading ? "opacity-60 pointer-events-none" : ""}`}>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b">
-                    {result.schema.map((col) => (
+                    {activeResult.schema.map((col) => (
                       <th
                         key={col.name}
                         className="px-3 py-2 text-left font-medium whitespace-nowrap sticky top-0 bg-card cursor-pointer hover:bg-muted/50 select-none"
@@ -373,6 +454,13 @@ export function ResultsPanel({
                           <Badge variant="outline" className="text-xs ml-1">
                             {col.type}
                           </Badge>
+                          {currentSql && (
+                            <ColumnStatsPopover
+                              columnName={col.name}
+                              columnType={col.type}
+                              sql={currentSql}
+                            />
+                          )}
                           {sort.column === col.name ? (
                             sort.direction === "asc" ? (
                               <ChevronUp className="h-3 w-3 text-primary" />
@@ -388,11 +476,11 @@ export function ResultsPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {result.schema[0] &&
-                    paginatedData[result.schema[0].name]?.map((_, rowIdx) => (
+                  {activeResult.schema[0] &&
+                    displayData[activeResult.schema[0].name]?.map((_, rowIdx) => (
                       <tr key={rowIdx} className="border-b hover:bg-muted/50">
-                        {result.schema.map((col) => {
-                          const value = paginatedData[col.name]?.[rowIdx];
+                        {activeResult.schema.map((col) => {
+                          const value = displayData[col.name]?.[rowIdx];
                           const isNull = value === null || value === undefined;
                           return (
                             <td
@@ -410,6 +498,13 @@ export function ResultsPanel({
                 </tbody>
               </table>
             </div>
+
+            {/* Pagination loading indicator */}
+            {paginationLoading && (
+              <div className="absolute inset-0 flex items-center justify-center bg-background/30 z-10">
+                <Loader2 className="h-6 w-6 animate-spin text-primary" />
+              </div>
+            )}
 
             {/* Pagination controls */}
             {totalRows > 25 && (
@@ -439,8 +534,8 @@ export function ResultsPanel({
                       variant="outline"
                       size="icon"
                       className="h-7 w-7"
-                      onClick={() => setPage(0)}
-                      disabled={page === 0}
+                      onClick={() => handlePageChange(0)}
+                      disabled={currentPage === 0 || showLoading}
                       aria-label="First page"
                     >
                       <ChevronsLeft className="h-4 w-4" />
@@ -449,21 +544,36 @@ export function ResultsPanel({
                       variant="outline"
                       size="icon"
                       className="h-7 w-7"
-                      onClick={() => setPage((p) => Math.max(0, p - 1))}
-                      disabled={page === 0}
+                      onClick={() => handlePageChange(Math.max(0, currentPage - 1))}
+                      disabled={currentPage === 0 || showLoading}
                       aria-label="Previous page"
                     >
                       <ChevronLeft className="h-4 w-4" />
                     </Button>
-                    <span className="text-sm text-muted-foreground px-2">
-                      Page {page + 1} of {totalPages}
-                    </span>
+                    {/* Jump to page input */}
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        className="h-7 w-16 text-xs text-center"
+                        placeholder={String(currentPage + 1)}
+                        value={jumpPageInput}
+                        onChange={(e) => setJumpPageInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleJumpToPage();
+                        }}
+                        min={1}
+                        max={totalPages}
+                      />
+                      <span className="text-xs text-muted-foreground">
+                        of {totalPages}
+                      </span>
+                    </div>
                     <Button
                       variant="outline"
                       size="icon"
                       className="h-7 w-7"
-                      onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                      disabled={page >= totalPages - 1}
+                      onClick={() => handlePageChange(Math.min(totalPages - 1, currentPage + 1))}
+                      disabled={currentPage >= totalPages - 1 || showLoading}
                       aria-label="Next page"
                     >
                       <ChevronRight className="h-4 w-4" />
@@ -472,8 +582,8 @@ export function ResultsPanel({
                       variant="outline"
                       size="icon"
                       className="h-7 w-7"
-                      onClick={() => setPage(totalPages - 1)}
-                      disabled={page >= totalPages - 1}
+                      onClick={() => handlePageChange(totalPages - 1)}
+                      disabled={currentPage >= totalPages - 1 || showLoading}
                       aria-label="Last page"
                     >
                       <ChevronsRight className="h-4 w-4" />

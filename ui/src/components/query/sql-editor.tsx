@@ -5,7 +5,8 @@ import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2, Cpu,
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { executeSql, executeSqlViaRust, QueryResult, logWorkload, getCatalogTree, getFullTableInfo } from "@/lib/api";
+import { toast } from "sonner";
+import { executeSql, executeSqlViaRust, executeSqlPaginated, QueryResult, PaginatedQueryResult, logWorkload, getCatalogTree, getFullTableInfo } from "@/lib/api";
 import { listViews } from "@/lib/views-api";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ResultsPanel } from "./results-panel";
@@ -23,6 +24,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { tokyoNight } from "./tokyo-night-theme";
 import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
 import { useTheme } from "next-themes";
+import { ApiHintButton } from "@/components/shared/api-hint";
 
 type RightPanel = "history" | "saved" | null;
 
@@ -47,7 +49,8 @@ const SQL_KEYWORDS = [
 export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRightPanel }: SqlEditorProps) {
   const { user, isLoading: authLoading } = useAuth();
   const [sqlValue, setSqlValue] = useState(initialSql);
-  const [result, setResult] = useState<QueryResult | null>(null);
+  const [result, setResult] = useState<PaginatedQueryResult | QueryResult | null>(null);
+  const [currentSql, setCurrentSql] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [queryTime, setQueryTime] = useState<number | null>(null);
@@ -275,18 +278,21 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     setLoading(true);
     setError(null);
     setQueryTime(null);
+    setCurrentSql(sqlValue);
 
     const startTime = Date.now();
     // Execute via selected backend
+    // DuckDB uses paginated API; Rust uses existing non-paginated API
     const response = queryBackend === "rust"
       ? await executeSqlViaRust(sqlValue)
-      : await executeSql(sqlValue);
+      : await executeSqlPaginated(sqlValue, 100, 0);
     const endTime = Date.now();
     const durationMs = endTime - startTime;
 
     if (response.error) {
       setError(response.error);
       setResult(null);
+      setCurrentSql("");
       logWorkload("query", "query_failed", {
         sql: sqlValue.substring(0, 100),
         error: response.error,
@@ -367,7 +373,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (err) {
-      console.error("Failed to copy:", err);
+      toast.error("Failed to copy to clipboard");
     }
   }
 
@@ -617,6 +623,15 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
                 <FileSearch className="h-4 w-4 mr-1" />
                 Explain
               </Button>
+              <ApiHintButton
+                request={() => ({
+                  method: "POST",
+                  path: queryBackend === "rust" ? "/query" : "/query/sql",
+                  server: queryBackend === "rust" ? "rust" : "python",
+                  body: { sql: sqlValue },
+                  description: `Execute SQL via ${queryBackend === "rust" ? "DataFusion" : "DuckDB"}`,
+                })}
+              />
               <Button
                 onClick={handleExecute}
                 disabled={!sqlValue.trim() || loading}
@@ -686,6 +701,8 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         result={result}
         loading={loading}
         queryTime={queryTime}
+        currentSql={currentSql}
+        queryBackend={queryBackend}
         emptyMessage="Enter a SQL query and click Execute to see results"
         onCreateTable={result ? () => setCtasDialogOpen(true) : undefined}
         onCreateView={result ? () => setCreateViewDialogOpen(true) : undefined}

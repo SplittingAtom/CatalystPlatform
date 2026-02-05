@@ -381,6 +381,116 @@ def _extract_nested_table_refs(view_sql: str, available_views: dict[str, str]) -
     return tables
 
 
+def _setup_duckdb_with_tables(
+    catalog: Catalog,
+    sql: str,
+) -> tuple:
+    """
+    Shared DuckDB setup: expand views, configure connection, load referenced tables.
+
+    Args:
+        catalog: The catalog instance
+        sql: SQL query string (may be expanded with view CTEs)
+
+    Returns:
+        Tuple of (duckdb_connection, expanded_sql)
+        Caller is responsible for closing the connection.
+    """
+    import duckdb
+    from config.settings import get_duckdb_config
+
+    duckdb_config = get_duckdb_config()
+
+    # Expand view references before processing
+    available_views = _get_available_views()
+    expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
+
+    if expanded_sql != sql:
+        logger.debug(f"Expanded SQL:\n{expanded_sql}")
+        sql = expanded_sql
+
+    con = duckdb.connect()
+
+    try:
+        # Configure DuckDB memory and performance settings
+        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
+        if duckdb_config.threads > 0:
+            con.execute(f"SET threads={duckdb_config.threads}")
+        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
+
+        # Check if SQL appears to reference any tables
+        sql_upper = sql.upper()
+        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
+
+        referenced_tables: set[str] = set(tables_from_views)
+
+        if has_table_refs:
+            try:
+                available_tables: set[str] = set()
+                for namespace in catalog.list_namespaces():
+                    for table_name in catalog.list_tables(namespace):
+                        available_tables.add(f"{namespace}.{table_name}".lower())
+
+                referenced_tables = _extract_table_references(sql, available_tables)
+                logger.debug(f"Found {len(referenced_tables)} table references in SQL")
+            except Exception as e:
+                logger.warning(f"Error enumerating catalog tables: {e}")
+
+        created_databases: set[str] = set()
+        created_schemas: set[str] = set()
+
+        for full_table_name in referenced_tables:
+            parts = full_table_name.split(".")
+            if len(parts) != 3:
+                continue
+
+            db_name, schema_name, table_name = parts
+
+            if db_name not in created_databases:
+                con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
+                created_databases.add(db_name)
+
+            schema_key = f"{db_name}.{schema_name}"
+            if schema_key not in created_schemas:
+                con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
+                created_schemas.add(schema_key)
+
+            try:
+                logger.info(f"Loading table: {full_table_name}")
+                iceberg_table = catalog.get_table(full_table_name)
+
+                schema = iceberg_table.schema()
+                column_names = {field.name for field in schema.fields}
+                row_filter = _extract_timestamp_filters(sql, column_names)
+
+                if row_filter is not None:
+                    logger.debug(f"Applying partition filter to {full_table_name}")
+                    scan = iceberg_table.scan(row_filter=row_filter)
+                else:
+                    scan = iceberg_table.scan()
+
+                logger.debug(f"Scanning table {full_table_name} to Arrow...")
+                arrow_table = scan.to_arrow()
+                logger.info(f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows")
+
+                temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
+                con.register(temp_name, arrow_table)
+                con.execute(
+                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
+                    f"AS SELECT * FROM {temp_name}"
+                )
+                con.execute(f"DROP VIEW {temp_name}")
+                logger.debug(f"Registered {full_table_name} with DuckDB")
+            except Exception as e:
+                logger.error(f"Failed to load table {full_table_name}: {e}")
+                raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
+
+        return con, sql
+    except Exception:
+        con.close()
+        raise
+
+
 def query_sql(
     catalog: Catalog,
     sql: str,
@@ -419,120 +529,219 @@ def query_sql(
         Memory Limits: DuckDB is configured with memory limits from settings
         to prevent out-of-memory issues. See DUCKDB_MEMORY_LIMIT env var.
     """
-    import duckdb
     from config.settings import get_duckdb_config
 
-    # Get DuckDB configuration
     duckdb_config = get_duckdb_config()
-
-    # Expand view references before processing
-    # This converts view references to CTEs with their underlying SQL
-    available_views = _get_available_views()
-    expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
-
-    if expanded_sql != sql:
-        logger.debug(f"Expanded SQL:\n{expanded_sql}")
-        sql = expanded_sql
-
-    # Create DuckDB connection with configuration FIRST (before any catalog operations)
-    # This allows simple queries like "SELECT 1" to work without loading tables
-    con = duckdb.connect()
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
 
     try:
-        # Configure DuckDB memory and performance settings
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
-
-        # Check if SQL appears to reference any tables (has FROM/JOIN/INTO keywords)
-        sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
-
-        # Start with tables referenced by views
-        referenced_tables: set[str] = set(tables_from_views)
-
-        if has_table_refs:
-            # Only enumerate catalog tables if SQL appears to reference them
-            try:
-                available_tables: set[str] = set()
-                for namespace in catalog.list_namespaces():
-                    for table_name in catalog.list_tables(namespace):
-                        available_tables.add(f"{namespace}.{table_name}".lower())
-
-                # Extract only the tables referenced in the SQL
-                referenced_tables = _extract_table_references(sql, available_tables)
-                logger.debug(f"Found {len(referenced_tables)} table references in SQL")
-            except Exception as e:
-                logger.warning(f"Error enumerating catalog tables: {e}")
-                # Continue anyway - SQL might still work if tables aren't needed
-
-        created_databases: set[str] = set()
-        created_schemas: set[str] = set()
-
-        # Load only referenced tables (empty set means no tables to load)
-        for full_table_name in referenced_tables:
-            parts = full_table_name.split(".")
-            if len(parts) != 3:
-                continue
-
-            db_name, schema_name, table_name = parts
-
-            # Create/attach database if not exists
-            if db_name not in created_databases:
-                con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
-                created_databases.add(db_name)
-
-            # Create schema within database if not exists
-            schema_key = f"{db_name}.{schema_name}"
-            if schema_key not in created_schemas:
-                con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
-                created_schemas.add(schema_key)
-
-            # Load the table from Iceberg
-            try:
-                logger.info(f"Loading table: {full_table_name}")
-                iceberg_table = catalog.get_table(full_table_name)
-
-                # Extract timestamp filters for partition pruning
-                schema = iceberg_table.schema()
-                column_names = {field.name for field in schema.fields}
-                row_filter = _extract_timestamp_filters(sql, column_names)
-
-                # Apply filter during scan if available (enables partition pruning)
-                if row_filter is not None:
-                    logger.debug(f"Applying partition filter to {full_table_name}")
-                    scan = iceberg_table.scan(row_filter=row_filter)
-                else:
-                    scan = iceberg_table.scan()
-
-                # Load table data - this is the memory-intensive operation
-                logger.debug(f"Scanning table {full_table_name} to Arrow...")
-                arrow_table = scan.to_arrow()
-                logger.info(f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows")
-
-                # Register Arrow table as temp view, then create table in target schema
-                temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                con.register(temp_name, arrow_table)
-                con.execute(
-                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
-                    f"AS SELECT * FROM {temp_name}"
-                )
-                con.execute(f"DROP VIEW {temp_name}")
-                logger.debug(f"Registered {full_table_name} with DuckDB")
-            except Exception as e:
-                # Log the error - table might not exist or have issues
-                logger.error(f"Failed to load table {full_table_name}: {e}")
-                raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
-
-        # Execute SQL directly - users reference tables as catalog.namespace.table
-        result = con.execute(sql).fetch_arrow_table()
+        result = con.execute(expanded_sql).fetch_arrow_table()
 
         # Apply max result rows limit if configured
         if duckdb_config.max_result_rows > 0 and result.num_rows > duckdb_config.max_result_rows:
             result = result.slice(0, duckdb_config.max_result_rows)
 
         return result
+    finally:
+        con.close()
+
+
+def query_sql_paginated(
+    catalog: Catalog,
+    sql: str,
+    limit: int = 100,
+    offset: int = 0,
+    sort_column: Optional[str] = None,
+    sort_direction: str = "asc",
+) -> tuple[pa.Table, int]:
+    """
+    Execute a paginated SQL query using DuckDB.
+
+    Wraps user SQL in a CTE, runs COUNT(*) for total, then fetches
+    the requested page with ORDER BY + LIMIT + OFFSET.
+
+    Args:
+        catalog: The catalog instance
+        sql: SQL query string
+        limit: Page size (max rows to return)
+        offset: Number of rows to skip
+        sort_column: Optional column to sort by
+        sort_direction: Sort direction ("asc" or "desc")
+
+    Returns:
+        Tuple of (result_table, total_count)
+    """
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
+
+    try:
+        # Get total count
+        count_sql = f"SELECT COUNT(*) AS _total FROM ({expanded_sql}) AS _q"
+        total_count = con.execute(count_sql).fetchone()[0]
+
+        # Build paginated query
+        order_clause = ""
+        if sort_column:
+            # Validate sort_column exists in query result schema
+            schema_sql = f"SELECT * FROM ({expanded_sql}) AS _q LIMIT 0"
+            schema_result = con.execute(schema_sql).description
+            valid_columns = {desc[0] for desc in schema_result}
+            if sort_column not in valid_columns:
+                raise ValueError(
+                    f"Invalid sort column: '{sort_column}'. "
+                    f"Available columns: {', '.join(sorted(valid_columns))}"
+                )
+            direction = "DESC" if sort_direction.lower() == "desc" else "ASC"
+            # Escape double quotes in column name to prevent SQL injection
+            safe_col = sort_column.replace('"', '""')
+            order_clause = f' ORDER BY "{safe_col}" {direction}'
+
+        paginated_sql = (
+            f"SELECT * FROM ({expanded_sql}) AS _q"
+            f"{order_clause} LIMIT {limit} OFFSET {offset}"
+        )
+
+        result = con.execute(paginated_sql).fetch_arrow_table()
+        return result, total_count
+    finally:
+        con.close()
+
+
+def query_column_stats(
+    catalog: Catalog,
+    sql: str,
+    column: str,
+) -> dict[str, Any]:
+    """
+    Compute statistics for a single column from a SQL query result.
+
+    Args:
+        catalog: The catalog instance
+        sql: SQL query string (the user's original query)
+        column: Column name to compute stats for
+
+    Returns:
+        Dictionary with column statistics (type-dependent)
+    """
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
+
+    try:
+        # Validate column exists in query result schema
+        schema_sql = f"SELECT * FROM ({expanded_sql}) AS _q LIMIT 0"
+        schema_result = con.execute(schema_sql).description
+        valid_columns = {desc[0] for desc in schema_result}
+        if column not in valid_columns:
+            raise ValueError(
+                f"Column '{column}' not found in query result. "
+                f"Available columns: {', '.join(sorted(valid_columns))}"
+            )
+
+        # Escape double quotes in column name to prevent SQL injection
+        safe_col = column.replace('"', '""')
+        quoted_col = f'"{safe_col}"'
+        base_cte = f"WITH _stats_base AS ({expanded_sql})"
+
+        # Get column type
+        type_sql = f"{base_cte} SELECT typeof({quoted_col}) FROM _stats_base LIMIT 1"
+        type_result = con.execute(type_sql).fetchone()
+        if not type_result:
+            return {"column": column, "data_type": "unknown", "count": 0}
+
+        data_type = str(type_result[0])
+
+        # Common stats: count, null count, distinct count
+        common_sql = (
+            f"{base_cte} SELECT "
+            f"COUNT(*) AS total_count, "
+            f"COUNT({quoted_col}) AS non_null_count, "
+            f"COUNT(DISTINCT {quoted_col}) AS distinct_count "
+            f"FROM _stats_base"
+        )
+        common_result = con.execute(common_sql).fetchone()
+        total_count = common_result[0]
+        non_null_count = common_result[1]
+        null_count = total_count - non_null_count
+        distinct_count = common_result[2]
+
+        stats: dict[str, Any] = {
+            "column": column,
+            "data_type": data_type,
+            "count": total_count,
+            "null_count": null_count,
+            "distinct_count": distinct_count,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "stddev": None,
+            "top_values": None,
+            "histogram": None,
+        }
+
+        # Check if numeric type
+        numeric_types = {"BIGINT", "INTEGER", "SMALLINT", "TINYINT", "DOUBLE",
+                         "FLOAT", "REAL", "DECIMAL", "HUGEINT", "UBIGINT",
+                         "UINTEGER", "USMALLINT", "UTINYINT"}
+        is_numeric = any(nt in data_type.upper() for nt in numeric_types)
+
+        if is_numeric and non_null_count > 0:
+            # Numeric stats: min, max, mean, stddev
+            num_sql = (
+                f"{base_cte} SELECT "
+                f"MIN({quoted_col}), MAX({quoted_col}), "
+                f"AVG({quoted_col}::DOUBLE), STDDEV({quoted_col}::DOUBLE) "
+                f"FROM _stats_base"
+            )
+            num_result = con.execute(num_sql).fetchone()
+            min_val = num_result[0]
+            max_val = num_result[1]
+            stats["min"] = float(min_val) if min_val is not None else None
+            stats["max"] = float(max_val) if max_val is not None else None
+            stats["mean"] = float(num_result[2]) if num_result[2] is not None else None
+            stats["stddev"] = float(num_result[3]) if num_result[3] is not None else None
+
+            # Histogram (20 bins) using FLOOR-based bucketing
+            if min_val is not None and max_val is not None and min_val != max_val:
+                num_bins = 20
+                fmin = float(min_val)
+                fmax = float(max_val)
+                bin_width = (fmax - fmin) / num_bins
+                hist_sql = (
+                    f"{base_cte} SELECT "
+                    f"LEAST(FLOOR(({quoted_col}::DOUBLE - {fmin}) / {bin_width}), {num_bins - 1})::INTEGER AS bucket, "
+                    f"COUNT(*) AS cnt "
+                    f"FROM _stats_base "
+                    f"WHERE {quoted_col} IS NOT NULL "
+                    f"GROUP BY bucket ORDER BY bucket"
+                )
+                hist_rows = con.execute(hist_sql).fetchall()
+
+                # Build bin edges and counts
+                bins = [round(fmin + i * bin_width, 6) for i in range(num_bins + 1)]
+                counts = [0] * num_bins
+                for bucket, cnt in hist_rows:
+                    idx = max(0, min(num_bins - 1, int(bucket)))
+                    counts[idx] += cnt
+
+                stats["histogram"] = {"bins": bins, "counts": counts}
+        else:
+            # Categorical: top 10 values
+            if non_null_count > 0:
+                top_sql = (
+                    f"{base_cte} SELECT CAST({quoted_col} AS VARCHAR) AS val, COUNT(*) AS cnt "
+                    f"FROM _stats_base "
+                    f"WHERE {quoted_col} IS NOT NULL "
+                    f"GROUP BY {quoted_col} "
+                    f"ORDER BY cnt DESC LIMIT 10"
+                )
+                top_rows = con.execute(top_sql).fetchall()
+                stats["top_values"] = [[str(row[0]), row[1]] for row in top_rows]
+
+        # Sanitize NaN/Inf values
+        for key in ("min", "max", "mean", "stddev"):
+            val = stats.get(key)
+            if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+                stats[key] = None
+
+        return stats
     finally:
         con.close()
 
