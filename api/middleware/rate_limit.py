@@ -413,6 +413,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             "/docs",
             "/openapi.json",
             "/redoc",
+            # Auth endpoints - called frequently on every page load
+            "/auth/status",
+            "/auth/sync",
+            "/auth/me",
         }
 
         # Endpoint prefixes excluded from rate limiting (high-frequency polling)
