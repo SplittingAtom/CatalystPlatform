@@ -11,7 +11,9 @@ frame, server validates JWT, then begins bidirectional relay to ttyd.
 import asyncio
 import json
 import logging
+import os
 from typing import Optional
+from urllib.parse import urlparse, urlunparse
 from uuid import UUID
 
 import httpx
@@ -26,8 +28,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/terminal", tags=["Terminal"])
 
-import os
-
+# Default: localhost (API runs on host, ttyd port mapped via docker-compose).
+# In containerized API deployment, set TTYD_WS_URL=ws://terminal:7681/ws
 TTYD_WS_URL = os.environ.get("TTYD_WS_URL", "ws://localhost:7681/ws")
 MAX_CLIENT_MESSAGE_SIZE = 1_048_576  # 1MB
 
@@ -73,7 +75,9 @@ async def terminal_status():
 
     try:
         async with httpx.AsyncClient() as client:
-            health_url = TTYD_WS_URL.replace("ws://", "http://").replace("/ws", "/")
+            parsed = urlparse(TTYD_WS_URL)
+            scheme = "https" if parsed.scheme == "wss" else "http"
+            health_url = urlunparse((scheme, parsed.netloc, "/", "", "", ""))
             resp = await client.get(health_url, timeout=3)
             healthy = resp.status_code == 200
     except Exception:
