@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive, Archive } from "lucide-react";
+import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive, Archive, Terminal } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import { StorageBuckets, NamespaceOverrides } from "@/components/storage";
 import { ReactorsTab } from "@/components/reactors/reactors-tab";
 import { DatabasesTab } from "@/components/databases";
 import { EndpointSecurity } from "@/components/security";
+import { TerminalConfigSection } from "@/components/settings/terminal";
 import { CatalogBackupDialog } from "@/components/catalog/catalog-backup-dialog";
 import { getAuthToken } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -211,6 +212,10 @@ export default function ConfigurationsPage() {
               <TabsTrigger value="security" className="flex items-center gap-2">
                 <Shield className="h-4 w-4" />
                 Security
+              </TabsTrigger>
+              <TabsTrigger value="terminal" className="flex items-center gap-2">
+                <Terminal className="h-4 w-4" />
+                Terminal
               </TabsTrigger>
             </TabsList>
 
@@ -492,6 +497,23 @@ export default function ConfigurationsPage() {
                 </CardHeader>
                 <CardContent>
                   <EndpointSecurity />
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="terminal">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Terminal className="h-5 w-5" />
+                    Terminal Container
+                  </CardTitle>
+                  <CardDescription>
+                    View and edit the terminal container configuration files, then rebuild and deploy.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <TerminalConfigSection />
                 </CardContent>
               </Card>
             </TabsContent>

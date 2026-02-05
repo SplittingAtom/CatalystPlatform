@@ -71,6 +71,19 @@ class BuildState(BaseModel):
 _build_states: dict[str, BuildState] = {}
 _build_lock = asyncio.Lock()
 _BUILD_TTL_SECONDS = 3600  # auto-cleanup after 1 hour
+_MAX_LOG_SIZE = 512_000  # 512KB max log retention
+
+
+def _safe_resolve(filepath: Path) -> Path:
+    """Resolve path and verify it stays within the terminal directory."""
+    resolved = filepath.resolve()
+    terminal_dir = _TERMINAL_DIR.resolve()
+    if not str(resolved).startswith(str(terminal_dir) + os.sep) and resolved != terminal_dir:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Path escapes terminal directory: {filepath.name}",
+        )
+    return resolved
 
 
 def _validate_token(token: str) -> Optional[dict]:
@@ -134,7 +147,7 @@ async def get_terminal_files(authorization: Optional[str] = Header(None)):
 
     result: dict[str, str] = {}
     for key, filename in _FILE_MAP.items():
-        filepath = _TERMINAL_DIR / filename
+        filepath = _safe_resolve(_TERMINAL_DIR / filename)
         try:
             result[key] = filepath.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -154,7 +167,7 @@ async def update_terminal_file(
     user_email = payload.get("email", "unknown")
 
     filename = _FILE_MAP[body.file]
-    filepath = _TERMINAL_DIR / filename
+    filepath = _safe_resolve(_TERMINAL_DIR / filename)
     tmp_path = filepath.with_suffix(".tmp")
 
     try:
@@ -175,30 +188,58 @@ async def trigger_rebuild(authorization: Optional[str] = Header(None)):
     payload = _validate_http_auth(authorization)
     user_email = payload.get("email", "unknown")
 
-    _cleanup_stale_builds()
+    async with _build_lock:
+        _cleanup_stale_builds()
 
-    # Check no build already in progress
-    for state in _build_states.values():
-        if state.status == "building":
-            raise HTTPException(
-                status_code=409,
-                detail=f"Build {state.build_id} already in progress",
-            )
+        # Check no build already in progress
+        for state in _build_states.values():
+            if state.status == "building":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Build {state.build_id} already in progress",
+                )
 
-    build_id = str(uuid4())
-    state = BuildState(
-        build_id=build_id,
-        status="building",
-        started_at=time.time(),
-    )
-    _build_states[build_id] = state
+        build_id = str(uuid4())
+        state = BuildState(
+            build_id=build_id,
+            status="building",
+            started_at=time.time(),
+        )
+        _build_states[build_id] = state
 
-    logger.info(f"Terminal rebuild triggered by {user_email} (build_id={build_id})")
+    logger.info("Terminal rebuild triggered by %s (build_id=%s)", user_email, build_id)
 
     # Launch build in background
     asyncio.create_task(_run_build(build_id))
 
     return {"build_id": build_id, "status": "building"}
+
+
+def _update_build_logs(state: BuildState, logs_parts: list[str]) -> None:
+    """Update build state logs, capping at max size."""
+    combined = "".join(logs_parts)
+    if len(combined) > _MAX_LOG_SIZE:
+        combined = "...(truncated)\n" + combined[-_MAX_LOG_SIZE:]
+    state.logs = combined
+
+
+async def _collect_output(
+    proc: asyncio.subprocess.Process,
+    state: BuildState,
+    logs_parts: list[str],
+) -> None:
+    """Read subprocess stdout and update build logs."""
+    if proc.stdout is None:
+        state.logs += "\nInternal error: subprocess stdout not captured\n"
+        return
+    line_count = 0
+    async for line in proc.stdout:
+        decoded = line.decode("utf-8", errors="replace")
+        logs_parts.append(decoded)
+        line_count += 1
+        if line_count % 20 == 0:
+            _update_build_logs(state, logs_parts)
+    _update_build_logs(state, logs_parts)
 
 
 async def _run_build(build_id: str) -> None:
@@ -218,19 +259,14 @@ async def _run_build(build_id: str) -> None:
         )
 
         logs_parts: list[str] = []
-        assert proc.stdout is not None
-        async for line in proc.stdout:
-            decoded = line.decode("utf-8", errors="replace")
-            logs_parts.append(decoded)
-            state.logs = "".join(logs_parts)
-
+        await _collect_output(proc, state, logs_parts)
         await proc.wait()
 
         if proc.returncode != 0:
             state.status = "failed"
             state.completed_at = time.time()
             state.duration_seconds = state.completed_at - state.started_at
-            logger.error(f"Terminal build {build_id} failed (exit {proc.returncode})")
+            logger.error("Terminal build %s failed (exit %s)", build_id, proc.returncode)
             return
 
         # Build succeeded — now bring the container up
@@ -243,12 +279,7 @@ async def _run_build(build_id: str) -> None:
             cwd=str(_PROJECT_ROOT),
         )
 
-        assert up_proc.stdout is not None
-        async for line in up_proc.stdout:
-            decoded = line.decode("utf-8", errors="replace")
-            logs_parts.append(decoded)
-            state.logs = "".join(logs_parts)
-
+        await _collect_output(up_proc, state, logs_parts)
         await up_proc.wait()
 
         if up_proc.returncode == 0:
@@ -259,7 +290,7 @@ async def _run_build(build_id: str) -> None:
     except Exception as exc:
         state.status = "failed"
         state.logs += f"\nInternal error: {exc}\n"
-        logger.exception(f"Terminal build {build_id} error")
+        logger.exception("Terminal build %s error", build_id)
     finally:
         state.completed_at = time.time()
         state.duration_seconds = state.completed_at - state.started_at
@@ -267,14 +298,14 @@ async def _run_build(build_id: str) -> None:
 
 @router.get("/rebuild/{build_id}")
 async def get_build_status(
-    build_id: str,
+    build_id: UUID,
     authorization: Optional[str] = Header(None),
 ):
     """Poll build status and logs."""
     _validate_http_auth(authorization)
     _cleanup_stale_builds()
 
-    state = _build_states.get(build_id)
+    state = _build_states.get(str(build_id))
     if not state:
         raise HTTPException(status_code=404, detail="Build not found")
 
