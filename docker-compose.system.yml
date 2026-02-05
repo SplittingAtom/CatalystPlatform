@@ -1,0 +1,128 @@
+# System/Platform Services
+# - Supabase PostgreSQL (app database)
+# - Supabase GoTrue (authentication)
+# - Terminal (browser-based shell with Claude CLI)
+
+services:
+  # Supabase PostgreSQL (separate from Catalyst PostgreSQL)
+  # Note: Only creates auth schema; GoTrue manages all tables via migrations
+  supabase-db:
+    image: postgres:15-alpine
+    container_name: catalyst-supabase-db
+    environment:
+      POSTGRES_USER: supabase
+      POSTGRES_PASSWORD: ${SUPABASE_DB_PASSWORD:-supabase_secret}
+      POSTGRES_DB: supabase
+    volumes:
+      - supabase_db_data:/var/lib/postgresql/data
+      - ./docker/supabase/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supabase -d supabase"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+
+  # Supabase GoTrue (Authentication Server)
+  supabase-auth:
+    image: supabase/gotrue:v2.143.0
+    container_name: catalyst-supabase-auth
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      # Database
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase:${SUPABASE_DB_PASSWORD:-supabase_secret}@supabase-db:5432/supabase?sslmode=disable
+
+      # API Settings
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${SUPABASE_URL:-http://${PLATFORM_URL:-192.168.1.18}:9999}
+
+      # Site URL (frontend)
+      GOTRUE_SITE_URL: ${CATALYST_UI_URL:-http://${PLATFORM_URL:-192.168.1.18}:3000}
+      GOTRUE_URI_ALLOW_LIST: "*"
+
+      # CORS Configuration - allow requests from frontend
+      GOTRUE_CORS_ALLOWED_HEADERS: "authorization,content-type,x-client-info,apikey"
+
+      # JWT Configuration
+      # WARNING: SUPABASE_JWT_SECRET must be set in .env (min 32 chars)
+      # Generate with: openssl rand -base64 32
+      GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET:?SUPABASE_JWT_SECRET must be set in .env}
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+
+      # Disable self-service signups (admin creates users via API or setup script)
+      GOTRUE_DISABLE_SIGNUP: ${SUPABASE_DISABLE_SIGNUP:-true}
+
+      # Email Settings (disabled for local dev)
+      GOTRUE_MAILER_AUTOCONFIRM: true
+      GOTRUE_SMTP_ADMIN_EMAIL: admin@catalyst.local
+
+      # External Auth Providers (optional)
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: true
+      GOTRUE_EXTERNAL_PHONE_ENABLED: false
+
+      # Security
+      GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED: true
+      GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: 10
+      GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION: false
+    ports:
+      - "9999:9999"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9999/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+
+  # Terminal container for browser-based shell with Claude CLI
+  # Each WebSocket connection spawns its own shell (--once flag)
+  terminal:
+    build:
+      context: ./docker/terminal
+      dockerfile: Dockerfile
+    container_name: catalyst-terminal
+    restart: unless-stopped
+    networks:
+      - catalyst-network
+    volumes:
+      - ./terminal:/home/catalyst/terminal
+      # Mount API key as a file secret (not env var) so it's not visible via `env`
+      - ${ANTHROPIC_API_KEY_FILE:-/dev/null}:/run/secrets/anthropic_api_key:ro
+    environment:
+      - CATALYST_API_URL=http://api:8000
+      - CATALYST_RUST_URL=http://catalyst-flight-rust:8817
+      - TERM=xterm-256color
+    extra_hosts:
+      - "api:host-gateway"
+      - "minio:192.168.1.5"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:7681/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+        reservations:
+          memory: 256M
+          cpus: '0.25'
