@@ -85,7 +85,6 @@ export function useTerminal(containerRef: React.RefObject<HTMLDivElement | null>
       const token = getAuthToken();
       ws.send(JSON.stringify({ token: token || "" }));
 
-      setConnectionStatus("connected");
       reconnectAttemptRef.current = 0;
 
       // Send initial terminal size
@@ -97,6 +96,8 @@ export function useTerminal(containerRef: React.RefObject<HTMLDivElement | null>
       if (event.data instanceof ArrayBuffer) {
         const data = new Uint8Array(event.data);
         if (data.length > 0 && data[0] === TTYD_OUTPUT) {
+          // First output confirms full pipeline is live (API auth + ttyd handshake)
+          setConnectionStatus("connected");
           // Output data (ttyd command byte '0')
           term.write(data.slice(1));
         }

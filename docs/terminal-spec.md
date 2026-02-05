@@ -256,11 +256,11 @@ curl -s "$CATALYST_API_URL/ingestion/upload" \
 
 - Use `websockets` or `httpx` async WebSocket client to connect to ttyd
 - FastAPI's native WebSocket support for the client-facing side
-- ttyd uses a custom protocol: first byte of each message is a command type
-  - `0`: Input (client → server)
-  - `1`: Output (server → client)
-  - `2`: Set window size (client → server)
-- The proxy must handle this protocol transparently
+- ttyd uses a custom protocol: first byte of each message is an ASCII command character
+  - `'0'` (0x30): Input (client → server) / Output (server → client)
+  - `'1'` (0x31): Resize (client → server, JSON `{columns, rows}`) / Window title (server → client)
+  - `'2'` (0x32): Auth token (client → server) / Options (server → client)
+- The proxy handles the ttyd auth handshake (`{"AuthToken": ""}`) then relays transparently
 
 ### Permission Model
 

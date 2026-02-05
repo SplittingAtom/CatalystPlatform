@@ -242,10 +242,10 @@ UI (xterm.js) → WebSocket → Python API proxy → WebSocket → ttyd (Docker 
 
 ### WebSocket Protocol
 
-Uses ttyd binary protocol with command byte prefix:
-- `0`: Input (client → server)
-- `1`: Output (server → client)
-- `2`: Resize (client → server, JSON payload: `{columns, rows}`)
+Uses ttyd binary protocol with ASCII command byte prefix:
+- `'0'` (0x30): Input (client → server) / Output (server → client)
+- `'1'` (0x31): Resize (client → server, JSON `{columns, rows}`) / Window title (server → client)
+- `'2'` (0x32): Auth token (client → server) / Options (server → client)
 
 Auth: JWT sent as first WebSocket frame (`{"token": "<jwt>"}`) — not in URL query params.
 

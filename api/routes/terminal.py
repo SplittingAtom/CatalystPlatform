@@ -141,6 +141,13 @@ async def terminal_ws(websocket: WebSocket):
         )
         # Complete ttyd auth handshake (no auth configured, send empty token)
         await ttyd_ws.send(json.dumps({"AuthToken": ""}))
+        # Wait for ttyd to acknowledge before starting relay
+        await asyncio.wait_for(ttyd_ws.recv(), timeout=5.0)
+    except asyncio.TimeoutError:
+        logger.error("ttyd auth handshake timed out")
+        await websocket.send_text("\r\nError: Terminal handshake timed out.\r\n")
+        await websocket.close(code=4502, reason="Terminal handshake timeout")
+        return
     except Exception as e:
         logger.error(f"Failed to connect to ttyd: {e}")
         await websocket.send_text("\r\nError: Terminal container is not available.\r\n")
