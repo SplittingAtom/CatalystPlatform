@@ -434,6 +434,7 @@ export function BulkUpload() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="sandbox">Sandbox (Experimentation)</SelectItem>
                     <SelectItem value="bronze">Bronze (Raw)</SelectItem>
                     <SelectItem value="silver">Silver (Cleaned)</SelectItem>
                     <SelectItem value="gold">Gold (Aggregated)</SelectItem>

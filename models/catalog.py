@@ -9,6 +9,7 @@ import re
 class Quality(Enum):
     """Data quality tier for namespaces."""
 
+    SANDBOX = "sandbox"  # Experimentation
     BRONZE = "bronze"  # Raw, unprocessed data
     SILVER = "silver"  # Cleaned, validated data
     GOLD = "gold"  # Aggregated, business-ready data
