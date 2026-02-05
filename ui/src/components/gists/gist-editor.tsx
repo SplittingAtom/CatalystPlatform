@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Save } from "lucide-react";
+import { Save, Loader2 } from "lucide-react";
 import { GistCodeEditor } from "./gist-code-editor";
 import { GistTagsInput } from "./gist-tags-input";
 import { GistVisibilitySelector } from "./gist-visibility-selector";
@@ -147,7 +147,11 @@ export function GistEditor({ gist, onCancel, onSaved }: GistEditorProps) {
           Cancel
         </Button>
         <Button onClick={handleSave} disabled={isSaving}>
-          <Save className="h-4 w-4 mr-1" />
+          {isSaving ? (
+            <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+          ) : (
+            <Save className="h-4 w-4 mr-1" />
+          )}
           {isSaving ? "Saving..." : isEditing ? "Save" : "Create"}
         </Button>
       </div>

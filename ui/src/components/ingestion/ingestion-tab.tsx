@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon, Server, Clock } from "lucide-react";
+import { Upload, FileUp, AlertCircle, CheckCircle, Files, Plus, TableIcon, Server, Clock, Loader2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -157,7 +157,7 @@ function SingleFileUpload() {
   return (
     <div className="flex gap-6 h-full">
       {/* Upload Section */}
-      <Card className="w-96 flex-shrink-0 flex flex-col">
+      <Card className="w-80 lg:w-96 flex-shrink-0 flex flex-col">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2">
             <Upload className="h-5 w-5" />
@@ -295,11 +295,16 @@ function SingleFileUpload() {
             }
             className="w-full"
           >
-            {loading
-              ? "Processing..."
-              : mode === "append"
-              ? "Append Data"
-              : "Create Table & Ingest"}
+            {loading ? (
+              <>
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                Processing...
+              </>
+            ) : mode === "append" ? (
+              "Append Data"
+            ) : (
+              "Create Table & Ingest"
+            )}
           </Button>
         </CardContent>
       </Card>

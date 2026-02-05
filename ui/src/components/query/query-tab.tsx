@@ -164,7 +164,7 @@ export function QueryTab() {
 
         {/* Right Panel - History / Saved Queries */}
         {rightPanel && (
-          <div className="w-72 border rounded-lg bg-card flex flex-col overflow-hidden">
+          <div className="w-60 lg:w-72 border rounded-lg bg-card flex flex-col overflow-hidden">
             <Tabs
               value={rightPanel}
               onValueChange={(v) => setRightPanel(v as RightPanel)}

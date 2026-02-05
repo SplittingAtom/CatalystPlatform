@@ -223,40 +223,40 @@ export default function Home() {
 
       {/* Header */}
       <header className="border-b flex-shrink-0">
-        <div className="px-4 py-2 flex items-center justify-between">
+        <div className="px-4 py-2 flex items-center justify-between overflow-x-auto">
           {/* Left: App Menu (with Home icon) + Workload Tabs */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 min-w-0">
             <AppMenu onHomeClick={() => handleTabChange("home")} />
             {workloadTabCount > 0 && (
               <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${workloadTabCount}, minmax(0, 1fr))` }}>
                 {canRead("ingestion") && (
                   <TabsTrigger value="ingestion" className="flex items-center gap-2">
                     <Upload className="h-4 w-4" />
-                    Ingestion
+                    <span className="hidden lg:inline">Ingestion</span>
                   </TabsTrigger>
                 )}
                 {canRead("wrangling") && (
                   <TabsTrigger value="wrangling" className="flex items-center gap-2">
                     <Wand2 className="h-4 w-4" />
-                    Wrangling
+                    <span className="hidden lg:inline">Wrangling</span>
                   </TabsTrigger>
                 )}
                 {canRead("query") && (
                   <TabsTrigger value="query" className="flex items-center gap-2">
                     <Search className="h-4 w-4" />
-                    Query
+                    <span className="hidden lg:inline">Query</span>
                   </TabsTrigger>
                 )}
                 {canRead("bi") && (
                   <TabsTrigger value="bi" className="flex items-center gap-2">
                     <BarChart3 className="h-4 w-4" />
-                    Insights
+                    <span className="hidden lg:inline">Insights</span>
                   </TabsTrigger>
                 )}
                 {canRead("query") && (
                   <TabsTrigger value="functions" className="flex items-center gap-2">
                     <FunctionSquare className="h-4 w-4" />
-                    Functions
+                    <span className="hidden lg:inline">Functions</span>
                   </TabsTrigger>
                 )}
               </TabsList>
@@ -264,25 +264,25 @@ export default function Home() {
           </div>
 
           {/* Right: System Tabs + API Status + User Menu + Theme Toggle */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {systemTabCount > 0 && (
               <TabsList className={`grid w-fit`} style={{ gridTemplateColumns: `repeat(${systemTabCount}, minmax(0, 1fr))` }}>
                 {canRead("catalog") && (
                   <TabsTrigger value="catalog" className="flex items-center gap-2">
                     <Database className="h-4 w-4" />
-                    Catalog
+                    <span className="hidden lg:inline">Catalog</span>
                   </TabsTrigger>
                 )}
                 {canRead("logs") && (
                   <TabsTrigger value="logs" className="flex items-center gap-2">
                     <FileText className="h-4 w-4" />
-                    Logs
+                    <span className="hidden lg:inline">Logs</span>
                   </TabsTrigger>
                 )}
                 {canRead("scheduler") && (
                   <TabsTrigger value="scheduler" className="flex items-center gap-2">
                     <Calendar className="h-4 w-4" />
-                    Scheduler
+                    <span className="hidden lg:inline">Scheduler</span>
                   </TabsTrigger>
                 )}
               </TabsList>

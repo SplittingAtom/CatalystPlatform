@@ -586,7 +586,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
   if (loading) {
     return (
-      <Card className="w-72 flex-shrink-0 flex flex-col h-full">
+      <Card className="w-60 lg:w-72 flex-shrink-0 flex flex-col h-full">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2 text-base">
             <Database className="h-5 w-5" />
@@ -602,7 +602,7 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
 
   return (
     <TooltipProvider>
-      <Card className="w-72 flex-shrink-0 flex flex-col h-full min-h-0">
+      <Card className="w-60 lg:w-72 flex-shrink-0 flex flex-col h-full min-h-0">
         <CardHeader className="flex-shrink-0 pb-2">
           <div className="flex items-center justify-between">
             <CardTitle className="flex items-center gap-2 text-base">

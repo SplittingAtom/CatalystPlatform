@@ -385,7 +385,7 @@ export function CatalogTab() {
   return (
     <div className="flex gap-6 h-full">
       {/* Catalog Tree */}
-      <Card className="w-80 flex-shrink-0 flex flex-col">
+      <Card className="w-64 lg:w-80 flex-shrink-0 flex flex-col">
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2">
             <Database className="h-5 w-5" />
