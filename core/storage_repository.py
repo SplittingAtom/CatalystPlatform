@@ -37,6 +37,7 @@ from models.storage import (
     BucketResolution,
     BucketStatus,
     FormattedSize,
+    LogsStorageConfig,
     NamespaceBucketOverride,
     NamespaceBucketOverrideCreate,
     StorageBucket,
@@ -44,7 +45,9 @@ from models.storage import (
     StorageBucketHistoryItem,
     StorageBucketUpdate,
     StorageBucketWithCredentials,
+    StorageCategory,
     StorageTier,
+    UnstructuredStorageConfig,
 )
 
 logger = logging.getLogger(__name__)
@@ -291,6 +294,7 @@ class StorageRepository(BaseRepository):
             warehouse_prefix=row["warehouse_prefix"],
             status=BucketStatus(row["status"]),
             is_default=row["is_default"],
+            category=StorageCategory(row.get("category", "iceberg")),
             description=row["description"],
             metadata=row["metadata"] or {},
             created_at=row["created_at"],
@@ -309,6 +313,7 @@ class StorageRepository(BaseRepository):
             "tiers": [t.value for t in bucket.tiers],
             "priority": bucket.priority,
             "warehouse_prefix": bucket.warehouse_prefix,
+            "category": bucket.category.value,
             "status": bucket.status.value,
             "is_default": bucket.is_default,
             "description": bucket.description,
@@ -318,32 +323,37 @@ class StorageRepository(BaseRepository):
     # Bucket CRUD
     # =========================================================================
 
-    def list_buckets(self, include_disabled: bool = False) -> list[StorageBucket]:
-        """List all storage buckets."""
+    def list_buckets(
+        self,
+        include_disabled: bool = False,
+        category: Optional[StorageCategory] = None,
+    ) -> list[StorageBucket]:
+        """List storage buckets, optionally filtered by category."""
         with self._get_cursor() as cursor:
-            if include_disabled:
-                cursor.execute(
-                    """
-                    SELECT id, name, bucket_name, endpoint, region, tiers, priority,
-                           warehouse_prefix, status, is_default, description, metadata,
-                           access_key_id, secret_access_key_encrypted,
-                           created_at, updated_at
-                    FROM storage_buckets
-                    ORDER BY priority ASC, name ASC
-                    """
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT id, name, bucket_name, endpoint, region, tiers, priority,
-                           warehouse_prefix, status, is_default, description, metadata,
-                           access_key_id, secret_access_key_encrypted,
-                           created_at, updated_at
-                    FROM storage_buckets
-                    WHERE status != 'disabled'
-                    ORDER BY priority ASC, name ASC
-                    """
-                )
+            conditions = []
+            params: list = []
+
+            if not include_disabled:
+                conditions.append("status != 'disabled'")
+
+            if category is not None:
+                conditions.append("category = %s")
+                params.append(category.value)
+
+            where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+            cursor.execute(
+                f"""
+                SELECT id, name, bucket_name, endpoint, region, tiers, priority,
+                       warehouse_prefix, status, is_default, description, metadata,
+                       access_key_id, secret_access_key_encrypted,
+                       category, created_at, updated_at
+                FROM storage_buckets
+                {where_clause}
+                ORDER BY priority ASC, name ASC
+                """,
+                params if params else None,
+            )
             rows = cursor.fetchall()
             return [self._row_to_bucket(row) for row in rows]
 
@@ -355,7 +365,7 @@ class StorageRepository(BaseRepository):
                 SELECT id, name, bucket_name, endpoint, region, tiers, priority,
                        warehouse_prefix, status, is_default, description, metadata,
                        access_key_id, secret_access_key_encrypted,
-                       created_at, updated_at
+                       category, created_at, updated_at
                 FROM storage_buckets
                 WHERE id = %s
                 """,
@@ -376,7 +386,7 @@ class StorageRepository(BaseRepository):
                 SELECT id, name, bucket_name, endpoint, region, tiers, priority,
                        warehouse_prefix, status, is_default, description, metadata,
                        access_key_id, secret_access_key_encrypted,
-                       created_at, updated_at
+                       category, created_at, updated_at
                 FROM storage_buckets
                 WHERE id = %s
                 """,
@@ -418,13 +428,13 @@ class StorageRepository(BaseRepository):
                 INSERT INTO storage_buckets (
                     name, bucket_name, endpoint, region, tiers, priority,
                     warehouse_prefix, is_default, description, metadata,
-                    access_key_id, secret_access_key_encrypted
+                    access_key_id, secret_access_key_encrypted, category
                 )
-                VALUES (%s, %s, %s, %s, {tier_array_sql}, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, {tier_array_sql}, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, name, bucket_name, endpoint, region, tiers, priority,
                           warehouse_prefix, status, is_default, description, metadata,
                           access_key_id, secret_access_key_encrypted,
-                          created_at, updated_at
+                          category, created_at, updated_at
                 """,
                 (
                     bucket.name,
@@ -438,6 +448,7 @@ class StorageRepository(BaseRepository):
                     json.dumps(bucket.metadata),
                     bucket.access_key_id,
                     self._encrypt_secret(bucket.secret_access_key),
+                    bucket.category.value,
                 ),
             )
             row = cursor.fetchone()
@@ -526,7 +537,7 @@ class StorageRepository(BaseRepository):
                 RETURNING id, name, bucket_name, endpoint, region, tiers, priority,
                           warehouse_prefix, status, is_default, description, metadata,
                           access_key_id, secret_access_key_encrypted,
-                          created_at, updated_at
+                          category, created_at, updated_at
                 """,
                 params,
             )
@@ -727,7 +738,7 @@ class StorageRepository(BaseRepository):
                 SELECT id, name, bucket_name, endpoint, region, tiers, priority,
                        warehouse_prefix, status, is_default, description, metadata,
                        access_key_id, secret_access_key_encrypted,
-                       created_at, updated_at
+                       category, created_at, updated_at
                 FROM storage_buckets
                 WHERE is_default = TRUE AND status = 'active'
                 LIMIT 1
@@ -1031,6 +1042,74 @@ class StorageRepository(BaseRepository):
                 result[row["tier"]] = True
 
             return result
+
+    # =========================================================================
+    # Category-Specific Config
+    # =========================================================================
+
+    def get_logs_config(self) -> LogsStorageConfig:
+        """Get workload logs storage configuration."""
+        buckets = self.list_buckets(category=StorageCategory.LOGS)
+        if not buckets:
+            return LogsStorageConfig(configured=False)
+
+        bucket = buckets[0]
+        meta = bucket.metadata or {}
+        return LogsStorageConfig(
+            configured=True,
+            bucket_id=bucket.id,
+            bucket_name=bucket.bucket_name,
+            retention_days=meta.get("retention_days", 90),
+            log_format=meta.get("log_format", "jsonl"),
+            compression=meta.get("compression", "gzip"),
+            partition_by=meta.get("partition_by", "date"),
+            sources=meta.get("sources", {
+                "scheduled_jobs": True,
+                "reactor_workloads": True,
+                "function_executions": True,
+                "pipeline_runs": False,
+            }),
+        )
+
+    def get_unstructured_config(self) -> UnstructuredStorageConfig:
+        """Get unstructured data storage configuration."""
+        buckets = self.list_buckets(category=StorageCategory.UNSTRUCTURED)
+        if not buckets:
+            return UnstructuredStorageConfig(configured=False)
+
+        bucket = buckets[0]
+        meta = bucket.metadata or {}
+        return UnstructuredStorageConfig(
+            configured=True,
+            bucket_id=bucket.id,
+            bucket_name=bucket.bucket_name,
+            max_file_size_mb=meta.get("max_file_size_mb", 500),
+            allowed_extensions=meta.get(
+                "allowed_extensions",
+                ["pdf", "csv", "json", "png", "jpg", "parquet", "zip"],
+            ),
+            public_read=meta.get("public_read", False),
+        )
+
+    def update_category_config(
+        self,
+        bucket_id: UUID,
+        metadata_updates: dict,
+        actor: str = "system",
+        actor_ip: Optional[str] = None,
+    ) -> Optional[StorageBucket]:
+        """Update category-specific settings stored in the metadata JSONB column."""
+        bucket = self.get_bucket(bucket_id)
+        if not bucket:
+            return None
+
+        merged = {**(bucket.metadata or {}), **metadata_updates}
+        return self.update_bucket(
+            bucket_id,
+            StorageBucketUpdate(metadata=merged, change_reason="Update category settings"),
+            actor=actor,
+            actor_ip=actor_ip,
+        )
 
     # =========================================================================
     # S3 File Browser

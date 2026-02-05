@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { AppMenu } from "@/components/app-menu";
 import { ConfigList, ConfigHistory, FeatureFlags, AuditLog } from "@/components/config";
-import { StorageBuckets, NamespaceOverrides } from "@/components/storage";
+import { StorageBuckets, NamespaceOverrides, WorkloadLogsConfig, UnstructuredDataConfig } from "@/components/storage";
 import { ReactorsTab } from "@/components/reactors/reactors-tab";
 import { DatabasesTab } from "@/components/databases";
 import { EndpointSecurity } from "@/components/security";
@@ -58,8 +58,9 @@ export default function ConfigurationsPage() {
   // Config history view state
   const [historyConfigKey, setHistoryConfigKey] = useState<string | null>(null);
 
-  // Storage buckets state
-  const [storageBucketsTab, setStorageBucketsTab] = useState<"buckets" | "overrides">("buckets");
+  // Storage sub-tab states
+  const [icebergTab, setIcebergTab] = useState<"iceberg" | "overrides">("iceberg");
+  const [otherStorageTab, setOtherStorageTab] = useState<"logs" | "unstructured">("logs");
 
   // Catalog backup dialog state
   const [backupDialogOpen, setBackupDialogOpen] = useState(false);
@@ -219,28 +220,54 @@ export default function ConfigurationsPage() {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="storage">
+            <TabsContent value="storage" className="space-y-6">
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
-                    <Cloud className="h-5 w-5" />
-                    Storage Configuration
+                    <Database className="h-5 w-5" />
+                    Iceberg Storage Configuration
                   </CardTitle>
                   <CardDescription>
-                    Manage S3 storage buckets for tiered data storage and namespace-specific routing.
+                    Manage S3 buckets and namespace routing for Apache Iceberg tables.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <Tabs value={storageBucketsTab} onValueChange={(v) => setStorageBucketsTab(v as "buckets" | "overrides")}>
+                  <Tabs value={icebergTab} onValueChange={(v) => setIcebergTab(v as "iceberg" | "overrides")}>
                     <TabsList className="mb-4">
-                      <TabsTrigger value="buckets">Buckets</TabsTrigger>
+                      <TabsTrigger value="iceberg">Iceberg Storage</TabsTrigger>
                       <TabsTrigger value="overrides">Namespace Overrides</TabsTrigger>
                     </TabsList>
-                    <TabsContent value="buckets" className="mt-0">
+                    <TabsContent value="iceberg" className="mt-0">
                       <StorageBuckets />
                     </TabsContent>
                     <TabsContent value="overrides" className="mt-0">
                       <NamespaceOverrides />
+                    </TabsContent>
+                  </Tabs>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Cloud className="h-5 w-5" />
+                    Other Storage
+                  </CardTitle>
+                  <CardDescription>
+                    Configure storage for workload logs and unstructured data.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Tabs value={otherStorageTab} onValueChange={(v) => setOtherStorageTab(v as "logs" | "unstructured")}>
+                    <TabsList className="mb-4">
+                      <TabsTrigger value="logs">Workload Logs</TabsTrigger>
+                      <TabsTrigger value="unstructured">Unstructured Data</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="logs" className="mt-0">
+                      <WorkloadLogsConfig />
+                    </TabsContent>
+                    <TabsContent value="unstructured" className="mt-0">
+                      <UnstructuredDataConfig />
                     </TabsContent>
                   </Tabs>
                 </CardContent>

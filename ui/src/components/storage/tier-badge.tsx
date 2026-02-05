@@ -1,7 +1,15 @@
 "use client";
 
+import { Hammer, Sparkles, Trophy, FlaskConical } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { StorageTier, BucketStatus } from "@/types/storage";
+
+const TIER_ICONS: Record<StorageTier, React.ComponentType<{ className?: string }>> = {
+  sandbox: FlaskConical,
+  bronze: Hammer,
+  silver: Sparkles,
+  gold: Trophy,
+};
 
 const TIER_COLORS: Record<StorageTier, string> = {
   sandbox: "bg-purple-500/20 text-purple-700 dark:text-purple-400 border-purple-500/30",
@@ -19,15 +27,19 @@ const STATUS_COLORS: Record<BucketStatus, string> = {
 
 interface TierBadgeProps {
   tier: StorageTier;
+  showIcon?: boolean;
   className?: string;
 }
 
-export function TierBadge({ tier, className = "" }: TierBadgeProps) {
+export function TierBadge({ tier, showIcon = true, className = "" }: TierBadgeProps) {
+  const Icon = TIER_ICONS[tier];
   return (
     <Badge
       variant="outline"
       className={`${TIER_COLORS[tier]} capitalize text-xs ${className}`}
+      aria-label={`${tier} tier`}
     >
+      {showIcon && Icon && <Icon className="h-3 w-3 mr-1" aria-hidden="true" />}
       {tier}
     </Badge>
   );

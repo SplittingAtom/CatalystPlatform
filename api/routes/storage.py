@@ -13,6 +13,8 @@ from models.storage import (
     BucketConnectivityTestResult,
     BucketResolution,
     ConnectionTestRequest,
+    LogsStorageConfig,
+    LogsStorageConfigUpdate,
     NamespaceBucketOverride,
     NamespaceBucketOverrideCreate,
     NamespaceOverrideListResponse,
@@ -21,8 +23,11 @@ from models.storage import (
     StorageBucketHistoryItem,
     StorageBucketListResponse,
     StorageBucketUpdate,
+    StorageCategory,
     StorageStatusResponse,
     StorageTier,
+    UnstructuredStorageConfig,
+    UnstructuredStorageConfigUpdate,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,11 +101,14 @@ def get_storage_status():
 @router.get("/buckets", response_model=StorageBucketListResponse)
 def list_buckets(
     include_disabled: bool = Query(False, description="Include disabled buckets"),
+    category: Optional[StorageCategory] = Query(
+        None, description="Filter by storage category (iceberg, logs, unstructured)"
+    ),
 ):
-    """List all storage buckets."""
+    """List storage buckets, optionally filtered by category."""
     try:
         repo = get_repository()
-        buckets = repo.list_buckets(include_disabled)
+        buckets = repo.list_buckets(include_disabled, category=category)
         return StorageBucketListResponse(buckets=buckets, total=len(buckets))
     except HTTPException:
         raise
@@ -548,6 +556,113 @@ def get_bucket_for_tier(tier: StorageTier):
         raise
     except Exception as e:
         logger.error(f"Error getting bucket for tier {tier}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Category-Specific Config Endpoints
+# ============================================================================
+
+
+@router.get("/logs/config", response_model=LogsStorageConfig)
+def get_logs_config():
+    """Get workload logs storage configuration."""
+    try:
+        repo = get_repository()
+        return repo.get_logs_config()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting logs config: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/logs/config", response_model=LogsStorageConfig)
+def update_logs_config(update: LogsStorageConfigUpdate, request: Request):
+    """Update workload logs storage configuration (metadata settings only)."""
+    try:
+        repo = get_repository()
+        config = repo.get_logs_config()
+        if not config.configured or not config.bucket_id:
+            raise HTTPException(
+                status_code=404,
+                detail="No logs storage bucket configured. Create a bucket with category='logs' first.",
+            )
+
+        metadata_updates = {}
+        if update.retention_days is not None:
+            metadata_updates["retention_days"] = update.retention_days
+        if update.log_format is not None:
+            metadata_updates["log_format"] = update.log_format
+        if update.compression is not None:
+            metadata_updates["compression"] = update.compression
+        if update.partition_by is not None:
+            metadata_updates["partition_by"] = update.partition_by
+        if update.sources is not None:
+            metadata_updates["sources"] = update.sources
+
+        if metadata_updates:
+            repo.update_category_config(
+                config.bucket_id,
+                metadata_updates,
+                actor="api",
+                actor_ip=_get_client_ip(request),
+            )
+
+        return repo.get_logs_config()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating logs config: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/unstructured/config", response_model=UnstructuredStorageConfig)
+def get_unstructured_config():
+    """Get unstructured data storage configuration."""
+    try:
+        repo = get_repository()
+        return repo.get_unstructured_config()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting unstructured config: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/unstructured/config", response_model=UnstructuredStorageConfig)
+def update_unstructured_config(update: UnstructuredStorageConfigUpdate, request: Request):
+    """Update unstructured data storage configuration (metadata settings only)."""
+    try:
+        repo = get_repository()
+        config = repo.get_unstructured_config()
+        if not config.configured or not config.bucket_id:
+            raise HTTPException(
+                status_code=404,
+                detail="No unstructured storage bucket configured. Create a bucket with category='unstructured' first.",
+            )
+
+        metadata_updates = {}
+        if update.max_file_size_mb is not None:
+            metadata_updates["max_file_size_mb"] = update.max_file_size_mb
+        if update.allowed_extensions is not None:
+            metadata_updates["allowed_extensions"] = update.allowed_extensions
+        if update.public_read is not None:
+            metadata_updates["public_read"] = update.public_read
+
+        if metadata_updates:
+            repo.update_category_config(
+                config.bucket_id,
+                metadata_updates,
+                actor="api",
+                actor_ip=_get_client_ip(request),
+            )
+
+        return repo.get_unstructured_config()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating unstructured config: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
