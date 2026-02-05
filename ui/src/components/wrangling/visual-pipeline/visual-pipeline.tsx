@@ -243,10 +243,10 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       getSessionId: () => state.sessionId,
     }), [getOperationsForApi, handleTableSelect, executePreview, clearSource, state.sessionId]);
 
-    // Load tables on first render
-    if (!catalogTree && !loadingTables) {
+    // Load tables on mount
+    useEffect(() => {
       loadTables();
-    }
+    }, [loadTables]);
 
     return (
       <DndContext
