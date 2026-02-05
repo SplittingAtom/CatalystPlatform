@@ -241,7 +241,7 @@ export function PropertiesPanel({ onClose }: PropertiesPanelProps) {
               </Badge>
             )}
           </CardTitle>
-          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={handleClose}>
+          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={handleClose} aria-label="Close properties panel">
             <X className="h-4 w-4" />
           </Button>
         </div>

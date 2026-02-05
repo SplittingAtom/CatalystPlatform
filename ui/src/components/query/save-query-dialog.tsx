@@ -251,6 +251,7 @@ export function SaveQueryDialog({
                   size="icon"
                   onClick={() => setShowNewFolder(true)}
                   title="Create new folder"
+                  aria-label="Create new folder"
                 >
                   <FolderPlus className="h-4 w-4" />
                 </Button>

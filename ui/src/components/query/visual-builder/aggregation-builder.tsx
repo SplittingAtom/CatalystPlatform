@@ -228,6 +228,7 @@ export function AggregationBuilder({
                       size="icon"
                       className="h-6 w-6 text-muted-foreground hover:text-destructive"
                       onClick={() => handleRemoveGroupByColumn(index)}
+                      aria-label="Remove group by column"
                     >
                       <X className="h-3 w-3" />
                     </Button>
@@ -330,6 +331,7 @@ export function AggregationBuilder({
                         size="icon"
                         className="h-6 w-6 text-muted-foreground hover:text-destructive"
                         onClick={() => handleRemoveAggregate(agg.id)}
+                        aria-label="Remove aggregate"
                       >
                         <X className="h-3 w-3" />
                       </Button>

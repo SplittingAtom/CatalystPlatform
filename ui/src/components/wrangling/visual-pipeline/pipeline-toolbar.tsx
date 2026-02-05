@@ -150,6 +150,7 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
               size="icon"
               onClick={undo}
               disabled={!hasSession || isLoading}
+              aria-label="Undo"
             >
               <Undo2 className="h-4 w-4" />
             </Button>
@@ -167,6 +168,7 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
               size="icon"
               onClick={reset}
               disabled={!hasSession || isLoading}
+              aria-label="Reset session"
             >
               <RotateCcw className="h-4 w-4" />
             </Button>
@@ -185,6 +187,7 @@ export function PipelineToolbar({ onSave, saving }: PipelineToolbarProps) {
               onClick={clearPipeline}
               disabled={!hasNodes}
               className="text-muted-foreground hover:text-destructive"
+              aria-label="Clear all operations"
             >
               <Trash2 className="h-4 w-4" />
             </Button>

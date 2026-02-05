@@ -673,6 +673,7 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                     className="h-6 w-6 ml-1"
                     onClick={() => setCanvasCollapsed(!canvasCollapsed)}
                     title={canvasCollapsed ? "Expand" : "Minimize"}
+                    aria-label={canvasCollapsed ? "Expand visual builder" : "Minimize visual builder"}
                   >
                     {canvasCollapsed ? (
                       <Maximize2 className="h-4 w-4" />

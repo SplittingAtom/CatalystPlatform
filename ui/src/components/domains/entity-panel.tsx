@@ -208,7 +208,7 @@ export function EntityPanel({
           />
           <span className="font-medium truncate">{entity.display_name}</span>
         </div>
-        <Button variant="ghost" size="icon" onClick={onClose}>
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close panel">
           <X className="h-4 w-4" />
         </Button>
       </div>
@@ -225,6 +225,7 @@ export function EntityPanel({
                   size="icon"
                   className="h-6 w-6"
                   onClick={() => setIsEditing(true)}
+                  aria-label="Edit entity"
                 >
                   <Pencil className="h-3 w-3" />
                 </Button>
@@ -239,6 +240,7 @@ export function EntityPanel({
                       setDescription(entity.description || "")
                       setIsEditing(false)
                     }}
+                    aria-label="Cancel editing"
                   >
                     <X className="h-3 w-3" />
                   </Button>
@@ -248,6 +250,7 @@ export function EntityPanel({
                     className="h-6 w-6"
                     onClick={handleSave}
                     disabled={isSaving}
+                    aria-label="Save changes"
                   >
                     {isSaving ? (
                       <Loader2 className="h-3 w-3 animate-spin" />

@@ -394,6 +394,7 @@ export function PartitionConfigPanel({
                     onClick={() => handleRemovePartition(index)}
                     disabled={disabled}
                     className="h-8 w-8 mt-5 text-muted-foreground hover:text-destructive"
+                    aria-label="Remove partition"
                   >
                     <X className="h-4 w-4" />
                   </Button>

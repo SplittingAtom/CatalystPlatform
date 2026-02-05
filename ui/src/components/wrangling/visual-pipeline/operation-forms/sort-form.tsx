@@ -107,6 +107,7 @@ export function SortForm({ config, onChange, columns, columnTypes }: SortFormPro
               className="h-8 w-8"
               onClick={() => handleDirectionToggle(index)}
               title={descendingArray[index] ? "Descending" : "Ascending"}
+              aria-label={descendingArray[index] ? "Sort descending" : "Sort ascending"}
             >
               {descendingArray[index] ? (
                 <ArrowDown className="h-4 w-4" />
@@ -121,6 +122,7 @@ export function SortForm({ config, onChange, columns, columnTypes }: SortFormPro
               size="icon"
               className="h-8 w-8 text-muted-foreground hover:text-destructive"
               onClick={() => handleRemoveColumn(index)}
+              aria-label="Remove sort column"
             >
               <X className="h-4 w-4" />
             </Button>

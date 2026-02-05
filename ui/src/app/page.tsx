@@ -11,6 +11,7 @@ import {
   FunctionSquare,
   HardDrive,
   LogOut,
+  Network,
   Search,
   Settings,
   ShieldAlert,
@@ -180,6 +181,13 @@ export default function Home() {
 
   return (
     <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 bg-primary text-primary-foreground px-4 py-2 rounded"
+      >
+        Skip to main content
+      </a>
+
       {/* Auth Disabled Banner */}
       {!authEnabled && (
         <Alert className="rounded-none border-x-0 border-t-0 bg-yellow-500/10 border-yellow-500/50">
@@ -312,6 +320,10 @@ export default function Home() {
                     <Code className="mr-2 h-4 w-4" />
                     My Gists
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => router.push("/domains")}>
+                    <Network className="mr-2 h-4 w-4" />
+                    Domain Modeling
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => router.push("/settings")}>
                     <Settings className="mr-2 h-4 w-4" />
                     Settings
@@ -350,7 +362,7 @@ export default function Home() {
       </header>
 
       {/* Main Content */}
-      <main className="px-4 py-4 flex-1 overflow-hidden">
+      <main id="main-content" tabIndex={-1} className="px-4 py-4 flex-1 overflow-hidden">
         <TabsContent value="home" className="h-full overflow-hidden mt-0">
           <HomeTab onNavigate={handleTabChange} />
         </TabsContent>

@@ -180,6 +180,7 @@ export function SchedulerTab() {
               size="icon"
               className="h-9 w-9 rounded-r-none"
               onClick={() => setLayoutView("grid")}
+              aria-label="Grid view"
             >
               <LayoutGrid className="h-4 w-4" />
             </Button>
@@ -188,6 +189,7 @@ export function SchedulerTab() {
               size="icon"
               className="h-9 w-9 rounded-l-none border-l"
               onClick={() => setLayoutView("table")}
+              aria-label="Table view"
             >
               <List className="h-4 w-4" />
             </Button>
@@ -197,6 +199,7 @@ export function SchedulerTab() {
             size="icon"
             onClick={handleRefresh}
             disabled={refreshing}
+            aria-label="Refresh jobs"
           >
             <RefreshCw
               className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}

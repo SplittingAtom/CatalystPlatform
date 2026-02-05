@@ -99,6 +99,7 @@ function CollapsedSidebar({ onExpand }: CollapsedSidebarProps) {
         onClick={onExpand}
         className="h-8 w-8"
         title="Expand sidebar"
+        aria-label="Expand sidebar"
       >
         <PanelLeft className="h-4 w-4" />
       </Button>
@@ -140,6 +141,7 @@ export function BiSidebar({ collapsed = false, onToggleCollapse }: BiSidebarProp
             onClick={onToggleCollapse}
             className="h-7 w-7"
             title="Collapse sidebar"
+            aria-label="Collapse sidebar"
           >
             <PanelLeftClose className="h-4 w-4" />
           </Button>

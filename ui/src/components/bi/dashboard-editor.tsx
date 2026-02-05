@@ -141,7 +141,7 @@ export function DashboardEditor({ dashboardId, onBack }: DashboardEditorProps) {
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" onClick={onBack}>
+          <Button variant="ghost" size="icon" onClick={onBack} aria-label="Back to dashboards">
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div>
@@ -163,7 +163,7 @@ export function DashboardEditor({ dashboardId, onBack }: DashboardEditorProps) {
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon">
+              <Button variant="ghost" size="icon" aria-label="Dashboard options">
                 <MoreVertical className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>

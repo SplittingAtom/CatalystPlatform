@@ -31,6 +31,7 @@ export function DashboardSearch({
           size="icon"
           className="absolute right-0 top-0 h-full px-2 hover:bg-transparent"
           onClick={() => onChange("")}
+          aria-label="Clear search"
         >
           <X className="h-4 w-4 text-muted-foreground" />
         </Button>

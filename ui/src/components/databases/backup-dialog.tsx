@@ -242,6 +242,7 @@ export function BackupDialog({ database, open, onOpenChange }: BackupDialogProps
                               onClick={() => setRestoreConfirm(backup)}
                               disabled={actionLoading !== null || database.status !== "online"}
                               title="Restore from this backup"
+                              aria-label="Restore from this backup"
                             >
                               {actionLoading === `restore-${backup.filename}` ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -255,6 +256,7 @@ export function BackupDialog({ database, open, onOpenChange }: BackupDialogProps
                               onClick={() => setDeleteConfirm(backup)}
                               disabled={actionLoading !== null}
                               title="Delete this backup"
+                              aria-label="Delete this backup"
                             >
                               {actionLoading === `delete-${backup.filename}` ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />

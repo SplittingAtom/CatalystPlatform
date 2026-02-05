@@ -154,6 +154,7 @@ export function FilterConfigDialog({
                       size="icon"
                       className="h-7 w-7 text-destructive"
                       onClick={() => removeFilter(filter.id)}
+                      aria-label="Remove filter"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>

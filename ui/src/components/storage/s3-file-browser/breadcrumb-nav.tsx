@@ -54,6 +54,7 @@ export function BreadcrumbNav({
           onClick={onBack}
           disabled={!canGoBack || isLoading}
           title="Go back"
+          aria-label="Go back"
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
@@ -64,6 +65,7 @@ export function BreadcrumbNav({
           onClick={onUp}
           disabled={!canGoUp || isLoading}
           title="Go up one level"
+          aria-label="Go up one level"
         >
           <ArrowUp className="h-4 w-4" />
         </Button>
@@ -74,6 +76,7 @@ export function BreadcrumbNav({
           onClick={onHome}
           disabled={!canGoUp || isLoading}
           title="Go to root"
+          aria-label="Go to root"
         >
           <Home className="h-4 w-4" />
         </Button>
@@ -84,6 +87,7 @@ export function BreadcrumbNav({
           onClick={onRefresh}
           disabled={isLoading}
           title="Refresh"
+          aria-label="Refresh"
         >
           <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
         </Button>

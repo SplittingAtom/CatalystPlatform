@@ -70,6 +70,7 @@ export function FilterPanel({
             size="icon"
             className="h-7 w-7"
             onClick={onToggleExpanded}
+            aria-label={isExpanded ? "Collapse filters" : "Expand filters"}
           >
             {isExpanded ? (
               <ChevronUp className="h-4 w-4" />

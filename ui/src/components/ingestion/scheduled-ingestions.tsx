@@ -237,7 +237,7 @@ export function ScheduledIngestions() {
             <SelectItem value="disabled">Disabled</SelectItem>
           </SelectContent>
         </Select>
-        <Button variant="outline" size="icon" onClick={fetchJobs} disabled={loading}>
+        <Button variant="outline" size="icon" onClick={fetchJobs} disabled={loading} aria-label="Refresh scheduled ingestions">
           <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
         </Button>
       </div>
@@ -327,6 +327,7 @@ export function ScheduledIngestions() {
                             variant="ghost"
                             size="icon"
                             disabled={actionLoading === job.id}
+                            aria-label="Ingestion job actions"
                           >
                             {actionLoading === job.id ? (
                               <Loader2 className="h-4 w-4 animate-spin" />

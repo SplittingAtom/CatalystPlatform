@@ -324,6 +324,7 @@ export function ShareDialog({
                             size="icon"
                             className="h-6 w-6"
                             onClick={() => copyToClipboard(link)}
+                            aria-label="Copy link"
                           >
                             {copiedId === link.id ? (
                               <Check className="h-3 w-3 text-green-500" />
@@ -348,6 +349,7 @@ export function ShareDialog({
                           size="icon"
                           className="h-6 w-6 text-destructive"
                           onClick={() => handleDeleteLink(link.id)}
+                          aria-label="Delete share link"
                         >
                           <Trash2 className="h-3 w-3" />
                         </Button>

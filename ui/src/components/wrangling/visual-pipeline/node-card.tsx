@@ -279,6 +279,7 @@ export function NodeCard({
                   e.stopPropagation();
                   onToggle();
                 }}
+                aria-label={node.enabled ? "Disable operation" : "Enable operation"}
               >
                 {node.enabled ? (
                   <Eye className="h-3.5 w-3.5" />
@@ -305,6 +306,7 @@ export function NodeCard({
                   e.stopPropagation();
                   onRemove();
                 }}
+                aria-label="Remove operation"
               >
                 <X className="h-3.5 w-3.5" />
               </Button>

@@ -101,7 +101,7 @@ export function CronBuilder({
           />
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="outline" size="icon">
+              <Button variant="outline" size="icon" aria-label="Common schedules">
                 <ChevronDown className="h-4 w-4" />
               </Button>
             </PopoverTrigger>

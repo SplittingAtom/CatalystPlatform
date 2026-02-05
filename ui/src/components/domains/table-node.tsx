@@ -108,6 +108,7 @@ function TableNodeComponent({ data }: TableNodeProps) {
                   size="icon"
                   className="h-5 w-5 flex-shrink-0"
                   onClick={(e) => e.stopPropagation()}
+                  aria-label="Table actions"
                 >
                   <MoreVertical className="h-3 w-3" />
                 </Button>
@@ -191,6 +192,7 @@ function TableNodeComponent({ data }: TableNodeProps) {
                         e.stopPropagation()
                         onEditRelationship(join.relationship.id)
                       }}
+                      aria-label="Edit relationship"
                     >
                       <Pencil className="h-2.5 w-2.5" />
                     </Button>
@@ -202,6 +204,7 @@ function TableNodeComponent({ data }: TableNodeProps) {
                         e.stopPropagation()
                         onDeleteRelationship(join.relationship.id)
                       }}
+                      aria-label="Delete relationship"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </Button>

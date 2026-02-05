@@ -142,6 +142,7 @@ export function SortBuilder({ tables, sorts, onChange }: SortBuilderProps) {
                       className="h-4 w-4"
                       onClick={() => handleMoveUp(index)}
                       disabled={index === 0}
+                      aria-label="Move sort up"
                     >
                       <ArrowUp className="h-2 w-2" />
                     </Button>
@@ -151,6 +152,7 @@ export function SortBuilder({ tables, sorts, onChange }: SortBuilderProps) {
                       className="h-4 w-4"
                       onClick={() => handleMoveDown(index)}
                       disabled={index === sorts.length - 1}
+                      aria-label="Move sort down"
                     >
                       <ArrowDown className="h-2 w-2" />
                     </Button>
@@ -209,6 +211,7 @@ export function SortBuilder({ tables, sorts, onChange }: SortBuilderProps) {
                   size="icon"
                   className="h-6 w-6 text-muted-foreground hover:text-destructive"
                   onClick={() => handleRemoveSort(sort.id)}
+                  aria-label="Remove sort"
                 >
                   <X className="h-3 w-3" />
                 </Button>

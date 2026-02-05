@@ -273,6 +273,7 @@ export function ResultsPanel({
               className="h-6 w-6 ml-1"
               onClick={() => setCollapsed(!collapsed)}
               title={collapsed ? "Expand" : "Minimize"}
+              aria-label={collapsed ? "Expand results" : "Minimize results"}
             >
               {collapsed ? (
                 <Maximize2 className="h-4 w-4" />
@@ -440,6 +441,7 @@ export function ResultsPanel({
                       className="h-7 w-7"
                       onClick={() => setPage(0)}
                       disabled={page === 0}
+                      aria-label="First page"
                     >
                       <ChevronsLeft className="h-4 w-4" />
                     </Button>
@@ -449,6 +451,7 @@ export function ResultsPanel({
                       className="h-7 w-7"
                       onClick={() => setPage((p) => Math.max(0, p - 1))}
                       disabled={page === 0}
+                      aria-label="Previous page"
                     >
                       <ChevronLeft className="h-4 w-4" />
                     </Button>
@@ -461,6 +464,7 @@ export function ResultsPanel({
                       className="h-7 w-7"
                       onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
                       disabled={page >= totalPages - 1}
+                      aria-label="Next page"
                     >
                       <ChevronRight className="h-4 w-4" />
                     </Button>
@@ -470,6 +474,7 @@ export function ResultsPanel({
                       className="h-7 w-7"
                       onClick={() => setPage(totalPages - 1)}
                       disabled={page >= totalPages - 1}
+                      aria-label="Last page"
                     >
                       <ChevronsRight className="h-4 w-4" />
                     </Button>

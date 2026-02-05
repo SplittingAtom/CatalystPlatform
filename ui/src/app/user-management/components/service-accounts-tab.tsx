@@ -224,7 +224,7 @@ export function ServiceAccountsTab() {
                 <TableCell>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon">
+                      <Button variant="ghost" size="icon" aria-label="Service account actions">
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -281,7 +281,7 @@ export function ServiceAccountsTab() {
                 <code className="flex-1 p-3 bg-muted rounded-lg text-sm font-mono break-all">
                   {newApiKey}
                 </code>
-                <Button variant="outline" size="icon" onClick={copyToClipboard}>
+                <Button variant="outline" size="icon" onClick={copyToClipboard} aria-label="Copy API key">
                   {copied ? (
                     <Check className="h-4 w-4 text-green-500" />
                   ) : (

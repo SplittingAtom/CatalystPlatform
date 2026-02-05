@@ -116,6 +116,7 @@ export function RenameForm({ config, onChange, columns, columnTypes }: RenameFor
               size="icon"
               className="h-8 w-8 text-muted-foreground hover:text-destructive"
               onClick={() => handleRemoveMapping(oldName)}
+              aria-label="Remove rename mapping"
             >
               <X className="h-4 w-4" />
             </Button>

@@ -376,6 +376,7 @@ export function UpdateRowsDialog({
                       size="icon"
                       className="h-8 w-8"
                       onClick={() => removeColumnUpdate(update.id)}
+                      aria-label="Remove column update"
                     >
                       <X className="h-4 w-4" />
                     </Button>

@@ -322,6 +322,7 @@ export function FilterBuilder({ tables, filters, onChange }: FilterBuilderProps)
                     size="icon"
                     className="h-6 w-6 text-muted-foreground hover:text-destructive"
                     onClick={() => handleRemoveCondition(condition.id)}
+                    aria-label="Remove filter condition"
                   >
                     <X className="h-3 w-3" />
                   </Button>

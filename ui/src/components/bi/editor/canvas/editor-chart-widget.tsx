@@ -399,6 +399,7 @@ export function EditorChartWidget({
                     handleRefresh();
                   }}
                   disabled={isRefreshing}
+                  aria-label="Refresh chart"
                 >
                   <RefreshCw className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`} />
                 </Button>
@@ -410,6 +411,7 @@ export function EditorChartWidget({
                     size="icon"
                     className="h-6 w-6"
                     onClick={(e) => e.stopPropagation()}
+                    aria-label="Chart actions"
                   >
                     <MoreVertical className="h-3 w-3" />
                   </Button>

@@ -146,6 +146,7 @@ export function TableCard({
                   onCreateJoin(table.id);
                 }}
                 title="Create join with another table"
+                aria-label="Create join"
               >
                 <Link2 className="h-3 w-3" />
               </Button>
@@ -158,6 +159,7 @@ export function TableCard({
                 e.stopPropagation();
                 setCollapsed(!collapsed);
               }}
+              aria-label={collapsed ? "Expand columns" : "Collapse columns"}
             >
               {collapsed ? (
                 <ChevronDown className="h-3 w-3" />
@@ -173,6 +175,7 @@ export function TableCard({
                 e.stopPropagation();
                 onRemove(table.id);
               }}
+              aria-label="Remove table"
             >
               <X className="h-3 w-3" />
             </Button>

@@ -338,6 +338,7 @@ export function BulkFieldEditor({
                               size="icon"
                               className="h-7 w-7 text-muted-foreground hover:text-destructive"
                               onClick={() => handleRemoveRow(row.id)}
+                              aria-label="Remove field"
                             >
                               <X className="h-4 w-4" />
                             </Button>

@@ -148,7 +148,7 @@ export function QueryHistory({ onLoadQuery }: QueryHistoryProps) {
         {history.length > 0 && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-6 w-6">
+              <Button variant="ghost" size="icon" className="h-6 w-6" aria-label="Clear query history">
                 <Trash2 className="h-3 w-3" />
               </Button>
             </AlertDialogTrigger>
@@ -245,6 +245,7 @@ export function QueryHistory({ onLoadQuery }: QueryHistoryProps) {
                               onLoadQuery(item.sql);
                             }}
                             title="Load query"
+                            aria-label="Load query"
                           >
                             <Play className="h-3 w-3" />
                           </Button>
@@ -257,6 +258,7 @@ export function QueryHistory({ onLoadQuery }: QueryHistoryProps) {
                               handleDeleteItem(item.id);
                             }}
                             title="Delete"
+                            aria-label="Delete query"
                           >
                             <Trash2 className="h-3 w-3" />
                           </Button>

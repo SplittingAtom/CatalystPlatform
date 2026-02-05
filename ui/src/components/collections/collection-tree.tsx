@@ -129,6 +129,7 @@ function TreeNode({
               size="icon"
               className="h-6 w-6 opacity-0 group-hover:opacity-100"
               onClick={(e) => e.stopPropagation()}
+              aria-label="Collection actions"
             >
               <MoreHorizontal className="h-4 w-4" />
             </Button>
@@ -234,6 +235,7 @@ function DashboardRow({
             size="icon"
             className="h-6 w-6 opacity-0 group-hover:opacity-100"
             onClick={(e) => e.stopPropagation()}
+            aria-label="Dashboard actions"
           >
             <MoreHorizontal className="h-4 w-4" />
           </Button>
@@ -362,6 +364,7 @@ export function CollectionTree({
           size="icon"
           className="h-6 w-6"
           onClick={() => handleCreateCollection()}
+          aria-label="Create collection"
         >
           <Plus className="h-4 w-4" />
         </Button>

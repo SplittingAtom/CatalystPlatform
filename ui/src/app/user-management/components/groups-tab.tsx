@@ -237,7 +237,7 @@ export function GroupsTab() {
                 <TableCell className="py-2" onClick={(e) => e.stopPropagation()}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon">
+                      <Button variant="ghost" size="icon" aria-label="Group actions">
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -381,6 +381,7 @@ export function GroupsTab() {
                                 ...formData,
                                 user_ids: formData.user_ids.filter((id) => id !== userId),
                               })}
+                              aria-label="Remove user"
                             >
                               <X className="h-3 w-3" />
                             </Button>

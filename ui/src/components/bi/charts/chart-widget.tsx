@@ -124,6 +124,7 @@ export function ChartWidget({ chart, data, onEdit, onRefresh, onDrillClick }: Ch
                 className="h-6 w-6"
                 onClick={handleRefresh}
                 disabled={isRefreshing}
+                aria-label="Refresh chart"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
@@ -131,7 +132,7 @@ export function ChartWidget({ chart, data, onEdit, onRefresh, onDrillClick }: Ch
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-6 w-6">
+                  <Button variant="ghost" size="icon" className="h-6 w-6" aria-label="Chart options">
                     <MoreVertical className="h-3 w-3" />
                   </Button>
                 </DropdownMenuTrigger>

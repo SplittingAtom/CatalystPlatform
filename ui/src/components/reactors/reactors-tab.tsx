@@ -189,6 +189,7 @@ export function ReactorsTab() {
             size="icon"
             onClick={handleRefresh}
             disabled={refreshing}
+            aria-label="Refresh reactors"
           >
             <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
           </Button>

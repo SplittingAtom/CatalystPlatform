@@ -78,6 +78,7 @@ export function FieldSelection({
                   size="icon"
                   className="h-4 w-4 ml-1 hover:bg-destructive/20"
                   onClick={() => onRemoveColumn(col.tableId, col.column)}
+                  aria-label={`Remove ${col.column} column`}
                 >
                   <X className="h-3 w-3" />
                 </Button>

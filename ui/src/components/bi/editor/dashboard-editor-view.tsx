@@ -340,7 +340,7 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-background">
           <div className="flex items-center gap-3">
-            <Button variant="ghost" size="icon" onClick={onBack}>
+            <Button variant="ghost" size="icon" onClick={onBack} aria-label="Back to dashboards">
               <ArrowLeft className="h-4 w-4" />
             </Button>
             <div>
@@ -365,7 +365,7 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon">
+                <Button variant="ghost" size="icon" aria-label="Dashboard options">
                   <MoreVertical className="h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>

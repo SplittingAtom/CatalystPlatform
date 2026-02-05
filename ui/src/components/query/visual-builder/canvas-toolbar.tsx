@@ -45,6 +45,7 @@ export function CanvasToolbar({
                 className="h-7 w-7"
                 onClick={onZoomOut}
                 disabled={zoom <= 50}
+                aria-label="Zoom out"
               >
                 <ZoomOut className="h-4 w-4" />
               </Button>
@@ -62,6 +63,7 @@ export function CanvasToolbar({
                 className="h-7 w-7"
                 onClick={onZoomIn}
                 disabled={zoom >= 200}
+                aria-label="Zoom in"
               >
                 <ZoomIn className="h-4 w-4" />
               </Button>
@@ -82,6 +84,7 @@ export function CanvasToolbar({
                 className="h-7 w-7"
                 onClick={onFitAll}
                 disabled={tableCount === 0}
+                aria-label="Fit all tables in view"
               >
                 <Maximize2 className="h-4 w-4" />
               </Button>
@@ -96,6 +99,7 @@ export function CanvasToolbar({
                 className="h-7 w-7"
                 onClick={onAutoLayout}
                 disabled={tableCount === 0}
+                aria-label="Auto-arrange tables"
               >
                 <LayoutGrid className="h-4 w-4" />
               </Button>
@@ -115,6 +119,7 @@ export function CanvasToolbar({
               className="h-7 w-7 text-destructive hover:text-destructive"
               onClick={onResetCanvas}
               disabled={tableCount === 0}
+              aria-label="Clear canvas"
             >
               <Trash2 className="h-4 w-4" />
             </Button>

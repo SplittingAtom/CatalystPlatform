@@ -294,6 +294,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
             onClick={fetchQueries}
             disabled={loading}
             title="Refresh"
+            aria-label="Refresh saved queries"
           >
             <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
           </Button>
@@ -307,6 +308,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
             }}
             disabled={!currentSql?.trim()}
             title="Save current query"
+            aria-label="Save current query"
           >
             <Plus className="h-3 w-3" />
           </Button>
@@ -351,6 +353,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
             size="icon"
             className="h-4 w-4 ml-auto"
             onClick={() => setError(null)}
+            aria-label="Dismiss error"
           >
             ×
           </Button>
@@ -445,6 +448,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                                 className={`h-5 w-5 ${query.is_starred ? "opacity-100 text-yellow-500" : ""}`}
                                 onClick={(e) => handleToggleStar(query, e)}
                                 title={query.is_starred ? "Unstar" : "Star"}
+                                aria-label={query.is_starred ? "Unstar query" : "Star query"}
                               >
                                 <Star className={`h-3 w-3 ${query.is_starred ? "fill-current" : ""}`} />
                               </Button>
@@ -457,6 +461,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                                   handleLoadQuery(query);
                                 }}
                                 title="Load query"
+                                aria-label="Load query"
                               >
                                 <Play className="h-3 w-3" />
                               </Button>
@@ -469,6 +474,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                                   handleEditQuery(query);
                                 }}
                                 title="Edit"
+                                aria-label="Edit query"
                               >
                                 <Edit2 className="h-3 w-3" />
                               </Button>
@@ -480,6 +486,7 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
                                     className="h-5 w-5 text-muted-foreground hover:text-destructive"
                                     onClick={(e) => e.stopPropagation()}
                                     title="Delete"
+                                    aria-label="Delete query"
                                   >
                                     <Trash2 className="h-3 w-3" />
                                   </Button>

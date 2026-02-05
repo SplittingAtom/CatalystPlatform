@@ -126,6 +126,7 @@ export function ExecutionHistory({
                       size="icon"
                       className="h-8 w-8"
                       onClick={() => setSelectedExecution(execution)}
+                      aria-label="View execution details"
                     >
                       <Eye className="h-4 w-4" />
                     </Button>
@@ -138,6 +139,7 @@ export function ExecutionHistory({
                           className="h-8 w-8 text-red-600 hover:text-red-700"
                           onClick={() => handleCancel(execution.id)}
                           disabled={cancellingId === execution.id}
+                          aria-label="Cancel execution"
                         >
                           <XCircle className="h-4 w-4" />
                         </Button>

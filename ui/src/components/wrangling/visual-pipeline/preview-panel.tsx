@@ -227,6 +227,7 @@ export function PreviewPanel({ maxRows = 100, enablePopout = false }: PreviewPan
                       size="icon"
                       className="h-6 w-6 ml-1"
                       onClick={handlePopout}
+                      aria-label="Open in new window"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </Button>

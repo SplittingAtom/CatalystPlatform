@@ -181,7 +181,7 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
       {/* Header */}
       <div className="flex items-center justify-between pb-4 border-b">
         <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" onClick={onBack}>
+          <Button variant="ghost" size="icon" onClick={onBack} aria-label="Back to jobs">
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div>

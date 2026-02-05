@@ -311,7 +311,7 @@ export function ChartPropertiesPanel() {
       {/* Header */}
       <div className="px-4 py-3 border-b border-border flex items-center justify-between">
         <h3 className="text-sm font-semibold truncate">{selectedChart.name}</h3>
-        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => selectChart(null)}>
+        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => selectChart(null)} aria-label="Close properties panel">
           <X className="h-4 w-4" />
         </Button>
       </div>
