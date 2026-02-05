@@ -15,7 +15,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Loader2, AlertCircle, Database } from "lucide-react";
+import { Loader2, AlertCircle } from "lucide-react";
+import { CatalystLogo } from "@/components/catalyst-logo";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -71,7 +72,7 @@ export default function LoginPage() {
         <CardHeader className="space-y-1 text-center">
           <div className="flex justify-center mb-4">
             <div className="flex items-center gap-2">
-              <Database className="h-8 w-8 text-primary" />
+              <CatalystLogo className="h-8 w-8 text-primary" />
               <span className="text-2xl font-bold">Catalyst</span>
             </div>
           </div>

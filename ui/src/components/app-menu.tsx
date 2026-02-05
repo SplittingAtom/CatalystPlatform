@@ -1,6 +1,6 @@
 "use client";
 
-import { Atom } from "lucide-react";
+import { CatalystLogo } from "@/components/catalyst-logo";
 import {
   Tooltip,
   TooltipContent,
@@ -21,7 +21,7 @@ export function AppMenu({ onHomeClick }: AppMenuProps) {
             onClick={onHomeClick}
             className="flex items-center gap-2 hover:opacity-80 transition-opacity focus:outline-none px-2 py-1 rounded-md hover:bg-muted"
           >
-            <Atom className="h-6 w-6 text-primary" />
+            <CatalystLogo className="h-6 w-6 text-primary" />
             <h1 className="text-xl font-semibold">Catalyst</h1>
           </button>
         </TooltipTrigger>
