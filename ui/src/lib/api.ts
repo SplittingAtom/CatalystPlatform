@@ -266,6 +266,57 @@ export async function executeSql(sql: string) {
   });
 }
 
+// Paginated SQL Query
+export interface PaginatedQueryResult extends QueryResult {
+  total_count: number;
+  page: number;
+  page_size: number;
+}
+
+export async function executeSqlPaginated(
+  sql: string,
+  limit: number = 100,
+  offset: number = 0,
+  sortColumn?: string,
+  sortDirection?: "asc" | "desc",
+): Promise<ApiResponse<PaginatedQueryResult>> {
+  return fetchApi<PaginatedQueryResult>("/query/sql/paginated", {
+    method: "POST",
+    body: JSON.stringify({
+      sql,
+      limit,
+      offset,
+      sort_column: sortColumn ?? null,
+      sort_direction: sortDirection ?? "asc",
+    }),
+  });
+}
+
+// Column Statistics
+export interface ColumnStats {
+  column: string;
+  data_type: string;
+  count: number;
+  null_count: number;
+  distinct_count: number | null;
+  min: number | null;
+  max: number | null;
+  mean: number | null;
+  stddev: number | null;
+  top_values: Array<[string, number]> | null;
+  histogram: { bins: number[]; counts: number[] } | null;
+}
+
+export async function getColumnStats(
+  sql: string,
+  column: string,
+): Promise<ApiResponse<ColumnStats>> {
+  return fetchApi<ColumnStats>("/query/sql/column-stats", {
+    method: "POST",
+    body: JSON.stringify({ sql, column }),
+  });
+}
+
 // Rust Flight HTTP API (high-performance data plane)
 const RUST_API_BASE = process.env.NEXT_PUBLIC_RUST_API_URL || "http://localhost:8817";
 
