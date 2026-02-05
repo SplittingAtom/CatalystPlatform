@@ -17,6 +17,10 @@ docker/
 │   └── init/
 │       ├── 00-create-auth-schema.sql  # GoTrue auth schema
 │       └── 01-catalyst-app-schema.sql # App tables
+├── terminal/
+│   ├── Dockerfile           # Terminal container (Debian + Node.js + ttyd + Claude CLI)
+│   ├── .bashrc              # Shell profile with Catalyst aliases
+│   └── entrypoint.sh        # Loads secrets from files, starts ttyd
 ├── scripts/
 │   └── create-admin-user.sh # Initial admin user setup
 └── README.md
@@ -32,6 +36,7 @@ docker/
 | Prometheus | catalyst-prometheus | 9090 | Metrics collection |
 | Node Exporter | catalyst-node-exporter | 9100 | Hardware/OS metrics |
 | Grafana | catalyst-grafana | 3001 | Metrics visualization |
+| Terminal | catalyst-terminal | 7681 (internal) | Browser shell with Claude CLI (proxied via API) |
 
 ## Quick Start
 
@@ -47,6 +52,32 @@ docker compose up -d
 - **Supabase Auth**: http://192.168.1.18:9999
 - **PostgreSQL**: localhost:5432 (catalyst/catalyst_secret)
 - **Supabase DB**: localhost:5433 (supabase/supabase_secret)
+
+## Terminal Container
+
+The terminal container provides a browser-based shell with Claude CLI for AI-assisted data operations.
+
+**Architecture**: UI (xterm.js) → Python API WebSocket proxy → ttyd (container)
+
+**Key design decisions**:
+- **No host port binding** — only accessible via `catalyst-network` through the API proxy
+- **ttyd `--once` flag** — each WebSocket connection spawns a fresh bash process (user isolation)
+- **File-based secrets** — ANTHROPIC_API_KEY mounted at `/run/secrets/anthropic_api_key` (not env var)
+- **First-message auth** — JWT sent as first WebSocket frame, not in URL query params
+- **Container security** — `no-new-privileges`, `cap_drop: ALL`, only CHOWN/SETUID/SETGID added
+- **Resource limits** — 1G memory, 1 CPU max; 256M memory, 0.25 CPU reserved
+- **super_admin access** — Terminal access restricted to super_admin role when auth is enabled
+
+**Environment**:
+```bash
+CATALYST_API_URL=http://api:8000    # API accessible via catalyst-network
+CATALYST_RUST_URL=http://catalyst-flight-rust:8817
+ANTHROPIC_API_KEY_FILE=/path/to/key # Mount path for API key file secret
+```
+
+**Shell aliases** (defined in `.bashrc`):
+- `chealth` / `cinfo` — Public API endpoints (no auth required)
+- `cquery`, `ctables`, `cnamespaces` — Auth-requiring endpoints (set `CATALYST_TOKEN` first)
 
 ## Database Architecture
 

@@ -72,6 +72,7 @@ Catalyst uses a hybrid architecture with two data planes:
 | **Supabase Auth** | 9999 | JWT authentication |
 | **Iceberg Catalog DB** | 5432 | PostgreSQL for Iceberg metadata |
 | **App DB** | 5433 | PostgreSQL for platform data |
+| **Terminal** | 7681 (internal) | Browser-based shell with Claude CLI (proxied via API) |
 
 **Database Architecture (Two Separate Databases):**
 
@@ -169,6 +170,10 @@ baseball.mlb.batting          →  aggregated, ready for BI
 │       ├── flight/          # Flight server + JWT auth
 │       ├── query/           # DataFusion query executor
 │       └── storage/         # S3 object store config
+├── terminal/                # Terminal container working directory
+│   ├── CLAUDE.md            # Claude CLI context file (API docs, examples)
+│   ├── scripts/             # Pre-built helper scripts
+│   └── workspace/           # User working area
 ├── docker/                  # Infrastructure (see docker/CLAUDE.md)
 ├── docs/                    # Documentation
 │   ├── api-reference.md     # REST API endpoints
@@ -226,6 +231,7 @@ This account is for AI/automated testing purposes only.
 | **Iceberg Catalog** | PostgreSQL (port 5432) - Iceberg metadata only |
 | **App Database** | Supabase PostgreSQL (port 5433) - All platform/app data including S3 bucket configs |
 | **Auth** | Supabase GoTrue (port 9999), JWT, API keys |
+| **Terminal** | xterm.js, ttyd 1.7.7, Claude CLI, Debian bookworm-slim container |
 | **Monitoring** | Prometheus, Grafana, Node Exporter |
 
 ## Iceberg REST Catalog API
@@ -326,6 +332,7 @@ All data endpoints return JSON with columnar data:
 | [docs/functions.md](docs/functions.md) | Python functions and playground mode |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
+| [docs/terminal-spec.md](docs/terminal-spec.md) | Browser-based terminal with Claude CLI |
 | [docs/competitive-positioning.md](docs/competitive-positioning.md) | Comparison vs Dremio, Starburst, Cloudera |
 
 ## Subdirectory Instructions

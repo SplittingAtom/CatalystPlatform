@@ -65,6 +65,7 @@ from api.routes import (
     storage,
     table_maintenance,
     tables,
+    terminal,
     users,
     views,
 )
@@ -171,6 +172,7 @@ app.include_router(collections.router)
 app.include_router(audit.router)
 app.include_router(catalog_health.router)
 app.include_router(table_maintenance.router)
+app.include_router(terminal.router)
 app.include_router(iceberg_rest.router)
 
 

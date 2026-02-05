@@ -22,6 +22,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
+import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/terminal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { HomeTab } from "@/components/home";
@@ -203,6 +204,7 @@ export default function Home() {
   }
 
   return (
+    <TerminalProvider>
     <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
       <a
         href="#main-content"
@@ -311,6 +313,8 @@ export default function Home() {
                 {apiStatus === "checking" ? "Checking..." : apiStatus === "online" ? "API Online" : "API Offline"}
               </span>
             </div>
+            {/* Terminal */}
+            <TerminalButton />
             {/* User Menu */}
             {authEnabled && user && (
               <DropdownMenu>
@@ -439,6 +443,9 @@ export default function Home() {
         )}
       </main>
 
+      {/* Terminal Panel */}
+      <TerminalPanel />
+
       {/* Storage Breakdown Dialog */}
       <StorageBreakdownDialog
         open={storageDialogOpen}
@@ -451,5 +458,6 @@ export default function Home() {
         onOpenChange={setShortcutsDialogOpen}
       />
     </Tabs>
+    </TerminalProvider>
   );
 }

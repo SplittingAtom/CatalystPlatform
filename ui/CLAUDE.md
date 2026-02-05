@@ -77,7 +77,19 @@ ui/src/
 │   ├── gists/               # Code snippets
 │   ├── logs/                # Log viewer
 │   ├── shared/              # Shared reusable components
-│   │   └── catalog-picker-popover.tsx  # Table/view browser popover
+│   │   ├── catalog-picker-popover.tsx  # Table/view browser popover
+│   │   ├── partition-config-panel.tsx  # Partition configuration UI
+│   │   └── api-hint/        # API Hint button (curl preview)
+│   │       ├── api-hint-button.tsx  # Popover with curl command
+│   │       ├── generate-curl.ts     # Pure curl string generator
+│   │       └── index.ts            # Barrel export
+│   ├── terminal/            # Browser-based terminal
+│   │   ├── terminal-provider.tsx  # Context for terminal state (open/close/minimize)
+│   │   ├── terminal-panel.tsx     # Resizable slide-up panel with xterm.js
+│   │   ├── terminal-button.tsx    # Header button with connection status dot
+│   │   ├── terminal-themes.ts     # Light/Dark/Tokyo Night terminal palettes
+│   │   ├── use-terminal.ts        # WebSocket connection + xterm.js lifecycle
+│   │   └── index.ts               # Barrel exports
 │   ├── theme-provider.tsx   # Theme management
 │   └── ui/                  # shadcn/ui components
 ├── lib/
@@ -98,17 +110,18 @@ ui/src/
     ├── bi.ts                # Insights module types
     ├── functions.ts         # Functions module types
     ├── gists.ts             # Gists types + FOLDER_TAG_PREFIX constant
-    └── views.ts             # Views module types
+    ├── views.ts             # Views module types
+    └── api-hint.ts          # ApiHintRequest interface, ApiServer type
 ```
 
 ## Header Bar
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ [Menu] │ Ingestion │ Wrangling │ Query │ Insights │ │ Catalog │ Logs │ 💾 │ ● │ ☀ │
-│        └────────────────────────────────────────────┘ └────────────┘ └──┘└──┘└──┘
-│                       Workload Bar                       System Bar    Storage API Theme
-└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ [Menu] │ Ingestion │ Wrangling │ Query │ Insights │ │ Catalog │ Logs │ 💾 │ ● │ >_ │ ☀ │
+│        └────────────────────────────────────────────┘ └────────────┘ └──┘└──┘└──┘ └──┘
+│                       Workload Bar                       System Bar   Storage API Term Theme
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Catalyst Logo**: Click to return to Home page
@@ -116,6 +129,7 @@ ui/src/
 - **System Bar**: Catalog, Logs, Scheduler
 - **Storage**: Total storage across all buckets (clickable to view breakdown)
 - **API Status**: API connection (green=online, red=offline, yellow=checking)
+- **Terminal**: Toggle terminal panel (Ctrl+` shortcut). Status dot: green=connected, yellow=connecting
 - **User Menu**: My Gists, Settings, Configurations (admin), User Management (admin), Sign out
 - **Theme**: Cycles Light (☀) → Dark (☽) → Tokyo Night (✦)
 
@@ -205,6 +219,49 @@ The dialog displays contextual error alerts based on error type:
 - Not Found (404) - Bucket doesn't exist
 - Invalid Credentials - Authentication failure
 - Connection Error - Network/endpoint issues
+
+## Terminal (`components/terminal/`)
+
+Browser-based terminal connecting to a Docker container with Claude CLI. Opens as a resizable slide-up panel at the bottom of the viewport (similar to VS Code's integrated terminal).
+
+### Architecture
+
+```
+UI (xterm.js) → WebSocket → Python API proxy → WebSocket → ttyd (Docker container)
+```
+
+### Key Components
+
+| File | Purpose |
+|------|---------|
+| `terminal-provider.tsx` | React context managing open/close/minimize state, panel height (persisted to localStorage), connection status, keyboard shortcut (Ctrl+`) |
+| `terminal-panel.tsx` | Resizable panel with drag handle, minimize/close controls, connection status indicator |
+| `terminal-button.tsx` | Ghost button in header with Terminal icon and connection status dot overlay |
+| `terminal-themes.ts` | Terminal color palettes for Light, Dark, and Tokyo Night themes |
+| `use-terminal.ts` | xterm.js lifecycle, WebSocket connection with first-message JWT auth, ttyd binary protocol, reconnection with exponential backoff |
+
+### WebSocket Protocol
+
+Uses ttyd binary protocol with command byte prefix:
+- `0`: Input (client → server)
+- `1`: Output (server → client)
+- `2`: Resize (client → server, JSON payload: `{columns, rows}`)
+
+Auth: JWT sent as first WebSocket frame (`{"token": "<jwt>"}`) — not in URL query params.
+
+### Panel Features
+
+- **Resizable**: Drag handle, min 150px, max 70% viewport
+- **Minimize/Maximize**: Collapse to thin bar or restore
+- **Close**: Disconnect WebSocket and hide
+- **Height persistence**: Saved to localStorage (`catalyst-terminal-height`)
+- **Keyboard shortcut**: Ctrl+` toggles panel
+
+### Dependencies
+
+- `@xterm/xterm` — Terminal emulator
+- `@xterm/addon-fit` — Auto-resize to container
+- `@xterm/addon-web-links` — Clickable URLs in terminal output
 
 ## Themes
 
@@ -758,6 +815,68 @@ Tables can be dragged from the Gists Palette onto the editor:
 - Uses `@dnd-kit/core` for DnD
 - Inserts `load_table("table.path")` into code
 - Works in both playground and saved function modes
+
+## API Hints (`components/shared/api-hint/`)
+
+Reusable `<ApiHintButton>` that shows a `</>` icon button. Clicking it opens a Popover with a preview curl command and a copy button, helping users understand the underlying API calls.
+
+### Usage
+
+```tsx
+import { ApiHintButton } from "@/components/shared/api-hint";
+
+// Static request
+<ApiHintButton
+  request={{
+    method: "POST",
+    path: "/scheduler/jobs/123/trigger",
+    description: "Trigger job run",
+  }}
+/>
+
+// Lazy evaluation (captures current form state on open)
+<ApiHintButton
+  request={() => ({
+    method: "POST",
+    path: "/query/sql",
+    server: "python",
+    body: { sql: sqlValue },
+    description: "Execute SQL query",
+  })}
+/>
+```
+
+### ApiHintRequest Interface
+
+```typescript
+interface ApiHintRequest {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;                          // e.g. "/query/sql"
+  server?: "python" | "rust";            // defaults to "python"
+  body?: Record<string, unknown> | null;
+  headers?: Record<string, string>;
+  queryParams?: Record<string, string>;
+  description?: string;                  // shown above curl in popover
+}
+```
+
+### Key Design Decisions
+
+- **Token placeholder**: Always shows `<YOUR_TOKEN>` — never exposes real JWT
+- **Lazy evaluation**: `request` prop accepts a function, evaluated only when popover opens
+- **Base URLs**: Resolved from `NEXT_PUBLIC_API_URL` (Python) or `NEXT_PUBLIC_RUST_API_URL` (Rust)
+- **Copy feedback**: Copy button transitions to Check icon for 2 seconds
+
+### Integration Points
+
+| Component | Location | API Endpoint |
+|-----------|----------|-------------|
+| `query/sql-editor.tsx` | Before Execute button | `POST /query/sql` or `/query` |
+| `functions/create-function-dialog.tsx` | Left side of DialogFooter | `POST /functions` |
+| `functions/function-tester.tsx` | Before Test button | `POST /functions/{id}/invoke` |
+| `reactors/workload-list.tsx` | Before Actions dropdown | `POST /reactors/workloads/{id}/dispatch` |
+| `scheduler/create-job-dialog.tsx` | Left side of DialogFooter | `POST /scheduler/jobs` |
+| `scheduler/job-card.tsx` | Before JobStatusBadge | `POST /scheduler/jobs/{id}/trigger` |
 
 ## Saved Queries (Gists Integration)
 

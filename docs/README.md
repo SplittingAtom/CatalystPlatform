@@ -39,6 +39,7 @@ Welcome to the Catalyst documentation.
 - [Query](query.md) - SQL query interface and visual builder
 - [Views](views.md) - Saved SQL queries as reusable views
 - [Functions](functions.md) - Python functions for data processing
+- [Terminal](terminal-spec.md) - Browser-based terminal with Claude CLI
 - [Logs](logs.md) - Application log viewer
 - [Catalog Health](catalog-health.md) - Health checks, issue tracking, and auto-repair
 
@@ -64,6 +65,7 @@ Welcome to the Catalyst documentation.
 | **Views** | Saved SQL queries with versioning, collaboration, and tagging |
 | **Functions** | Python functions with playground mode for data processing |
 | **Storage** | Multi-bucket S3 management with tier-based routing and file browser |
+| **Terminal** | Browser-based shell with Claude CLI for AI-assisted data operations |
 | **Logs** | Real-time API, UI, and Workload log viewer |
 
 ## Key Concepts

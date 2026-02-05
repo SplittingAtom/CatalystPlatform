@@ -17,14 +17,20 @@
 │                      /metrics (Prometheus)                      │
 └─────────────────────────────────────────────────────────────────┘
                               │
-        ┌─────────────┬───────┼───────┬─────────────┐
-        ▼             ▼       ▼       ▼             ▼
-┌───────────────┐ ┌───────┐ ┌─────┐ ┌───────────────┐ ┌───────────────┐
-│ PostgreSQL    │ │Valkey │ │MinIO│ │ Supabase      │ │ Monitoring    │
-│ Iceberg       │ │       │ │ S3  │ │ PostgreSQL    │ │ Prometheus    │
-│ Catalog       │ │(6379) │ │     │ │ + GoTrue      │ │ Grafana       │
-│ (5432)        │ └───────┘ └─────┘ │ (5433 + 9999) │ │ (9090 + 3001) │
-└───────────────┘                   └───────────────┘ └───────────────┘
+        ┌─────────────┬───────┼───────┬─────────────┬─────────────┐
+        ▼             ▼       ▼       ▼             ▼             ▼
+┌───────────────┐ ┌───────┐ ┌─────┐ ┌───────────────┐ ┌─────────────────┐
+│ PostgreSQL    │ │Valkey │ │MinIO│ │ Supabase      │ │ Terminal        │
+│ Iceberg       │ │       │ │ S3  │ │ PostgreSQL    │ │ ttyd + Claude   │
+│ Catalog       │ │(6379) │ │     │ │ + GoTrue      │ │ CLI (7681 int.) │
+│ (5432)        │ └───────┘ └─────┘ │ (5433 + 9999) │ └─────────────────┘
+└───────────────┘                   └───────────────┘
+                                                      ┌───────────────┐
+                                                      │ Monitoring    │
+                                                      │ Prometheus    │
+                                                      │ Grafana       │
+                                                      │ (9090 + 3001) │
+                                                      └───────────────┘
 ```
 
 ## Services and Ports
@@ -40,6 +46,7 @@
 | **Prometheus** | catalyst-prometheus | 9090 | Metrics collection |
 | **Grafana** | catalyst-grafana | 3001 | Metrics visualization |
 | **Node Exporter** | catalyst-node-exporter | 9100 | Host metrics exporter |
+| **Terminal** | catalyst-terminal | 7681 (internal) | Browser-based shell with Claude CLI |
 | **MinIO** | - | 9000/9001 | S3-compatible storage (optional, external S3 supported) |
 
 ## Database Architecture
@@ -137,6 +144,14 @@ APP_DB_PASSWORD=supabase_secret
 | Valkey (6379) | Redis-compatible distributed state management |
 | Rate Limiting | Sliding window rate limits shared across workers |
 | Circuit Breakers | Distributed circuit breaker state |
+
+### Terminal
+| Technology | Purpose |
+|------------|---------|
+| ttyd (1.7.7) | WebSocket-based terminal server in Docker container |
+| xterm.js | Browser terminal emulator (UI) |
+| Claude CLI | AI-assisted shell for data operations |
+| Debian bookworm-slim | Container base image with bash, curl, jq, python3, git, ripgrep |
 
 ### Monitoring
 | Technology | Purpose |
@@ -296,9 +311,14 @@ SUPABASE_JWT_SECRET=your-secret-here
 │   ├── src/components/      # React components
 │   ├── src/lib/             # API clients
 │   └── src/types/           # TypeScript types
+├── terminal/                # Terminal working directory (mounted in container)
+│   ├── CLAUDE.md            # Claude CLI context (API docs, examples)
+│   ├── scripts/             # Pre-built helper scripts
+│   └── workspace/           # User working area
 ├── docker/                  # Infrastructure
 │   ├── postgres/init/       # Iceberg catalog schema
 │   ├── supabase/init/       # Application schemas
+│   ├── terminal/            # Terminal container (Dockerfile, .bashrc, entrypoint)
 │   ├── prometheus/          # Metrics config
 │   └── grafana/             # Dashboard config
 ├── docs/                    # Documentation
