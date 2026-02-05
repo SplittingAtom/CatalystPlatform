@@ -50,6 +50,12 @@ Welcome to the Catalyst documentation.
 - [Datalake Storage](datalake-storage.md) - Multi-bucket S3 storage management and tier-based routing
 - [Authentication](authentication.md) - Supabase auth and RBAC
 - [API Reference](api-reference.md) - Complete API endpoint documentation
+- [Monitoring](monitoring.md) - Prometheus metrics, Grafana dashboards, and alerting
+
+### Operations
+- [Contributing](CONTRIB.md) - Development setup, available scripts, environment variables, testing
+- [Operations Runbook](RUNBOOK.md) - Deployment, monitoring, common issues, rollback procedures
+- [Deployment Guide](DEPLOYMENT_GUIDE.md) - Full deployment from scratch
 
 ### Strategy
 - [Competitive Positioning](competitive-positioning.md) - Comparison vs Dremio, Starburst, Cloudera
