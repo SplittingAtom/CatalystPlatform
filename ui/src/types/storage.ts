@@ -11,6 +11,8 @@ export type StorageTier = "sandbox" | "bronze" | "silver" | "gold";
 
 export type BucketStatus = "active" | "readonly" | "disabled" | "archive";
 
+export type StorageCategory = "iceberg" | "logs" | "unstructured";
+
 // ============================================================================
 // Storage Bucket Models
 // ============================================================================
@@ -28,6 +30,7 @@ export interface StorageBucket {
   metadata: Record<string, unknown>;
   status: BucketStatus;
   is_default: boolean;
+  category: StorageCategory;
   has_custom_credentials: boolean;
   created_at: string;
   updated_at: string;
@@ -46,6 +49,7 @@ export interface StorageBucketCreate {
   access_key_id?: string;
   secret_access_key?: string;
   is_default?: boolean;
+  category?: StorageCategory;
 }
 
 export interface StorageBucketUpdate {
@@ -148,6 +152,48 @@ export interface StorageStatusResponse {
   bucket_count: number;
   default_bucket: string | null;
   tier_coverage: Record<StorageTier, boolean>;
+}
+
+// ============================================================================
+// Category-Specific Config Models
+// ============================================================================
+
+export type LogFormat = "jsonl" | "json" | "csv";
+export type LogCompression = "gzip" | "zstd" | "none";
+export type LogPartition = "date" | "hour" | "month";
+
+export interface LogsStorageConfig {
+  configured: boolean;
+  bucket_id: string | null;
+  bucket_name: string | null;
+  retention_days: number;
+  log_format: LogFormat;
+  compression: LogCompression;
+  partition_by: LogPartition;
+  sources: Record<string, boolean>;
+}
+
+export interface LogsStorageConfigUpdate {
+  retention_days?: number;
+  log_format?: LogFormat;
+  compression?: LogCompression;
+  partition_by?: LogPartition;
+  sources?: Record<string, boolean>;
+}
+
+export interface UnstructuredStorageConfig {
+  configured: boolean;
+  bucket_id: string | null;
+  bucket_name: string | null;
+  max_file_size_mb: number;
+  allowed_extensions: string[];
+  public_read: boolean;
+}
+
+export interface UnstructuredStorageConfigUpdate {
+  max_file_size_mb?: number;
+  allowed_extensions?: string[];
+  public_read?: boolean;
 }
 
 // ============================================================================

@@ -1281,6 +1281,7 @@ import type {
   StorageBucketUpdate,
   StorageBucketListResponse,
   StorageBucketHistoryItem,
+  StorageCategory,
   NamespaceBucketOverride,
   NamespaceBucketOverrideCreate,
   NamespaceOverrideListResponse,
@@ -1288,6 +1289,10 @@ import type {
   ConnectionTestRequest,
   StorageStatusResponse,
   BrowseBucketResponse,
+  LogsStorageConfig,
+  LogsStorageConfigUpdate,
+  UnstructuredStorageConfig,
+  UnstructuredStorageConfigUpdate,
 } from "@/types/storage";
 
 // Storage Status
@@ -1296,9 +1301,17 @@ export async function getStorageStatus() {
 }
 
 // Bucket CRUD
-export async function listStorageBuckets(includeDisabled: boolean = false) {
-  const params = includeDisabled ? "?include_disabled=true" : "";
-  return fetchApi<StorageBucketListResponse>(`/storage/buckets${params}`);
+export async function listStorageBuckets(
+  includeDisabled: boolean = false,
+  category?: StorageCategory
+) {
+  const searchParams = new URLSearchParams();
+  if (includeDisabled) searchParams.set("include_disabled", "true");
+  if (category) searchParams.set("category", category);
+  const query = searchParams.toString();
+  return fetchApi<StorageBucketListResponse>(
+    `/storage/buckets${query ? `?${query}` : ""}`
+  );
 }
 
 export async function getStorageBucket(bucketId: string) {
@@ -1398,6 +1411,29 @@ export async function browseBucket(
   return fetchApi<BrowseBucketResponse>(
     `/storage/buckets/${bucketId}/browse${query ? `?${query}` : ""}`
   );
+}
+
+// Category-Specific Config
+export async function getLogsStorageConfig() {
+  return fetchApi<LogsStorageConfig>("/storage/logs/config");
+}
+
+export async function updateLogsStorageConfig(update: LogsStorageConfigUpdate) {
+  return fetchApi<LogsStorageConfig>("/storage/logs/config", {
+    method: "PUT",
+    body: JSON.stringify(update),
+  });
+}
+
+export async function getUnstructuredStorageConfig() {
+  return fetchApi<UnstructuredStorageConfig>("/storage/unstructured/config");
+}
+
+export async function updateUnstructuredStorageConfig(update: UnstructuredStorageConfigUpdate) {
+  return fetchApi<UnstructuredStorageConfig>("/storage/unstructured/config", {
+    method: "PUT",
+    body: JSON.stringify(update),
+  });
 }
 
 // ============================================================================

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -24,6 +24,14 @@ class BucketStatus(str, Enum):
     READONLY = "readonly"
     DISABLED = "disabled"
     ARCHIVE = "archive"
+
+
+class StorageCategory(str, Enum):
+    """Storage category distinguishing bucket purpose."""
+
+    ICEBERG = "iceberg"
+    LOGS = "logs"
+    UNSTRUCTURED = "unstructured"
 
 
 # ============================================================================
@@ -78,6 +86,10 @@ class StorageBucketCreate(StorageBucketBase):
         default=None, description="S3 secret key (null = use default from environment)"
     )
     is_default: bool = Field(default=False, description="Set as default fallback bucket")
+    category: StorageCategory = Field(
+        default=StorageCategory.ICEBERG,
+        description="Storage category (iceberg, logs, unstructured)",
+    )
 
 
 class StorageBucketUpdate(BaseModel):
@@ -100,6 +112,7 @@ class StorageBucket(StorageBucketBase):
     id: UUID
     status: BucketStatus = BucketStatus.ACTIVE
     is_default: bool = False
+    category: StorageCategory = StorageCategory.ICEBERG
     created_at: datetime
     updated_at: datetime
 
@@ -262,6 +275,91 @@ class StorageStatusResponse(BaseModel):
     bucket_count: int
     default_bucket: Optional[str] = None
     tier_coverage: dict[str, bool]  # Which tiers have buckets configured
+
+
+VALID_LOG_SOURCES = {
+    "scheduled_jobs",
+    "reactor_workloads",
+    "function_executions",
+    "pipeline_runs",
+}
+
+
+class LogsStorageConfig(BaseModel):
+    """Configuration for workload logs storage."""
+
+    configured: bool = False
+    bucket_id: Optional[UUID] = None
+    bucket_name: Optional[str] = None
+    retention_days: int = Field(default=90, ge=1, le=3650)
+    log_format: Literal["jsonl", "json", "csv"] = "jsonl"
+    compression: Literal["gzip", "zstd", "none"] = "gzip"
+    partition_by: Literal["date", "hour", "month"] = "date"
+    sources: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "scheduled_jobs": True,
+            "reactor_workloads": True,
+            "function_executions": True,
+            "pipeline_runs": False,
+        }
+    )
+
+
+class LogsStorageConfigUpdate(BaseModel):
+    """Update model for workload logs storage configuration."""
+
+    retention_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    log_format: Optional[Literal["jsonl", "json", "csv"]] = None
+    compression: Optional[Literal["gzip", "zstd", "none"]] = None
+    partition_by: Optional[Literal["date", "hour", "month"]] = None
+    sources: Optional[dict[str, bool]] = None
+
+    @field_validator("sources")
+    @classmethod
+    def validate_sources(cls, v: Optional[dict[str, bool]]) -> Optional[dict[str, bool]]:
+        if v is None:
+            return v
+        unknown = set(v.keys()) - VALID_LOG_SOURCES
+        if unknown:
+            raise ValueError(f"Unknown source keys: {unknown}")
+        return v
+
+
+class UnstructuredStorageConfig(BaseModel):
+    """Configuration for unstructured data storage."""
+
+    configured: bool = False
+    bucket_id: Optional[UUID] = None
+    bucket_name: Optional[str] = None
+    max_file_size_mb: int = Field(default=500, ge=1, le=10240)
+    allowed_extensions: list[str] = Field(
+        default_factory=lambda: ["pdf", "csv", "json", "png", "jpg", "parquet", "zip"]
+    )
+    public_read: bool = False
+
+
+class UnstructuredStorageConfigUpdate(BaseModel):
+    """Update model for unstructured data storage configuration."""
+
+    max_file_size_mb: Optional[int] = Field(default=None, ge=1, le=10240)
+    allowed_extensions: Optional[list[str]] = None
+    public_read: Optional[bool] = None
+
+    @field_validator("allowed_extensions")
+    @classmethod
+    def validate_extensions(cls, v: Optional[list[str]]) -> Optional[list[str]]:
+        if v is None:
+            return v
+        import re
+
+        if len(v) > 100:
+            raise ValueError("Maximum 100 extensions allowed")
+        for ext in v:
+            if not re.match(r"^[a-zA-Z0-9]{1,20}$", ext):
+                raise ValueError(
+                    f"Invalid extension '{ext}': must be 1-20 alphanumeric characters"
+                )
+        return [e.lower() for e in v]
 
 
 # ============================================================================

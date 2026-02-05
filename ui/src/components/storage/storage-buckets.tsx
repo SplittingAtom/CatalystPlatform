@@ -80,7 +80,7 @@ export function StorageBuckets() {
   const loadBuckets = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const result = await listStorageBuckets(true);
+    const result = await listStorageBuckets(true, "iceberg");
     if (result.error) {
       setError(result.error);
     } else if (result.data) {
@@ -169,7 +169,7 @@ export function StorageBuckets() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-lg font-medium">Storage Buckets ({buckets.length})</h3>
+        <h3 className="text-lg font-medium">Iceberg Storage ({buckets.length})</h3>
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={loadBuckets}>
             <RefreshCw className="mr-2 h-4 w-4" />
