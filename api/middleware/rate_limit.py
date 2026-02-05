@@ -38,8 +38,8 @@ class SlidingWindowRateLimiter:
 
     def __init__(
         self,
-        requests_per_minute: int = 60,
-        requests_per_hour: int = 1000,
+        requests_per_minute: int = 300,
+        requests_per_hour: int = 3000,
     ):
         """
         Initialize the rate limiter.
@@ -196,8 +196,8 @@ class ValkeyRateLimiter:
 
     def __init__(
         self,
-        requests_per_minute: int = 60,
-        requests_per_hour: int = 1000,
+        requests_per_minute: int = 300,
+        requests_per_hour: int = 3000,
     ):
         """
         Initialize the distributed rate limiter.
@@ -386,8 +386,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     def __init__(
         self,
         app,
-        requests_per_minute: int = 60,
-        requests_per_hour: int = 1000,
+        requests_per_minute: int = 300,
+        requests_per_hour: int = 3000,
         enabled: bool = True,
     ):
         """
