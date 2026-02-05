@@ -27,6 +27,34 @@ export interface ApiResponse<T> {
   error?: string;
 }
 
+// ============================================================================
+// Request Deduplication
+// ============================================================================
+
+// Cache for in-flight requests to deduplicate concurrent calls
+const pendingRequests = new Map<string, Promise<ApiResponse<unknown>>>();
+
+/**
+ * Deduplicate concurrent requests with the same cache key.
+ * Multiple calls with the same key will share the same in-flight promise.
+ */
+function deduplicatedFetch<T>(
+  cacheKey: string,
+  fetchFn: () => Promise<ApiResponse<T>>
+): Promise<ApiResponse<T>> {
+  const existing = pendingRequests.get(cacheKey);
+  if (existing) {
+    return existing as Promise<ApiResponse<T>>;
+  }
+
+  const promise = fetchFn().finally(() => {
+    pendingRequests.delete(cacheKey);
+  });
+
+  pendingRequests.set(cacheKey, promise as Promise<ApiResponse<unknown>>);
+  return promise;
+}
+
 async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
@@ -162,9 +190,13 @@ export async function getTableMetadata(namespace: string, table: string) {
 }
 
 export async function getCatalogTree() {
-  return fetchApi<{
-    tree: Record<string, { namespaces: Record<string, { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }> }>;
-  }>("/tables/catalog/tree");
+  // Deduplicate concurrent requests (common when multiple components mount)
+  return deduplicatedFetch(
+    "getCatalogTree",
+    () => fetchApi<{
+      tree: Record<string, { namespaces: Record<string, { tables: string[]; quality?: "sandbox" | "bronze" | "silver" | "gold" }> }>;
+    }>("/tables/catalog/tree")
+  );
 }
 
 export interface CatalogInfo {

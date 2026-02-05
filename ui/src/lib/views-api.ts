@@ -27,6 +27,34 @@ export interface ApiResponse<T> {
   error?: string;
 }
 
+// ============================================================================
+// Request Deduplication
+// ============================================================================
+
+// Cache for in-flight requests to deduplicate concurrent calls
+const pendingRequests = new Map<string, Promise<ApiResponse<unknown>>>();
+
+/**
+ * Deduplicate concurrent requests with the same cache key.
+ * Multiple calls with the same key will share the same in-flight promise.
+ */
+function deduplicatedFetch<T>(
+  cacheKey: string,
+  fetchFn: () => Promise<ApiResponse<T>>
+): Promise<ApiResponse<T>> {
+  const existing = pendingRequests.get(cacheKey);
+  if (existing) {
+    return existing as Promise<ApiResponse<T>>;
+  }
+
+  const promise = fetchFn().finally(() => {
+    pendingRequests.delete(cacheKey);
+  });
+
+  pendingRequests.set(cacheKey, promise as Promise<ApiResponse<unknown>>);
+  return promise;
+}
+
 /**
  * Get headers for API requests including auth token
  */
@@ -123,7 +151,13 @@ export async function listViews(
   }
 
   const query = searchParams.toString();
-  return fetchViewsApi<ViewListResponse>(`/views${query ? `?${query}` : ""}`);
+  const endpoint = `/views${query ? `?${query}` : ""}`;
+
+  // Deduplicate concurrent requests with same filters
+  return deduplicatedFetch<ViewListResponse>(
+    `listViews:${query}`,
+    () => fetchViewsApi<ViewListResponse>(endpoint)
+  );
 }
 
 /**
