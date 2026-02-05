@@ -1,0 +1,155 @@
+/**
+ * API client for the Infrastructure Management module.
+ */
+
+import type {
+  InfrastructureStatus,
+  StackListResponse,
+  ContainerListResponse,
+  ContainerDetails,
+  ContainerStats,
+  ContainerLogsResponse,
+} from "@/types/infrastructure";
+
+import { getAuthToken } from "./api";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+/**
+ * Generic fetch wrapper with authentication.
+ */
+async function fetchInfrastructureApi<T>(
+  endpoint: string,
+  options?: RequestInit
+): Promise<{ data?: T; error?: string }> {
+  try {
+    const token = getAuthToken();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers: {
+        ...headers,
+        ...options?.headers,
+      },
+    });
+
+    if (!response.ok) {
+      const error = await response.text();
+      return { error: error || `HTTP ${response.status}` };
+    }
+
+    const data = await response.json();
+    return { data };
+  } catch (error) {
+    return { error: String(error) };
+  }
+}
+
+// ============================================================================
+// Status
+// ============================================================================
+
+/**
+ * Get infrastructure module status.
+ * This endpoint is public (no auth required).
+ */
+export async function getInfrastructureStatus(): Promise<{
+  data?: InfrastructureStatus;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<InfrastructureStatus>("/infrastructure/status");
+}
+
+// ============================================================================
+// Stacks
+// ============================================================================
+
+/**
+ * List Docker Compose stacks.
+ * Requires super_admin access.
+ */
+export async function listStacks(): Promise<{
+  data?: StackListResponse;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<StackListResponse>("/infrastructure/stacks");
+}
+
+// ============================================================================
+// Containers
+// ============================================================================
+
+/**
+ * List all Docker containers.
+ * Requires super_admin access.
+ */
+export async function listContainers(params?: {
+  stack?: string;
+  status?: string;
+  all?: boolean;
+}): Promise<{ data?: ContainerListResponse; error?: string }> {
+  const searchParams = new URLSearchParams();
+  if (params?.stack) searchParams.set("stack", params.stack);
+  if (params?.status) searchParams.set("status", params.status);
+  if (params?.all !== undefined) searchParams.set("all", String(params.all));
+
+  const query = searchParams.toString();
+  return fetchInfrastructureApi<ContainerListResponse>(
+    `/infrastructure/containers${query ? `?${query}` : ""}`
+  );
+}
+
+/**
+ * Get detailed information about a specific container.
+ * Requires super_admin access.
+ */
+export async function getContainer(containerId: string): Promise<{
+  data?: ContainerDetails;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<ContainerDetails>(
+    `/infrastructure/containers/${containerId}`
+  );
+}
+
+/**
+ * Get live resource statistics for a container.
+ * Requires super_admin access.
+ */
+export async function getContainerStats(containerId: string): Promise<{
+  data?: ContainerStats;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<ContainerStats>(
+    `/infrastructure/containers/${containerId}/stats`
+  );
+}
+
+/**
+ * Get container logs.
+ * Requires super_admin access.
+ */
+export async function getContainerLogs(
+  containerId: string,
+  params?: {
+    tail?: number;
+    timestamps?: boolean;
+  }
+): Promise<{ data?: ContainerLogsResponse; error?: string }> {
+  const searchParams = new URLSearchParams();
+  if (params?.tail) searchParams.set("tail", String(params.tail));
+  if (params?.timestamps !== undefined)
+    searchParams.set("timestamps", String(params.timestamps));
+
+  const query = searchParams.toString();
+  return fetchInfrastructureApi<ContainerLogsResponse>(
+    `/infrastructure/containers/${containerId}/logs${query ? `?${query}` : ""}`
+  );
+}

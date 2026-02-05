@@ -14,6 +14,7 @@ import {
   LogOut,
   Network,
   Search,
+  Server,
   Settings,
   ShieldAlert,
   Sliders,
@@ -402,6 +403,12 @@ export default function Home() {
                         <DropdownMenuItem onClick={() => router.push("/user-management")}>
                           <Users className="mr-2 h-4 w-4" />
                           User Management
+                        </DropdownMenuItem>
+                      )}
+                      {user?.is_super_admin && (
+                        <DropdownMenuItem onClick={() => router.push("/infrastructure")}>
+                          <Server className="mr-2 h-4 w-4" />
+                          Infrastructure
                         </DropdownMenuItem>
                       )}
                     </>

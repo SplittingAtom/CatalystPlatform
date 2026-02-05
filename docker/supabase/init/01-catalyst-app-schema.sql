@@ -1109,7 +1109,9 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('auth_enabled', FALSE, 'Enable authentication and RBAC'),
     ('dev_super_admin_bypass', FALSE, 'DEV ONLY: Skip API token validation, treat all requests as super admin'),
     ('gists_enabled', FALSE, 'Enable the Gists module'),
-    ('scheduler_enabled', TRUE, 'Enable the Scheduler module')
+    ('scheduler_enabled', TRUE, 'Enable the Scheduler module'),
+    ('terminal_enabled', FALSE, 'Enable the Terminal module (browser-based shell with Claude CLI)'),
+    ('infrastructure_enabled', FALSE, 'Enable the Infrastructure module (Docker monitoring)')
 ON CONFLICT (flag_key) DO NOTHING;
 
 -- Default roles
