@@ -135,6 +135,7 @@ PUBLIC_ENDPOINTS = {
     "/metrics",
     "/terminal/status",
     "/terminal/ws",
+    "/infrastructure/status",  # Status check is public (no auth required)
 }
 
 # Prefixes for public share links (analytics module)
