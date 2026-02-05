@@ -217,8 +217,8 @@ export function StorageBuckets() {
           No storage buckets configured. Add a bucket to get started.
         </div>
       ) : (
-        <div className="border rounded-lg">
-          <Table>
+        <div className="overflow-x-auto border rounded-lg">
+          <Table className="min-w-[600px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>

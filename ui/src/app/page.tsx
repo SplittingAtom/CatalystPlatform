@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import {
   BarChart3,
   Calendar,
@@ -26,14 +27,6 @@ import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/te
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { HomeTab } from "@/components/home";
-import { CatalogTab } from "@/components/catalog/catalog-tab";
-import { IngestionTab } from "@/components/ingestion/ingestion-tab";
-import { WranglingTab } from "@/components/wrangling/wrangling-tab";
-import { QueryTab } from "@/components/query/query-tab";
-import { LogsTab } from "@/components/logs/logs-tab";
-import { BiTab } from "@/components/bi/bi-tab";
-import { FunctionsTab } from "@/components/functions";
-import { SchedulerTab } from "@/components/scheduler/scheduler-tab";
 import { StorageBreakdownDialog } from "@/components/storage";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
 import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
@@ -49,7 +42,47 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import type { Module } from "@/types/auth";
-import { AppInitSkeleton } from "@/components/ui/loading-skeletons";
+import { AppInitSkeleton, TabSkeleton } from "@/components/ui/loading-skeletons";
+
+const CatalogTab = dynamic(
+  () => import("@/components/catalog/catalog-tab").then(m => ({ default: m.CatalogTab })),
+  { loading: () => <TabSkeleton type="tree" /> }
+);
+
+const IngestionTab = dynamic(
+  () => import("@/components/ingestion/ingestion-tab").then(m => ({ default: m.IngestionTab })),
+  { loading: () => <TabSkeleton type="cards" /> }
+);
+
+const WranglingTab = dynamic(
+  () => import("@/components/wrangling/wrangling-tab").then(m => ({ default: m.WranglingTab })),
+  { loading: () => <TabSkeleton type="pipeline" /> }
+);
+
+const QueryTab = dynamic(
+  () => import("@/components/query/query-tab").then(m => ({ default: m.QueryTab })),
+  { ssr: false, loading: () => <TabSkeleton type="query" /> }
+);
+
+const BiTab = dynamic(
+  () => import("@/components/bi/bi-tab").then(m => ({ default: m.BiTab })),
+  { ssr: false, loading: () => <TabSkeleton type="cards" /> }
+);
+
+const FunctionsTab = dynamic(
+  () => import("@/components/functions").then(m => ({ default: m.FunctionsTab })),
+  { ssr: false, loading: () => <TabSkeleton type="editor" /> }
+);
+
+const LogsTab = dynamic(
+  () => import("@/components/logs/logs-tab").then(m => ({ default: m.LogsTab })),
+  { loading: () => <TabSkeleton type="log" /> }
+);
+
+const SchedulerTab = dynamic(
+  () => import("@/components/scheduler/scheduler-tab").then(m => ({ default: m.SchedulerTab })),
+  { loading: () => <TabSkeleton type="cards" /> }
+);
 
 const STORAGE_KEY = "catalyst-active-tab";
 const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "logs", "scheduler"];

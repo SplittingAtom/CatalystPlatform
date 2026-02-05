@@ -270,7 +270,7 @@ export function ScheduledIngestions() {
               </Button>
             </div>
           ) : (
-            <Table>
+            <Table className="min-w-[600px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>

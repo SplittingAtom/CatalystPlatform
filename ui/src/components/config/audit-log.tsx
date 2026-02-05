@@ -174,8 +174,8 @@ export function AuditLog() {
         </div>
       ) : (
         <>
-          <div className="border rounded-lg overflow-auto">
-            <Table>
+          <div className="overflow-x-auto border rounded-lg">
+            <Table className="min-w-[600px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>Timestamp</TableHead>

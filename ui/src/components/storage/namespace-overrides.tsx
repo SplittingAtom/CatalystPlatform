@@ -201,8 +201,8 @@ export function NamespaceOverrides() {
           namespaces to particular buckets.
         </div>
       ) : (
-        <div className="border rounded-lg">
-          <Table>
+        <div className="overflow-x-auto border rounded-lg">
+          <Table className="min-w-[600px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Pattern</TableHead>

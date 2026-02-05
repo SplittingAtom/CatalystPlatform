@@ -255,8 +255,8 @@ export function ConfigList({ onViewHistory }: ConfigListProps) {
           No configurations found for {environment} environment.
         </div>
       ) : (
-        <div className="border rounded-lg">
-          <Table>
+        <div className="overflow-x-auto border rounded-lg">
+          <Table className="min-w-[600px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Key</TableHead>

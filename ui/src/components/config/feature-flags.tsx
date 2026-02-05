@@ -225,8 +225,8 @@ export function FeatureFlags() {
           No feature flags configured yet.
         </div>
       ) : (
-        <div className="border rounded-lg">
-          <Table>
+        <div className="overflow-x-auto border rounded-lg">
+          <Table className="min-w-[600px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Flag Key</TableHead>

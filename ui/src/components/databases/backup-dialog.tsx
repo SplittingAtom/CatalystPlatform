@@ -212,8 +212,8 @@ export function BackupDialog({ database, open, onOpenChange }: BackupDialogProps
                 No backups available. Create your first backup above.
               </div>
             ) : (
-              <div className="rounded-md border max-h-80 overflow-y-auto">
-                <Table>
+              <div className="overflow-x-auto rounded-md border max-h-80 overflow-y-auto">
+                <Table className="min-w-[600px]">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Filename</TableHead>

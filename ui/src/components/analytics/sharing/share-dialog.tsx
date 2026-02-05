@@ -297,8 +297,8 @@ export function ShareDialog({
               No share links yet
             </div>
           ) : (
-            <div className="border rounded-lg overflow-hidden">
-              <Table>
+            <div className="overflow-x-auto border rounded-lg overflow-hidden">
+              <Table className="min-w-[600px]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Link</TableHead>

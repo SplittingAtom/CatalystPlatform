@@ -169,8 +169,8 @@ export function EndpointSecurity({ authEnabled }: EndpointSecurityProps) {
         </Button>
       </div>
 
-      <div className="border rounded-lg">
-        <Table>
+      <div className="overflow-x-auto border rounded-lg">
+        <Table className="min-w-[600px]">
           <TableHeader>
             <TableRow>
               <TableHead className="w-[200px]">Module</TableHead>

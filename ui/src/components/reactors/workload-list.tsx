@@ -32,6 +32,7 @@ import {
   Code,
 } from "lucide-react";
 import type { WorkloadSummary, WorkloadStatus } from "@/types/reactor";
+import { ApiHintButton } from "@/components/shared/api-hint";
 
 interface WorkloadListProps {
   workloads: WorkloadSummary[];
@@ -169,6 +170,16 @@ function WorkloadTableRow({
 
       {/* Actions */}
       <TableCell>
+        <div className="flex items-center gap-1">
+        {canDispatch && (
+          <ApiHintButton
+            request={{
+              method: "POST",
+              path: `/reactors/workloads/${workload.workload_id}/dispatch`,
+              description: "Dispatch workload",
+            }}
+          />
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Workload actions">
@@ -210,6 +221,7 @@ function WorkloadTableRow({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+        </div>
       </TableCell>
     </TableRow>
   );
@@ -241,8 +253,8 @@ export function WorkloadList({
   }
 
   return (
-    <div className="border rounded-lg">
-      <Table>
+    <div className="overflow-x-auto border rounded-lg">
+      <Table className="min-w-[600px]">
         <TableHeader>
           <TableRow>
             <TableHead className="w-[200px]">Workload</TableHead>

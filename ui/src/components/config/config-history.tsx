@@ -169,8 +169,8 @@ export function ConfigHistory({ configKey, onBack }: ConfigHistoryProps) {
           No history found for this configuration.
         </div>
       ) : (
-        <div className="border rounded-lg">
-          <Table>
+        <div className="overflow-x-auto border rounded-lg">
+          <Table className="min-w-[600px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Version</TableHead>

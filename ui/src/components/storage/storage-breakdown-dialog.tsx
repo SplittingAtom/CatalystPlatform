@@ -188,8 +188,8 @@ export function StorageBreakdownDialog({
                     No storage buckets found
                   </div>
                 ) : (
-                  <div className="border rounded-lg">
-                    <Table>
+                  <div className="overflow-x-auto border rounded-lg">
+                    <Table className="min-w-[600px]">
                       <TableHeader>
                         <TableRow>
                           <TableHead>Name</TableHead>

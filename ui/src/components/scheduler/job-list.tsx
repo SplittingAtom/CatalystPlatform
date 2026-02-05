@@ -287,8 +287,8 @@ export function JobList({
   // Table View
   if (layoutView === "table") {
     return (
-      <div className="border rounded-lg">
-        <Table>
+      <div className="overflow-x-auto border rounded-lg">
+        <Table className="min-w-[600px]">
           <TableHeader>
             <TableRow>
               <TableHead className="w-[250px]">Name</TableHead>

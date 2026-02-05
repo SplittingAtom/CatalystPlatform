@@ -102,6 +102,57 @@ export function DetailPanelSkeleton() {
 }
 
 /**
+ * Tab skeleton matching each tab's layout pattern.
+ * Used as loading fallback for dynamically imported tab components.
+ */
+export function TabSkeleton({ type }: { type: "tree" | "cards" | "query" | "editor" | "pipeline" | "log" }) {
+  switch (type) {
+    case "tree":
+      return (
+        <div className="flex gap-6 h-full">
+          <div className="w-64 lg:w-80"><TreeSkeleton /></div>
+          <div className="flex-1"><DetailPanelSkeleton /></div>
+        </div>
+      );
+    case "cards":
+      return <CardGridSkeleton count={4} />;
+    case "query":
+      return (
+        <div className="flex gap-4 h-full">
+          <div className="w-60 lg:w-72"><TreeSkeleton /></div>
+          <div className="flex-1 flex flex-col gap-4">
+            <Skeleton className="h-[300px] rounded-lg" />
+            <Skeleton className="h-[200px] rounded-lg" />
+          </div>
+        </div>
+      );
+    case "editor":
+      return (
+        <div className="flex h-full">
+          <div className="w-64"><TreeSkeleton /></div>
+          <div className="flex-1"><Skeleton className="h-full rounded-lg" /></div>
+          <div className="w-72"><TreeSkeleton /></div>
+        </div>
+      );
+    case "pipeline":
+      return (
+        <div className="flex h-full gap-4">
+          <Skeleton className="w-64 h-full rounded-lg" />
+          <Skeleton className="flex-1 h-full rounded-lg" />
+          <Skeleton className="w-[450px] h-full rounded-lg" />
+        </div>
+      );
+    case "log":
+      return (
+        <div className="flex flex-col gap-4 h-full">
+          <Skeleton className="h-10 w-full rounded-lg" />
+          <Skeleton className="flex-1 rounded-lg" />
+        </div>
+      );
+  }
+}
+
+/**
  * App initialization skeleton with logo pulse.
  */
 export function AppInitSkeleton() {
