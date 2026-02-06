@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, UserCog, Bell, Palette, Key } from "lucide-react";
+import { ArrowLeft, UserCog, Bell, Palette } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { AppMenu } from "@/components/app-menu";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "next-themes";
+import { ApiKeysSection } from "@/components/settings/api-keys";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -106,26 +107,7 @@ export default function SettingsPage() {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Key className="h-5 w-5" />
-                  API Keys
-                </CardTitle>
-                <CardDescription>
-                  Manage your personal API keys
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="text-center py-8 text-muted-foreground">
-                  <Key className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                  <p>API key management is not yet implemented.</p>
-                  <p className="text-sm mt-2">
-                    This feature will allow you to generate and manage personal API keys.
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
+            <ApiKeysSection />
           </div>
         </div>
       </main>

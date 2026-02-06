@@ -66,12 +66,39 @@ function KeyPrefixCell({ keyPrefix }: { keyPrefix: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(keyPrefix);
+    let success = false;
+
+    // Try modern Clipboard API first
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(keyPrefix);
+        success = true;
+      } catch {
+        // Fall through to fallback
+      }
+    }
+
+    // Fallback for non-secure contexts (HTTP)
+    if (!success) {
+      const textarea = document.createElement("textarea");
+      textarea.value = keyPrefix;
+      textarea.style.position = "fixed";
+      textarea.style.left = "-9999px";
+      textarea.style.top = "-9999px";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      try {
+        success = document.execCommand("copy");
+      } catch {
+        // execCommand failed
+      }
+      document.body.removeChild(textarea);
+    }
+
+    if (success) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard API may fail in insecure contexts
     }
   };
 
