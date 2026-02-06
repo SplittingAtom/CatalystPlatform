@@ -408,7 +408,10 @@ def _write_results_to_table(
                 raise JobExecutionError(f"Invalid target table format: {target_table}")
             db, schema, table_name = parts
             namespace = f"{db}.{schema}"
-            catalog.create_table(namespace, table_name, arrow_table)
+            # Create table from Arrow schema then append the data
+            catalog.create_table_from_arrow(namespace, table_name, arrow_table.schema)
+            table = catalog.get_table(target_table)
+            table.append(arrow_table)
             logger.info(f"Created new table {target_table} with {arrow_table.num_rows} rows")
         else:
             raise

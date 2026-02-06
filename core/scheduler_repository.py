@@ -941,7 +941,7 @@ class SchedulerRepository(BaseRepository):
     ) -> tuple[Optional[str], Optional[str]]:
         """Get user display name and email."""
         cursor.execute(
-            "SELECT display_name, email FROM users WHERE id = %s",
+            "SELECT display_name, email FROM public.users WHERE id = %s",
             (str(user_id),),
         )
         row = cursor.fetchone()
