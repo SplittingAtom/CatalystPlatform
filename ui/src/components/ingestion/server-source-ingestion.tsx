@@ -65,6 +65,7 @@ export function ServerSourceIngestion() {
   const [domain, setDomain] = useState("");
   const [database, setDatabase] = useState("");
   const [tableName, setTableName] = useState("");
+  const [tier, setTier] = useState<"bronze" | "silver" | "gold" | "sandbox">("bronze");
   const [selectedTable, setSelectedTable] = useState("");
   const [writeMode, setWriteMode] = useState<"append" | "overwrite">("append");
 
@@ -205,7 +206,8 @@ export function ServerSourceIngestion() {
       targetTable,
       config,
       writeMode,
-      createTable
+      createTable,
+      tier
     );
 
     setLoading(false);
@@ -477,7 +479,7 @@ export function ServerSourceIngestion() {
                     <Label htmlFor="database">Namespace</Label>
                     <Input
                       id="database"
-                      placeholder="e.g., bronze, silver, gold"
+                      placeholder="e.g., raw, cleaned, aggregated"
                       value={database}
                       onChange={(e) =>
                         setDatabase(
@@ -485,6 +487,23 @@ export function ServerSourceIngestion() {
                         )
                       }
                     />
+                  </div>
+                  <div>
+                    <Label htmlFor="tier">Tier</Label>
+                    <Select value={tier} onValueChange={(v) => setTier(v as typeof tier)}>
+                      <SelectTrigger id="tier">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="bronze">Bronze (Raw)</SelectItem>
+                        <SelectItem value="silver">Silver (Cleaned)</SelectItem>
+                        <SelectItem value="gold">Gold (Aggregated)</SelectItem>
+                        <SelectItem value="sandbox">Sandbox (Experimental)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Determines S3 bucket for storage
+                    </p>
                   </div>
                   <div>
                     <Label htmlFor="table-name">Table</Label>

@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytz
 from croniter import croniter
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import Json, RealDictCursor
 
 from core.base_repository import BaseRepository
 from models.scheduler import (
@@ -139,7 +139,7 @@ class SchedulerRepository(BaseRepository):
                     job.job_type.value,
                     job.cron_expression,
                     job.timezone,
-                    psycopg2.extras.Json(job.config),
+                    Json(job.config),
                     JobStatus.ENABLED.value,
                     job.max_runtime_seconds,
                     job.retry_count,
@@ -179,7 +179,7 @@ class SchedulerRepository(BaseRepository):
                 SELECT j.*, u.display_name as owner_name, u.email as owner_email,
                        wp.name as worker_pool_name
                 FROM scheduled_jobs j
-                LEFT JOIN users u ON u.id = j.owner_id
+                LEFT JOIN public.users u ON u.id = j.owner_id
                 LEFT JOIN worker_pools wp ON wp.id = j.worker_pool_id
                 WHERE j.id = %s
                 """,
@@ -246,7 +246,7 @@ class SchedulerRepository(BaseRepository):
                        u.display_name as owner_name, u.email as owner_email,
                        wp.name as worker_pool_name
                 FROM scheduled_jobs j
-                LEFT JOIN users u ON u.id = j.owner_id
+                LEFT JOIN public.users u ON u.id = j.owner_id
                 LEFT JOIN worker_pools wp ON wp.id = j.worker_pool_id
                 {where_clause}
                 ORDER BY {sort_column} {sort_order}
@@ -339,7 +339,7 @@ class SchedulerRepository(BaseRepository):
                     new_description,
                     new_cron,
                     new_timezone,
-                    psycopg2.extras.Json(new_config),
+                    Json(new_config),
                     new_max_runtime,
                     new_retry_count,
                     new_retry_delay,
@@ -486,7 +486,7 @@ class SchedulerRepository(BaseRepository):
                 """,
                 (
                     status.value,
-                    psycopg2.extras.Json(output or {}),
+                    Json(output or {}),
                     error_message,
                     logs,
                     str(execution_id),
@@ -544,7 +544,7 @@ class SchedulerRepository(BaseRepository):
                 SELECT e.*, j.name as job_name, u.display_name as triggered_by_name
                 FROM job_executions e
                 LEFT JOIN scheduled_jobs j ON j.id = e.job_id
-                LEFT JOIN users u ON u.id = e.triggered_by
+                LEFT JOIN public.users u ON u.id = e.triggered_by
                 WHERE e.id = %s
                 """,
                 (str(execution_id),),
@@ -589,7 +589,7 @@ class SchedulerRepository(BaseRepository):
                 SELECT e.*, j.name as job_name, u.display_name as triggered_by_name
                 FROM job_executions e
                 LEFT JOIN scheduled_jobs j ON j.id = e.job_id
-                LEFT JOIN users u ON u.id = e.triggered_by
+                LEFT JOIN public.users u ON u.id = e.triggered_by
                 {where_clause}
                 ORDER BY e.created_at DESC
                 LIMIT %s OFFSET %s
@@ -632,7 +632,7 @@ class SchedulerRepository(BaseRepository):
                 """
                 SELECT s.*, u.display_name as paused_by_name
                 FROM scheduler_state s
-                LEFT JOIN users u ON u.id = s.paused_by
+                LEFT JOIN public.users u ON u.id = s.paused_by
                 WHERE s.id = 1
                 """
             )
@@ -886,7 +886,7 @@ class SchedulerRepository(BaseRepository):
                 """
                 SELECT j.*, u.display_name as owner_name, u.email as owner_email
                 FROM scheduled_jobs j
-                LEFT JOIN users u ON u.id = j.owner_id
+                LEFT JOIN public.users u ON u.id = j.owner_id
                 WHERE j.status = 'enabled'
                   AND j.next_run_at <= NOW()
                 ORDER BY j.next_run_at ASC
@@ -1253,7 +1253,7 @@ class SchedulerRepository(BaseRepository):
                     registration.worker_id,
                     registration.hostname,
                     registration.pid,
-                    psycopg2.extras.Json(registration.metadata),
+                    Json(registration.metadata),
                 ),
             )
             row = cursor.fetchone()

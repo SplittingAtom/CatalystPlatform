@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from config.settings import get_app_db_uri
 from core.catalog import Catalog
 from core.scheduler_repository import SchedulerRepository
 from models.scheduler import (
@@ -194,6 +195,10 @@ class ServerSourceIngestRequest(BaseModel):
     mode: Literal["append", "overwrite"] = "append"
     create_table: bool = False
     normalize_columns: bool = True
+    quality: Literal["bronze", "silver", "gold", "sandbox"] = Field(
+        default="bronze",
+        description="Data quality tier for new tables (determines S3 bucket)"
+    )
 
 
 def _extract_json_path(data: dict | list, json_path: Optional[str]) -> list:
@@ -963,12 +968,20 @@ async def ingest_from_server(
                 )
             catalog_name, namespace_name = ns_parts
 
+            # Map quality string to enums
+            quality_map = {
+                "bronze": (StorageTier.BRONZE, Quality.BRONZE),
+                "silver": (StorageTier.SILVER, Quality.SILVER),
+                "gold": (StorageTier.GOLD, Quality.GOLD),
+                "sandbox": (StorageTier.SANDBOX, Quality.SANDBOX),
+            }
+            tier, quality_enum = quality_map.get(request.quality, (StorageTier.BRONZE, Quality.BRONZE))
+
             # Validate bucket is configured before creating table
-            tier = StorageTier.BRONZE
             validate_bucket_configured(catalog, tier, namespace)
 
             catalog_obj = CatalogModel(name=catalog_name)
-            namespace_obj = Namespace(name=namespace_name, quality=Quality.BRONZE)
+            namespace_obj = Namespace(name=namespace_name, quality=quality_enum)
             table = Table(name=table_name)
 
             for field in arrow_table.schema:
@@ -1130,11 +1143,11 @@ def get_scheduler_repository() -> SchedulerRepository:
     """Get or create the Scheduler repository instance."""
     global _scheduler_repo
     if _scheduler_repo is None:
-        connection_string = os.environ.get("SUPABASE_DB_URL")
+        connection_string = get_app_db_uri()
         if not connection_string:
             raise HTTPException(
                 status_code=503,
-                detail="Scheduler database not configured (SUPABASE_DB_URL)",
+                detail="Scheduler database not configured",
             )
         try:
             _scheduler_repo = SchedulerRepository(connection_string)

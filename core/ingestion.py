@@ -35,7 +35,10 @@ def normalize_column_name(name: str) -> str:
 def arrow_to_iceberg_type(arrow_type_str: str) -> str:
     """Map Arrow type string to Iceberg type."""
     t = arrow_type_str.lower()
-    if "int64" in t or "large" in t:
+    # Check string types first (including large_string, utf8, etc.)
+    if "string" in t or "utf8" in t:
+        return "string"
+    if "int64" in t:
         return "long"
     if "int32" in t or "int16" in t or "int8" in t:
         return "int"

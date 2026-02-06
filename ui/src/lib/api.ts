@@ -909,7 +909,8 @@ export async function ingestFromServerSource(
   tableName: string,
   config: ServerSourceConfig,
   mode: "append" | "overwrite" = "append",
-  createTable: boolean = false
+  createTable: boolean = false,
+  quality: "bronze" | "silver" | "gold" | "sandbox" = "bronze"
 ): Promise<ApiResponse<ServerSourceIngestResult>> {
   return fetchApi<ServerSourceIngestResult>(
     `/ingest/server/${namespace}/${tableName}`,
@@ -919,6 +920,7 @@ export async function ingestFromServerSource(
         ...config,
         mode,
         create_table: createTable,
+        quality,
       }),
     }
   );
