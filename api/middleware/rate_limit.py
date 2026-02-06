@@ -424,6 +424,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             "/infrastructure/status",
             "/infrastructure/stacks",
             "/infrastructure/containers",
+            # Config/feature flags - called frequently for UI state
+            "/config/v2/flags",
         )
 
     def _get_rate_limit_key(self, request: Request) -> str:
