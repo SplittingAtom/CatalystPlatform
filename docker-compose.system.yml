@@ -94,6 +94,8 @@ services:
     restart: unless-stopped
     networks:
       - catalyst-network
+    ports:
+      - "7681:7681"
     volumes:
       - ./terminal:/home/catalyst/terminal
       # Mount API key as a file secret (not env var) so it's not visible via `env`
