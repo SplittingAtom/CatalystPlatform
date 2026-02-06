@@ -101,7 +101,15 @@ if _cors_origins == ["*"] and _settings.cors.allow_credentials:
 app.add_middleware(PrometheusMiddleware)
 
 # Add rate limiting middleware (applied after auth, so we can rate limit by user)
-app.add_middleware(RateLimitMiddleware, requests_per_minute=60, requests_per_hour=1000)
+# Controlled by rate_limiting_enabled feature flag
+from config.settings import is_feature_enabled
+_rate_limiting_enabled = is_feature_enabled("rate_limiting_enabled")
+app.add_middleware(
+    RateLimitMiddleware,
+    requests_per_minute=60,
+    requests_per_hour=1000,
+    enabled=_rate_limiting_enabled,
+)
 
 # Add timeout middleware (prevents slow requests from blocking workers indefinitely)
 app.add_middleware(TimeoutMiddleware)

@@ -31,7 +31,12 @@ import type {
 type View = "list" | "editor";
 type LayoutView = "grid" | "table";
 
-export function SchedulerTab() {
+interface SchedulerTabProps {
+  /** Job ID to auto-select on mount (from URL query param) */
+  initialJobId?: string | null;
+}
+
+export function SchedulerTab({ initialJobId }: SchedulerTabProps = {}) {
   const [view, setView] = useState<View>("list");
   const [layoutView, setLayoutView] = useState<LayoutView>("grid");
   const [jobs, setJobs] = useState<JobSummary[]>([]);
@@ -67,6 +72,22 @@ export function SchedulerTab() {
     };
     load();
   }, [loadJobs]);
+
+  // Auto-select job if initialJobId is provided
+  useEffect(() => {
+    if (initialJobId && !loading) {
+      const loadInitialJob = async () => {
+        const result = await getJob(initialJobId);
+        if (result.data) {
+          setSelectedJob(result.data);
+          setView("editor");
+        } else if (result.error) {
+          console.warn(`Failed to load job ${initialJobId}:`, result.error);
+        }
+      };
+      loadInitialJob();
+    }
+  }, [initialJobId, loading]);
 
   const handleRefresh = async () => {
     setRefreshing(true);

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
   BarChart3,
@@ -104,6 +104,7 @@ const TAB_MODULES: Record<string, Module | null> = {
 
 export default function Home() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { user, isLoading, authEnabled, canRead, logout } = useAuth();
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">(
     "checking"
@@ -142,8 +143,17 @@ export default function Home() {
     }
   }, [isLoading, authEnabled, user, router]);
 
-  // Load saved tab from localStorage on mount (only if accessible)
+  // Load tab from URL query param or localStorage on mount
   useEffect(() => {
+    // URL query param takes priority
+    const urlTab = searchParams.get("tab");
+    if (urlTab && VALID_TABS.includes(urlTab) && accessibleTabs.includes(urlTab)) {
+      setActiveTab(urlTab);
+      localStorage.setItem(STORAGE_KEY, urlTab);
+      return;
+    }
+
+    // Fall back to localStorage
     const savedTab = localStorage.getItem(STORAGE_KEY);
     if (savedTab && accessibleTabs.includes(savedTab)) {
       setActiveTab(savedTab);
@@ -151,7 +161,7 @@ export default function Home() {
       // If current tab is not accessible, switch to first accessible tab
       setActiveTab(accessibleTabs[0]);
     }
-  }, [accessibleTabs, activeTab]);
+  }, [accessibleTabs, activeTab, searchParams]);
 
   // Save tab to localStorage when it changes
   const handleTabChange = (value: string) => {
@@ -478,7 +488,7 @@ export default function Home() {
 
         {canRead("scheduler") && (
           <TabsContent value="scheduler" className="h-full overflow-hidden mt-0">
-            <SchedulerTab />
+            <SchedulerTab initialJobId={searchParams.get("job")} />
           </TabsContent>
         )}
       </main>

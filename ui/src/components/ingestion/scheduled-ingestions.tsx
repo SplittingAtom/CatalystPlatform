@@ -353,7 +353,7 @@ export function ScheduledIngestions() {
                             </DropdownMenuItem>
                           )}
                           <DropdownMenuItem asChild>
-                            <a href={`/scheduler?job=${job.id}`} target="_blank" rel="noopener noreferrer">
+                            <a href={`/?tab=scheduler&job=${job.id}`}>
                               <ExternalLink className="h-4 w-4 mr-2" />
                               View in Scheduler
                             </a>

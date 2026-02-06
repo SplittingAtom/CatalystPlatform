@@ -691,6 +691,11 @@ class ScheduledIngestionCreate(BaseModel):
                     config["file_pattern"] = self.file_pattern
                 config["recursive"] = self.recursive
 
+        # Ensure source_type is included as a tag for UI display
+        tags = list(self.tags)
+        if self.source_type not in tags:
+            tags.append(self.source_type)
+
         return JobCreate(
             name=self.name,
             description=self.description,
@@ -700,7 +705,7 @@ class ScheduledIngestionCreate(BaseModel):
             config=config,
             max_runtime_seconds=self.max_runtime_seconds,
             retry_count=self.retry_count,
-            tags=self.tags,
+            tags=tags,
         )
 
 
