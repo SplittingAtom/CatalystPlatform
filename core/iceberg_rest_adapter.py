@@ -10,6 +10,7 @@ Key responsibilities:
 3. Handle namespace and table CRUD operations
 """
 
+import base64
 import logging
 from typing import Any, Optional
 
@@ -38,6 +39,21 @@ from models.iceberg_rest import (
 from models.storage import StorageTier
 
 logger = logging.getLogger(__name__)
+
+
+def _encode_page_token(offset: int) -> str:
+    """Encode an integer offset as a base64 page token."""
+    return base64.b64encode(str(offset).encode()).decode()
+
+
+def _decode_page_token(token: Optional[str]) -> int:
+    """Decode a base64 page token to an integer offset. Returns 0 for None/invalid."""
+    if not token:
+        return 0
+    try:
+        return int(base64.b64decode(token).decode())
+    except (ValueError, Exception):
+        return 0
 
 
 class IcebergRestAdapter:
@@ -75,7 +91,7 @@ class IcebergRestAdapter:
                 self._storage_repo = StorageRepository(db_uri)
         return self._storage_repo
 
-    def _resolve_s3_credentials(
+    def resolve_s3_credentials(
         self, namespace: str, table_location: str
     ) -> dict[str, str]:
         """Resolve S3 credentials for a table based on its namespace tier.
@@ -154,13 +170,17 @@ class IcebergRestAdapter:
     # =========================================================================
 
     def list_namespaces(
-        self, parent: Optional[list[str]] = None, page_token: Optional[str] = None
+        self,
+        parent: Optional[list[str]] = None,
+        page_token: Optional[str] = None,
+        page_size: Optional[int] = None,
     ) -> ListNamespacesResponse:
         """List namespaces in the catalog.
 
         Args:
             parent: Parent namespace to list children of (e.g., ["baseball"])
-            page_token: Pagination token (not implemented yet)
+            page_token: Base64-encoded offset for pagination
+            page_size: Maximum number of results to return
 
         Returns:
             List of namespaces as arrays of strings
@@ -168,7 +188,6 @@ class IcebergRestAdapter:
         all_namespaces = self.catalog.list_namespaces()
 
         if parent:
-            # Filter to namespaces starting with parent
             parent_prefix = ".".join(parent)
             namespaces = [
                 ns.split(".")
@@ -176,10 +195,20 @@ class IcebergRestAdapter:
                 if ns.startswith(f"{parent_prefix}.")
             ]
         else:
-            # Return all namespaces
             namespaces = [ns.split(".") for ns in all_namespaces]
 
-        return ListNamespacesResponse(namespaces=namespaces)
+        # Apply pagination
+        next_token = None
+        if page_size is not None:
+            offset = _decode_page_token(page_token)
+            end = offset + page_size
+            if end < len(namespaces):
+                next_token = _encode_page_token(end)
+            namespaces = namespaces[offset:end]
+
+        return ListNamespacesResponse(
+            namespaces=namespaces, next_page_token=next_token
+        )
 
     def create_namespace(self, request: CreateNamespaceRequest) -> NamespaceResponse:
         """Create a new namespace.
@@ -299,13 +328,17 @@ class IcebergRestAdapter:
     # =========================================================================
 
     def list_tables(
-        self, namespace: list[str], page_token: Optional[str] = None
+        self,
+        namespace: list[str],
+        page_token: Optional[str] = None,
+        page_size: Optional[int] = None,
     ) -> ListTablesResponse:
         """List tables in a namespace.
 
         Args:
             namespace: Namespace as list of strings
-            page_token: Pagination token (not implemented yet)
+            page_token: Base64-encoded offset for pagination
+            page_size: Maximum number of results to return
 
         Returns:
             List of table identifiers
@@ -317,7 +350,18 @@ class IcebergRestAdapter:
             {"namespace": namespace, "name": name} for name in table_names
         ]
 
-        return ListTablesResponse(identifiers=identifiers)
+        # Apply pagination
+        next_token = None
+        if page_size is not None:
+            offset = _decode_page_token(page_token)
+            end = offset + page_size
+            if end < len(identifiers):
+                next_token = _encode_page_token(end)
+            identifiers = identifiers[offset:end]
+
+        return ListTablesResponse(
+            identifiers=identifiers, next_page_token=next_token
+        )
 
     def table_exists(self, namespace: list[str], table: str) -> bool:
         """Check if a table exists.
@@ -372,7 +416,7 @@ class IcebergRestAdapter:
         rest_metadata = self._convert_table_metadata(iceberg_table)
 
         # Resolve S3 credentials for this table
-        s3_config = self._resolve_s3_credentials(
+        s3_config = self.resolve_s3_credentials(
             namespace_name, iceberg_table.location()
         )
 
@@ -385,6 +429,212 @@ class IcebergRestAdapter:
             metadata=rest_metadata,
             config=s3_config,
         )
+
+    def load_table_as_dict(
+        self,
+        namespace: list[str],
+        table: str,
+        snapshot_mode: str = "all",
+    ) -> dict:
+        """Load table metadata as a plain dict with hyphenated keys.
+
+        Builds the response directly as dicts instead of constructing Pydantic
+        models, avoiding ~140 model instantiations and jsonable_encoder overhead.
+        The output is JSON-serializable and wire-compatible with LoadTableResponse.
+
+        Args:
+            namespace: Namespace as list of strings
+            table: Table name
+            snapshot_mode: "all" for full snapshot history, "refs" for only
+                          snapshots referenced by branches/tags
+
+        Returns:
+            Dict with "metadata-location", "metadata", and "config" keys
+
+        Raises:
+            ValueError: If table doesn't exist
+        """
+        namespace_name = ".".join(namespace)
+        table_identifier = f"{namespace_name}.{table}"
+
+        try:
+            iceberg_table = self.catalog.get_table(table_identifier)
+        except Exception as e:
+            raise ValueError(f"Table not found: {table_identifier}") from e
+
+        metadata = iceberg_table.metadata
+        metadata_location = iceberg_table.metadata_location
+
+        # Build metadata dict with hyphenated keys
+        metadata_dict = self._build_metadata_dict(iceberg_table, snapshot_mode)
+
+        # Resolve S3 credentials
+        s3_config = self.resolve_s3_credentials(
+            namespace_name, iceberg_table.location()
+        )
+
+        logger.info(
+            f"Loaded table {table_identifier} (dict path, snapshots={snapshot_mode})"
+        )
+
+        return {
+            "metadata-location": metadata_location,
+            "metadata": metadata_dict,
+            "config": s3_config,
+        }
+
+    def _build_metadata_dict(self, iceberg_table, snapshot_mode: str = "all") -> dict:
+        """Build table metadata as a plain dict with hyphenated keys.
+
+        Args:
+            iceberg_table: PyIceberg Table instance
+            snapshot_mode: "all" or "refs"
+
+        Returns:
+            Dict matching IcebergTableMetadata JSON structure
+        """
+        metadata = iceberg_table.metadata
+
+        # Schemas
+        schemas = []
+        for schema in metadata.schemas:
+            fields = [
+                {
+                    "id": field.field_id,
+                    "name": field.name,
+                    "required": field.required,
+                    "type": str(field.field_type),
+                    **({"doc": field.doc} if field.doc else {}),
+                }
+                for field in schema.fields
+            ]
+            schema_dict = {
+                "type": "struct",
+                "schema-id": schema.schema_id,
+                "fields": fields,
+            }
+            if schema.identifier_field_ids:
+                schema_dict["identifier-field-ids"] = list(schema.identifier_field_ids)
+            schemas.append(schema_dict)
+
+        # Partition specs
+        partition_specs = []
+        for spec in metadata.specs().values():
+            part_fields = [
+                {
+                    "field-id": field.field_id,
+                    "source-id": field.source_id,
+                    "name": field.name,
+                    "transform": self._transform_to_string(field.transform),
+                }
+                for field in spec.fields
+            ]
+            partition_specs.append({
+                "spec-id": spec.spec_id,
+                "fields": part_fields,
+            })
+
+        # Sort orders
+        sort_orders = [
+            {"order-id": order.order_id, "fields": []}
+            for order in metadata.sort_orders
+        ]
+
+        # Snapshots (with filtering)
+        snapshots = self._build_snapshots_dict(iceberg_table, snapshot_mode)
+
+        # Refs
+        refs = None
+        if metadata.refs:
+            refs = {}
+            for name, ref in metadata.refs.items():
+                ref_type = (
+                    ref.snapshot_ref_type.value
+                    if hasattr(ref.snapshot_ref_type, "value")
+                    else str(ref.snapshot_ref_type)
+                )
+                refs[name] = {
+                    "snapshot-id": ref.snapshot_id,
+                    "type": ref_type,
+                }
+
+        result = {
+            "format-version": metadata.format_version,
+            "table-uuid": str(metadata.table_uuid),
+            "location": metadata.location,
+            "last-updated-ms": metadata.last_updated_ms,
+            "last-column-id": metadata.last_column_id,
+            "current-schema-id": metadata.current_schema_id,
+            "schemas": schemas,
+            "default-spec-id": metadata.default_spec_id,
+            "partition-specs": partition_specs,
+            "last-partition-id": metadata.last_partition_id,
+            "default-sort-order-id": metadata.default_sort_order_id,
+            "sort-orders": sort_orders,
+            "properties": dict(metadata.properties) if metadata.properties else {},
+        }
+
+        if metadata.last_sequence_number is not None:
+            result["last-sequence-number"] = metadata.last_sequence_number
+
+        if metadata.current_snapshot_id is not None:
+            result["current-snapshot-id"] = metadata.current_snapshot_id
+
+        if snapshots:
+            result["snapshots"] = snapshots
+
+        if refs:
+            result["refs"] = refs
+
+        return result
+
+    def _build_snapshots_dict(self, iceberg_table, snapshot_mode: str) -> list[dict]:
+        """Build snapshot list as dicts, optionally filtering to refs only.
+
+        Args:
+            iceberg_table: PyIceberg Table instance
+            snapshot_mode: "all" returns every snapshot, "refs" returns only
+                          snapshots referenced by branches/tags or current
+
+        Returns:
+            List of snapshot dicts with hyphenated keys
+        """
+        metadata = iceberg_table.metadata
+
+        # Determine which snapshot IDs to include
+        if snapshot_mode == "refs":
+            ref_ids = set()
+            if metadata.current_snapshot_id is not None:
+                ref_ids.add(metadata.current_snapshot_id)
+            if metadata.refs:
+                for ref in metadata.refs.values():
+                    ref_ids.add(ref.snapshot_id)
+        else:
+            ref_ids = None  # include all
+
+        snapshots = []
+        for snap in iceberg_table.snapshots():
+            if ref_ids is not None and snap.snapshot_id not in ref_ids:
+                continue
+
+            snap_dict: dict = {
+                "snapshot-id": snap.snapshot_id,
+                "timestamp-ms": snap.timestamp_ms,
+            }
+            if snap.parent_snapshot_id is not None:
+                snap_dict["parent-snapshot-id"] = snap.parent_snapshot_id
+            if snap.sequence_number is not None:
+                snap_dict["sequence-number"] = snap.sequence_number
+            if snap.manifest_list:
+                snap_dict["manifest-list"] = snap.manifest_list
+            if snap.summary:
+                snap_dict["summary"] = {"operation": snap.summary.operation}
+            if snap.schema_id is not None:
+                snap_dict["schema-id"] = snap.schema_id
+
+            snapshots.append(snap_dict)
+
+        return snapshots
 
     def _convert_table_metadata(self, iceberg_table) -> IcebergTableMetadata:
         """Convert PyIceberg table metadata to REST API format.

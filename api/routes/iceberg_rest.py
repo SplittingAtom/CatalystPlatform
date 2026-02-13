@@ -14,15 +14,18 @@ SECURITY: All endpoints except /v1/config require authentication when
 auth_enabled feature flag is true.
 """
 
+import json
 import logging
 import re
 import threading
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import Response
 
 from config.settings import is_auth_enabled
 from core.iceberg_rest_adapter import IcebergRestAdapter
+from core.valkey_client import get_valkey_client
 from models.iceberg_rest import (
     CatalogConfigResponse,
     CreateNamespaceRequest,
@@ -46,6 +49,58 @@ _adapter_lock = threading.Lock()
 
 # Namespace component validation pattern
 NAMESPACE_PATTERN = re.compile(r'^[a-z][a-z0-9_]*$')
+
+# Valkey cache settings for loadTable responses
+TABLE_CACHE_PREFIX = "iceberg:table"
+TABLE_CACHE_TTL = 30  # seconds
+
+
+def _table_cache_key(namespace_str: str, table: str, snapshot_mode: str = "all") -> str:
+    """Generate Valkey cache key for a loadTable response."""
+    return f"{TABLE_CACHE_PREFIX}:{namespace_str}:{table}:{snapshot_mode}"
+
+
+def _get_cached_table(cache_key: str) -> Optional[str]:
+    """Retrieve cached JSON from Valkey. Returns None on miss or unavailability."""
+    try:
+        valkey = get_valkey_client()
+        if not valkey.is_available():
+            return None
+        cached = valkey.get(cache_key)
+        if cached:
+            logger.debug(f"Cache hit for {cache_key}")
+        return cached
+    except Exception as e:
+        logger.warning(f"Cache read error for {cache_key}: {e}")
+        return None
+
+
+def _cache_table(cache_key: str, json_str: str) -> None:
+    """Cache serialized JSON in Valkey with TTL. Silently fails if unavailable."""
+    try:
+        valkey = get_valkey_client()
+        if not valkey.is_available():
+            return
+        valkey.set(cache_key, json_str, ex=TABLE_CACHE_TTL)
+        logger.debug(f"Cached {cache_key} (TTL={TABLE_CACHE_TTL}s)")
+    except Exception as e:
+        logger.warning(f"Cache write error for {cache_key}: {e}")
+
+
+def _invalidate_table_cache(namespace_str: str, table: str) -> None:
+    """Invalidate all cached entries for a table (all snapshot modes)."""
+    try:
+        valkey = get_valkey_client()
+        if not valkey.is_available():
+            return
+        keys = [
+            _table_cache_key(namespace_str, table, "all"),
+            _table_cache_key(namespace_str, table, "refs"),
+        ]
+        valkey.delete(*keys)
+        logger.debug(f"Invalidated cache for {namespace_str}.{table}")
+    except Exception as e:
+        logger.warning(f"Cache invalidation error: {e}")
 
 
 def get_adapter() -> IcebergRestAdapter:
@@ -196,6 +251,7 @@ async def list_namespaces(
         None, description="Parent namespace to list children of"
     ),
     page_token: Optional[str] = Query(None, alias="pageToken"),
+    page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
     _auth: None = Depends(verify_iceberg_auth),
 ) -> ListNamespacesResponse:
     """List namespaces in the catalog.
@@ -204,13 +260,16 @@ async def list_namespaces(
         prefix: Catalog prefix (used for multi-catalog support)
         parent: Optional parent namespace to filter by
         page_token: Pagination token for large results
+        page_size: Maximum number of namespaces to return (1-1000)
 
     Returns:
         List of namespaces as arrays of strings
     """
     adapter = get_adapter()
     parent_list = _parse_namespace(parent) if parent else None
-    return adapter.list_namespaces(parent=parent_list, page_token=page_token)
+    return adapter.list_namespaces(
+        parent=parent_list, page_token=page_token, page_size=page_size
+    )
 
 
 @router.post("/{prefix}/namespaces", response_model=NamespaceResponse, status_code=200)
@@ -373,6 +432,7 @@ async def list_tables(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     page_token: Optional[str] = Query(None, alias="pageToken"),
+    page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
     _auth: None = Depends(verify_iceberg_auth),
 ) -> ListTablesResponse:
     """List tables in a namespace.
@@ -381,13 +441,16 @@ async def list_tables(
         prefix: Catalog prefix
         namespace: Namespace name
         page_token: Pagination token
+        page_size: Maximum number of tables to return (1-1000)
 
     Returns:
         List of table identifiers
     """
     adapter = get_adapter()
     namespace_list = _parse_namespace(namespace)
-    return adapter.list_tables(namespace_list, page_token=page_token)
+    return adapter.list_tables(
+        namespace_list, page_token=page_token, page_size=page_size
+    )
 
 
 @router.get(
@@ -398,8 +461,9 @@ async def load_table(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
+    snapshots: str = Query("all", description="Snapshot mode: 'all' or 'refs'"),
     _auth: None = Depends(verify_iceberg_auth),
-) -> LoadTableResponse:
+) -> Response:
     """Load table metadata including S3 credentials.
 
     CRITICAL ENDPOINT: This is the key endpoint for iceberg-rust integration.
@@ -416,6 +480,8 @@ async def load_table(
         prefix: Catalog prefix
         namespace: Namespace name
         table: Table name
+        snapshots: Snapshot mode - "all" returns full history, "refs" returns
+                   only snapshots referenced by branches/tags
 
     Returns:
         Table metadata with S3 credentials
@@ -425,21 +491,47 @@ async def load_table(
     """
     adapter = get_adapter()
     namespace_list = _parse_namespace(namespace)
+    namespace_str = ".".join(namespace_list)
+    snapshot_mode = snapshots if snapshots in ("all", "refs") else "all"
 
-    logger.info(f"Loading table: {'.'.join(namespace_list)}.{table}")
+    logger.info(f"Loading table: {namespace_str}.{table} (snapshots={snapshot_mode})")
 
-    try:
-        response = adapter.load_table(namespace_list, table)
-        logger.debug(
-            f"Table {table} loaded with config keys: {list(response.config.keys())}"
+    # Check Valkey cache for metadata (credentials resolved separately)
+    cache_key = _table_cache_key(namespace_str, table, snapshot_mode)
+    cached_json = _get_cached_table(cache_key)
+    if cached_json is not None:
+        # Cache stores metadata only -- resolve credentials on every request
+        cached_dict = json.loads(cached_json)
+        cached_dict["config"] = adapter.resolve_s3_credentials(
+            namespace_str, cached_dict["metadata"].get("location", "")
         )
-        return response
+        json_str = json.dumps(cached_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+
+    # Cache miss: build response as dict (skips Pydantic construction)
+    try:
+        response_dict = adapter.load_table_as_dict(
+            namespace_list, table, snapshot_mode=snapshot_mode
+        )
+        logger.debug(
+            f"Table {table} loaded with config keys: {list(response_dict.get('config', {}).keys())}"
+        )
     except ValueError as e:
         logger.warning(f"Table not found: {namespace}.{table}: {e}")
         raise HTTPException(
             status_code=404,
             detail=_error_response(404, "NoSuchTableException", str(e)),
         )
+
+    # Cache metadata only (no S3 credentials) for subsequent requests
+    cache_dict = {
+        "metadata-location": response_dict["metadata-location"],
+        "metadata": response_dict["metadata"],
+    }
+    _cache_table(cache_key, json.dumps(cache_dict, separators=(",", ":")))
+
+    json_str = json.dumps(response_dict, separators=(",", ":"))
+    return Response(content=json_str, media_type="application/json")
 
 
 @router.head(
@@ -495,6 +587,7 @@ async def drop_table(
     namespace_list = _parse_namespace(namespace)
     try:
         adapter.drop_table(namespace_list, table, purge=purge_requested)
+        _invalidate_table_cache(".".join(namespace_list), table)
     except ValueError as e:
         raise HTTPException(
             status_code=404,
@@ -521,6 +614,13 @@ async def rename_table(
     adapter = get_adapter()
     try:
         adapter.rename_table(request)
+        # Invalidate cache for both source and destination
+        src_ns = ".".join(request.source["namespace"])
+        src_name = request.source["name"]
+        _invalidate_table_cache(src_ns, src_name)
+        dest_ns = ".".join(request.destination["namespace"])
+        dest_name = request.destination["name"]
+        _invalidate_table_cache(dest_ns, dest_name)
     except ValueError as e:
         if "not found" in str(e).lower():
             raise HTTPException(

@@ -219,6 +219,9 @@ impl RestCatalogClient {
     }
 
     /// Load table metadata with explicit authentication token.
+    ///
+    /// Uses `?snapshots=refs` to request only referenced snapshots,
+    /// reducing payload size since we only need metadata.location and config.
     pub async fn load_table_with_token(
         &self,
         namespace: &str,
@@ -226,7 +229,7 @@ impl RestCatalogClient {
         token: Option<&str>,
     ) -> Result<LoadTableResponse> {
         let url = format!(
-            "{}/namespaces/{}/tables/{}",
+            "{}/namespaces/{}/tables/{}?snapshots=refs",
             self.base_uri, namespace, table
         );
 
