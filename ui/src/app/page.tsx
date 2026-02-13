@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
@@ -113,6 +113,7 @@ export default function Home() {
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [storageDialogOpen, setStorageDialogOpen] = useState(false);
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
+  const [queryInitSql, setQueryInitSql] = useState<string | null>(null);
 
   const openGistsWindow = () => {
     const width = 1200;
@@ -168,6 +169,13 @@ export default function Home() {
     setActiveTab(value);
     localStorage.setItem(STORAGE_KEY, value);
   };
+
+  // Navigate from catalog to query tab with pre-filled SQL
+  const handleNavigateToQuery = useCallback((sql: string) => {
+    setQueryInitSql(sql);
+    setActiveTab("query");
+    localStorage.setItem(STORAGE_KEY, "query");
+  }, []);
 
   useEffect(() => {
     const checkHealth = async () => {
@@ -446,7 +454,7 @@ export default function Home() {
 
         {canRead("catalog") && (
           <TabsContent value="catalog" className="h-full overflow-hidden mt-0">
-            <CatalogTab />
+            <CatalogTab onNavigateToQuery={handleNavigateToQuery} />
           </TabsContent>
         )}
 
@@ -464,7 +472,7 @@ export default function Home() {
 
         {canRead("query") && (
           <TabsContent value="query" className="h-full overflow-hidden mt-0">
-            <QueryTab />
+            <QueryTab initialSql={queryInitSql} onInitialSqlConsumed={() => setQueryInitSql(null)} />
           </TabsContent>
         )}
 

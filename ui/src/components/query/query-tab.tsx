@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { History, Bookmark } from "lucide-react";
 import { DndContext, DragEndEvent, DragOverlay, DragStartEvent, useSensor, useSensors, PointerSensor } from "@dnd-kit/core";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,11 +13,28 @@ import { QueryMode, DRAG_TYPES, DragTableData, DragColumnData } from "./types";
 
 type RightPanel = "history" | "saved" | null;
 
-export function QueryTab() {
+interface QueryTabProps {
+  initialSql?: string | null;
+  onInitialSqlConsumed?: () => void;
+}
+
+export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {}) {
   const [mode, setMode] = useState<QueryMode>("sql");
   const [sql, setSql] = useState("");
   const [activeDragItem, setActiveDragItem] = useState<DragTableData | null>(null);
   const [rightPanel, setRightPanel] = useState<RightPanel>(null);
+
+  // Accept initial SQL from external navigation (e.g., catalog preview)
+  useEffect(() => {
+    if (initialSql) {
+      setSql(initialSql);
+      if (mode !== "sql") {
+        setMode("sql");
+      }
+      onInitialSqlConsumed?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to initialSql changes
+  }, [initialSql]);
 
   // Ref to access VisualBuilder's addTable method
   const visualBuilderRef = useRef<VisualBuilderRef>(null);

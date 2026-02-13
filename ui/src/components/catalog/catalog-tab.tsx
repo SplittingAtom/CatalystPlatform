@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw, Search, X } from "lucide-react";
+import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw, Search, X, Rows3 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +42,7 @@ import {
   TimeTravelViewer,
 } from "@/components/tables";
 import { TreeSkeleton, DetailPanelSkeleton } from "@/components/ui/loading-skeletons";
+import { DataPreviewTab } from "./data-preview-tab";
 
 interface CatalogTree {
   [catalog: string]: {
@@ -106,7 +107,7 @@ function formatBytes(bytes: string | undefined): string {
   return `${size.toFixed(1)} ${units[unitIndex]}`;
 }
 
-export function CatalogTab() {
+export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: string) => void } = {}) {
   const { user, isLoading: authLoading } = useAuth();
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
@@ -567,6 +568,9 @@ export function CatalogTab() {
               tablePath={`${selection.catalog}.${selection.namespace}.${selection.table}`}
               partitionSpec={partitionSpec}
               onRefresh={() => selectTable(selection.catalog!, selection.namespace!, selection.table!)}
+              onQueryTable={onNavigateToQuery ? (tablePath: string) => {
+                onNavigateToQuery(`SELECT *\nFROM ${tablePath}\nLIMIT 1000`);
+              } : undefined}
             />
           ) : selection.type === "view" && selectedView ? (
             <ViewPanel view={selectedView} viewPath={`${selection.catalog}.${selection.namespace}.${selection.view}`} />
@@ -806,10 +810,12 @@ interface TablePanelProps {
   tablePath: string;
   partitionSpec: PartitionSpec | null;
   onRefresh?: () => void;
+  onQueryTable?: (tablePath: string) => void;
 }
 
-function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelProps) {
+function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable }: TablePanelProps) {
   const [copied, setCopied] = useState(false);
+  const [activeTab, setActiveTab] = useState("schema");
 
   // Schema evolution dialog states
   const [addColumnOpen, setAddColumnOpen] = useState(false);
@@ -827,9 +833,10 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelPro
   // Local schema state for optimistic updates
   const [schema, setSchema] = useState<ColumnDefinition[]>(info.schema);
 
-  // Update local schema when info changes
+  // Update local schema and reset tab when info changes
   useEffect(() => {
     setSchema(info.schema);
+    setActiveTab("schema");
   }, [info.schema]);
 
   // Parse table path for API calls: catalog.namespace.table
@@ -838,6 +845,18 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelPro
   const namespaceName = pathParts.slice(1, -1).join(".");
   const namespace = pathParts.slice(0, -1).join(".");
   const tableName = pathParts[pathParts.length - 1];
+
+  const snapshotStats = useMemo(() => {
+    const currentSnapshot = info.snapshots.find(
+      (s) => s.snapshot_id === info.current_snapshot_id
+    );
+    const summary = currentSnapshot?.summary ?? {};
+    return {
+      totalRecords: summary["total-records"] ?? null,
+      totalFilesSize: summary["total-files-size"] ?? null,
+      totalDataFiles: summary["total-data-files"] ?? null,
+    };
+  }, [info.snapshots, info.current_snapshot_id]);
 
   const handleCopyPath = useCallback(() => {
     try {
@@ -881,11 +900,15 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelPro
 
   return (
     <>
-      <Tabs defaultValue="schema" className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="schema" className="flex items-center gap-2">
             <FileText className="h-4 w-4" />
             Schema
+          </TabsTrigger>
+          <TabsTrigger value="preview" className="flex items-center gap-2">
+            <Rows3 className="h-4 w-4" />
+            Preview
           </TabsTrigger>
           <TabsTrigger value="metadata" className="flex items-center gap-2">
             <Database className="h-4 w-4" />
@@ -1055,6 +1078,16 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelPro
             </table>
           </div>
         </TabsContent>
+
+      <TabsContent value="preview">
+        <DataPreviewTab
+          tablePath={tablePath}
+          schema={schema}
+          snapshotStats={snapshotStats}
+          isActive={activeTab === "preview"}
+          onQueryTable={onQueryTable}
+        />
+      </TabsContent>
 
       <TabsContent value="metadata">
         <div className="space-y-6">
