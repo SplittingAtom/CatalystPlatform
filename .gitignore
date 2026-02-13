@@ -44,6 +44,14 @@ env/
 htmlcov/
 .tox/
 .nox/
+test-results/
+ui/test-results/
+ui/playwright-report/
+ui/.auth/
+tests/e2e/screenshots/
+
+# Reports
+.reports/
 
 # Logs
 *.log

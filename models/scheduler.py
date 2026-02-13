@@ -450,6 +450,7 @@ class SchedulerHealth(BaseModel):
     database: str
     feature_enabled: bool
     scheduler_paused: bool
+    cron_scheduler_running: bool = False
     total_jobs: int
     enabled_jobs: int
     pending_executions: int

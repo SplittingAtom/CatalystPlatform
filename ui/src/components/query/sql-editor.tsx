@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, forwardRef, useImperativeHandle } from "react";
 import { Play, AlertCircle, Copy, Check, Code2, History, Bookmark, Loader2, Cpu, Zap, FileSearch } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -18,11 +18,12 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { addToQueryHistory } from "./query-history";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
-import { autocompletion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { autocompletion, CompletionContext, CompletionResult, startCompletion } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { tokyoNight } from "./tokyo-night-theme";
 import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
+import { findStatementAtCursor } from "@/lib/sql-split";
 import { useTheme } from "next-themes";
 import { ApiHintButton } from "@/components/shared/api-hint";
 
@@ -33,6 +34,112 @@ interface SqlEditorProps {
   onSqlChange?: (sql: string) => void;
   rightPanel?: RightPanel;
   onToggleRightPanel?: (panel: RightPanel) => void;
+}
+
+export interface SqlEditorHandle {
+  /** Insert a field name into the SELECT clause at the cursor. Returns true if successful. */
+  insertFieldInSelect: (fieldName: string) => boolean;
+}
+
+/**
+ * Checks if the cursor position falls within a SELECT clause (between SELECT and FROM).
+ * Scopes analysis to the current statement using findStatementAtCursor, then scans
+ * forward tracking strings, comments, and parenthesis depth so keywords inside
+ * literals or subqueries are correctly ignored.
+ */
+function isCursorInSelectClause(doc: string, cursorPos: number): { inSelect: boolean; selectEnd: number; fromPos: number } {
+  const NO = { inSelect: false, selectEnd: -1, fromPos: -1 };
+
+  // Scope to the statement containing the cursor
+  const stmt = findStatementAtCursor(doc, cursorPos);
+  if (!stmt) return NO;
+
+  const text = doc.slice(stmt.from, stmt.to);
+  const relPos = cursorPos - stmt.from;
+
+  // Forward-scan tracking context
+  let inSQ = false;  // single-quoted string
+  let inDQ = false;  // double-quoted identifier
+  let inLC = false;  // line comment
+  let inBC = false;  // block comment
+  let depth = 0;
+
+  let lastSelectEnd = -1;
+  let fromAfterSelect = -1;
+
+  function isWordBoundary(ch: string | undefined): boolean {
+    return !ch || !/\w/.test(ch);
+  }
+
+  function matchKeyword(i: number, kw: string): boolean {
+    if (i + kw.length > text.length) return false;
+    if (text.slice(i, i + kw.length).toUpperCase() !== kw) return false;
+    return isWordBoundary(text[i - 1]) && isWordBoundary(text[i + kw.length]);
+  }
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    // --- String / comment state machine (mirrors sql-split.ts) ---
+    if (!inSQ && !inDQ && !inBC && !inLC) {
+      if (ch === "-" && next === "-") { inLC = true; i++; continue; }
+      if (ch === "/" && next === "*") { inBC = true; i++; continue; }
+    }
+    if (inLC) { if (ch === "\n") inLC = false; continue; }
+    if (inBC) { if (ch === "*" && next === "/") { inBC = false; i++; } continue; }
+    if ((inSQ || inDQ) && ch === "\\") { i++; continue; }
+    if (!inDQ && ch === "'") {
+      if (inSQ) { if (next === "'") { i++; continue; } inSQ = false; } else { inSQ = true; }
+      continue;
+    }
+    if (!inSQ && ch === '"') {
+      if (inDQ) { if (next === '"') { i++; continue; } inDQ = false; } else { inDQ = true; }
+      continue;
+    }
+
+    // --- Track parentheses ---
+    if (ch === "(") { depth++; continue; }
+    if (ch === ")") { depth--; continue; }
+
+    // --- Keyword detection at depth 0 only ---
+    if (depth !== 0 || inSQ || inDQ) continue;
+
+    // SELECT keyword: record if it ends before cursor
+    if (matchKeyword(i, "SELECT")) {
+      let kwEnd = i + 6;
+      // Skip DISTINCT if immediately following
+      const afterSel = text.slice(kwEnd);
+      const dm = afterSel.match(/^\s*DISTINCT\b/i);
+      if (dm) kwEnd += dm[0].length;
+
+      if (kwEnd <= relPos) {
+        lastSelectEnd = kwEnd;
+        fromAfterSelect = -1; // reset FROM for new SELECT
+      }
+      i += 5; // skip rest of keyword
+      continue;
+    }
+
+    // FROM keyword: record the first one after the current SELECT
+    if (lastSelectEnd !== -1 && fromAfterSelect === -1 && i >= lastSelectEnd && matchKeyword(i, "FROM")) {
+      fromAfterSelect = i;
+      i += 3;
+      continue;
+    }
+  }
+
+  if (lastSelectEnd === -1 || relPos < lastSelectEnd) return NO;
+
+  // Convert back to absolute positions
+  const absSelectEnd = lastSelectEnd + stmt.from;
+  const absFromPos = fromAfterSelect !== -1 ? fromAfterSelect + stmt.from : -1;
+
+  // Cursor must be strictly before FROM (>= means cursor is ON the FROM keyword)
+  const boundary = absFromPos !== -1 ? absFromPos : stmt.to;
+  if (cursorPos >= boundary) return NO;
+
+  return { inSelect: true, selectEnd: absSelectEnd, fromPos: absFromPos };
 }
 
 // SQL keywords for autocomplete
@@ -46,7 +153,10 @@ const SQL_KEYWORDS = [
   "CAST", "COALESCE", "NULLIF", "EXISTS", "ANY", "SOME", "TRUE", "FALSE",
 ];
 
-export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRightPanel }: SqlEditorProps) {
+export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
+  { initialSql = "", onSqlChange, rightPanel, onToggleRightPanel },
+  ref
+) {
   const { user, isLoading: authLoading } = useAuth();
   const [sqlValue, setSqlValue] = useState(initialSql);
   const [result, setResult] = useState<PaginatedQueryResult | QueryResult | null>(null);
@@ -69,6 +179,12 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const { resolvedTheme } = useTheme();
   const editorRef = useRef<EditorView | null>(null);
+  // Track cursor/selection position independently via onUpdate to avoid stale state
+  const selectionRef = useRef<{ head: number; from: number; to: number }>({ head: 0, from: 0, to: 0 });
+
+  // Resizable editor height
+  const [editorHeight, setEditorHeight] = useState(200);
+  const resizeDrag = useRef<{ startY: number; startH: number } | null>(null);
 
   // Elapsed timer during query execution
   useEffect(() => {
@@ -95,6 +211,34 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSql]);
+
+  // Resize handle: listen for mousemove/mouseup globally
+  useEffect(() => {
+    function onMouseMove(e: MouseEvent) {
+      if (!resizeDrag.current) return;
+      const delta = e.clientY - resizeDrag.current.startY;
+      setEditorHeight(Math.max(100, Math.min(600, resizeDrag.current.startH + delta)));
+    }
+    function onMouseUp() {
+      if (!resizeDrag.current) return;
+      resizeDrag.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    }
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
+  function handleResizeStart(e: React.MouseEvent) {
+    resizeDrag.current = { startY: e.clientY, startH: editorHeight };
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  }
 
   // Load table and view names for autocomplete - reload when auth state changes
   useEffect(() => {
@@ -170,6 +314,15 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       next.delete(tableName);
       return next;
     });
+
+    // After schema loads, re-trigger autocomplete so column suggestions appear
+    if (result.data?.schema) {
+      setTimeout(() => {
+        if (editorRef.current) {
+          startCompletion(editorRef.current);
+        }
+      }, 100);
+    }
   };
 
   // Check if text before cursor matches a known table followed by a dot
@@ -234,7 +387,9 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
           }
 
           // Default: keyword and table completion
-          const word = context.matchBefore(/\w*/);
+          // Match dotted identifiers (e.g. "baseball.mlb") so that selecting
+          // "baseball.mlb.batting" replaces the entire prefix, not just the last segment.
+          const word = context.matchBefore(/[\w.]*/);
           if (!word || (word.from === word.to && !context.explicit)) {
             return null;
           }
@@ -258,7 +413,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
           return {
             from: word.from,
             options,
-            validFor: /^\w*$/,
+            validFor: /^[\w.]*$/,
           };
         },
       ],
@@ -269,23 +424,64 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
   function handleSqlChange(value: string, viewUpdate: ViewUpdate) {
     setSqlValue(value);
     onSqlChange?.(value);
-    editorRef.current = viewUpdate.view;
+    // Also keep a backup ref from onChange in case onCreateEditor didn't fire
+    if (!editorRef.current) {
+      editorRef.current = viewUpdate.view;
+    }
+  }
+
+  function handleCreateEditor(view: EditorView) {
+    editorRef.current = view;
+  }
+
+  // Stable extension that tracks cursor/selection on every editor state change.
+  // Uses a ref-based callback to avoid re-creating extensions on every render.
+  // NOTE: This callback must not close over React state - it only writes to selectionRef.
+  const selectionListenerRef = useRef((update: ViewUpdate) => {
+    const sel = update.state.selection.main;
+    selectionRef.current = { head: sel.head, from: sel.from, to: sel.to };
+  });
+  const selectionListener = useMemo(
+    () => EditorView.updateListener.of((update) => selectionListenerRef.current(update)),
+    []
+  );
+
+  // Get the SQL to execute: selected text, or the statement under the cursor.
+  // Statements are delimited by semicolons (respecting string literals and comments).
+  // Reads from selectionRef which is updated synchronously via the updateListener extension.
+  function getExecutableSql(): string {
+    const view = editorRef.current;
+    if (!view) return sqlValue.trim();
+
+    const { head, from, to } = selectionRef.current;
+    const doc = view.state.doc.toString();
+
+    // If there's a text selection, use it
+    if (from !== to) {
+      return view.state.sliceDoc(from, to).trim().replace(/;\s*$/, "");
+    }
+
+    // No selection: find the statement under the cursor
+    const stmt = findStatementAtCursor(doc, head);
+    return stmt?.text ?? doc.trim();
   }
 
   async function handleExecute() {
-    if (!sqlValue.trim()) return;
+    if (loading) return;
+    const sqlToExecute = getExecutableSql();
+    if (!sqlToExecute) return;
 
     setLoading(true);
     setError(null);
     setQueryTime(null);
-    setCurrentSql(sqlValue);
+    setCurrentSql(sqlToExecute);
 
     const startTime = Date.now();
     // Execute via selected backend
     // DuckDB uses paginated API; Rust uses existing non-paginated API
     const response = queryBackend === "rust"
-      ? await executeSqlViaRust(sqlValue)
-      : await executeSqlPaginated(sqlValue, 100, 0);
+      ? await executeSqlViaRust(sqlToExecute)
+      : await executeSqlPaginated(sqlToExecute, 100, 0);
     const endTime = Date.now();
     const durationMs = endTime - startTime;
 
@@ -294,13 +490,13 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       setResult(null);
       setCurrentSql("");
       logWorkload("query", "query_failed", {
-        sql: sqlValue.substring(0, 100),
+        sql: sqlToExecute.substring(0, 100),
         error: response.error,
         backend: queryBackend,
       });
       // Add to history even on error
       addToQueryHistory({
-        sql: sqlValue,
+        sql: sqlToExecute,
         executedAt: new Date().toISOString(),
         rowCount: null,
         durationMs: durationMs,
@@ -311,14 +507,14 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       setResult(response.data);
       setQueryTime(durationMs);
       logWorkload("query", "query_executed", {
-        sql: sqlValue.substring(0, 100),
+        sql: sqlToExecute.substring(0, 100),
         rows: response.data.row_count,
         duration_ms: durationMs,
         backend: queryBackend,
       });
       // Add to history on success
       addToQueryHistory({
-        sql: sqlValue,
+        sql: sqlToExecute,
         executedAt: new Date().toISOString(),
         rowCount: response.data.row_count,
         durationMs: durationMs,
@@ -440,14 +636,88 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
     onSqlChange?.(newValue);
   }
 
-  // Custom keymap for execute
+  // Insert a field name into the SELECT clause at the current cursor position.
+  // Returns true if the cursor was in a SELECT clause and the field was inserted.
+  function insertFieldInSelect(fieldName: string): boolean {
+    if (!editorRef.current) return false;
+
+    const view = editorRef.current;
+    const doc = view.state.doc.toString();
+    const pos = view.state.selection.main.head;
+
+    const { inSelect, selectEnd, fromPos } = isCursorInSelectClause(doc, pos);
+    if (!inSelect) return false;
+
+    // Get the select clause content to detect SELECT * pattern
+    const clauseEnd = fromPos !== -1 ? fromPos : doc.length;
+    const clauseContent = doc.slice(selectEnd, clauseEnd).trim();
+
+    // Special case: if the select list is just *, replace it with the field name
+    if (clauseContent === "*") {
+      const starIdx = doc.indexOf("*", selectEnd);
+      if (starIdx !== -1 && starIdx < clauseEnd) {
+        view.dispatch({
+          changes: { from: starIdx, to: starIdx + 1, insert: fieldName },
+          selection: { anchor: starIdx + fieldName.length },
+        });
+        const newValue = view.state.doc.toString();
+        setSqlValue(newValue);
+        onSqlChange?.(newValue);
+        view.focus();
+        return true;
+      }
+    }
+
+    // Determine comma handling based on text before cursor
+    const textBeforeCursor = doc.slice(0, pos);
+    const trimmedBefore = textBeforeCursor.replace(/\s+$/, "");
+    const lastChar = trimmedBefore.length > 0 ? trimmedBefore[trimmedBefore.length - 1] : "";
+
+    const isAfterKeyword =
+      /\bSELECT$/i.test(trimmedBefore) || /\bDISTINCT$/i.test(trimmedBefore);
+    const isAfterComma = lastChar === ",";
+
+    let insertText: string;
+    if (isAfterKeyword || isAfterComma || clauseContent === "") {
+      const needsLeadingSpace = pos > 0 && !/\s/.test(doc[pos - 1]);
+      insertText = (needsLeadingSpace ? " " : "") + fieldName;
+    } else {
+      // There's an existing field/expression before the cursor - add comma separator
+      insertText = ", " + fieldName;
+    }
+
+    view.dispatch({
+      changes: { from: pos, to: pos, insert: insertText },
+      selection: { anchor: pos + insertText.length },
+    });
+
+    const newValue = view.state.doc.toString();
+    setSqlValue(newValue);
+    onSqlChange?.(newValue);
+    view.focus();
+    return true;
+  }
+
+  useImperativeHandle(ref, () => ({
+    insertFieldInSelect,
+  }));
+
+  // Ref-based keymap handlers to avoid stale closures and unnecessary extension churn.
+  // The keymap extension is created once; handlers always call the latest function via refs.
+  const executeRef = useRef(handleExecute);
+  executeRef.current = handleExecute;
+  const formatRef = useRef(handleFormat);
+  formatRef.current = handleFormat;
+  const columnPickerRef = useRef(handleOpenColumnPicker);
+  columnPickerRef.current = handleOpenColumnPicker;
+
   const customKeymap = useMemo(() => {
     return keymap.of([
       {
         key: "Ctrl-Enter",
         mac: "Cmd-Enter",
         run: () => {
-          handleExecute();
+          executeRef.current();
           return true;
         },
       },
@@ -455,14 +725,14 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         key: "Ctrl-Shift-f",
         mac: "Cmd-Shift-f",
         run: () => {
-          handleFormat();
+          formatRef.current();
           return true;
         },
       },
       {
         key: "F5",
         run: () => {
-          handleExecute();
+          executeRef.current();
           return true;
         },
       },
@@ -470,19 +740,20 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         key: "Ctrl-Shift-.",
         mac: "Cmd-Shift-.",
         run: () => {
-          handleOpenColumnPicker();
+          columnPickerRef.current();
           return true;
         },
       },
     ]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sqlValue, tableNames, tableSchemas]);
+  }, []);
 
   // Editor extensions
   const extensions = useMemo(() => [
     sql({ dialect: PostgreSQL }),
     customAutocompletion,
     customKeymap,
+    selectionListener,
     EditorView.lineWrapping,
     createSqlLinter(300),  // Real-time SQL syntax validation with 300ms debounce
     lintGutter(),          // Gutter markers for lint errors
@@ -514,10 +785,10 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         color: "#a9b1d6",
       },
     }),
-  ], [customAutocompletion, customKeymap]);
+  ], [customAutocompletion, customKeymap, selectionListener]);
 
   return (
-    <div className="flex flex-col gap-4 flex-1 min-h-0">
+    <div className="flex flex-col flex-1 min-h-0">
       {/* Query Editor */}
       <Card>
         <CardHeader className="pb-3">
@@ -628,7 +899,7 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
                   method: "POST",
                   path: queryBackend === "rust" ? "/query" : "/query/sql",
                   server: queryBackend === "rust" ? "rust" : "python",
-                  body: { sql: sqlValue },
+                  body: { sql: getExecutableSql() || sqlValue },
                   description: `Execute SQL via ${queryBackend === "rust" ? "DataFusion" : "DuckDB"}`,
                 })}
               />
@@ -657,10 +928,11 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
             <CodeMirror
               value={sqlValue}
               onChange={handleSqlChange}
+              onCreateEditor={handleCreateEditor}
               extensions={extensions}
               theme={resolvedTheme === "tokyo-night" ? tokyoNight : resolvedTheme === "dark" ? oneDark : undefined}
-              height="200px"
-              placeholder="Enter SQL query... (e.g., SELECT * FROM baseball.bronze.batting)"
+              height={`${editorHeight}px`}
+              placeholder="Enter SQL queries separated by ; ... (e.g., SELECT * FROM baseball.bronze.batting;)"
               basicSetup={{
                 lineNumbers: true,
                 highlightActiveLineGutter: true,
@@ -680,14 +952,24 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
             />
           </div>
           <p className="text-xs text-muted-foreground mt-2">
-            Press <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Enter</kbd> to execute,{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+F</kbd> to format,{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Space</kbd> for autocomplete,{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+.</kbd> for column picker
+            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Enter</kbd> execute selected text or query at cursor (separated by <code className="text-[10px]">;</code>),{" "}
+            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+F</kbd> format,{" "}
+            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Space</kbd> autocomplete,{" "}
+            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+.</kbd> column picker
           </p>
         </CardContent>
       </Card>
 
+      {/* Resize Handle */}
+      <div
+        className="flex items-center justify-center py-1.5 cursor-row-resize shrink-0 group"
+        onMouseDown={handleResizeStart}
+      >
+        <div className="w-10 h-1 rounded-full bg-border group-hover:bg-primary/50 transition-colors" />
+      </div>
+
+      {/* Error + Results */}
+      <div className="flex-1 flex flex-col gap-3 min-h-0">
       {/* Error Alert */}
       {error && (
         <Alert variant="destructive">
@@ -707,16 +989,17 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
         onCreateTable={result ? () => setCtasDialogOpen(true) : undefined}
         onCreateView={result ? () => setCreateViewDialogOpen(true) : undefined}
       />
+      </div>
 
       {/* Create Table Dialog */}
       <CreateTableDialog
         open={ctasDialogOpen}
         onOpenChange={setCtasDialogOpen}
-        sql={sqlValue}
+        sql={currentSql || sqlValue}
         result={result}
         onSuccess={(tableName, rowCount) => {
           logWorkload("query", "ctas_executed", {
-            sql: sqlValue.substring(0, 100),
+            sql: (currentSql || sqlValue).substring(0, 100),
             target_table: tableName,
             rows: rowCount,
           });
@@ -727,10 +1010,10 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       <CreateViewDialog
         open={createViewDialogOpen}
         onOpenChange={setCreateViewDialogOpen}
-        sql={sqlValue}
+        sql={currentSql || sqlValue}
         onSuccess={(viewName, identifier) => {
           logWorkload("query", "view_created", {
-            sql: sqlValue.substring(0, 100),
+            sql: (currentSql || sqlValue).substring(0, 100),
             view_name: viewName,
             identifier,
           });
@@ -751,12 +1034,12 @@ export function SqlEditor({ initialSql = "", onSqlChange, rightPanel, onToggleRi
       <ExplainDialog
         open={explainDialogOpen}
         onOpenChange={setExplainDialogOpen}
-        sql={sqlValue}
+        sql={currentSql || sqlValue}
         backend={queryBackend}
       />
     </div>
   );
-}
+});
 
 // Export the insertTableRef method for external use
 // Table names use standard SQL format: catalog.namespace.table

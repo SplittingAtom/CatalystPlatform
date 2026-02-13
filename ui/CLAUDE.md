@@ -28,8 +28,8 @@ ui/src/
 │   ├── wrangling/           # Data transformation
 │   ├── query/               # Query builder
 │   │   ├── query-tab.tsx    # Main query interface
-│   │   ├── table-tree.tsx   # Hierarchical table browser
-│   │   ├── sql-editor.tsx   # CodeMirror SQL editor with backend toggle (Python/Rust)
+│   │   ├── table-tree.tsx   # Hierarchical table browser with click-to-insert fields
+│   │   ├── sql-editor.tsx   # CodeMirror SQL editor with backend toggle (Python/Rust), exposes SqlEditorHandle ref
 │   │   ├── tokyo-night-theme.ts # Custom CodeMirror theme
 │   │   ├── results-panel.tsx    # Query results display
 │   │   ├── create-table-dialog.tsx  # Create Table from query (CTAS)

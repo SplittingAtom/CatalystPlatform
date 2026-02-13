@@ -128,3 +128,32 @@ services:
         reservations:
           memory: 256M
           cpus: '0.25'
+
+  # Scheduler worker for processing queued jobs
+  scheduler-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: catalyst-scheduler-worker
+    command: python -m core.scheduler.worker --pool Default
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      - APP_DB_HOST=supabase-db
+      - APP_DB_PORT=5432
+      - APP_DB_DATABASE=supabase
+      - APP_DB_USER=supabase
+      - APP_DB_PASSWORD=${SUPABASE_DB_PASSWORD:-supabase_secret}
+      - PLATFORM_URL=${PLATFORM_URL:-192.168.1.18}
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 128M
+          cpus: '0.1'

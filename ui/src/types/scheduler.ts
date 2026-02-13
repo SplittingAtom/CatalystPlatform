@@ -164,6 +164,7 @@ export interface SchedulerHealth {
   database: string;
   feature_enabled: boolean;
   scheduler_paused: boolean;
+  cron_scheduler_running: boolean;
   total_jobs: number;
   enabled_jobs: number;
   pending_executions: number;

@@ -790,6 +790,8 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     timeout_seconds INTEGER DEFAULT 3600,
     tags TEXT[] DEFAULT '{}',
     owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    worker_pool_id UUID,  -- FK to worker_pools added after that table is created
+    execution_mode VARCHAR(20) NOT NULL DEFAULT 'local',
     next_run_at TIMESTAMPTZ,
     last_run_at TIMESTAMPTZ,
     last_run_status execution_status,
@@ -985,6 +987,17 @@ COMMENT ON TABLE workers IS 'Registered worker instances with heartbeat tracking
 INSERT INTO worker_pools (id, name, description, queue_name, is_default)
 VALUES ('a0000000-0000-0000-0000-000000000001'::UUID, 'Default', 'Default worker pool for all job types', 'scheduler', TRUE)
 ON CONFLICT (id) DO NOTHING;
+
+-- Add deferred FK from scheduled_jobs.worker_pool_id -> worker_pools.id
+DO $$ BEGIN
+    ALTER TABLE scheduled_jobs
+        ADD CONSTRAINT fk_scheduled_jobs_worker_pool
+        FOREIGN KEY (worker_pool_id) REFERENCES worker_pools(id) ON DELETE SET NULL;
+EXCEPTION
+    WHEN duplicate_object THEN null;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_worker_pool ON scheduled_jobs(worker_pool_id);
 
 -- ============================================================================
 -- REACTOR SCHEMA (Remote Execution)

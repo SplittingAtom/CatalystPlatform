@@ -84,16 +84,52 @@ def execute_job(
 
 
 def _execute_locally(job, execution, repo) -> dict:
-    """Execute a job locally using the standard executors."""
+    """Execute a job locally using the standard executors.
+
+    Enforces the job's timeout_seconds via a thread pool. If the job
+    exceeds its timeout, the execution is recorded as status=timeout.
+    """
+    import time
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+
     # Mark as running
     execution = repo.start_execution(execution.id)
 
+    timeout = getattr(job, "timeout_seconds", None) or 3600
+    start_time = time.monotonic()
+    final_status = "failed"
+
+    pool = None
     try:
-        # Execute the job
-        result = execute_job_by_type(job)
+        # Execute the job with timeout enforcement
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(execute_job_by_type, job)
+        try:
+            result = future.result(timeout=timeout)
+        except FuturesTimeoutError:
+            final_status = "timeout"
+            future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            pool = None  # Prevent double-shutdown in finally
+            logger.warning(
+                f"Job {job.name} timed out after {timeout}s"
+            )
+            repo.complete_execution(
+                execution.id,
+                ExecutionStatus.TIMEOUT,
+                error_message=f"Job timed out after {timeout} seconds",
+            )
+            return {
+                "success": False,
+                "job_id": str(job.id),
+                "execution_id": str(execution.id),
+                "mode": "local",
+                "error": f"Timeout after {timeout}s",
+            }
 
         # Update execution status
         if result.success:
+            final_status = "success"
             execution = repo.complete_execution(
                 execution.id,
                 ExecutionStatus.SUCCESS,
@@ -101,6 +137,7 @@ def _execute_locally(job, execution, repo) -> dict:
             )
             logger.info(f"Job {job.name} completed successfully")
         else:
+            final_status = "failed"
             execution = repo.complete_execution(
                 execution.id,
                 ExecutionStatus.FAILED,
@@ -120,6 +157,7 @@ def _execute_locally(job, execution, repo) -> dict:
         }
 
     except Exception as e:
+        final_status = "failed"
         # Handle unexpected errors
         logger.exception(f"Unexpected error executing job {job.name}")
         repo.complete_execution(
@@ -134,6 +172,19 @@ def _execute_locally(job, execution, repo) -> dict:
             "mode": "local",
             "error": str(e),
         }
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False)
+        duration = time.monotonic() - start_time
+        try:
+            from core.scheduler.metrics import (
+                SCHEDULER_JOB_DURATION,
+                SCHEDULER_JOBS_COMPLETED,
+            )
+            SCHEDULER_JOB_DURATION.observe(duration)
+            SCHEDULER_JOBS_COMPLETED.labels(status=final_status).inc()
+        except Exception:
+            pass
 
 
 def _execute_on_reactor(job, execution, repo, callback_base_url: str) -> dict:
@@ -144,14 +195,9 @@ def _execute_on_reactor(job, execution, repo, callback_base_url: str) -> dict:
 
     try:
         # Use asyncio to run the async dispatch function
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            result = loop.run_until_complete(
-                dispatch_job_to_reactor(job, execution.id, callback_base_url)
-            )
-        finally:
-            loop.close()
+        result = asyncio.run(
+            dispatch_job_to_reactor(job, execution.id, callback_base_url)
+        )
 
         logger.info(
             f"Job {job.name} dispatched to reactor as workload {result['workload_id']}"

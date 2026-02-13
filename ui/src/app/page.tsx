@@ -21,8 +21,8 @@ import {
   Upload,
   User,
   Users,
-  Wand2,
 } from "lucide-react";
+import { LassoIcon } from "@/components/icons/lasso-icon";
 import { AppMenu } from "@/components/app-menu";
 import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/terminal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -32,6 +32,7 @@ import { StorageBreakdownDialog } from "@/components/storage";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
 import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
+import { useSchedulerActivity } from "@/hooks/use-scheduler-activity";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   DropdownMenu,
@@ -114,6 +115,7 @@ export default function Home() {
   const [storageDialogOpen, setStorageDialogOpen] = useState(false);
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
   const [queryInitSql, setQueryInitSql] = useState<string | null>(null);
+  const schedulerActive = useSchedulerActivity(canRead("scheduler"));
 
   const openGistsWindow = () => {
     const width = 1200;
@@ -291,7 +293,7 @@ export default function Home() {
                 )}
                 {canRead("wrangling") && (
                   <TabsTrigger value="wrangling" className="flex items-center gap-2">
-                    <Wand2 className="h-4 w-4" />
+                    <LassoIcon className="h-4 w-4" />
                     <span className="hidden lg:inline">Wrangling</span>
                   </TabsTrigger>
                 )}
@@ -335,7 +337,7 @@ export default function Home() {
                 )}
                 {canRead("scheduler") && (
                   <TabsTrigger value="scheduler" className="flex items-center gap-2">
-                    <Calendar className="h-4 w-4" />
+                    <Calendar className={`h-4 w-4 transition-colors duration-300 ${schedulerActive ? "text-green-500" : ""}`} />
                     <span className="hidden lg:inline">Scheduler</span>
                   </TabsTrigger>
                 )}

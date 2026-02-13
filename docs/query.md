@@ -44,6 +44,7 @@ Domain (folder icon - blue)
 - **Expand/Collapse**: Click chevrons to expand or collapse nodes
 - **Drag Tables**: All tables are draggable in both SQL and Visual modes
 - **Click Tables**: In SQL mode, clicking a table inserts a reference
+- **Click Fields**: In SQL mode, clicking a column name inserts it into the SELECT clause (see below)
 - **Double-Click**: In SQL mode, generates a full SELECT query; in Visual mode, adds table to canvas
 - **Right-Click Context Menu**: Opens SQL query templates menu (see below)
 - **Hover Tooltips**: Hover over tables to see row count, column count, and schema preview
@@ -52,6 +53,34 @@ Domain (folder icon - blue)
 - **Bronze**: Amber/orange color
 - **Silver**: Slate/gray color
 - **Gold**: Yellow color
+
+### Click-to-Insert Fields
+
+When you expand a table in the tree to reveal its columns, each column becomes clickable. If your cursor is positioned inside a SELECT clause in the SQL editor, clicking a column name inserts it at the cursor position with smart formatting:
+
+| Scenario | Before Click | After Clicking `year_id` |
+|----------|-------------|--------------------------|
+| After SELECT keyword | `SELECT \|` | `SELECT year_id\|` |
+| After existing field | `SELECT player_id\|` | `SELECT player_id, year_id\|` |
+| After a comma | `SELECT player_id, \|` | `SELECT player_id, year_id\|` |
+| SELECT * (replaces) | `SELECT *\|` | `SELECT year_id\|` |
+| Multi-line | `SELECT\n  player_id,\n  \|` | `SELECT\n  player_id,\n  year_id\|` |
+
+**Rules:**
+- Only works when the cursor is between `SELECT` (or `SELECT DISTINCT`) and `FROM` in the current statement
+- If the SELECT list is just `*`, clicking a field replaces the `*`
+- Adds a comma separator automatically when there is an existing field before the cursor
+- Correctly handles subqueries, string literals, and comments (keywords inside them are ignored)
+- The editor is focused after insertion so you can continue typing
+- If the cursor is not in a SELECT clause, clicking a field has no effect
+
+**Workflow Example:**
+1. Double-click a table to generate `SELECT * FROM catalog.ns.table LIMIT 1000`
+2. Expand the same table in the tree to see its columns
+3. Place your cursor on the `*`
+4. Click `player_id` — the `*` is replaced with `player_id`
+5. Click `year_id` — it becomes `player_id, year_id`
+6. Click `team_id` — it becomes `player_id, year_id, team_id`
 
 ### Table Context Menu
 
@@ -82,15 +111,44 @@ The center panel shows either the SQL Editor or Visual Builder based on the sele
 
 #### SQL Mode
 
-Direct SQL editor with full syntax highlighting:
+Direct SQL editor with full syntax highlighting and multi-statement support:
 
 **Features:**
 - Syntax highlighting with CodeMirror
+- **Multi-statement support**: Write multiple queries separated by `;`
 - Autocomplete for SQL keywords and table names (Ctrl+Space)
+- Column picker (Ctrl+Shift+.) for inserting column names after a table reference
+- Real-time SQL syntax validation with inline error markers
 - Format SQL (Ctrl+Shift+F)
 - Execute query (Ctrl+Enter or F5)
 - Copy SQL to clipboard
+- Explain plan viewer
+- API hint button showing the equivalent `curl` command
 - Query History and Saved Queries buttons in header
+
+**Multi-Statement Execution:**
+
+The editor supports writing multiple SQL statements separated by semicolons. When executing:
+
+1. **Selected text**: If text is highlighted, only the selected text is executed (regardless of cursor position or semicolons)
+2. **Cursor position**: If no text is selected, the statement under the cursor is executed. The editor identifies statement boundaries by `;` while respecting string literals, comments, and escaped quotes
+3. **Single query**: If there is only one statement (no `;`), it executes normally
+
+```sql
+-- Example: three statements in one editor
+SELECT * FROM baseball.bronze.batting LIMIT 10;
+SELECT COUNT(*) FROM baseball.bronze.people;
+SELECT AVG(salary) FROM baseball.silver.salaries
+```
+
+Place the cursor on any line and press Execute (or Ctrl+Enter / F5) to run just that statement. Or highlight a portion of text to execute only the selection.
+
+The statement parser correctly handles:
+- Single-quoted strings: `'don''t split; here'`
+- Double-quoted identifiers: `"column;name"`
+- Backslash escapes: `'it\'s fine'`
+- Line comments: `-- semicolons; in comments`
+- Block comments: `/* ignored; semicolons */`
 
 **Drag-and-Drop:**
 - Drag a table from the tree onto the SQL editor
@@ -168,7 +226,8 @@ Tables support multiple interaction methods in the tree panel:
 
 | Action | SQL Mode | Visual Mode |
 |--------|----------|-------------|
-| **Single Click** | Inserts table reference at cursor | No action |
+| **Single Click (Table)** | Inserts table reference at cursor | No action |
+| **Single Click (Field)** | Inserts field into SELECT clause at cursor | No action |
 | **Double Click** | Generates `SELECT * FROM table LIMIT 1000` | Adds table to canvas |
 | **Right Click** | Opens context menu with SQL templates | Opens context menu (switches to SQL mode) |
 
@@ -295,10 +354,10 @@ The SQL Editor includes a **backend toggle** in the toolbar that allows switchin
 
 ### Backend Selection
 
-The toggle appears in the SQL Editor card header, between the Copy button and Execute button:
+The toggle appears in the SQL Editor card header:
 
 ```
-[Format] [Copy] | [DuckDB ▪] [DataFusion] | [Execute]
+[Format] [Copy] | [DuckDB ▪] [DataFusion] | [Explain] [</>] [Execute]
 ```
 
 - **DuckDB (default)**: Uses the Python API with DuckDB. Supports all features including CTAS (Create Table As Select), Views, and complex SQL.
@@ -332,7 +391,8 @@ The DataFusion backend has the following limitations:
 
 ## SQL Execution
 
-Queries are executed using DuckDB or DataFusion against Iceberg tables:
+Only one statement is executed at a time. When the editor contains multiple statements separated by `;`, the editor determines which single statement to execute based on selection or cursor position (see Multi-Statement Execution above). The selected statement is sent to the backend:
+
 
 ### DuckDB Backend
 
@@ -429,10 +489,11 @@ GROUP BY team_id
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Enter | Execute query |
-| F5 | Execute query |
+| Ctrl+Enter | Execute selected text or statement at cursor |
+| F5 | Execute selected text or statement at cursor |
 | Ctrl+Shift+F | Format SQL |
-| Ctrl+Space | Autocomplete |
+| Ctrl+Space | Autocomplete (keywords, tables, columns) |
+| Ctrl+Shift+. | Column picker (when cursor is after a table name) |
 
 ## API Endpoints
 
@@ -492,7 +553,9 @@ GET /query/{namespace}/{table_name}/count
 |-----------|----------|---------|
 | `query-tab.tsx` | `ui/components/query/` | Main query interface container |
 | `table-tree.tsx` | `ui/components/query/` | Hierarchical table browser with context menu |
-| `sql-editor.tsx` | `ui/components/query/` | SQL code editor |
+| `sql-editor.tsx` | `ui/components/query/` | SQL code editor with multi-statement support |
+| `sql-split.ts` | `ui/lib/` | SQL statement tokenizer (split by `;`, cursor-to-statement lookup) |
+| `sql-linter.ts` | `ui/lib/` | Real-time SQL syntax validation per statement |
 | `visual-builder.tsx` | `ui/components/query/visual-builder/` | Visual query builder |
 | `table-card.tsx` | `ui/components/query/visual-builder/` | Draggable table card |
 | `join-line.tsx` | `ui/components/query/visual-builder/` | SVG join visualization |
@@ -504,6 +567,8 @@ GET /query/{namespace}/{table_name}/count
 | `saved-queries.tsx` | `ui/components/query/` | Saved queries panel (Gists integration) |
 | `save-query-dialog.tsx` | `ui/components/query/` | Save query dialog with visibility/tags |
 | `create-table-dialog.tsx` | `ui/components/query/` | CTAS dialog for saving results as tables |
+| `create-view-dialog.tsx` | `ui/components/query/` | Create View from query results |
+| `explain-dialog.tsx` | `ui/components/query/` | Execution plan viewer |
 | `migration-dialog.tsx` | `ui/components/query/` | localStorage to Gists migration prompt |
 | `migration-utils.ts` | `ui/components/query/` | Migration detection and execution utilities |
 
@@ -517,3 +582,6 @@ GET /query/{namespace}/{table_name}/count
 - **Saved queries are stored as SQL Gists** in the database (not localStorage)
 - Visual builder state is not persisted between sessions
 - Legacy localStorage queries are automatically detected with a migration prompt
+- Multi-statement editor executes one statement at a time (selected text or statement at cursor)
+- SQL syntax validation runs per-statement with inline error markers and gutter icons
+- The Explain dialog and API hint button reflect the current executable statement (selection or cursor)

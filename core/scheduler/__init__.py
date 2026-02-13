@@ -23,6 +23,12 @@ Usage:
 """
 
 from core.scheduler.broker import PostgreSQLBroker, get_broker, init_broker
+from core.scheduler.cron_scheduler import (
+    CronScheduler,
+    get_cron_scheduler,
+    start_cron_scheduler,
+    stop_cron_scheduler,
+)
 from core.scheduler.executors import (
     JobExecutionError,
     JobExecutionResult,
@@ -41,6 +47,11 @@ __all__ = [
     "PostgreSQLBroker",
     "get_broker",
     "init_broker",
+    # Cron Scheduler
+    "CronScheduler",
+    "get_cron_scheduler",
+    "start_cron_scheduler",
+    "stop_cron_scheduler",
     # Tasks
     "execute_job",
     "queue_job",

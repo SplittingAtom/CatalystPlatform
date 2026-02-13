@@ -14,8 +14,8 @@ import {
   Settings,
   Upload,
   Users,
-  Wand2,
 } from "lucide-react";
+import { LassoIcon } from "@/components/icons/lasso-icon";
 import {
   Card,
   CardContent,
@@ -101,7 +101,7 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
       id: "wrangling",
       title: "Wrangling",
       description: "Transform and clean your data with visual pipelines or code",
-      icon: <Wand2 className="h-5 w-5" />,
+      icon: <LassoIcon className="h-5 w-5" />,
       module: "wrangling",
     },
     {
@@ -216,7 +216,7 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
         {/* Workload Modules */}
         <div className="mb-8">
           <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-            <Wand2 className="h-5 w-5 text-primary" />
+            <LassoIcon className="h-5 w-5 text-primary" />
             Data Workloads
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

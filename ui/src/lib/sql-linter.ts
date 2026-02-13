@@ -1,24 +1,28 @@
 import { linter, Diagnostic, lintGutter, lintKeymap } from "@codemirror/lint";
 import { EditorView } from "@codemirror/view";
 import { Parser } from "node-sql-parser";
+import { splitSqlStatements } from "./sql-split";
 
 // Singleton parser instance for performance
 const parser = new Parser();
 
 /**
- * Parse SQL and return diagnostics for any syntax errors.
- * Uses PostgreSQL grammar which is compatible with DuckDB/DataFusion.
+ * Parse a single SQL statement and return diagnostics for any syntax errors.
+ * @param stmt - The trimmed SQL statement text
+ * @param offsetInDoc - The character offset of the raw statement start within the full document
+ * @param rawText - The raw (untrimmed) text slice from the document for this statement
+ * @param view - The CodeMirror EditorView
  */
-function parseSql(sql: string, view: EditorView): Diagnostic[] {
-  const trimmed = sql.trim();
-  if (!trimmed) return [];
+function parseStatement(stmt: string, offsetInDoc: number, rawText: string, view: EditorView): Diagnostic[] {
+  if (!stmt) return [];
+
+  // Leading whitespace in the raw text so we can offset error positions correctly
+  const leadingWs = rawText.length - rawText.trimStart().length;
 
   try {
-    // Use PostgreSQL dialect for DuckDB/DataFusion compatibility
-    parser.astify(trimmed, { database: "PostgreSQL" });
+    parser.astify(stmt, { database: "PostgreSQL" });
     return [];
   } catch (error) {
-    // Extract error information from parser exception
     const err = error as Error & {
       location?: {
         start: { line: number; column: number; offset: number };
@@ -29,39 +33,42 @@ function parseSql(sql: string, view: EditorView): Diagnostic[] {
     };
 
     const doc = view.state.doc;
-    let from = 0;
-    let to = trimmed.length;
+    // The trimmed statement starts at this offset in the document
+    const trimmedOffset = offsetInDoc + leadingWs;
+    let from = trimmedOffset;
+    let to = trimmedOffset + stmt.length;
     let message = err.message || "SQL syntax error";
 
-    // Try to extract position from error location
     if (err.location?.start) {
-      const startLine = err.location.start.line;
-      const startCol = err.location.start.column;
+      // The parser reports line/column relative to the trimmed statement text.
+      const stmtLines = stmt.split("\n");
+      const errLine = err.location.start.line; // 1-based
+      const errCol = err.location.start.column; // 1-based
 
-      // Convert line/column to absolute offset
-      if (startLine >= 1 && startLine <= doc.lines) {
-        const line = doc.line(startLine);
-        from = line.from + Math.max(0, startCol - 1);
-
-        // If we have an end location, use it; otherwise highlight until end of line
-        if (err.location.end) {
-          const endLine = err.location.end.line;
-          const endCol = err.location.end.column;
-          if (endLine >= 1 && endLine <= doc.lines) {
-            const endLineObj = doc.line(endLine);
-            to = endLineObj.from + Math.min(endCol, endLineObj.length);
-          }
-        } else {
-          // Find the token at the error position - look for word boundary
-          const textAfter = doc.sliceString(from, line.to);
-          const match = textAfter.match(/^\w+/);
-          if (match) {
-            to = from + match[0].length;
-          } else {
-            // Just highlight one character
-            to = Math.min(from + 1, doc.length);
-          }
+      if (errLine >= 1 && errLine <= stmtLines.length) {
+        let stmtOffset = 0;
+        for (let i = 0; i < errLine - 1; i++) {
+          stmtOffset += stmtLines[i].length + 1; // +1 for newline
         }
+        stmtOffset += Math.max(0, errCol - 1);
+
+        from = trimmedOffset + stmtOffset;
+
+        if (err.location.end) {
+          let endOffset = 0;
+          for (let i = 0; i < err.location.end.line - 1; i++) {
+            endOffset += stmtLines[i].length + 1;
+          }
+          endOffset += Math.min(err.location.end.column, (stmtLines[err.location.end.line - 1] || "").length);
+          to = trimmedOffset + endOffset;
+        } else {
+          const textAfter = doc.sliceString(from, Math.min(from + 50, doc.length));
+          const match = textAfter.match(/^\w+/);
+          to = match ? from + match[0].length : Math.min(from + 1, doc.length);
+        }
+      } else {
+        from = trimmedOffset;
+        to = Math.min(from + 1, doc.length);
       }
     }
 
@@ -72,16 +79,13 @@ function parseSql(sql: string, view: EditorView): Diagnostic[] {
       to = from + 1;
     }
 
-    // Simplify the error message for common cases
     if (message.includes("Syntax error")) {
-      // Extract useful part from verbose parser messages
       const syntaxMatch = message.match(/Syntax error[^.]*\./);
       if (syntaxMatch) {
         message = syntaxMatch[0];
       }
     }
 
-    // Add hint about expected tokens if available
     if (err.expected && err.expected.length > 0 && err.expected.length <= 5) {
       const expectedTokens = err.expected
         .map((e) => e.description || e.text || e.type)
@@ -92,16 +96,28 @@ function parseSql(sql: string, view: EditorView): Diagnostic[] {
       }
     }
 
-    return [
-      {
-        from,
-        to,
-        severity: "error",
-        message,
-        source: "sql",
-      },
-    ];
+    return [{ from, to, severity: "error", message, source: "sql" }];
   }
+}
+
+/**
+ * Parse SQL and return diagnostics for any syntax errors.
+ * Supports multiple statements separated by semicolons.
+ * Uses splitSqlStatements() which respects string literals and comments.
+ */
+function parseSql(sql: string, view: EditorView): Diagnostic[] {
+  if (!sql.trim()) return [];
+
+  const diagnostics: Diagnostic[] = [];
+  const statements = splitSqlStatements(sql);
+
+  for (const stmt of statements) {
+    // Get raw text from the document for offset calculation
+    const rawText = sql.slice(stmt.from, stmt.to).replace(/;$/, "");
+    diagnostics.push(...parseStatement(stmt.text, stmt.from, rawText, view));
+  }
+
+  return diagnostics;
 }
 
 /**

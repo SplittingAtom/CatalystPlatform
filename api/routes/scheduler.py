@@ -109,11 +109,20 @@ def scheduler_health():
         active_workers = 0
         jobs_last_hour = 0
 
+    # Check cron scheduler status
+    try:
+        from core.scheduler.cron_scheduler import get_cron_scheduler
+        cron = get_cron_scheduler()
+        cron_running = cron.is_running() if cron else False
+    except Exception:
+        cron_running = False
+
     return SchedulerHealth(
         status="healthy" if db_ok else "unhealthy",
         database="connected" if db_ok else "disconnected",
         feature_enabled=feature_enabled,
         scheduler_paused=state.is_paused,
+        cron_scheduler_running=cron_running,
         total_jobs=stats["jobs"]["total_jobs"],
         enabled_jobs=stats["jobs"]["enabled_jobs"],
         pending_executions=stats["executions_24h"]["pending_executions"],

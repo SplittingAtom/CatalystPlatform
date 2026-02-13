@@ -1366,6 +1366,57 @@ class SchedulerRepository(BaseRepository):
         """List all workers in a specific pool."""
         return self.list_workers(pool_id=pool_id)
 
+    def recover_stuck_executions(self, stuck_minutes: int = 60) -> int:
+        """Mark old running executions as failed.
+
+        Any execution still in 'running' state after stuck_minutes
+        is considered stuck and marked as failed.
+
+        Args:
+            stuck_minutes: Minutes after which a running execution is stuck
+
+        Returns:
+            Number of executions recovered
+        """
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE job_executions
+                SET status = 'failed',
+                    completed_at = NOW(),
+                    error_message = 'Recovered: execution stuck for over '
+                                    || %s || ' minutes'
+                WHERE status = 'running'
+                  AND started_at < NOW() - INTERVAL '1 minute' * %s
+                """,
+                (stuck_minutes, stuck_minutes),
+            )
+            return cursor.rowcount
+
+    def has_active_execution(self, job_id) -> bool:
+        """Check if a job has any pending or running execution.
+
+        Uses an efficient EXISTS query instead of fetching rows.
+
+        Args:
+            job_id: The job ID to check
+
+        Returns:
+            True if a pending or running execution exists
+        """
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT EXISTS(
+                    SELECT 1 FROM job_executions
+                    WHERE job_id = %s AND status IN ('pending', 'running')
+                )
+                """,
+                (str(job_id),),
+            )
+            row = cursor.fetchone()
+            return row["exists"] if row else False
+
     def cleanup_stale_workers(self, stale_minutes: int = 5) -> int:
         """Mark workers as unhealthy if they haven't sent a heartbeat recently."""
         with self._get_cursor() as cursor:
@@ -1374,7 +1425,7 @@ class SchedulerRepository(BaseRepository):
                 UPDATE workers
                 SET status = 'unhealthy'
                 WHERE status IN ('running', 'idle', 'busy')
-                  AND last_heartbeat < NOW() - INTERVAL '%s minutes'
+                  AND last_heartbeat < NOW() - INTERVAL '1 minute' * %s
                 """,
                 (stale_minutes,),
             )

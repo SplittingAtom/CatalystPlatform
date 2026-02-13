@@ -24,7 +24,8 @@ import {
   closestCenter,
 } from "@dnd-kit/core";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertCircle, Wand2, GripHorizontal } from "lucide-react";
+import { AlertCircle, GripHorizontal } from "lucide-react";
+import { LassoIcon } from "@/components/icons/lasso-icon";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { getCatalogTree, saveToTable } from "@/lib/api";
@@ -273,7 +274,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
             <Card className="w-64 flex-shrink-0 rounded-none border-0 border-r flex flex-col">
               <CardHeader className="py-2 px-3 flex-shrink-0">
                 <CardTitle className="text-sm flex items-center gap-2">
-                  <Wand2 className="h-4 w-4" />
+                  <LassoIcon className="h-4 w-4" />
                   Operations
                 </CardTitle>
               </CardHeader>

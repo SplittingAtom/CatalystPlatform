@@ -241,7 +241,7 @@ export function DataPreviewTab({
       ) : data && data.row_count > 0 ? (
         <>
           <div className="border rounded-md overflow-auto max-h-[500px]">
-            <table className="w-full text-sm">
+            <table className="text-sm">
               <thead className="bg-muted sticky top-0 z-10">
                 <tr>
                   {data.schema.map((col) => (

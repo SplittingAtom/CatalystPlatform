@@ -50,6 +50,7 @@ interface TableTreeProps {
   onTableClick?: (domain: string, database: string, table: string) => void;
   onTableDoubleClick?: (domain: string, database: string, table: string) => void;
   onGenerateQuery?: (query: string) => void;
+  onFieldClick?: (domain: string, database: string, table: string, fieldName: string) => void;
   mode?: QueryMode;
   onModeChange?: (mode: QueryMode) => void;
 }
@@ -358,7 +359,7 @@ function DraggableViewItem({
   );
 }
 
-export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, mode, onModeChange }: TableTreeProps) {
+export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, onFieldClick, mode, onModeChange }: TableTreeProps) {
   const { user, isLoading: authLoading } = useAuth();
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
@@ -735,14 +736,16 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, m
                                         {expandedTables.has(tableKey) && tableMeta[tableKey]?.columns && (
                                           <div className="ml-8 space-y-0.5 py-1">
                                             {tableMeta[tableKey].columns!.map((col) => (
-                                              <div
+                                              <button
                                                 key={col.name}
-                                                className="flex items-center gap-2 px-2 py-0.5 text-xs text-muted-foreground"
+                                                onClick={() => onFieldClick?.(domain, namespace, table, col.name)}
+                                                className="flex items-center gap-2 px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground rounded w-full text-left cursor-pointer"
+                                                title={`Click to add ${col.name} to SELECT`}
                                               >
                                                 <FieldTypeIcon type={col.type} />
                                                 <span className="font-mono truncate">{col.name}</span>
                                                 <span className="text-[10px]">({col.type})</span>
-                                              </div>
+                                              </button>
                                             ))}
                                           </div>
                                         )}

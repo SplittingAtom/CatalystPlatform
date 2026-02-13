@@ -9,7 +9,7 @@ import logging
 import os
 import socket
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import psycopg2
@@ -62,7 +62,7 @@ class PostgreSQLBroker:
             The message ID
         """
         message_id = str(uuid.uuid4())
-        scheduled_at = datetime.utcnow()
+        scheduled_at = datetime.now(timezone.utc)
 
         if delay_seconds > 0:
             from datetime import timedelta
@@ -407,7 +407,7 @@ class PostgreSQLBroker:
                     """
                     DELETE FROM dramatiq_queue
                     WHERE status IN ('completed', 'failed', 'cancelled')
-                      AND completed_at < NOW() - INTERVAL '%s days'
+                      AND completed_at < NOW() - INTERVAL '1 day' * %s
                     """,
                     (days,),
                 )
@@ -418,6 +418,71 @@ class PostgreSQLBroker:
         except Exception as e:
             conn.rollback()
             logger.error(f"Failed to cleanup messages: {e}")
+            raise
+        finally:
+            conn.close()
+
+    def recover_stuck_messages(self, stuck_minutes: int = 30) -> int:
+        """Recover messages stuck in 'running' state.
+
+        Messages that have been running longer than stuck_minutes are
+        either requeued (if retries remain) or marked as failed.
+
+        Args:
+            stuck_minutes: Minutes after which a running message is stuck
+
+        Returns:
+            Number of messages recovered
+        """
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cursor:
+                # Requeue messages that have retries remaining
+                cursor.execute(
+                    """
+                    UPDATE dramatiq_queue
+                    SET status = 'pending',
+                        retries = retries + 1,
+                        error_message = 'Recovered: message stuck for over '
+                                        || %s || ' minutes',
+                        started_at = NULL,
+                        worker_id = NULL,
+                        scheduled_at = NOW()
+                    WHERE status = 'running'
+                      AND started_at < NOW() - INTERVAL '1 minute' * %s
+                      AND retries < max_retries
+                    """,
+                    (stuck_minutes, stuck_minutes),
+                )
+                requeued = cursor.rowcount
+
+                # Fail messages that have exhausted retries
+                cursor.execute(
+                    """
+                    UPDATE dramatiq_queue
+                    SET status = 'failed',
+                        completed_at = NOW(),
+                        error_message = 'Recovered: message stuck for over '
+                                        || %s || ' minutes (max retries reached)'
+                    WHERE status = 'running'
+                      AND started_at < NOW() - INTERVAL '1 minute' * %s
+                      AND retries >= max_retries
+                    """,
+                    (stuck_minutes, stuck_minutes),
+                )
+                failed = cursor.rowcount
+
+                conn.commit()
+                total = requeued + failed
+                if total > 0:
+                    logger.info(
+                        f"Recovered {total} stuck messages "
+                        f"(requeued={requeued}, failed={failed})"
+                    )
+                return total
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"Failed to recover stuck messages: {e}")
             raise
         finally:
             conn.close()

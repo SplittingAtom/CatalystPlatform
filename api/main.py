@@ -263,6 +263,18 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start catalog health scheduler: {e}")
 
+    # Start scheduler cron poller if enabled
+    try:
+        if is_feature_enabled("scheduler_enabled"):
+            from core.scheduler.cron_scheduler import start_cron_scheduler
+            settings = get_settings()
+            start_cron_scheduler(
+                check_interval=settings.scheduler.check_interval
+            )
+            logger.info("Scheduler cron poller started")
+    except Exception as e:
+        logger.warning(f"Failed to start scheduler cron poller: {e}")
+
     # Start Arrow Flight server if enabled
     settings = get_settings()
     if settings.flight.enabled:
@@ -304,6 +316,14 @@ async def shutdown_event():
         stop_health_scheduler()
     except Exception as e:
         logger.warning(f"Error stopping health scheduler: {e}")
+
+    # Stop scheduler cron poller
+    try:
+        from core.scheduler.cron_scheduler import stop_cron_scheduler
+        logger.info("Stopping scheduler cron poller...")
+        stop_cron_scheduler()
+    except Exception as e:
+        logger.warning(f"Error stopping scheduler cron poller: {e}")
 
     # Close query thread pool executor
     logger.info("Closing query thread pool executor...")

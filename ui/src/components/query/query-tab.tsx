@@ -6,6 +6,7 @@ import { DndContext, DragEndEvent, DragOverlay, DragStartEvent, useSensor, useSe
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableTree } from "./table-tree";
 import { SqlEditor, createSqlWithTable } from "./sql-editor";
+import type { SqlEditorHandle } from "./sql-editor";
 import { VisualBuilder, VisualBuilderRef } from "./visual-builder";
 import { QueryHistory } from "./query-history";
 import { SavedQueries } from "./saved-queries";
@@ -38,6 +39,8 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
 
   // Ref to access VisualBuilder's addTable method
   const visualBuilderRef = useRef<VisualBuilderRef>(null);
+  // Ref to access SqlEditor's imperative methods
+  const sqlEditorRef = useRef<SqlEditorHandle>(null);
 
   // Configure drag sensors
   const sensors = useSensors(
@@ -65,6 +68,13 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
       // Standard SQL format: catalog.namespace.table
       const tableName = `${domain}.${database}.${table}`;
       setSql(`SELECT *\nFROM ${tableName}\nLIMIT 1000`);
+    }
+  }
+
+  // Handle field click from table tree - insert into SELECT clause if cursor is there
+  function handleFieldClick(_domain: string, _database: string, _table: string, fieldName: string) {
+    if (mode === "sql") {
+      sqlEditorRef.current?.insertFieldInSelect(fieldName);
     }
   }
 
@@ -143,6 +153,7 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
           onTableClick={handleTableClick}
           onTableDoubleClick={handleTableDoubleClick}
           onGenerateQuery={handleGenerateQuery}
+          onFieldClick={handleFieldClick}
           mode={mode}
           onModeChange={setMode}
         />
@@ -157,6 +168,7 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
             <TabsContent value="sql" className="flex-1 mt-0 min-h-0 flex flex-col">
               <div className="flex-1 min-h-0">
                 <SqlEditor
+                  ref={sqlEditorRef}
                   initialSql={sql}
                   onSqlChange={setSql}
                   rightPanel={rightPanel}
