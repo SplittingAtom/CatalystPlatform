@@ -11,6 +11,7 @@ Tests for:
 import os
 from unittest.mock import MagicMock, patch
 
+import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
@@ -87,39 +88,42 @@ class TestTimeTravelQuery:
 
     def test_query_at_snapshot_id(self, api_client, mock_catalog):
         """Should query data at a specific snapshot ID."""
-        # Mock the data endpoint behavior - this would need the data route mocked
-        # For now, test the API accepts the snapshot_id parameter
         with patch("api.routes.data.get_catalog") as mock_data_catalog:
             mock_data_catalog.return_value = mock_catalog
-            mock_catalog.query_table.return_value = {
-                "schema": [{"name": "id", "type": "long"}],
-                "data": {"id": [1, 2, 3]},
-                "row_count": 3,
-                "total_count": 3,
-            }
+
+            # Mock the scan chain: get_table().scan(snapshot_id=...).to_arrow()
+            mock_table = MagicMock()
+            mock_arrow = pa.table({"id": [1, 2, 3]})
+            mock_table.scan.return_value.to_arrow.return_value = mock_arrow
+            mock_catalog.get_table.return_value = mock_table
 
             response = api_client.get(
                 "/data/baseball/mlb/batting?snapshot_id=123456789&limit=10"
             )
-            # The endpoint may or may not be implemented for time travel
-            # This test documents the expected behavior
-            assert response.status_code in [200, 404, 422]
+            assert response.status_code == 200
+            data = response.json()
+            assert data["row_count"] == 3
 
     def test_query_at_timestamp(self, api_client, mock_catalog):
         """Should query data as of a specific timestamp."""
         with patch("api.routes.data.get_catalog") as mock_data_catalog:
             mock_data_catalog.return_value = mock_catalog
-            mock_catalog.query_table.return_value = {
-                "schema": [{"name": "id", "type": "long"}],
-                "data": {"id": [1, 2]},
-                "row_count": 2,
-                "total_count": 2,
-            }
+
+            # Mock snapshot resolution from timestamp
+            mock_catalog.get_snapshot_at_timestamp.return_value = 123456789
+
+            # Mock the scan chain
+            mock_table = MagicMock()
+            mock_arrow = pa.table({"id": [1, 2]})
+            mock_table.scan.return_value.to_arrow.return_value = mock_arrow
+            mock_catalog.get_table.return_value = mock_table
 
             response = api_client.get(
                 "/data/baseball/mlb/batting?as_of=2024-01-15T12:00:00&limit=10"
             )
-            assert response.status_code in [200, 404, 422]
+            assert response.status_code == 200
+            data = response.json()
+            assert data["row_count"] == 2
 
 
 class TestSchemaEvolutionEndpoints:
@@ -306,21 +310,21 @@ class TestRollbackEndpoint:
         """Should rollback table to a previous snapshot."""
         mock_catalog.rollback_table.return_value = {
             "table": "baseball.mlb.batting",
-            "previous_snapshot_id": 200,
-            "current_snapshot_id": 100,
-            "rolled_back_to": 100,
+            "previous_snapshot_id": "200",
+            "current_snapshot_id": "100",
+            "rolled_back_to": "100",
             "success": True,
         }
 
         response = api_client.post(
             "/tables/baseball.mlb/batting/rollback",
-            json={"snapshot_id": 100},
+            json={"snapshot_id": "100"},
         )
         assert response.status_code == 200
 
         data = response.json()
         assert data["success"] is True
-        assert data["rolled_back_to"] == 100
+        assert data["rolled_back_to"] == "100"
 
     def test_rollback_to_invalid_snapshot(self, api_client, mock_catalog):
         """Should reject rollback to non-existent snapshot."""
@@ -330,24 +334,23 @@ class TestRollbackEndpoint:
 
         response = api_client.post(
             "/tables/baseball.mlb/batting/rollback",
-            json={"snapshot_id": 999},
+            json={"snapshot_id": "999"},
         )
         assert response.status_code == 400
 
     def test_rollback_restores_data(self, api_client, mock_catalog):
         """Should verify data is restored after rollback."""
-        # First, simulate the rollback
         mock_catalog.rollback_table.return_value = {
             "table": "baseball.mlb.batting",
-            "previous_snapshot_id": 200,
-            "current_snapshot_id": 100,
-            "rolled_back_to": 100,
+            "previous_snapshot_id": "200",
+            "current_snapshot_id": "100",
+            "rolled_back_to": "100",
             "success": True,
         }
 
         response = api_client.post(
             "/tables/baseball.mlb/batting/rollback",
-            json={"snapshot_id": 100},
+            json={"snapshot_id": "100"},
         )
         assert response.status_code == 200
         assert response.json()["success"] is True

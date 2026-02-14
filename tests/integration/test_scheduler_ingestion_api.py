@@ -195,7 +195,7 @@ class TestTestIngestionSource:
         assert "No files matching" in data["error"]
 
     def test_test_directory_not_found(self, api_client, mock_scheduler_enabled):
-        """Should return error for non-existent directory."""
+        """Should return error for non-existent directory outside allowed paths."""
         config = {
             "source_type": "directory",
             "source_path": "/nonexistent/path",
@@ -208,7 +208,8 @@ class TestTestIngestionSource:
 
         data = response.json()
         assert data["success"] is False
-        assert "not found" in data["error"].lower()
+        # Path outside allowed directories is rejected by security validation
+        assert "denied" in data["error"].lower() or "not found" in data["error"].lower()
 
     def test_test_invalid_config(self, api_client, mock_scheduler_enabled):
         """Should return validation error for invalid config."""
@@ -272,14 +273,20 @@ class TestIngestionJobExecution:
             "normalize_columns": True,
         }
 
-        # Mock catalog and table operations
-        with patch("core.scheduler.executors.Catalog") as MockCatalog:
+        # Catalog is imported locally inside execute_ingestion_job,
+        # so patch it at the source module
+        with patch("core.catalog.Catalog") as MockCatalog:
             mock_catalog = MagicMock()
             MockCatalog.return_value = mock_catalog
 
-            # Mock get_table to raise "not found" to trigger create
-            mock_catalog.get_table.side_effect = Exception("Table not found")
-            mock_catalog.create_table = MagicMock()
+            # First call in _write_results_to_table raises "not found" to trigger create,
+            # second call after create_table_from_arrow succeeds
+            mock_created_table = MagicMock()
+            mock_catalog.get_table.side_effect = [
+                Exception("Table not found"),
+                mock_created_table,
+            ]
+            mock_catalog.create_table_from_arrow = MagicMock()
 
             result = execute_ingestion_job(mock_job)
 

@@ -34,8 +34,8 @@ class TestDeleteRows:
         mock_table.delete.assert_called_once_with(delete_filter="year < 1900")
         assert result["operation"] == "delete"
         assert result["filter"] == "year < 1900"
-        assert result["previous_snapshot_id"] == 123
-        assert result["snapshot_id"] == 456
+        assert result["previous_snapshot_id"] == str(123)
+        assert result["snapshot_id"] == str(456)
         assert result["success"] is True
 
     def test_delete_empty_filter_rejected(self):
@@ -91,8 +91,8 @@ class TestDeleteRows:
             )
 
         assert result["previous_snapshot_id"] != result["snapshot_id"]
-        assert result["previous_snapshot_id"] == 100
-        assert result["snapshot_id"] == 200
+        assert result["previous_snapshot_id"] == str(100)
+        assert result["snapshot_id"] == str(200)
 
 
 class TestOverwriteFiltered:
@@ -131,8 +131,8 @@ class TestOverwriteFiltered:
         assert result["operation"] == "overwrite"
         assert result["filter"] == "country = 'US'"
         assert result["rows_written"] == 3
-        assert result["previous_snapshot_id"] == 123
-        assert result["snapshot_id"] == 456
+        assert result["previous_snapshot_id"] == str(123)
+        assert result["snapshot_id"] == str(456)
         assert result["success"] is True
 
     def test_overwrite_creates_new_snapshot(self):
@@ -159,8 +159,8 @@ class TestOverwriteFiltered:
             )
 
         assert result["previous_snapshot_id"] != result["snapshot_id"]
-        assert result["previous_snapshot_id"] == 100
-        assert result["snapshot_id"] == 200
+        assert result["previous_snapshot_id"] == str(100)
+        assert result["snapshot_id"] == str(200)
 
     def test_overwrite_empty_filter_rejected(self):
         """Overwrite with empty filter raises error."""

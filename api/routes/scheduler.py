@@ -292,10 +292,19 @@ def validate_ingestion_config(
             errors=None,
         )
     except ValidationError as e:
+        # Sanitize errors: Pydantic v2 ctx can contain non-serializable types
+        sanitized_errors = []
+        for err in e.errors():
+            clean_err = {
+                "type": err.get("type", ""),
+                "loc": list(err.get("loc", [])),
+                "msg": err.get("msg", ""),
+            }
+            sanitized_errors.append(clean_err)
         return IngestionConfigValidation(
             valid=False,
             config=None,
-            errors=e.errors(),
+            errors=sanitized_errors,
         )
 
 
