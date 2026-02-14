@@ -15,7 +15,7 @@ import { CreateViewDialog } from "./create-view-dialog";
 import { SelectFieldsDialog } from "./select-fields-dialog";
 import { ExplainDialog } from "./explain-dialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { addToQueryHistory } from "./query-history";
+import { recordQueryExecution, extractTableRefs } from "@/lib/query-history-api";
 import CodeMirror, { keymap, ViewUpdate } from "@uiw/react-codemirror";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import { autocompletion, CompletionContext, CompletionResult, startCompletion } from "@codemirror/autocomplete";
@@ -494,15 +494,16 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         error: response.error,
         backend: queryBackend,
       });
-      // Add to history even on error
-      addToQueryHistory({
+      // Add to history even on error (fire-and-forget)
+      recordQueryExecution({
         sql: sqlToExecute,
-        executedAt: new Date().toISOString(),
-        rowCount: null,
-        durationMs: durationMs,
         status: "error",
+        durationMs: durationMs,
         errorMessage: response.error,
-      });
+        backend: queryBackend === "rust" ? "datafusion" : "duckdb",
+        tablesReferenced: extractTableRefs(sqlToExecute),
+        executedAt: new Date().toISOString(),
+      }).catch(() => {});
     } else if (response.data) {
       setResult(response.data);
       setQueryTime(durationMs);
@@ -512,14 +513,16 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         duration_ms: durationMs,
         backend: queryBackend,
       });
-      // Add to history on success
-      addToQueryHistory({
+      // Add to history on success (fire-and-forget)
+      recordQueryExecution({
         sql: sqlToExecute,
-        executedAt: new Date().toISOString(),
+        status: "success",
         rowCount: response.data.row_count,
         durationMs: durationMs,
-        status: "success",
-      });
+        backend: queryBackend === "rust" ? "datafusion" : "duckdb",
+        tablesReferenced: extractTableRefs(sqlToExecute),
+        executedAt: new Date().toISOString(),
+      }).catch(() => {});
     }
 
     setLoading(false);

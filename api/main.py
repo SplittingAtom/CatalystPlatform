@@ -59,6 +59,7 @@ from api.routes import (
     namespaces,
     polars,
     query,
+    query_history,
     reactors,
     roles,
     scheduler,
@@ -183,6 +184,7 @@ app.include_router(catalog_health.router)
 app.include_router(table_maintenance.router)
 app.include_router(terminal.router)
 app.include_router(infrastructure.router)
+app.include_router(query_history.router)
 app.include_router(iceberg_rest.router)
 
 

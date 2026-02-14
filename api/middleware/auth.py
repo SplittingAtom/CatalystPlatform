@@ -26,6 +26,7 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/upload": "ingestion",
     "/polars": "wrangling",
     "/wrangling": "wrangling",
+    "/query-history": "query_history",
     "/query": "query",
     "/bi": "bi",
     "/dashboards": "bi",

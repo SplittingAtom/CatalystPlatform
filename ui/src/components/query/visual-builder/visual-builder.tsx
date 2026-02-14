@@ -20,15 +20,17 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ResultsPanel } from "../results-panel";
-import { addToQueryHistory } from "../query-history";
+import { recordQueryExecution, extractTableRefs } from "@/lib/query-history-api";
 import {
   getFullTableInfo,
   executeSql,
   QueryResult,
   logWorkload,
 } from "@/lib/api";
+import { toast } from "sonner";
 import { JoinDialog } from "./join-dialog";
 import { generateSqlWithLimit, validateVisualQuery } from "./sql-generator";
+import { parseSqlToVisual } from "./sql-to-visual";
 import { detectAllJoinSuggestions } from "./join-detection";
 import {
   VisualQueryState,
@@ -37,8 +39,11 @@ import {
   JoinSuggestion,
   TableSchema,
   FilterGroup,
+  FilterCondition,
+  SelectedColumn,
   SortConfig,
   AggregationConfig,
+  AggregateColumn,
 } from "../types";
 import { TableCard } from "./table-card";
 import { JoinLines } from "./join-line";
@@ -59,6 +64,10 @@ interface VisualBuilderProps {
 export interface VisualBuilderRef {
   addTable: (domain: string, database: string, table: string) => Promise<void>;
   handleColumnDrop: (sourceTableId: string, sourceColumn: string, targetTableId: string, targetColumn: string) => void;
+  /** Returns the current generated SQL from the visual query state */
+  getGeneratedSql: () => string;
+  /** Parse SQL and populate the visual builder canvas */
+  loadFromSql: (sql: string) => Promise<void>;
 }
 
 export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
@@ -82,6 +91,7 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
     });
 
     // UI state
+    const [parsingFromSql, setParsingFromSql] = useState(false);
     const [loading, setLoading] = useState(false);
     const [result, setResult] = useState<QueryResult | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -92,6 +102,10 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
     const [canvasCollapsed, setCanvasCollapsed] = useState(false);
     const [elapsedTime, setElapsedTime] = useState<number>(0);
     const elapsedTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+    // Panel resize state
+    const [panelHeight, setPanelHeight] = useState(450);
+    const resizeDrag = useRef<{ startY: number; startH: number } | null>(null);
 
     // Join dialog state
     const [joinDialogOpen, setJoinDialogOpen] = useState(false);
@@ -122,6 +136,34 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
     useEffect(() => {
       stateRef.current = state;
     }, [state]);
+
+    // Resize handle: listen for mousemove/mouseup globally
+    useEffect(() => {
+      function onMouseMove(e: MouseEvent) {
+        if (!resizeDrag.current) return;
+        const delta = e.clientY - resizeDrag.current.startY;
+        setPanelHeight(Math.max(200, Math.min(800, resizeDrag.current.startH + delta)));
+      }
+      function onMouseUp() {
+        if (!resizeDrag.current) return;
+        resizeDrag.current = null;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onMouseUp);
+      return () => {
+        document.removeEventListener('mousemove', onMouseMove);
+        document.removeEventListener('mouseup', onMouseUp);
+      };
+    }, []);
+
+    function handleResizeStart(e: React.MouseEvent) {
+      resizeDrag.current = { startY: e.clientY, startH: panelHeight };
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    }
 
     // Elapsed timer during query execution
     useEffect(() => {
@@ -416,20 +458,255 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
       []
     );
 
+    // Load visual state from a SQL string
+    const loadFromSql = useCallback(
+      async (sql: string) => {
+        if (!sql.trim()) return;
+
+        setParsingFromSql(true);
+        try {
+          // Parse SQL to intermediate representation
+          let parsed;
+          try {
+            parsed = parseSqlToVisual(sql);
+          } catch (err) {
+            toast.error(
+              err instanceof Error ? err.message : "Failed to parse SQL"
+            );
+            return;
+          }
+
+          if (parsed.tables.length === 0) {
+            toast.warning("No tables found in SQL");
+            return;
+          }
+
+          // Fetch all table schemas in parallel
+          const schemaResults = await Promise.allSettled(
+            parsed.tables.map((t) =>
+              getFullTableInfo(t.catalog, t.namespace, t.table)
+            )
+          );
+
+          if (!isMounted.current) return;
+
+          // Build canvas tables from successful fetches
+          const canvasTables: CanvasTable[] = [];
+          const failedTables: string[] = [];
+          const fullNameToId = new Map<string, string>();
+
+          for (let i = 0; i < parsed.tables.length; i++) {
+            const t = parsed.tables[i];
+            const fullName = `${t.catalog}.${t.namespace}.${t.table}`;
+            const result = schemaResults[i];
+
+            if (result.status === "rejected" || (result.status === "fulfilled" && (result.value.error || !result.value.data))) {
+              failedTables.push(fullName);
+              continue;
+            }
+
+            const data = result.value.data!;
+            const tableSchema: TableSchema = {
+              catalog: t.catalog,
+              namespace: t.namespace,
+              table: t.table,
+              fullName,
+              sqlName: fullName.replace(/\./g, "_"),
+              columns: data.schema.map((col) => ({
+                field_id: col.field_id,
+                name: col.name,
+                type: col.type,
+                nullable: col.nullable,
+              })),
+            };
+
+            const tableId = `table-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 9)}`;
+            const col = i % 3;
+            const row = Math.floor(i / 3);
+
+            canvasTables.push({
+              id: tableId,
+              schema: tableSchema,
+              position: { x: 50 + col * 400, y: 50 + row * 300 },
+            });
+
+            fullNameToId.set(fullName, tableId);
+            // Also register by alias if present
+            if (t.alias) {
+              fullNameToId.set(t.alias, tableId);
+            }
+          }
+
+          if (failedTables.length > 0) {
+            toast.warning(
+              `Could not load schema for: ${failedTables.join(", ")}`
+            );
+          }
+
+          if (canvasTables.length === 0) {
+            toast.error("All table schemas failed to load");
+            return;
+          }
+
+          // Helper to resolve a fullName to a table ID
+          const resolveTableId = (fullName: string): string | undefined => {
+            return fullNameToId.get(fullName);
+          };
+
+          // Map joins
+          const joinConfigs: JoinConfig[] = [];
+          for (const pj of parsed.joins) {
+            const leftId = resolveTableId(pj.leftTable);
+            const rightId = resolveTableId(pj.rightTable);
+            if (!leftId || !rightId) continue;
+
+            joinConfigs.push({
+              id: `join-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+              leftTableId: leftId,
+              rightTableId: rightId,
+              leftColumn: pj.leftColumn,
+              rightColumn: pj.rightColumn,
+              joinType: pj.joinType,
+            });
+          }
+
+          // Map selected columns
+          const selectedCols: SelectedColumn[] = [];
+          for (const pc of parsed.selectedColumns) {
+            const tableId = resolveTableId(pc.tableFullName);
+            if (!tableId) continue;
+            selectedCols.push({
+              tableId,
+              column: pc.column,
+              alias: pc.alias,
+            });
+          }
+
+          // Map filters
+          const filterConditions: FilterCondition[] = [];
+          for (const pf of parsed.filters) {
+            const tableId = resolveTableId(pf.tableFullName);
+            if (!tableId) continue;
+            filterConditions.push({
+              id: `filter-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+              tableId,
+              column: pf.column,
+              operator: pf.operator,
+              value: pf.value,
+              value2: pf.value2,
+            });
+          }
+
+          // Map sorts
+          const sortConfigs: SortConfig[] = [];
+          for (const ps of parsed.sorts) {
+            const tableId = resolveTableId(ps.tableFullName);
+            if (!tableId) continue;
+            sortConfigs.push({
+              id: `sort-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+              tableId,
+              column: ps.column,
+              direction: ps.direction,
+            });
+          }
+
+          // Map aggregation
+          const hasAggregation = parsed.aggregates.length > 0 || parsed.groupByColumns.length > 0;
+          const aggColumns: AggregateColumn[] = [];
+          for (const pa of parsed.aggregates) {
+            const tableId = resolveTableId(pa.tableFullName);
+            if (!tableId) continue;
+            // For COUNT(*), use first column of the table
+            let column = pa.column;
+            if (column === "*") {
+              const table = canvasTables.find((t) => t.id === tableId);
+              column = table?.schema.columns[0]?.name ?? column;
+            }
+            aggColumns.push({
+              id: `agg-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+              tableId,
+              column,
+              function: pa.function,
+              alias: pa.alias,
+            });
+          }
+
+          const groupByCols: SelectedColumn[] = [];
+          for (const gb of parsed.groupByColumns) {
+            const tableId = resolveTableId(gb.tableFullName);
+            if (!tableId) continue;
+            groupByCols.push({ tableId, column: gb.column });
+          }
+
+          // Build new state
+          const newState: VisualQueryState = {
+            tables: canvasTables,
+            joins: joinConfigs,
+            selectedColumns: selectedCols,
+            filters: {
+              id: "root-filter",
+              logic: parsed.filterLogic,
+              conditions: filterConditions,
+            },
+            sorts: sortConfigs,
+            aggregation: {
+              enabled: hasAggregation,
+              groupByColumns: groupByCols,
+              aggregates: aggColumns,
+            },
+          };
+
+          setState(newState);
+          setResult(null);
+          setError(null);
+
+          // Show parser warnings
+          if (parsed.warnings.length > 0) {
+            toast.warning(parsed.warnings.join("; "));
+          }
+
+          logWorkload("query", "sql_to_visual_loaded", {
+            tables: canvasTables.length,
+            joins: joinConfigs.length,
+            filters: filterConditions.length,
+          });
+        } finally {
+          if (isMounted.current) {
+            setParsingFromSql(false);
+          }
+        }
+      },
+      []
+    );
+
     // Expose methods via ref
     useImperativeHandle(ref, () => ({
       addTable: addTableToCanvas,
       handleColumnDrop,
-    }), [addTableToCanvas, handleColumnDrop]);
+      getGeneratedSql: () => generatedSql,
+      loadFromSql,
+    }), [addTableToCanvas, handleColumnDrop, generatedSql, loadFromSql]);
 
     // Handle removing a table
     const removeTable = useCallback((tableId: string) => {
       setState((prev) => ({
+        ...prev,
         tables: prev.tables.filter((t) => t.id !== tableId),
         joins: prev.joins.filter(
           (j) => j.leftTableId !== tableId && j.rightTableId !== tableId
         ),
         selectedColumns: prev.selectedColumns.filter((c) => c.tableId !== tableId),
+        filters: prev.filters
+          ? { ...prev.filters, conditions: prev.filters.conditions.filter((c) => c.tableId !== tableId) }
+          : prev.filters,
+        sorts: prev.sorts?.filter((s) => s.tableId !== tableId),
+        aggregation: prev.aggregation
+          ? {
+              ...prev.aggregation,
+              groupByColumns: prev.aggregation.groupByColumns.filter((c) => c.tableId !== tableId),
+              aggregates: prev.aggregation.aggregates.filter((a) => a.tableId !== tableId),
+            }
+          : prev.aggregation,
       }));
     }, []);
 
@@ -599,15 +876,16 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
             sql: generatedSql.substring(0, 100),
             error: response.error,
           });
-          // Add to history even on error
-          addToQueryHistory({
+          // Add to history even on error (fire-and-forget)
+          recordQueryExecution({
             sql: generatedSql,
-            executedAt: new Date().toISOString(),
-            rowCount: null,
-            durationMs: durationMs,
             status: "error",
+            durationMs: durationMs,
             errorMessage: response.error,
-          });
+            backend: "duckdb",
+            tablesReferenced: extractTableRefs(generatedSql),
+            executedAt: new Date().toISOString(),
+          }).catch(() => {});
         } else if (response.data) {
           setResult(response.data);
           setQueryTime(durationMs);
@@ -618,14 +896,16 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
             tables: state.tables.length,
             joins: state.joins.length,
           });
-          // Add to history on success
-          addToQueryHistory({
+          // Add to history on success (fire-and-forget)
+          recordQueryExecution({
             sql: generatedSql,
-            executedAt: new Date().toISOString(),
+            status: "success",
             rowCount: response.data.row_count,
             durationMs: durationMs,
-            status: "success",
-          });
+            backend: "duckdb",
+            tablesReferenced: extractTableRefs(generatedSql),
+            executedAt: new Date().toISOString(),
+          }).catch(() => {});
         }
       } catch (err) {
         setError(`Unexpected error: ${String(err)}`);
@@ -661,7 +941,10 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
       <>
         <div className="flex flex-col gap-4 h-full overflow-hidden">
           {/* Canvas and Controls */}
-          <Card className={`flex flex-col overflow-hidden ${canvasCollapsed ? "flex-none" : "flex-shrink-0"}`}>
+          <Card
+            className={`flex flex-col overflow-hidden ${canvasCollapsed ? "flex-none" : "flex-shrink-0"}`}
+            style={!canvasCollapsed ? { height: `${panelHeight}px` } : undefined}
+          >
             <CardHeader className="pb-2 flex-shrink-0">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-base flex items-center gap-2">
@@ -746,7 +1029,7 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
               </div>
             </CardHeader>
             {!canvasCollapsed && (
-              <CardContent className="overflow-hidden flex flex-col gap-3 flex-shrink-0">
+              <CardContent className="overflow-hidden flex flex-col gap-3 flex-1 min-h-0">
                 {/* Canvas Toolbar */}
                 <CanvasToolbar
                   zoom={zoom}
@@ -789,15 +1072,20 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                 {/* Canvas */}
                 <div
                   ref={setCanvasRefCombined}
-                  className={`relative min-h-[150px] h-[25vh] rounded-lg border-2 border-dashed transition-colors overflow-auto ${
+                  className={`relative min-h-[150px] flex-1 rounded-lg border-2 border-dashed transition-colors overflow-auto ${
                     isOver ? "border-primary bg-primary/5" : "border-muted-foreground/25"
                   }`}
-                  style={{
-                    transform: `scale(${zoom / 100})`,
-                    transformOrigin: "top left",
-                  }}
                 >
-                  {state.tables.length === 0 ? (
+                  {/* Loading overlay for SQL-to-Visual parsing */}
+                  {parsingFromSql && (
+                    <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/80">
+                      <div className="flex flex-col items-center gap-2 text-muted-foreground">
+                        <Loader2 className="h-6 w-6 animate-spin" />
+                        <p className="text-sm font-medium">Loading from SQL...</p>
+                      </div>
+                    </div>
+                  )}
+                  {state.tables.length === 0 && !parsingFromSql ? (
                     <div className="absolute inset-0 flex items-center justify-center">
                       <div className="text-center text-muted-foreground">
                         <p className="text-lg font-medium">Drag tables here</p>
@@ -807,7 +1095,13 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                       </div>
                     </div>
                   ) : (
-                    <div className="relative min-w-full p-4">
+                    <div
+                      className="relative min-w-full p-4"
+                      style={{
+                        transform: `scale(${zoom / 100})`,
+                        transformOrigin: "top left",
+                      }}
+                    >
                       {/* Join lines (rendered behind cards) */}
                       <JoinLines
                         joins={state.joins}
@@ -864,6 +1158,16 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
               </CardContent>
             )}
           </Card>
+
+          {/* Resize Handle */}
+          {!canvasCollapsed && (
+            <div
+              className="flex items-center justify-center py-1.5 cursor-row-resize shrink-0 group"
+              onMouseDown={handleResizeStart}
+            >
+              <div className="w-10 h-1 rounded-full bg-border group-hover:bg-primary/50 transition-colors" />
+            </div>
+          )}
 
           {/* Error Alert */}
           {error && (
