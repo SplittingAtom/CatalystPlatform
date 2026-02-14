@@ -19,11 +19,26 @@ interface QueryTabProps {
   onInitialSqlConsumed?: () => void;
 }
 
+const QUERY_MODE_KEY = "catalyst-query-mode";
+
+function loadPersistedMode(): QueryMode {
+  if (typeof window === "undefined") return "sql";
+  const stored = localStorage.getItem(QUERY_MODE_KEY);
+  return stored === "visual" ? "visual" : "sql";
+}
+
 export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {}) {
-  const [mode, setMode] = useState<QueryMode>("sql");
+  const [mode, setModeState] = useState<QueryMode>(loadPersistedMode);
+
+  function setMode(newMode: QueryMode) {
+    setModeState(newMode);
+    localStorage.setItem(QUERY_MODE_KEY, newMode);
+  }
   const [sql, setSql] = useState("");
   const [activeDragItem, setActiveDragItem] = useState<DragTableData | null>(null);
   const [rightPanel, setRightPanel] = useState<RightPanel>(null);
+  // Pending SQL to load into visual builder after it mounts
+  const pendingSqlForVisualRef = useRef<string | null>(null);
 
   // Accept initial SQL from external navigation (e.g., catalog preview)
   useEffect(() => {
@@ -94,6 +109,40 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
     }
   }
 
+  // Handle mode change with bidirectional SQL sync
+  function handleModeChange(newMode: QueryMode) {
+    if (mode === "visual" && newMode === "sql") {
+      const generatedSql = visualBuilderRef.current?.getGeneratedSql();
+      if (generatedSql && !generatedSql.startsWith("--")) {
+        setSql(generatedSql);
+      }
+    } else if (mode === "sql" && newMode === "visual") {
+      if (sql.trim()) {
+        pendingSqlForVisualRef.current = sql;
+      }
+    }
+    setMode(newMode);
+  }
+
+  // Load pending SQL into visual builder after the visual tab mounts.
+  // Uses requestAnimationFrame as fallback in case the ref isn't set yet
+  // (Radix Tabs may unmount/remount content on tab switch).
+  useEffect(() => {
+    if (mode !== "visual" || !pendingSqlForVisualRef.current) return;
+
+    const sqlToLoad = pendingSqlForVisualRef.current;
+    pendingSqlForVisualRef.current = null;
+
+    if (visualBuilderRef.current) {
+      visualBuilderRef.current.loadFromSql(sqlToLoad);
+    } else {
+      const rafId = requestAnimationFrame(() => {
+        visualBuilderRef.current?.loadFromSql(sqlToLoad);
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+  }, [mode]);
+
   // Toggle right panel
   function toggleRightPanel(panel: RightPanel) {
     setRightPanel((prev) => (prev === panel ? null : panel));
@@ -155,14 +204,14 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
           onGenerateQuery={handleGenerateQuery}
           onFieldClick={handleFieldClick}
           mode={mode}
-          onModeChange={setMode}
+          onModeChange={handleModeChange}
         />
 
         {/* Query Interface */}
         <div className="flex-1 flex flex-col min-w-0">
           <Tabs
             value={mode}
-            onValueChange={(v) => setMode(v as QueryMode)}
+            onValueChange={(v) => handleModeChange(v as QueryMode)}
             className="flex-1 flex flex-col min-h-0"
           >
             <TabsContent value="sql" className="flex-1 mt-0 min-h-0 flex flex-col">
