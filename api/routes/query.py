@@ -113,6 +113,7 @@ def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
 
         client = get_shield_client()
         user_groups = [str(g.id) for g in getattr(user, "groups", [])]
+        logger.debug(f"Shield check: user={user.email} groups={user_groups} tables={referenced_tables}")
         client.check_table_access(
             user_id=str(user.id),
             user_groups=user_groups,
