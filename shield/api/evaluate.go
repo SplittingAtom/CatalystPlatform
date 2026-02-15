@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"time"
 
@@ -78,6 +79,9 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 
 	// Build results in original request order and write audit entries.
 	clientIP := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(clientIP); err == nil {
+		clientIP = host
+	}
 	now := time.Now().UTC()
 
 	for _, table := range req.Tables {
