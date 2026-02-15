@@ -47,7 +47,7 @@ def _check_feature_enabled() -> None:
 
 
 # ============================================================================
-# Policy CRUD
+# Policy List + Create (no path params — must come before /{policy_id})
 # ============================================================================
 
 
@@ -85,6 +85,63 @@ def create_policy(policy: PolicyCreate, request: Request):
     except Exception as e:
         logger.error(f"Failed to create policy: {e}")
         raise HTTPException(status_code=502, detail=f"Shield service error: {e}")
+
+
+# ============================================================================
+# Audit Log + Cache (fixed paths — must come before /{policy_id})
+# ============================================================================
+
+
+@router.get("/audit")
+def get_audit_log(
+    request: Request,
+    user_id: Optional[str] = Query(default=None),
+    table_identifier: Optional[str] = Query(default=None, alias="table"),
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+):
+    """Query the policy audit log."""
+    _check_feature_enabled()
+    _require_super_admin(request)
+
+    try:
+        client = get_shield_client()
+        token = _get_auth_token(request)
+        result = client.get_audit_log(
+            user_id=user_id,
+            table_identifier=table_identifier,
+            limit=limit,
+            offset=offset,
+            auth_token=token,
+        )
+        return result.model_dump()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get audit log: {e}")
+        raise HTTPException(status_code=502, detail=f"Shield service error: {e}")
+
+
+@router.post("/cache/invalidate", status_code=204)
+def invalidate_cache(request: Request):
+    """Clear the Shield policy evaluation cache."""
+    _check_feature_enabled()
+    _require_super_admin(request)
+
+    try:
+        client = get_shield_client()
+        token = _get_auth_token(request)
+        client.invalidate_cache(auth_token=token)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to invalidate cache: {e}")
+        raise HTTPException(status_code=502, detail=f"Shield service error: {e}")
+
+
+# ============================================================================
+# Policy CRUD by ID (path param routes — must come after fixed paths)
+# ============================================================================
 
 
 @router.get("/{policy_id}")
@@ -137,61 +194,4 @@ def delete_policy(policy_id: str, request: Request):
         raise
     except Exception as e:
         logger.error(f"Failed to delete policy {policy_id}: {e}")
-        raise HTTPException(status_code=502, detail=f"Shield service error: {e}")
-
-
-# ============================================================================
-# Audit Log
-# ============================================================================
-
-
-@router.get("/audit")
-def get_audit_log(
-    request: Request,
-    user_id: Optional[str] = Query(default=None),
-    table_identifier: Optional[str] = Query(default=None, alias="table"),
-    limit: int = Query(default=100, ge=1, le=1000),
-    offset: int = Query(default=0, ge=0),
-):
-    """Query the policy audit log."""
-    _check_feature_enabled()
-    _require_super_admin(request)
-
-    try:
-        client = get_shield_client()
-        token = _get_auth_token(request)
-        result = client.get_audit_log(
-            user_id=user_id,
-            table_identifier=table_identifier,
-            limit=limit,
-            offset=offset,
-            auth_token=token,
-        )
-        return result.model_dump()
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get audit log: {e}")
-        raise HTTPException(status_code=502, detail=f"Shield service error: {e}")
-
-
-# ============================================================================
-# Cache Management
-# ============================================================================
-
-
-@router.post("/cache/invalidate", status_code=204)
-def invalidate_cache(request: Request):
-    """Clear the Shield policy evaluation cache."""
-    _check_feature_enabled()
-    _require_super_admin(request)
-
-    try:
-        client = get_shield_client()
-        token = _get_auth_token(request)
-        client.invalidate_cache(auth_token=token)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to invalidate cache: {e}")
         raise HTTPException(status_code=502, detail=f"Shield service error: {e}")
