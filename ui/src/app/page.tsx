@@ -191,6 +191,7 @@ export default function Home() {
 
   // Fetch storage info periodically
   useEffect(() => {
+    if (isLoading) return;
     const fetchStorage = async () => {
       const result = await getStorageBreakdown();
       if (result.data) {
@@ -206,7 +207,7 @@ export default function Home() {
     fetchStorage();
     const interval = setInterval(fetchStorage, 60000); // Update every minute
     return () => clearInterval(interval);
-  }, []);
+  }, [isLoading]);
 
   // Global keyboard shortcut: ? opens keyboard shortcuts dialog
   useEffect(() => {

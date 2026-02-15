@@ -40,6 +40,7 @@ export default function InfrastructurePage() {
 
   // Load infrastructure status
   useEffect(() => {
+    if (isLoading) return;
     const loadStatus = async () => {
       const result = await getInfrastructureStatus();
       if (result.data) {
@@ -48,7 +49,7 @@ export default function InfrastructurePage() {
       setStatusLoading(false);
     };
     loadStatus();
-  }, []);
+  }, [isLoading]);
 
   // Handle stack selection - switch to containers tab and filter
   const handleSelectStack = useCallback((stackName: string) => {
