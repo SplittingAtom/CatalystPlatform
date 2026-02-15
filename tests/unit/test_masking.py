@@ -1,6 +1,7 @@
 """Unit tests for core/data_policies/masking.py — column masking functions."""
 
 import hashlib
+import os
 
 import pytest
 
@@ -92,15 +93,17 @@ class TestMaskHash:
         result = _mask_hash(["val"], {"hash_length": 8})
         assert len(result[0]) == 8
 
-    def test_matches_manual_sha256(self):
-        expected = hashlib.sha256(b"test").hexdigest()[:16]
+    def test_matches_manual_salted_sha256(self):
+        salt = os.environ.get("MASKING_HASH_SALT", "catalyst-default-salt")
+        expected = hashlib.sha256((salt + "test").encode("utf-8")).hexdigest()[:16]
         assert _mask_hash(["test"], {})[0] == expected
 
     def test_empty_list(self):
         assert _mask_hash([], {}) == []
 
     def test_numeric_value_hashed_as_string(self):
-        expected = hashlib.sha256(b"42").hexdigest()[:16]
+        salt = os.environ.get("MASKING_HASH_SALT", "catalyst-default-salt")
+        expected = hashlib.sha256((salt + "42").encode("utf-8")).hexdigest()[:16]
         assert _mask_hash([42], {})[0] == expected
 
     def test_hash_length_zero(self):
@@ -108,9 +111,10 @@ class TestMaskHash:
         assert result[0] == ""
 
     def test_hash_length_full_64(self):
+        salt = os.environ.get("MASKING_HASH_SALT", "catalyst-default-salt")
         result = _mask_hash(["val"], {"hash_length": 64})
         assert len(result[0]) == 64
-        assert result[0] == hashlib.sha256(b"val").hexdigest()
+        assert result[0] == hashlib.sha256((salt + "val").encode("utf-8")).hexdigest()
 
 
 # ===========================================================================
