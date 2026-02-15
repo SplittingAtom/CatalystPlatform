@@ -315,6 +315,51 @@ Below the canvas are three collapsible panels:
 2. **Sort**: Add ORDER BY with column and direction (ASC/DESC)
 3. **Aggregation**: Enable GROUP BY with aggregate functions (COUNT, SUM, AVG, MIN, MAX)
 
+### Bidirectional Mode Sync (SQL ↔ Visual)
+
+The Query Tool supports bidirectional synchronization between SQL and Visual modes:
+
+**Visual → SQL** (switching from Visual to SQL mode):
+- The generated SQL from the Visual Builder is placed into the SQL editor
+- Only applied if the generated SQL is valid (not a comment/placeholder)
+
+**SQL → Visual** (switching from SQL to Visual mode):
+- The SQL in the editor is parsed and the Visual Builder canvas is populated with tables, joins, columns, filters, sorts, and aggregation
+- Table schemas are fetched in parallel to populate the canvas cards
+- A loading overlay ("Loading from SQL...") appears during parsing and schema loading
+
+**Supported SQL clauses:**
+
+| SQL Clause | Visual Builder Component |
+|---|---|
+| `FROM table` | Table card on canvas |
+| `JOIN ... ON` | Join boxes between tables |
+| `SELECT columns` | Selected column checkboxes |
+| `SELECT AGG(col)` | Aggregation panel (COUNT, SUM, AVG, MIN, MAX, COUNT DISTINCT) |
+| `WHERE conditions` | Filter builder |
+| `GROUP BY columns` | Aggregation group-by columns |
+| `ORDER BY columns` | Sort builder |
+| `LIMIT n` | Stored but not displayed (Visual Builder auto-adds LIMIT 1000) |
+
+**Limitations and edge cases:**
+
+| Scenario | Behavior |
+|---|---|
+| Empty/whitespace SQL | No-op, keeps current visual state |
+| Parse error | Toast error, keeps current visual state |
+| Non-SELECT (INSERT, CREATE, etc.) | Toast: "Only SELECT statements can be visualized" |
+| UNION / INTERSECT | Toast error |
+| Subqueries in FROM | Skipped with warning |
+| HAVING / window functions / CTEs | Skipped with warning |
+| CROSS JOIN | Skipped (no ON clause) with warning |
+| `SELECT *` | All columns remain unchecked (Visual Builder treats this as "select all") |
+| `COUNT(*)` | Mapped to COUNT on first column, with warning |
+| Mixed AND/OR in WHERE | Uses outermost operator, warns about mixed logic |
+| Table aliases | Resolved via alias map built from FROM entries |
+| Table schema fetch failure | Table excluded from canvas with toast warning |
+
+**Column reference format:** SQL using 4-part references (`catalog.namespace.table.column`) is fully supported. The parser handles both dotted notation and aliases.
+
 ### Generated SQL
 
 Click "View SQL" to see the generated SQL query. The SQL generator:
@@ -562,6 +607,7 @@ GET /query/{namespace}/{table_name}/count
 | `join-dialog.tsx` | `ui/components/query/visual-builder/` | Join configuration dialog |
 | `join-detection.ts` | `ui/components/query/visual-builder/` | Auto-join suggestion algorithm |
 | `sql-generator.ts` | `ui/components/query/visual-builder/` | Generates SQL from visual state |
+| `sql-to-visual.ts` | `ui/components/query/visual-builder/` | Parses SQL into visual state (reverse of sql-generator) |
 | `results-panel.tsx` | `ui/components/query/` | Query results display |
 | `query-history.tsx` | `ui/components/query/` | Query history panel |
 | `saved-queries.tsx` | `ui/components/query/` | Saved queries panel (Gists integration) |

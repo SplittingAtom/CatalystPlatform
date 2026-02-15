@@ -9,4 +9,5 @@ export { FilterBuilder } from "./filter-builder";
 export { SortBuilder } from "./sort-builder";
 export { AggregationBuilder } from "./aggregation-builder";
 export { generateSql, generateSqlWithLimit, validateVisualQuery } from "./sql-generator";
+export { parseSqlToVisual } from "./sql-to-visual";
 export { detectJoinSuggestions, detectAllJoinSuggestions } from "./join-detection";

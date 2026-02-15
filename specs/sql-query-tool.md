@@ -80,9 +80,47 @@ Prominent tab-style toggle between SQL Mode and Visual Mode.
 ```
 
 **Behavior on Mode Switch:**
-- SQL → Visual: Parse SQL and render tables/joins visually (if parseable)
-- Visual → SQL: Show generated SQL in editable editor
-- If SQL is too complex to visualize, show warning but allow viewing
+- **Visual → SQL**: Generated SQL from the Visual Builder populates the SQL editor
+- **SQL → Visual**: SQL is parsed via `node-sql-parser` (PostgreSQL mode) and the Visual Builder canvas is populated with tables, joins, selected columns, filters, sorts, and aggregation. Table schemas are fetched in parallel. A loading overlay is shown during parsing.
+- If SQL is too complex to visualize (subqueries, HAVING, CTEs, UNION), a toast warning is shown and the unsupported clauses are skipped
+- Non-SELECT statements show a toast: "Only SELECT statements can be visualized"
+- Parse errors show a toast and leave the visual state unchanged
+
+**SQL-to-Visual Parser Details (`sql-to-visual.ts`):**
+
+The parser uses `node-sql-parser` with `{ database: "PostgreSQL" }` to produce an AST, then maps each clause:
+
+| SQL Clause | AST Location | Visual State |
+|---|---|---|
+| `FROM table` | `ast.from[0]` (no `join` field) | `tables[0]` |
+| `JOIN ... ON` | `ast.from[1..n]` with `join` field | `joins[]` |
+| `SELECT cols` | `ast.columns` array | `selectedColumns[]` |
+| `SELECT AGG()` | `ast.columns` with `aggr_func` type | `aggregation.aggregates[]` |
+| `WHERE` | `ast.where` recursive binary tree | `filters` (flattened) |
+| `GROUP BY` | `ast.groupby` | `aggregation.groupByColumns[]` |
+| `ORDER BY` | `ast.orderby` | `sorts[]` |
+| `LIMIT` | `ast.limit` | Stored but not rendered |
+
+**AST Column Reference Handling:**
+
+`node-sql-parser` v5 in PostgreSQL mode produces nested `binary_expr` trees with `"."` operators for multi-part column references (e.g., `catalog.namespace.table.column`). The parser uses a recursive `flattenDotExpr()` helper to walk these trees and extract parts as `[catalog, namespace, table, column]`.
+
+**WHERE Operator Mapping:**
+
+| AST Operator | Filter Operator | Notes |
+|---|---|---|
+| `=` | `eq` | |
+| `!=`, `<>` | `ne` | |
+| `>`, `>=`, `<`, `<=` | `gt`, `gte`, `lt`, `lte` | |
+| `LIKE '%x%'` | `contains` | Strips `%` wildcards |
+| `LIKE 'x%'` | `starts_with` | |
+| `LIKE '%x'` | `ends_with` | |
+| `NOT LIKE` | `not_contains` | |
+| `IS NULL` | `is_null` | |
+| `IS NOT NULL` | `is_not_null` | |
+| `IN (...)` | `in` | Values joined with `,` |
+| `NOT IN (...)` | `not_in` | |
+| `BETWEEN x AND y` | `between` | `value` + `value2` |
 
 ---
 
@@ -761,8 +799,14 @@ QueryTool
 
 ### Cross-Mode
 
-- [ ] Switching modes preserves query when possible
-- [ ] Warning shown when SQL too complex for visual mode
+- [x] Switching from Visual to SQL populates the SQL editor with generated SQL
+- [x] Switching from SQL to Visual parses SQL and populates canvas with tables, joins, columns, filters, sorts, aggregation
+- [x] Warning shown when SQL too complex for visual mode (subqueries, HAVING, CTEs, UNION)
+- [x] Non-SELECT statements show "Only SELECT statements can be visualized" toast
+- [x] Parse errors show toast and leave visual state unchanged
+- [x] Table schemas fetched in parallel with loading overlay
+- [x] Table aliases resolved correctly
+- [x] 4-part column references (`catalog.namespace.table.column`) handled via recursive AST flattening
 - [ ] Mode state persists on page refresh
 
 ---
