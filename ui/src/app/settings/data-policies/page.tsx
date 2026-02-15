@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -12,6 +12,8 @@ import {
   Trash2,
   Pencil,
   History,
+  Search,
+  Users,
 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -22,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -29,7 +32,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   Select,
@@ -60,11 +62,13 @@ import {
   getAuditLog,
   invalidateCache,
 } from "@/lib/data-policies-api";
+import { listGroups } from "@/lib/api";
 import type {
   DataPolicy,
   PolicyCreate,
   AuditEntry,
 } from "@/types/data-policies";
+import type { GroupSummary } from "@/types/auth";
 
 const EMPTY_POLICY: PolicyCreate = {
   name: "",
@@ -83,12 +87,32 @@ const EMPTY_POLICY: PolicyCreate = {
 export default function DataPoliciesPage() {
   const [policies, setPolicies] = useState<DataPolicy[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState<DataPolicy | null>(null);
   const [formData, setFormData] = useState<PolicyCreate>({ ...EMPTY_POLICY });
   const [saving, setSaving] = useState(false);
+
+  // Audit log filters
+  const [auditUserFilter, setAuditUserFilter] = useState("");
+  const [auditTableFilter, setAuditTableFilter] = useState("");
+
+  const groupMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const g of groups) {
+      map[g.id] = g.name;
+    }
+    return map;
+  }, [groups]);
+
+  const loadGroups = useCallback(async () => {
+    const result = await listGroups();
+    if (result.data) {
+      setGroups(result.data.groups);
+    }
+  }, []);
 
   const loadPolicies = useCallback(async () => {
     setLoading(true);
@@ -102,8 +126,12 @@ export default function DataPoliciesPage() {
     setLoading(false);
   }, []);
 
-  const loadAudit = useCallback(async () => {
-    const result = await getAuditLog({ limit: 50 });
+  const loadAudit = useCallback(async (userFilter?: string, tableFilter?: string) => {
+    const result = await getAuditLog({
+      limit: 50,
+      user_id: userFilter || undefined,
+      table: tableFilter || undefined,
+    });
     if (result.data) {
       setAuditEntries(result.data.entries);
     }
@@ -112,7 +140,8 @@ export default function DataPoliciesPage() {
   useEffect(() => {
     loadPolicies();
     loadAudit();
-  }, [loadPolicies, loadAudit]);
+    loadGroups();
+  }, [loadPolicies, loadAudit, loadGroups]);
 
   const handleCreate = () => {
     setEditingPolicy(null);
@@ -195,6 +224,56 @@ export default function DataPoliciesPage() {
 
   const updateForm = (field: string, value: unknown) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const toggleGroupId = (groupId: string) => {
+    setFormData((prev) => {
+      const current = prev.group_ids;
+      const next = current.includes(groupId)
+        ? current.filter((id) => id !== groupId)
+        : [...current, groupId];
+      return { ...prev, group_ids: next };
+    });
+  };
+
+  const handleAuditRefresh = () => {
+    loadAudit(auditUserFilter, auditTableFilter);
+  };
+
+  const formatUserId = (userId: string) => {
+    if (userId.length > 12) {
+      return userId.slice(0, 8) + "...";
+    }
+    return userId;
+  };
+
+  const renderPrincipalBadges = (policy: DataPolicy) => {
+    const groupPrincipals = policy.principals.filter((p) => p.group_id);
+    const userPrincipals = policy.principals.filter((p) => p.user_id);
+
+    if (groupPrincipals.length === 0 && userPrincipals.length === 0) {
+      return (
+        <span className="text-xs text-muted-foreground italic">
+          Everyone
+        </span>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap gap-1">
+        {groupPrincipals.map((p) => (
+          <Badge key={p.id} variant="outline" className="text-xs gap-1">
+            <Users className="h-3 w-3" />
+            {groupMap[p.group_id!] || formatUserId(p.group_id!)}
+          </Badge>
+        ))}
+        {userPrincipals.map((p) => (
+          <Badge key={p.id} variant="secondary" className="text-xs">
+            {formatUserId(p.user_id!)}
+          </Badge>
+        ))}
+      </div>
+    );
   };
 
   return (
@@ -335,9 +414,7 @@ export default function DataPoliciesPage() {
                               </Badge>
                             </TableCell>
                             <TableCell>
-                              <span className="text-xs text-muted-foreground">
-                                {policy.principals.length} assigned
-                              </span>
+                              {renderPrincipalBadges(policy)}
                             </TableCell>
                             <TableCell>
                               <div className="flex items-center gap-1">
@@ -375,6 +452,32 @@ export default function DataPoliciesPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
+                  <div className="flex items-center gap-3 mb-4">
+                    <div className="flex items-center gap-2 flex-1">
+                      <Search className="h-4 w-4 text-muted-foreground" />
+                      <Input
+                        placeholder="Filter by user ID..."
+                        value={auditUserFilter}
+                        onChange={(e) => setAuditUserFilter(e.target.value)}
+                        className="max-w-[220px] h-8 text-sm"
+                      />
+                      <Input
+                        placeholder="Filter by table..."
+                        value={auditTableFilter}
+                        onChange={(e) => setAuditTableFilter(e.target.value)}
+                        className="max-w-[220px] h-8 text-sm"
+                      />
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleAuditRefresh}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                      Refresh
+                    </Button>
+                  </div>
+
                   {auditEntries.length === 0 ? (
                     <div className="text-center py-8 text-muted-foreground">
                       No audit entries yet.
@@ -388,6 +491,7 @@ export default function DataPoliciesPage() {
                           <TableHead>Table</TableHead>
                           <TableHead>Decision</TableHead>
                           <TableHead>Policy</TableHead>
+                          <TableHead>IP Address</TableHead>
                           <TableHead>Reason</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -397,8 +501,8 @@ export default function DataPoliciesPage() {
                             <TableCell className="text-xs">
                               {new Date(entry.evaluated_at).toLocaleString()}
                             </TableCell>
-                            <TableCell className="text-sm">
-                              {entry.user_email || entry.user_id}
+                            <TableCell className="text-sm" title={entry.user_id}>
+                              {entry.user_email || formatUserId(entry.user_id)}
                             </TableCell>
                             <TableCell>
                               <code className="text-xs bg-muted px-1 py-0.5 rounded">
@@ -415,10 +519,13 @@ export default function DataPoliciesPage() {
                               )}
                             </TableCell>
                             <TableCell className="text-sm">
-                              {entry.policy_name || "—"}
+                              {entry.policy_name || "\u2014"}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground font-mono">
+                              {entry.ip_address || "\u2014"}
                             </TableCell>
                             <TableCell className="text-xs text-muted-foreground max-w-[200px] truncate">
-                              {entry.reason || "—"}
+                              {entry.reason || "\u2014"}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -527,6 +634,36 @@ export default function DataPoliciesPage() {
                 />
                 <p className="text-xs text-muted-foreground">Higher = evaluated first</p>
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Assign to Groups</Label>
+              <div className="border rounded-md p-3 max-h-[160px] overflow-y-auto space-y-2">
+                {groups.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No groups available</p>
+                ) : (
+                  groups.map((group) => (
+                    <label
+                      key={group.id}
+                      className="flex items-center gap-2 cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5"
+                    >
+                      <Checkbox
+                        checked={formData.group_ids.includes(group.id)}
+                        onCheckedChange={() => toggleGroupId(group.id)}
+                      />
+                      <span className="text-sm">{group.name}</span>
+                      {group.role_name && (
+                        <span className="text-xs text-muted-foreground ml-auto">
+                          {group.role_name}
+                        </span>
+                      )}
+                    </label>
+                  ))
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Leave empty to apply to everyone
+              </p>
             </div>
 
             <div className="flex items-center gap-2">
