@@ -24,6 +24,7 @@ Usage:
 
 import json
 import logging
+import os
 import threading
 from typing import Any, Generator, Optional
 
@@ -486,16 +487,67 @@ class CatalystFlightServer(flight.FlightServerBase):
 _flight_lock = threading.Lock()
 _flight_server: Optional[CatalystFlightServer] = None
 _flight_thread: Optional[threading.Thread] = None
+# Cross-process file lock to ensure only one worker starts the Flight server
+_flight_file_lock_fd = None
+
+
+def _try_acquire_port_lock(port: int) -> bool:
+    """Try to acquire a cross-process file lock for the Flight server port.
+
+    With multiple uvicorn workers (--workers N), each worker is a separate
+    process with its own globals. The thread lock only protects within a
+    single process. This file lock ensures only one worker binds the port.
+
+    Returns:
+        True if this process acquired the lock (should start the server),
+        False if another process already holds it.
+    """
+    import fcntl
+    import tempfile
+
+    global _flight_file_lock_fd
+
+    lock_path = os.path.join(tempfile.gettempdir(), f"catalyst-flight-{port}.lock")
+    try:
+        _flight_file_lock_fd = open(lock_path, "w")
+        fcntl.flock(_flight_file_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _flight_file_lock_fd.write(str(os.getpid()))
+        _flight_file_lock_fd.flush()
+        return True
+    except (OSError, IOError):
+        # Another process holds the lock
+        if _flight_file_lock_fd:
+            _flight_file_lock_fd.close()
+            _flight_file_lock_fd = None
+        return False
+
+
+def _release_port_lock():
+    """Release the cross-process file lock."""
+    import fcntl
+
+    global _flight_file_lock_fd
+
+    if _flight_file_lock_fd:
+        try:
+            fcntl.flock(_flight_file_lock_fd, fcntl.LOCK_UN)
+            _flight_file_lock_fd.close()
+        except (OSError, IOError):
+            pass
+        _flight_file_lock_fd = None
 
 
 def start_flight_server(catalog: Catalog) -> Optional[CatalystFlightServer]:
     """Start the Flight server on a background thread.
 
+    Uses a cross-process file lock so that only one uvicorn worker binds
+    the port when running with --workers N.
+
     Args:
         catalog: Catalyst Catalog instance
 
     Returns:
-        The Flight server instance, or None if disabled
+        The Flight server instance, or None if disabled or another worker owns it
     """
     global _flight_server, _flight_thread
 
@@ -509,6 +561,13 @@ def start_flight_server(catalog: Catalog) -> Optional[CatalystFlightServer]:
         if _flight_server is not None:
             logger.warning("Flight server already running")
             return _flight_server
+
+        # Cross-process lock: only one worker starts the server
+        if not _try_acquire_port_lock(settings.flight.port):
+            logger.info(
+                f"Flight server port {settings.flight.port} locked by another worker, skipping"
+            )
+            return None
 
         try:
             server = CatalystFlightServer(
@@ -537,11 +596,12 @@ def start_flight_server(catalog: Catalog) -> Optional[CatalystFlightServer]:
 
         except Exception as e:
             logger.error(f"Failed to start Flight server: {e}")
+            _release_port_lock()
             return None
 
 
 def stop_flight_server():
-    """Stop the Flight server."""
+    """Stop the Flight server and release the port lock."""
     global _flight_server, _flight_thread
 
     with _flight_lock:
@@ -556,6 +616,7 @@ def stop_flight_server():
             finally:
                 _flight_server = None
                 _flight_thread = None
+                _release_port_lock()
 
 
 def get_flight_server() -> Optional[CatalystFlightServer]:
