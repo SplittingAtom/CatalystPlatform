@@ -56,6 +56,66 @@ def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -
         },
     )
 
+# Query-specific rate limiter (tighter than global: 20/min, 200/hour per user)
+_query_rate_limiter = None
+
+
+def _check_query_rate_limit(request: Request) -> None:
+    """Enforce per-user rate limiting on query endpoints.
+
+    Raises HTTPException(429) if the user has exceeded the query rate limit.
+    Uses a separate limiter from the global middleware for tighter control.
+    """
+    global _query_rate_limiter
+    if _query_rate_limiter is None:
+        from api.middleware.rate_limit import SlidingWindowRateLimiter
+        try:
+            from config.settings import get_valkey_config
+            from api.middleware.rate_limit import ValkeyRateLimiter
+            valkey_config = get_valkey_config()
+            if valkey_config.enabled and valkey_config.rate_limit_enabled:
+                from core.valkey_client import get_valkey_client
+                client = get_valkey_client()
+                if client.is_available():
+                    _query_rate_limiter = ValkeyRateLimiter(
+                        requests_per_minute=20,
+                        requests_per_hour=200,
+                    )
+                else:
+                    _query_rate_limiter = SlidingWindowRateLimiter(
+                        requests_per_minute=20, requests_per_hour=200,
+                    )
+            else:
+                _query_rate_limiter = SlidingWindowRateLimiter(
+                    requests_per_minute=20, requests_per_hour=200,
+                )
+        except Exception:
+            _query_rate_limiter = SlidingWindowRateLimiter(
+                requests_per_minute=20, requests_per_hour=200,
+            )
+
+    user = getattr(getattr(request, "state", None), "user", None)
+    if user and hasattr(user, "id"):
+        key = f"query:user:{user.id}"
+    else:
+        client_ip = getattr(request, "client", None)
+        key = f"query:ip:{client_ip.host if client_ip else 'unknown'}"
+
+    allowed, retry_after = _query_rate_limiter.is_allowed(key)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Query rate limit exceeded. Please wait before submitting more queries.",
+            headers={"Retry-After": str(retry_after or 60)},
+        )
+
+
+def _get_max_result_rows() -> int:
+    """Get the configured maximum result rows from DuckDB config."""
+    from config.settings import get_duckdb_config
+    return get_duckdb_config().max_result_rows
+
+
 _catalog: Optional[Catalog] = None
 
 # Thread pool for CPU-bound query operations
@@ -323,13 +383,29 @@ class CTASResponse(BaseModel):
 
 
 def _execute_sql_sync(catalog: Catalog, sql: str) -> dict:
-    """Execute SQL query synchronously (runs in thread pool)."""
+    """Execute SQL query synchronously (runs in thread pool).
+
+    Enforces max_result_rows limit before materializing data to prevent
+    memory exhaustion from unbounded queries.
+    """
     logger.info(f"Executing SQL query: {sql[:100]}{'...' if len(sql) > 100 else ''}")
     start_time = time.perf_counter()
 
     try:
         result = query_sql(catalog, sql)
         execution_time_ms = (time.perf_counter() - start_time) * 1000
+
+        # Enforce result size limit BEFORE materializing to dict (memory protection)
+        max_rows = _get_max_result_rows()
+        if max_rows > 0 and result.num_rows > max_rows:
+            logger.warning(
+                f"Query returned {result.num_rows} rows, exceeding limit of {max_rows}"
+            )
+            QUERY_EXECUTION_TOTAL.labels(status="error").inc()
+            raise ValueError(
+                f"Query returned {result.num_rows:,} rows, exceeding the maximum "
+                f"of {max_rows:,}. Add a LIMIT clause or narrow your query."
+            )
 
         schema = [{"name": f.name, "type": str(f.type)} for f in result.schema]
         data = sanitize_for_json(result.to_pydict())
@@ -385,6 +461,9 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    # Per-user query rate limiting (stricter than global middleware)
+    _check_query_rate_limit(request)
+
     sql = body.sql.strip()
     if not sql:
         raise HTTPException(status_code=400, detail="SQL query cannot be empty")
@@ -429,6 +508,9 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0))
         return result
+    except ValueError as e:
+        _audit_query(request, "sql_error", body.sql, error="result_too_large")
+        raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         logger.error(f"Table loading error: {e}")
         _audit_query(request, "sql_error", body.sql, error="server_error")
@@ -509,6 +591,9 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    # Per-user query rate limiting (stricter than global middleware)
+    _check_query_rate_limit(request)
+
     sql = body.sql.strip()
     if not sql:
         raise HTTPException(status_code=400, detail="SQL query cannot be empty")
@@ -563,6 +648,8 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
         logger.error(f"Paginated query failed (table loading): {e}")
         _audit_query(request, "sql_paginated_error", body.sql, error="server_error")
         raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Paginated query error: {e}")
         _audit_query(request, "sql_paginated_error", body.sql, error="query_error")
@@ -688,6 +775,8 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    _check_query_rate_limit(http_request)
+
     sql = request.sql.strip()
     if not sql:
         raise HTTPException(status_code=400, detail="SQL query cannot be empty")
@@ -982,6 +1071,8 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
     This endpoint implements Create Table As Select (CTAS) functionality,
     allowing users to materialize query results into Iceberg tables.
 
+    Rate limited to 20 queries/min per user.
+
     Data policy checks are enforced — masked columns will be materialized
     in their masked form to prevent policy bypass.
 
@@ -1006,6 +1097,9 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
     }
     ```
     """
+    # Per-user query rate limiting (stricter than global middleware)
+    _check_query_rate_limit(http_request)
+
     # Check data policies before executing source query.
     try:
         _check_data_policies_with_masking(request.sql, http_request)

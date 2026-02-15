@@ -10,11 +10,11 @@
 
 | Severity | Count | Pending | Fixed |
 |----------|-------|---------|-------|
-| CRITICAL | 3 | 3 | 0 |
+| CRITICAL | 3 | 0 | 3 |
 | HIGH | 6 | 6 | 0 |
 | MEDIUM | 9 | 2 | 7 |
 | LOW | 7 | 7 | 0 |
-| **Total** | **25** | **18** | **7** |
+| **Total** | **25** | **15** | **10** |
 
 ---
 
@@ -23,20 +23,20 @@
 ### CR-001: SQL Injection Risk in Dynamic Query Construction
 - **File:** `api/routes/service_accounts.py:163-186`
 - **Issue:** Direct string interpolation for column names in SQL UPDATE
-- **Fix:** Use explicit column names or whitelist allowed columns
-- **Status:** [ ] Pending
+- **Fix:** Replaced with explicit `_SERVICE_ACCOUNT_UPDATABLE_COLUMNS` whitelist; only whitelisted columns can appear in UPDATE
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-002: Hardcoded Default JWT Secret
-- **File:** `config/settings.py:71-73`
+- **File:** `config/settings.py:71-73`, `api/main.py` (startup)
 - **Issue:** JWT secret has fallback default value that could be used in production
-- **Fix:** Raise error if `SUPABASE_JWT_SECRET` not set when auth is enabled
-- **Status:** [ ] Pending
+- **Fix:** Startup validation raises `RuntimeError` if auth is enabled and `SUPABASE_JWT_SECRET` is empty; warns on weak/placeholder secrets
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-003: Raw SQL Execution Without Rate Limiting
-- **File:** `api/routes/query.py:51-67`
-- **Issue:** `/query/sql` endpoint allows arbitrary SQL without limits
-- **Fix:** Implement query timeout, rate limiting, complexity analysis, result size limits
-- **Status:** [ ] Pending
+- **File:** `api/routes/query.py`
+- **Issue:** `/query/sql` endpoint allows arbitrary SQL without per-endpoint limits
+- **Fix:** Added per-user query rate limiter (20/min, 200/hr via Valkey or in-memory fallback) on `/sql`, `/sql/paginated`, `/ctas`, `/explain`; enforced `max_result_rows` limit on `/sql` results; existing timeout middleware already covers query timeouts (120s)
+- **Status:** [x] Fixed (2026-02-15)
 
 ---
 
@@ -195,9 +195,9 @@
 ## Recommended Sprint Plan
 
 ### Sprint 1: Security Critical (Week 1)
-- [ ] CR-001: SQL Injection Fix
-- [ ] CR-002: JWT Secret Validation
-- [ ] CR-003: Query Rate Limiting
+- [x] CR-001: SQL Injection Fix (**Fixed**)
+- [x] CR-002: JWT Secret Validation (**Fixed**)
+- [x] CR-003: Query Rate Limiting (**Fixed**)
 - [ ] CR-006: Login Rate Limiting
 
 ### Sprint 2: Security High (Week 2)

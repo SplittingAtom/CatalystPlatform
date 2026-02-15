@@ -288,12 +288,34 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start scheduler cron poller: {e}")
 
+    # Validate JWT secret when authentication is enabled (CR-002)
+    try:
+        from config.settings import is_auth_enabled, get_auth_config
+        if is_auth_enabled():
+            auth_config = get_auth_config()
+            if not auth_config.supabase_jwt_secret:
+                raise RuntimeError(
+                    "CRITICAL: Authentication is enabled but SUPABASE_JWT_SECRET "
+                    "is not set. Set the environment variable or add it to .env. "
+                    "The API cannot start securely without a JWT secret."
+                )
+            if not auth_config.validate_jwt_secret():
+                logger.warning(
+                    "SUPABASE_JWT_SECRET is configured but may be weak or a "
+                    "placeholder. Review the warnings above before deploying "
+                    "to production."
+                )
+    except RuntimeError:
+        raise  # Re-raise the critical JWT error
+    except Exception as e:
+        logger.warning(f"Could not validate JWT secret configuration: {e}")
+
     # Warn if dev super admin bypass is enabled
     try:
         from config.settings import is_dev_super_admin_bypass
         if is_dev_super_admin_bypass():
             logger.warning(
-                "⚠️  dev_super_admin_bypass is ENABLED. "
+                "dev_super_admin_bypass is ENABLED. "
                 "All API requests bypass authentication. "
                 "This should NEVER be enabled in production."
             )

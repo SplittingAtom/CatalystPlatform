@@ -18,6 +18,18 @@ from models.auth import (
 
 logger = logging.getLogger(__name__)
 
+# Explicit whitelist of fields that can be updated on service accounts.
+# Maps Pydantic model field names to database column names. Only columns in this
+# whitelist can appear in the UPDATE statement, preventing SQL injection even if
+# new fields are added to ServiceAccountUpdate without updating this mapping.
+_SERVICE_ACCOUNT_UPDATABLE_COLUMNS: dict[str, str] = {
+    "name": "name",
+    "description": "description",
+    "role_id": "role_id",
+    "is_active": "is_active",
+    "expires_at": "expires_at",
+}
+
 router = APIRouter(prefix="/service-accounts", tags=["Service Account Management"])
 
 
@@ -153,32 +165,23 @@ def update_service_account(
                 detail=f"Role not found: {update.role_id}",
             )
 
-    # Update in database (we need to add this method)
-    # For now, we'll use a workaround with direct update
+    # Build UPDATE from explicit column whitelist to prevent SQL injection
     with auth_repo._get_cursor() as cursor:
         updates = []
         params = []
 
-        if update.name is not None:
-            updates.append("name = %s")
-            params.append(update.name)
-        if update.description is not None:
-            updates.append("description = %s")
-            params.append(update.description)
-        if update.role_id is not None:
-            updates.append("role_id = %s")
-            params.append(str(update.role_id))
-        if update.is_active is not None:
-            updates.append("is_active = %s")
-            params.append(update.is_active)
-        if update.expires_at is not None:
-            updates.append("expires_at = %s")
-            params.append(update.expires_at)
+        for field_name, column_name in _SERVICE_ACCOUNT_UPDATABLE_COLUMNS.items():
+            value = getattr(update, field_name, None)
+            if value is not None:
+                updates.append(f"{column_name} = %s")
+                params.append(str(value) if field_name == "role_id" else value)
 
         if updates:
             params.append(str(account_id))
             cursor.execute(
-                f"UPDATE service_accounts SET {', '.join(updates)} WHERE id = %s",
+                "UPDATE service_accounts SET "
+                + ", ".join(updates)
+                + " WHERE id = %s",
                 params,
             )
 
