@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { AppMenu } from "@/components/app-menu";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -85,6 +86,7 @@ const EMPTY_POLICY: PolicyCreate = {
 };
 
 export default function DataPoliciesPage() {
+  const { isLoading: authLoading } = useAuth();
   const [policies, setPolicies] = useState<DataPolicy[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
@@ -138,10 +140,11 @@ export default function DataPoliciesPage() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     loadPolicies();
     loadAudit();
     loadGroups();
-  }, [loadPolicies, loadAudit, loadGroups]);
+  }, [authLoading, loadPolicies, loadAudit, loadGroups]);
 
   const handleCreate = () => {
     setEditingPolicy(null);
