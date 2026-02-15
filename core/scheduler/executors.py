@@ -159,6 +159,8 @@ def execute_job_by_type(job: Job) -> JobExecutionResult:
             result = execute_ingestion_job(job)
         elif job.job_type == JobType.SCRIPT:
             result = execute_script_job(job)
+        elif job.job_type == JobType.FUSION_COMPACTION:
+            result = execute_fusion_compaction_job(job)
         else:
             raise JobExecutionError(f"Unknown job type: {job.job_type}")
 
@@ -370,6 +372,57 @@ def execute_script_job(job: Job) -> JobExecutionResult:
         return _execute_python_script(code, config)
     else:
         raise JobExecutionError(f"Unsupported script language: {language}")
+
+
+def execute_fusion_compaction_job(job: Job) -> JobExecutionResult:
+    """Execute a fusion auto-compaction job.
+
+    Scans all fusion tables and compacts any that meet their configured
+    compaction thresholds. Feature-flag gated via 'fusion_enabled'.
+
+    Returns:
+        JobExecutionResult with scan/compaction summary.
+    """
+    from config.settings import get_app_db_uri, get_catalog_db_uri
+    from core.config_repository import ConfigRepository
+
+    # Check feature flag
+    app_db_uri = get_app_db_uri()
+    if app_db_uri:
+        config_repo = ConfigRepository(app_db_uri)
+        flag = config_repo.get_flag("fusion_enabled")
+        if not flag or not flag.enabled:
+            logger.info(f"Fusion compaction job {job.id} skipped: fusion_enabled flag is off")
+            return JobExecutionResult(
+                success=True,
+                output={"skipped": True, "reason": "fusion_enabled flag is off"},
+            )
+
+    from core.catalog import Catalog
+    from core.fusion_compaction import compact_all_due
+    from core.fusion_repository import FusionRepository
+
+    catalog_db_uri = get_catalog_db_uri()
+    if not catalog_db_uri:
+        raise JobExecutionError("Catalog database not configured")
+
+    catalog = Catalog()
+    repository = FusionRepository(catalog_db_uri)
+
+    logger.info(f"Executing fusion compaction job {job.id}: {job.name}")
+    results = compact_all_due(catalog, repository)
+
+    logger.info(
+        f"Fusion compaction job {job.id} completed: "
+        f"{results['tables_compacted']}/{results['tables_scanned']} tables compacted, "
+        f"{results['total_rows_compacted']} rows total"
+    )
+
+    return JobExecutionResult(
+        success=len(results["errors"]) == 0,
+        output=results,
+        error=f"{len(results['errors'])} table(s) failed" if results["errors"] else None,
+    )
 
 
 # =============================================================================

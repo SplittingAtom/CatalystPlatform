@@ -256,6 +256,32 @@ class FusionRepository(BaseRepository):
                 result[key] = row["hot_tier_path"]
             return result
 
+    def list_due_for_compaction(self) -> list[FusionTable]:
+        """Return fusion tables that meet their compaction thresholds.
+
+        Uses SQL-level filtering to avoid loading all tables into memory.
+        Each table's own compaction_strategy, row_threshold, and
+        time_threshold_hours settings are evaluated server-side.
+        """
+        with self._get_cursor() as cursor:
+            cursor.execute("""
+                SELECT * FROM fusion_tables
+                WHERE hot_row_count > 0
+                AND (
+                    (compaction_strategy = 'row_count'
+                        AND hot_row_count >= row_threshold)
+                    OR (compaction_strategy = 'time_based'
+                        AND hot_oldest_timestamp IS NOT NULL
+                        AND hot_oldest_timestamp <= NOW() - MAKE_INTERVAL(hours => time_threshold_hours))
+                    OR (compaction_strategy = 'both' AND (
+                        hot_row_count >= row_threshold
+                        OR (hot_oldest_timestamp IS NOT NULL
+                            AND hot_oldest_timestamp <= NOW() - MAKE_INTERVAL(hours => time_threshold_hours))
+                    ))
+                )
+            """)
+            return [_row_to_fusion_table(row) for row in cursor.fetchall()]
+
     def get_compaction_history(self, fusion_table_id: UUID, limit: int = 20) -> list[CompactionHistoryItem]:
         """Get compaction history for a Fusion Table."""
         with self._get_cursor() as cursor:

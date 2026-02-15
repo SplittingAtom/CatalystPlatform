@@ -120,6 +120,45 @@ def compact_fusion_table(
         )
 
 
+def compact_all_due(catalog, repository: FusionRepository) -> dict:
+    """Scan all fusion tables and compact any that meet thresholds.
+
+    Args:
+        catalog: The Iceberg catalog instance.
+        repository: The FusionRepository for DB operations.
+
+    Returns:
+        Dict with tables_scanned, tables_compacted, total_rows_compacted, errors.
+    """
+    due_tables = repository.list_due_for_compaction()
+    logger.info(f"Fusion auto-compaction scan: {len(due_tables)} table(s) due")
+
+    results = {
+        "tables_scanned": len(due_tables),
+        "tables_compacted": 0,
+        "total_rows_compacted": 0,
+        "errors": [],
+    }
+    for ft in due_tables:
+        ident = f"{ft.catalog_name}.{ft.namespace}.{ft.table_name}"
+        try:
+            result = compact_fusion_table(ft, catalog, repository, force=True)
+            if result.status == CompactionStatus.COMPLETED and result.rows_compacted > 0:
+                results["tables_compacted"] += 1
+                results["total_rows_compacted"] += result.rows_compacted
+        except Exception as e:
+            logger.error(f"Auto-compaction failed for {ident}: {e}")
+            results["errors"].append({"table": ident, "error": str(e)})
+
+    logger.info(
+        f"Fusion auto-compaction complete: "
+        f"{results['tables_compacted']}/{results['tables_scanned']} compacted, "
+        f"{results['total_rows_compacted']} rows, "
+        f"{len(results['errors'])} error(s)"
+    )
+    return results
+
+
 def _check_thresholds(fusion_table: FusionTable) -> bool:
     """Check if compaction thresholds are met."""
     strategy = fusion_table.compaction_strategy

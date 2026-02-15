@@ -20,6 +20,7 @@ class JobType(str, Enum):
     INGESTION = "ingestion"
     QUERY = "query"
     SCRIPT = "script"
+    FUSION_COMPACTION = "fusion_compaction"
 
 
 class ExecutionMode(str, Enum):

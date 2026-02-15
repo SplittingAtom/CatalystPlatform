@@ -313,6 +313,71 @@ def get_compaction_history(
 
 
 # ============================================================================
+# Auto-Compaction Setup
+# ============================================================================
+
+
+@router.post("/compaction/setup")
+def setup_auto_compaction(
+    cron_expression: str = Query("*/5 * * * *", description="Cron schedule for auto-compaction"),
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_fusion_enabled),
+):
+    """Create (or return existing) the global auto-compaction scheduled job.
+
+    Idempotent — if a FUSION_COMPACTION job with the 'fusion_auto_compaction'
+    tag already exists, returns it instead of creating a duplicate.
+    """
+    from core.scheduler_repository import SchedulerRepository
+    from models.scheduler import (
+        JobCreate,
+        JobListFilters,
+        JobType,
+    )
+
+    connection_string = get_app_db_uri()
+    if not connection_string:
+        raise HTTPException(status_code=500, detail="Application database not configured")
+
+    scheduler_repo = SchedulerRepository(connection_string)
+
+    # Check for existing auto-compaction job
+    existing = scheduler_repo.list_jobs(
+        JobListFilters(
+            job_type=JobType.FUSION_COMPACTION,
+            tags=["fusion_auto_compaction"],
+            limit=1,
+        )
+    )
+    if existing.jobs:
+        return {
+            "created": False,
+            "job": existing.jobs[0].model_dump(mode="json"),
+            "message": "Auto-compaction job already exists",
+        }
+
+    # Create the global scan job
+    job_create = JobCreate(
+        name="Fusion Auto-Compaction",
+        description="Periodically scans all fusion tables and compacts those meeting thresholds.",
+        job_type=JobType.FUSION_COMPACTION,
+        cron_expression=cron_expression,
+        tags=["fusion_auto_compaction"],
+        max_runtime_seconds=1800,
+        retry_count=1,
+        retry_delay_seconds=120,
+    )
+
+    job = scheduler_repo.create_job(job_create, owner_id=user.id)
+
+    return {
+        "created": True,
+        "job": job.model_dump(mode="json"),
+        "message": "Auto-compaction job created",
+    }
+
+
+# ============================================================================
 # Hot-Data (Arrow IPC)
 # ============================================================================
 
