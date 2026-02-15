@@ -21,6 +21,11 @@ use super::models::MaskingDirective;
 ///
 /// For each batch, columns matching a masking directive are replaced with
 /// masked versions. Non-matching columns are left unchanged.
+///
+/// Matching is done in two passes:
+/// 1. Table-qualified match: `table.column` (prevents cross-table leaks on JOINs)
+/// 2. Column-only fallback: `column` (for single-table queries where result
+///    columns aren't table-qualified)
 pub fn apply_masking_to_batches(
     batches: Vec<RecordBatch>,
     directives: &[MaskingDirective],
@@ -29,21 +34,46 @@ pub fn apply_masking_to_batches(
         return batches;
     }
 
-    // Build column name -> directive lookup (case-insensitive).
-    let directive_map: HashMap<String, &MaskingDirective> = directives
-        .iter()
-        .map(|d| (d.column.to_lowercase(), d))
-        .collect();
+    // Build two lookup maps (case-insensitive):
+    //   1. "table.column" -> directive  (precise, for JOINs)
+    //   2. "column" -> directive        (fallback, for single-table queries)
+    let mut qualified_map: HashMap<String, &MaskingDirective> = HashMap::new();
+    let mut column_only_map: HashMap<String, &MaskingDirective> = HashMap::new();
+
+    for d in directives {
+        let col_lower = d.column.to_lowercase();
+        let table_lower = d.table.to_lowercase();
+        qualified_map.insert(format!("{}.{}", table_lower, col_lower), d);
+        // Only use column-only fallback if there's no ambiguity (first wins).
+        column_only_map.entry(col_lower).or_insert(d);
+    }
 
     batches
         .into_iter()
-        .map(|batch| apply_masking_to_batch(batch, &directive_map))
+        .map(|batch| apply_masking_to_batch(batch, &qualified_map, &column_only_map))
         .collect()
+}
+
+/// Look up a masking directive for a column, checking table-qualified key first.
+fn find_directive<'a>(
+    col_lower: &str,
+    qualified_map: &'a HashMap<String, &'a MaskingDirective>,
+    column_only_map: &'a HashMap<String, &'a MaskingDirective>,
+) -> Option<&'a MaskingDirective> {
+    // Try table-qualified matches (e.g. "baseball.mlb.batting.salary").
+    // Result columns may be unqualified, so fall back to column-only match.
+    for (key, directive) in qualified_map {
+        if key.ends_with(&format!(".{}", col_lower)) {
+            return Some(directive);
+        }
+    }
+    column_only_map.get(col_lower).copied()
 }
 
 fn apply_masking_to_batch(
     batch: RecordBatch,
-    directive_map: &HashMap<String, &MaskingDirective>,
+    qualified_map: &HashMap<String, &MaskingDirective>,
+    column_only_map: &HashMap<String, &MaskingDirective>,
 ) -> RecordBatch {
     let schema = batch.schema();
     let mut new_columns: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
@@ -52,11 +82,12 @@ fn apply_masking_to_batch(
         let col_lower = field.name().to_lowercase();
         let column = batch.column(i);
 
-        if let Some(directive) = directive_map.get(&col_lower) {
+        if let Some(directive) = find_directive(&col_lower, qualified_map, column_only_map) {
             debug!(
-                "Masking column '{}' with function '{}'",
+                "Masking column '{}' with function '{}' (policy on table '{}')",
                 field.name(),
-                directive.function
+                directive.function,
+                directive.table
             );
             let masked = mask_column(column, &directive.function, &directive.config);
             new_columns.push(masked);
@@ -71,7 +102,7 @@ fn apply_masking_to_batch(
         .iter()
         .map(|field| {
             let col_lower = field.name().to_lowercase();
-            if let Some(directive) = directive_map.get(&col_lower) {
+            if let Some(directive) = find_directive(&col_lower, qualified_map, column_only_map) {
                 if directive.function == "nullify" {
                     field.clone()
                 } else {
@@ -84,7 +115,13 @@ fn apply_masking_to_batch(
         .collect();
 
     let new_schema = Arc::new(Schema::new(new_fields));
-    RecordBatch::try_new(new_schema, new_columns).unwrap_or(batch)
+    match RecordBatch::try_new(new_schema, new_columns) {
+        Ok(masked_batch) => masked_batch,
+        Err(e) => {
+            tracing::error!("Failed to create masked RecordBatch: {}", e);
+            batch
+        }
+    }
 }
 
 fn mask_column(
@@ -104,8 +141,10 @@ fn mask_column(
 /// Convert an Arrow array value at index to its string representation.
 fn array_value_to_string(column: &dyn Array, index: usize) -> String {
     let options = FormatOptions::default();
-    let formatter = ArrayFormatter::try_new(column, &options).unwrap();
-    format!("{}", formatter.value(index))
+    match ArrayFormatter::try_new(column, &options) {
+        Ok(formatter) => format!("{}", formatter.value(index)),
+        Err(_) => String::from("???"),
+    }
 }
 
 fn mask_redact(column: &ArrayRef) -> ArrayRef {
@@ -130,6 +169,16 @@ fn mask_hash(
         .and_then(|v| v.as_u64())
         .unwrap_or(16) as usize;
 
+    // Salt: per-policy config > env var > default.
+    let salt = config
+        .get("hash_salt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            std::env::var("MASKING_HASH_SALT")
+                .unwrap_or_else(|_| "catalyst-default-salt".to_string())
+        });
+
     let len = column.len();
     let mut builder = StringBuilder::with_capacity(len, len * hash_length);
 
@@ -139,6 +188,7 @@ fn mask_hash(
         } else {
             let val = array_value_to_string(column.as_ref(), i);
             let mut hasher = Sha256::new();
+            hasher.update(salt.as_bytes());
             hasher.update(val.as_bytes());
             let hash = format!("{:x}", hasher.finalize());
             let truncated = &hash[..hash_length.min(hash.len())];

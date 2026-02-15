@@ -6,12 +6,13 @@ but before returning results to the client.
 
 Supported masking functions:
 - redact: Replace values with "***"
-- hash: SHA-256 truncated to 16 hex chars
+- hash: Salted SHA-256 truncated to 16 hex chars
 - nullify: Replace values with None
 - partial: Show last N characters, mask the rest
 """
 
 import hashlib
+import os
 from typing import Any
 
 from core.data_policies.models import MaskingDirective
@@ -86,14 +87,25 @@ def _mask_redact(values: list) -> list:
 
 
 def _mask_hash(values: list, config: dict[str, Any]) -> list:
-    """Replace values with truncated SHA-256 hash (16 hex chars)."""
+    """Replace values with salted, truncated SHA-256 hash (16 hex chars).
+
+    Salt is resolved from (in order):
+    1. config["hash_salt"] (per-policy)
+    2. MASKING_HASH_SALT env var (system-wide)
+    3. "catalyst-default-salt" (fallback)
+    """
     length = int(config.get("hash_length", 16))
+    salt = str(
+        config.get("hash_salt")
+        or os.environ.get("MASKING_HASH_SALT")
+        or "catalyst-default-salt"
+    )
     result = []
     for v in values:
         if v is None:
             result.append(None)
         else:
-            h = hashlib.sha256(str(v).encode("utf-8")).hexdigest()[:length]
+            h = hashlib.sha256((salt + str(v)).encode("utf-8")).hexdigest()[:length]
             result.append(h)
     return result
 

@@ -104,12 +104,38 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Block policy_type changes — create a new policy instead.
+	if update.PolicyType != nil {
+		existing, err := s.policies.GetPolicy(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to get policy: "+err.Error())
+			return
+		}
+		if existing == nil {
+			writeError(w, http.StatusNotFound, "policy not found")
+			return
+		}
+		if *update.PolicyType != existing.PolicyType {
+			writeError(w, http.StatusBadRequest, "cannot change policy_type after creation; delete and recreate instead")
+			return
+		}
+	}
+
 	// Validate masking fields if provided.
 	if update.MaskingFunction != nil {
 		validFunctions := map[string]bool{"redact": true, "hash": true, "nullify": true, "partial": true}
 		if !validFunctions[*update.MaskingFunction] {
 			writeError(w, http.StatusBadRequest, "masking_function must be one of: redact, hash, nullify, partial")
 			return
+		}
+	}
+
+	// Force effect to 'allow' for masking policies.
+	if update.Effect != nil {
+		existing, lookupErr := s.policies.GetPolicy(r.Context(), id)
+		if lookupErr == nil && existing != nil && existing.PolicyType == "masking" {
+			allow := "allow"
+			update.Effect = &allow
 		}
 	}
 

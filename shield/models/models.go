@@ -102,6 +102,7 @@ type PolicyCreate struct {
 type PolicyUpdate struct {
 	Name             *string  `json:"name,omitempty"`
 	Description      *string  `json:"description,omitempty"`
+	PolicyType       *string  `json:"policy_type,omitempty"` // Validated: cannot change after creation
 	CatalogPattern   *string  `json:"catalog_pattern,omitempty"`
 	NamespacePattern *string  `json:"namespace_pattern,omitempty"`
 	TablePattern     *string  `json:"table_pattern,omitempty"`

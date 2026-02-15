@@ -591,7 +591,7 @@ export default function DataPoliciesPage() {
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            {/* Policy Type Selector */}
+            {/* Policy Type Selector (disabled in edit mode — type is immutable) */}
             <div className="space-y-2">
               <Label>Policy Type</Label>
               <div className="flex gap-2">
@@ -600,6 +600,7 @@ export default function DataPoliciesPage() {
                   variant={formData.policy_type === "access" ? "default" : "outline"}
                   size="sm"
                   className="gap-1"
+                  disabled={!!editingPolicy}
                   onClick={() => {
                     updateForm("policy_type", "access");
                     updateForm("masking_columns", []);
@@ -615,6 +616,7 @@ export default function DataPoliciesPage() {
                   variant={formData.policy_type === "masking" ? "default" : "outline"}
                   size="sm"
                   className="gap-1"
+                  disabled={!!editingPolicy}
                   onClick={() => {
                     updateForm("policy_type", "masking");
                     updateForm("effect", "allow");
@@ -625,9 +627,11 @@ export default function DataPoliciesPage() {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                {formData.policy_type === "access"
-                  ? "Control who can access specific tables (allow/deny)."
-                  : "Mask sensitive columns in query results without blocking access."}
+                {editingPolicy
+                  ? "Policy type cannot be changed after creation."
+                  : formData.policy_type === "access"
+                    ? "Control who can access specific tables (allow/deny)."
+                    : "Mask sensitive columns in query results without blocking access."}
               </p>
             </div>
 

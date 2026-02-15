@@ -538,7 +538,7 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
 
 
 @router.post("/sql/column-stats")
-async def get_sql_column_stats(request: ColumnStatsRequest):
+async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Request):
     """Compute statistics for a single column from a SQL query result.
 
     Returns count, null count, distinct count, and type-dependent stats:
@@ -546,6 +546,7 @@ async def get_sql_column_stats(request: ColumnStatsRequest):
     - Categorical: top 10 values with counts
 
     The query runs in a thread pool to avoid blocking other requests.
+    Data policy checks are enforced when the data_policies feature flag is enabled.
     """
     sql = request.sql.strip()
     if not sql:
@@ -567,6 +568,22 @@ async def get_sql_column_stats(request: ColumnStatsRequest):
             status_code=400,
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
+
+    # Check data policies (access check only — stats are scalar aggregates).
+    try:
+        masking_directives = _check_data_policies_with_masking(request.sql, http_request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+    # If the requested column is masked, deny stats (they would leak data).
+    if masking_directives:
+        col_lower = request.column.strip().lower()
+        for d in masking_directives:
+            if d.column.lower() == col_lower:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Column '{request.column}' is masked by data policy. Statistics are not available for masked columns.",
+                )
 
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
@@ -630,13 +647,14 @@ BLOCKED_SQL_KEYWORDS = {
 
 
 @router.post("/explain", response_model=ExplainResponse)
-async def explain_sql_query(request: ExplainRequest):
+async def explain_sql_query(request: ExplainRequest, http_request: Request):
     """Get the execution plan for a SQL query.
 
     Returns the query plan from DuckDB. Use `analyze=true` to get actual
     execution metrics (EXPLAIN ANALYZE).
 
     The query runs in a thread pool to avoid blocking other requests.
+    Data policy checks are enforced when the data_policies feature flag is enabled.
     """
     sql = request.sql.strip()
     if not sql:
@@ -655,6 +673,12 @@ async def explain_sql_query(request: ExplainRequest):
             status_code=400,
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
+
+    # Check data policies (access check — EXPLAIN ANALYZE executes the query).
+    try:
+        _check_data_policies_with_masking(request.sql, http_request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
@@ -916,11 +940,14 @@ def _execute_ctas_sync(
 
 
 @router.post("/ctas", response_model=CTASResponse)
-async def create_table_from_query(request: CTASRequest):
+async def create_table_from_query(request: CTASRequest, http_request: Request):
     """Execute a SQL query and save results to a new or existing Iceberg table.
 
     This endpoint implements Create Table As Select (CTAS) functionality,
     allowing users to materialize query results into Iceberg tables.
+
+    Data policy checks are enforced — masked columns will be materialized
+    in their masked form to prevent policy bypass.
 
     **Modes:**
     - `create`: Creates a new table (fails if table exists)
@@ -943,6 +970,12 @@ async def create_table_from_query(request: CTASRequest):
     }
     ```
     """
+    # Check data policies before executing source query.
+    try:
+        _check_data_policies_with_masking(request.sql, http_request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
