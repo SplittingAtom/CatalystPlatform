@@ -25,6 +25,13 @@ TEST_USER_ID = UUID("22222222-2222-2222-2222-222222222222")
 NOW = datetime.now(timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def disable_auth():
+    """Disable auth middleware for all tests in this module."""
+    with patch("api.middleware.auth.is_auth_enabled", return_value=False):
+        yield
+
+
 def _make_test_user(**overrides):
     """Create a test CurrentUser."""
     defaults = {

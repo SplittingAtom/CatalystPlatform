@@ -23,6 +23,13 @@ async def _no_auth():
     return None
 
 
+@pytest.fixture(autouse=True)
+def disable_auth():
+    """Disable auth middleware for all tests in this module."""
+    with patch("api.middleware.auth.is_auth_enabled", return_value=False):
+        yield
+
+
 @pytest.fixture
 def client():
     """Create a FastAPI test client with auth disabled."""
