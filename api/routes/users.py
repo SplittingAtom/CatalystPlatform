@@ -34,7 +34,7 @@ def _get_auth_repository():
 
 
 @router.get("", response_model=UserListResponse)
-async def list_users(
+def list_users(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     include_inactive: bool = Query(False),
@@ -61,7 +61,7 @@ async def list_users(
 
 
 @router.get("/{user_id}", response_model=User)
-async def get_user(
+def get_user(
     user_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -80,7 +80,7 @@ async def get_user(
 
 
 @router.post("", response_model=User)
-async def create_user(
+def create_user(
     user_data: UserCreate,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -126,7 +126,7 @@ async def create_user(
 
 
 @router.put("/{user_id}", response_model=User)
-async def update_user(
+def update_user(
     user_id: UUID,
     update: UserUpdate,
     current_user: CurrentUser = Depends(require_user_management),
@@ -187,7 +187,7 @@ async def update_user(
 
 
 @router.delete("/{user_id}")
-async def delete_user(
+def delete_user(
     user_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -214,7 +214,7 @@ async def delete_user(
 
 
 @router.get("/{user_id}/permissions")
-async def get_user_permissions(
+def get_user_permissions(
     user_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -254,7 +254,7 @@ async def get_user_permissions(
 
 
 @router.post("/{user_id}/activate")
-async def activate_user(
+def activate_user(
     user_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):

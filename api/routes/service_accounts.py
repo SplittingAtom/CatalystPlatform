@@ -35,7 +35,7 @@ def _get_auth_repository():
 
 
 @router.get("", response_model=ServiceAccountListResponse)
-async def list_service_accounts(
+def list_service_accounts(
     current_user: CurrentUser = Depends(require_user_management),
 ):
     """
@@ -53,7 +53,7 @@ async def list_service_accounts(
 
 
 @router.get("/{account_id}", response_model=ServiceAccount)
-async def get_service_account(
+def get_service_account(
     account_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -74,7 +74,7 @@ async def get_service_account(
 
 
 @router.post("", response_model=ServiceAccountWithKey)
-async def create_service_account(
+def create_service_account(
     account_data: ServiceAccountCreate,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -115,7 +115,7 @@ async def create_service_account(
 
 
 @router.put("/{account_id}", response_model=ServiceAccount)
-async def update_service_account(
+def update_service_account(
     account_id: UUID,
     update: ServiceAccountUpdate,
     current_user: CurrentUser = Depends(require_user_management),
@@ -201,7 +201,7 @@ async def update_service_account(
 
 
 @router.post("/{account_id}/rotate", response_model=ServiceAccountWithKey)
-async def rotate_api_key(
+def rotate_api_key(
     account_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -227,7 +227,7 @@ async def rotate_api_key(
 
 
 @router.delete("/{account_id}")
-async def delete_service_account(
+def delete_service_account(
     account_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -252,7 +252,7 @@ async def delete_service_account(
 
 
 @router.post("/{account_id}/deactivate")
-async def deactivate_service_account(
+def deactivate_service_account(
     account_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -280,7 +280,7 @@ async def deactivate_service_account(
 
 
 @router.post("/{account_id}/activate")
-async def activate_service_account(
+def activate_service_account(
     account_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):

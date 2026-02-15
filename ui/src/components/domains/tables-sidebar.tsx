@@ -159,7 +159,6 @@ interface TableItemProps {
 
 function TableItem({ table }: TableItemProps) {
   const handleDragStart = (e: React.DragEvent) => {
-    console.log("Drag start - table:", table)
     e.dataTransfer.setData("application/table", JSON.stringify(table))
     e.dataTransfer.effectAllowed = "copy"
   }

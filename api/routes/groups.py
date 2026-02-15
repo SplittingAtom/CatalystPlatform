@@ -34,7 +34,7 @@ def _get_auth_repository():
 
 
 @router.get("", response_model=GroupListResponse)
-async def list_groups(
+def list_groups(
     current_user: CurrentUser = Depends(require_user_management),
 ):
     """
@@ -52,7 +52,7 @@ async def list_groups(
 
 
 @router.get("/{group_id}", response_model=Group)
-async def get_group(
+def get_group(
     group_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -71,7 +71,7 @@ async def get_group(
 
 
 @router.post("", response_model=Group)
-async def create_group(
+def create_group(
     group_data: GroupCreate,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -118,7 +118,7 @@ async def create_group(
 
 
 @router.put("/{group_id}", response_model=Group)
-async def update_group(
+def update_group(
     group_id: UUID,
     update: GroupUpdate,
     current_user: CurrentUser = Depends(require_user_management),
@@ -180,7 +180,7 @@ async def update_group(
 
 
 @router.delete("/{group_id}")
-async def delete_group(
+def delete_group(
     group_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -202,7 +202,7 @@ async def delete_group(
 
 
 @router.post("/{group_id}/members/{user_id}")
-async def add_member(
+def add_member(
     group_id: UUID,
     user_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
@@ -238,7 +238,7 @@ async def add_member(
 
 
 @router.delete("/{group_id}/members/{user_id}")
-async def remove_member(
+def remove_member(
     group_id: UUID,
     user_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),

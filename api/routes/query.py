@@ -30,8 +30,31 @@ from core.query import (
 from models import PartitionField, PartitionTransform
 
 logger = logging.getLogger(__name__)
+audit_logger = logging.getLogger("catalyst.audit.query")
 
 router = APIRouter(prefix="/query", tags=["Query"])
+
+
+def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -> None:
+    """Log a query execution event for audit purposes."""
+    user = getattr(getattr(request, "state", None), "user", None)
+    user_email = getattr(user, "email", "anonymous")
+    user_id = str(getattr(user, "id", "unknown"))
+    client_ip = getattr(request, "client", None)
+    ip_addr = client_ip.host if client_ip else "unknown"
+    sql_preview = sql[:200] + "..." if len(sql) > 200 else sql
+    audit_logger.info(
+        "query_audit",
+        extra={
+            "audit_type": query_type,
+            "user_email": user_email,
+            "user_id": user_id,
+            "client_ip": ip_addr,
+            "sql_preview": sql_preview,
+            "sql_length": len(sql),
+            **extra,
+        },
+    )
 
 _catalog: Optional[Catalog] = None
 
@@ -387,6 +410,8 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
+    _audit_query(request, "sql", body.sql)
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
@@ -402,12 +427,15 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             from core.data_policies.masking import apply_masking
             result_columns = [col["name"] for col in result.get("schema", [])]
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
+        _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0))
         return result
     except RuntimeError as e:
         logger.error(f"Table loading error: {e}")
+        _audit_query(request, "sql_error", body.sql, error="server_error")
         raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
     except Exception as e:
         logger.error(f"Query error: {e}")
+        _audit_query(request, "sql_error", body.sql, error="query_error")
         raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
 
 
@@ -506,6 +534,8 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
+    _audit_query(request, "sql_paginated", body.sql, limit=body.limit, offset=body.offset)
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
@@ -527,12 +557,15 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
             from core.data_policies.masking import apply_masking
             result_columns = [col["name"] for col in result.get("schema", [])]
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
+        _audit_query(request, "sql_paginated_complete", body.sql, row_count=result.get("row_count", 0))
         return result
     except RuntimeError as e:
         logger.error(f"Paginated query failed (table loading): {e}")
+        _audit_query(request, "sql_paginated_error", body.sql, error="server_error")
         raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
     except Exception as e:
         logger.error(f"Paginated query error: {e}")
+        _audit_query(request, "sql_paginated_error", body.sql, error="query_error")
         raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
 
 
@@ -979,6 +1012,11 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
+    _audit_query(
+        http_request, "ctas", request.sql,
+        target_table=request.target_table, mode=request.mode,
+    )
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
@@ -994,10 +1032,18 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
             request.partition_by if request.partition_by else None,
         )
         result = await loop.run_in_executor(_get_executor(), ctas_func)
+        _audit_query(
+            http_request, "ctas_complete", request.sql,
+            target_table=request.target_table, rows_written=result.get("rows_written", 0),
+        )
         return result
     except ValueError as e:
         # Validation or business logic errors (safe to expose - these are user-facing messages)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"CTAS failed for {request.target_table}: {e}")
+        _audit_query(
+            http_request, "ctas_error", request.sql,
+            target_table=request.target_table, error="server_error",
+        )
         raise HTTPException(status_code=500, detail="Failed to create table due to a server error")

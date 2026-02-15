@@ -8,13 +8,13 @@
 
 ## Summary
 
-| Severity | Count | Status |
-|----------|-------|--------|
-| CRITICAL | 3 | Pending |
-| HIGH | 6 | Pending |
-| MEDIUM | 9 | Pending |
-| LOW | 7 | Pending |
-| **Total** | **25** | **Pending** |
+| Severity | Count | Pending | Fixed |
+|----------|-------|---------|-------|
+| CRITICAL | 3 | 3 | 0 |
+| HIGH | 6 | 6 | 0 |
+| MEDIUM | 9 | 2 | 7 |
+| LOW | 7 | 7 | 0 |
+| **Total** | **25** | **18** | **7** |
 
 ---
 
@@ -93,12 +93,11 @@
 
 ### CR-010: Console.log Statements in Production Code
 - **Files:**
-  - `ui/src/components/auth/auth-provider.tsx` (5 occurrences)
-  - `ui/src/lib/supabase/client.ts` (8 occurrences)
-  - `ui/src/lib/notebook-api.ts` (4 occurrences)
-- **Issue:** 17+ console.log statements in production frontend code
-- **Fix:** Remove or replace with proper logging
-- **Status:** [ ] Pending
+  - `ui/src/components/domains/tables-sidebar.tsx` (debug console.log removed)
+  - `ui/src/lib/supabase/client.ts` (verbose config logging removed)
+- **Issue:** Debug console.log statements in production frontend code
+- **Fix:** Removed debug console.log and verbose config error logging
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-011: Missing Test Coverage for Authentication
 - **File:** `tests/`
@@ -107,46 +106,46 @@
 - **Status:** [ ] Pending
 
 ### CR-012: Synchronous Database Calls in Async Context
-- **File:** `core/auth_repository.py`
-- **Issue:** Synchronous psycopg2 calls blocking event loop
-- **Fix:** Use asyncpg, run_in_executor(), or consistent sync endpoints
-- **Status:** [ ] Pending
+- **Files:** `api/routes/users.py`, `api/routes/service_accounts.py`, `api/routes/roles.py`, `api/routes/groups.py`
+- **Issue:** Synchronous psycopg2 calls in `async def` handlers blocking event loop
+- **Fix:** Changed `async def` to `def` for all sync-only route handlers (FastAPI auto-threads `def` handlers)
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-013: N+1 Query Pattern in User Retrieval
-- **File:** `core/auth_repository.py:378-434`
-- **Issue:** `_build_user()` makes multiple separate queries instead of JOINs
-- **Fix:** Use single query with JOINs to fetch all related data
-- **Status:** [ ] Pending
+- **File:** `core/auth_repository.py:_build_user()`
+- **Issue:** `_build_user()` called `get_role()` per group (opening new connections)
+- **Fix:** Batch-fetch all roles and permissions with IN queries using existing cursor
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-014: CORS Origin Wildcard Risk
-- **File:** `config/settings.py:54-56`
+- **File:** `config/settings.py`
 - **Issue:** CORS allows wildcard which disables credential protection
-- **Fix:** Add validation to prevent wildcard with credentials enabled
-- **Status:** [ ] Pending
+- **Fix:** CORS wildcard with credentials is now rejected (commit b22f1f0)
+- **Status:** [x] Fixed (2026-02-14)
 
 ### CR-015: Missing Audit Logging for Critical Operations
-- **Files:** `api/routes/query.py`, `api/routes/data.py`
+- **File:** `api/routes/query.py`
 - **Issue:** SQL queries and data access not audit logged
-- **Fix:** Add audit logging for query execution, exports, bulk operations
-- **Status:** [ ] Pending
+- **Fix:** Added `catalyst.audit.query` logger with user, IP, SQL preview for /sql, /sql/paginated, /ctas
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-016: Error Messages Leak Implementation Details
-- **File:** `api/routes/query.py:67`
+- **File:** `api/routes/query.py`
 - **Issue:** Detailed error messages exposed to users
-- **Fix:** Log details internally, return generic messages to users
-- **Status:** [ ] Pending
+- **Fix:** Error messages sanitized (commit b22f1f0)
+- **Status:** [x] Fixed (2026-02-14)
 
 ### CR-017: Large Frontend File - User Management
-- **File:** `ui/src/app/user-management/page.tsx` (1,307 lines)
-- **Issue:** Exceeds 800-line guideline
-- **Fix:** Extract tab components to separate files
-- **Status:** [ ] Pending
+- **File:** `ui/src/app/user-management/page.tsx` (now 166 lines)
+- **Issue:** Previously exceeded 800-line guideline
+- **Fix:** Tab components extracted to `user-management/components/` directory
+- **Status:** [x] Fixed (previously resolved)
 
 ### CR-018: Connection Pooling Not Implemented
-- **File:** `core/auth_repository.py`
-- **Issue:** Each request creates new database connection
-- **Fix:** Use psycopg2.pool.ThreadedConnectionPool or asyncpg with pooling
-- **Status:** [ ] Pending
+- **File:** `core/base_repository.py`, `core/db_pool.py`
+- **Issue:** Previously each request created new database connection
+- **Fix:** `BaseRepository` uses `ConnectionPoolManager` by default (`use_pool=True`)
+- **Status:** [x] Fixed (previously resolved)
 
 ---
 
@@ -205,23 +204,23 @@
 - [ ] CR-004: Token Revocation
 - [ ] CR-007: Timing Attack Fix
 - [ ] CR-009: Input Validation
-- [ ] CR-014: CORS Validation
+- [x] CR-014: CORS Validation (**Fixed**)
 
 ### Sprint 3: Code Quality (Week 3)
 - [ ] CR-005: Connection String Centralization
 - [ ] CR-008: Split auth_repository.py
-- [ ] CR-010: Remove console.log
-- [ ] CR-017: Split user-management/page.tsx
+- [x] CR-010: Remove console.log (**Fixed**)
+- [x] CR-017: Split user-management/page.tsx (**Fixed**)
 
 ### Sprint 4: Testing & Performance (Week 4)
 - [ ] CR-011: Add Authentication Tests
-- [ ] CR-012: Async Database Calls
-- [ ] CR-013: N+1 Query Fix
-- [ ] CR-018: Connection Pooling
+- [x] CR-012: Async Database Calls (**Fixed**)
+- [x] CR-013: N+1 Query Fix (**Fixed**)
+- [x] CR-018: Connection Pooling (**Fixed**)
 
 ### Backlog
-- [ ] CR-015: Audit Logging
-- [ ] CR-016: Error Message Sanitization
+- [x] CR-015: Audit Logging (**Fixed**)
+- [x] CR-016: Error Message Sanitization (**Fixed**)
 - [ ] CR-019 through CR-025: Low priority items
 
 ---

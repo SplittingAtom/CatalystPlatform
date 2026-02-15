@@ -350,17 +350,37 @@ class AuthRepository(BaseRepository):
 
             return self._build_user(cursor, row)
 
-    def _build_user(self, cursor: RealDictCursor, row: dict) -> User:
-        """Build a User model from a database row."""
-        # Get user's direct role (deprecated, for backward compat)
-        role = None
-        user_role_permissions: list[Permission] = []
-        if row["role_id"]:
-            role = self.get_role(row["role_id"])
-            if role:
-                user_role_permissions = role.permissions
+    def _get_role_with_cursor(self, cursor: RealDictCursor, role_id: UUID) -> Optional[Role]:
+        """Get a role by ID using an existing cursor (avoids opening new connection)."""
+        cursor.execute(
+            """
+            SELECT id, name, description, is_default, created_at, updated_at
+            FROM public.roles WHERE id = %s
+            """,
+            (str(role_id),),
+        )
+        role_row = cursor.fetchone()
+        if not role_row:
+            return None
 
-        # Get groups with their roles
+        permissions = self._get_role_permissions(cursor, role_id)
+        return Role(
+            id=role_row["id"],
+            name=role_row["name"],
+            description=role_row["description"],
+            is_default=role_row["is_default"],
+            permissions=permissions,
+            created_at=role_row["created_at"],
+            updated_at=role_row["updated_at"],
+        )
+
+    def _build_user(self, cursor: RealDictCursor, row: dict) -> User:
+        """Build a User model from a database row.
+
+        Uses batch queries to avoid N+1 query patterns. All role and permission
+        data is fetched using the existing cursor rather than opening new connections.
+        """
+        # Get groups with their roles in a single query
         cursor.execute(
             """
             SELECT g.id, g.name, g.description, g.role_id, g.created_at,
@@ -372,12 +392,85 @@ class AuthRepository(BaseRepository):
             """,
             (str(row["id"]),),
         )
+        group_rows = cursor.fetchall()
 
+        # Collect all unique role IDs (user's direct role + group roles) for batch fetch
+        all_role_ids: set = {g["role_id"] for g in group_rows if g["role_id"]}
+        if row["role_id"]:
+            all_role_ids.add(row["role_id"])
+
+        # Batch-fetch all roles (user's direct + group roles) and permissions
+        roles_by_id: dict[str, Role] = {}
+        if all_role_ids:
+            placeholders = ",".join(["%s"] * len(all_role_ids))
+            role_id_strs = [str(rid) for rid in all_role_ids]
+
+            cursor.execute(
+                f"""
+                SELECT id, name, description, is_default, created_at, updated_at
+                FROM public.roles WHERE id IN ({placeholders})
+                """,
+                role_id_strs,
+            )
+            role_rows_map = {str(r["id"]): r for r in cursor.fetchall()}
+
+            # Batch-fetch permissions for all group roles
+            cursor.execute(
+                f"""
+                SELECT role_id, module, access
+                FROM public.role_permissions WHERE role_id IN ({placeholders})
+                """,
+                role_id_strs,
+            )
+            perms_by_role: dict[str, list[Permission]] = {}
+            for perm_row in cursor.fetchall():
+                rid = str(perm_row["role_id"])
+                if rid not in perms_by_role:
+                    perms_by_role[rid] = []
+                perms_by_role[rid].append(self._row_to_permission(perm_row))
+
+            for rid_str, role_row in role_rows_map.items():
+                roles_by_id[rid_str] = Role(
+                    id=role_row["id"],
+                    name=role_row["name"],
+                    description=role_row["description"],
+                    is_default=role_row["is_default"],
+                    permissions=perms_by_role.get(rid_str, []),
+                    created_at=role_row["created_at"],
+                    updated_at=role_row["updated_at"],
+                )
+
+        # Batch-fetch all group override permissions in a single query
+        group_ids = [g["id"] for g in group_rows]
+        overrides_by_group: dict[str, list[Permission]] = {str(gid): [] for gid in group_ids}
+        if group_ids:
+            placeholders = ",".join(["%s"] * len(group_ids))
+            cursor.execute(
+                f"""
+                SELECT group_id, module, access
+                FROM public.group_permissions WHERE group_id IN ({placeholders})
+                """,
+                [str(gid) for gid in group_ids],
+            )
+            for perm_row in cursor.fetchall():
+                gid = str(perm_row["group_id"])
+                if gid in overrides_by_group:
+                    overrides_by_group[gid].append(self._row_to_permission(perm_row))
+
+        # Extract user's direct role from the batch result
+        role = None
+        user_role_permissions: list[Permission] = []
+        if row["role_id"]:
+            role = roles_by_id.get(str(row["role_id"]))
+            if role:
+                user_role_permissions = role.permissions
+
+        # Build group summaries and collect roles/permissions
         groups: list[GroupSummary] = []
         group_roles: list[Optional[Role]] = []
         group_override_permissions: list[list[Permission]] = []
 
-        for g in cursor.fetchall():
+        for g in group_rows:
             groups.append(GroupSummary(
                 id=g["id"],
                 name=g["name"],
@@ -387,15 +480,12 @@ class AuthRepository(BaseRepository):
                 created_at=g["created_at"],
             ))
 
-            # Get group's role if it has one
             if g["role_id"]:
-                group_role = self.get_role(g["role_id"])
-                group_roles.append(group_role)
+                group_roles.append(roles_by_id.get(str(g["role_id"])))
             else:
                 group_roles.append(None)
 
-            # Get group's override permissions
-            group_override_permissions.append(self._get_group_permissions(cursor, g["id"]))
+            group_override_permissions.append(overrides_by_group.get(str(g["id"]), []))
 
         # Calculate effective permissions with GBAC model
         effective_permissions = calculate_effective_permissions(

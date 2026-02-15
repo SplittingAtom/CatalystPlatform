@@ -34,7 +34,7 @@ def _get_auth_repository():
 
 
 @router.get("", response_model=RoleListResponse)
-async def list_roles(
+def list_roles(
     current_user: CurrentUser = Depends(require_user_management),
 ):
     """
@@ -52,7 +52,7 @@ async def list_roles(
 
 
 @router.get("/{role_id}", response_model=Role)
-async def get_role(
+def get_role(
     role_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -71,7 +71,7 @@ async def get_role(
 
 
 @router.post("", response_model=Role)
-async def create_role(
+def create_role(
     role_data: RoleCreate,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -96,7 +96,7 @@ async def create_role(
 
 
 @router.put("/{role_id}", response_model=Role)
-async def update_role(
+def update_role(
     role_id: UUID,
     update: RoleUpdate,
     current_user: CurrentUser = Depends(require_user_management),
@@ -128,7 +128,7 @@ async def update_role(
 
 
 @router.delete("/{role_id}")
-async def delete_role(
+def delete_role(
     role_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
@@ -150,7 +150,7 @@ async def delete_role(
 
 
 @router.post("/{role_id}/set-default")
-async def set_default_role(
+def set_default_role(
     role_id: UUID,
     current_user: CurrentUser = Depends(require_user_management),
 ):
