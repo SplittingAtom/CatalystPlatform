@@ -295,13 +295,18 @@ impl FlightService for FlightServiceImpl {
             let mut executor_guard = executor.write().await;
 
             // Execute the query (pass token for catalog API authentication)
-            let batches = executor_guard
+            let (batches, masking_directives) = executor_guard
                 .execute_sql_with_token(&sql, token.as_deref())
                 .await
                 .map_err(|e| {
                     error!("Query execution failed: {}", e);
                     Status::internal(format!("Query execution failed: {}", e))
                 })?;
+
+            // Apply column masking to result batches.
+            let batches = crate::policy::masking::apply_masking_to_batches(
+                batches, &masking_directives,
+            );
 
             // Stream schema first
             if let Some(first_batch) = batches.first() {

@@ -15,10 +15,16 @@ type Policy struct {
 	Priority         int         `json:"priority"`
 	IsEnabled        bool        `json:"is_enabled"`
 	Principals       []Principal `json:"principals,omitempty"`
-	CreatedBy        *string     `json:"created_by,omitempty"`
-	UpdatedBy        *string     `json:"updated_by,omitempty"`
-	CreatedAt        time.Time   `json:"created_at"`
-	UpdatedAt        time.Time   `json:"updated_at"`
+
+	// Column masking fields (Phase 2)
+	MaskingColumns  []string               `json:"masking_columns"`
+	MaskingFunction string                 `json:"masking_function,omitempty"`
+	MaskingConfig   map[string]interface{} `json:"masking_config"`
+
+	CreatedBy *string   `json:"created_by,omitempty"`
+	UpdatedBy *string   `json:"updated_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Principal binds a policy to a user or group.
@@ -57,9 +63,19 @@ type EvalResult struct {
 	DenialReason  string `json:"denial_reason,omitempty"`
 }
 
+// MaskingDirective describes how to mask a specific column in query results.
+type MaskingDirective struct {
+	Table         string                 `json:"table"`
+	Column        string                 `json:"column"`
+	Function      string                 `json:"function"`
+	Config        map[string]interface{} `json:"config"`
+	MatchedPolicy string                 `json:"matched_policy"`
+}
+
 // EvalResponse wraps the list of evaluation results.
 type EvalResponse struct {
-	Results []EvalResult `json:"results"`
+	Results []EvalResult       `json:"results"`
+	Masking []MaskingDirective `json:"masking,omitempty"`
 }
 
 // PolicyCreate is the request body for creating a new policy.
@@ -75,6 +91,11 @@ type PolicyCreate struct {
 	IsEnabled        bool     `json:"is_enabled"`
 	GroupIDs         []string `json:"group_ids,omitempty"`
 	UserIDs          []string `json:"user_ids,omitempty"`
+
+	// Column masking fields
+	MaskingColumns  []string               `json:"masking_columns,omitempty"`
+	MaskingFunction string                 `json:"masking_function,omitempty"`
+	MaskingConfig   map[string]interface{} `json:"masking_config,omitempty"`
 }
 
 // PolicyUpdate is the request body for partially updating a policy.
@@ -89,6 +110,11 @@ type PolicyUpdate struct {
 	IsEnabled        *bool    `json:"is_enabled,omitempty"`
 	GroupIDs         []string `json:"group_ids,omitempty"`
 	UserIDs          []string `json:"user_ids,omitempty"`
+
+	// Column masking fields
+	MaskingColumns  []string                `json:"masking_columns,omitempty"`
+	MaskingFunction *string                 `json:"masking_function,omitempty"`
+	MaskingConfig   map[string]interface{}  `json:"masking_config,omitempty"`
 }
 
 // AuditEntry records a single policy evaluation decision.

@@ -14,19 +14,21 @@ import (
 
 // Server holds shared dependencies for all HTTP handlers.
 type Server struct {
-	policies *store.PolicyStore
-	audit    *store.AuditWriter
-	cache    *engine.Cache
-	pool     *pgxpool.Pool
+	policies     *store.PolicyStore
+	audit        *store.AuditWriter
+	cache        *engine.Cache
+	maskingCache *engine.MaskingCache
+	pool         *pgxpool.Pool
 }
 
 // NewRouter creates the chi router with all routes and middleware.
-func NewRouter(pool *pgxpool.Pool, audit *store.AuditWriter, cache *engine.Cache, jwtSecret string) http.Handler {
+func NewRouter(pool *pgxpool.Pool, audit *store.AuditWriter, cache *engine.Cache, maskingCache *engine.MaskingCache, jwtSecret string) http.Handler {
 	s := &Server{
-		policies: store.NewPolicyStore(pool),
-		audit:    audit,
-		cache:    cache,
-		pool:     pool,
+		policies:     store.NewPolicyStore(pool),
+		audit:        audit,
+		cache:        cache,
+		maskingCache: maskingCache,
+		pool:         pool,
 	}
 
 	r := chi.NewRouter()
@@ -69,6 +71,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInvalidateCache(w http.ResponseWriter, r *http.Request) {
 	s.cache.Invalidate()
+	s.maskingCache.Invalidate()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cache invalidated"})
 }
 

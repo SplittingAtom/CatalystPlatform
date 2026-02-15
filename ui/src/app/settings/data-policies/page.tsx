@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  EyeOff,
   Plus,
   RefreshCw,
   Shield,
@@ -68,6 +69,7 @@ import type {
   DataPolicy,
   PolicyCreate,
   AuditEntry,
+  MaskingFunction,
 } from "@/types/data-policies";
 import type { GroupSummary } from "@/types/auth";
 
@@ -83,6 +85,9 @@ const EMPTY_POLICY: PolicyCreate = {
   is_enabled: true,
   group_ids: [],
   user_ids: [],
+  masking_columns: [],
+  masking_function: undefined,
+  masking_config: {},
 };
 
 export default function DataPoliciesPage() {
@@ -157,7 +162,7 @@ export default function DataPoliciesPage() {
     setFormData({
       name: policy.name,
       description: policy.description || "",
-      policy_type: "access",
+      policy_type: policy.policy_type === "masking" ? "masking" : "access",
       catalog_pattern: policy.catalog_pattern,
       namespace_pattern: policy.namespace_pattern,
       table_pattern: policy.table_pattern,
@@ -170,6 +175,9 @@ export default function DataPoliciesPage() {
       user_ids: policy.principals
         .filter((p) => p.user_id)
         .map((p) => p.user_id!),
+      masking_columns: policy.masking_columns || [],
+      masking_function: policy.masking_function,
+      masking_config: policy.masking_config || {},
     });
     setDialogOpen(true);
   };
@@ -189,6 +197,11 @@ export default function DataPoliciesPage() {
           is_enabled: formData.is_enabled,
           group_ids: formData.group_ids,
           user_ids: formData.user_ids,
+          ...(formData.policy_type === "masking" && {
+            masking_columns: formData.masking_columns,
+            masking_function: formData.masking_function,
+            masking_config: formData.masking_config,
+          }),
         });
         if (result.error) {
           setError(result.error);
@@ -351,10 +364,10 @@ export default function DataPoliciesPage() {
             <TabsContent value="policies">
               <Card>
                 <CardHeader>
-                  <CardTitle>Access Policies</CardTitle>
+                  <CardTitle>Data Policies</CardTitle>
                   <CardDescription>
-                    Define which users and groups can access specific tables.
-                    No policy = full access (allow-all). Policies only restrict.
+                    Access policies control who can access tables. Masking policies
+                    mask sensitive columns in query results. No policy = full access.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -371,6 +384,7 @@ export default function DataPoliciesPage() {
                       <TableHeader>
                         <TableRow>
                           <TableHead>Name</TableHead>
+                          <TableHead>Type</TableHead>
                           <TableHead>Resource Pattern</TableHead>
                           <TableHead>Effect</TableHead>
                           <TableHead>Priority</TableHead>
@@ -393,12 +407,34 @@ export default function DataPoliciesPage() {
                               </div>
                             </TableCell>
                             <TableCell>
+                              {policy.policy_type === "masking" ? (
+                                <div>
+                                  <Badge variant="outline" className="gap-1 text-purple-600 border-purple-300">
+                                    <EyeOff className="h-3 w-3" />
+                                    Masking
+                                  </Badge>
+                                  {policy.masking_columns?.length > 0 && (
+                                    <div className="text-xs text-muted-foreground mt-1">
+                                      {policy.masking_columns.join(", ")} ({policy.masking_function})
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <Badge variant="outline" className="gap-1">
+                                  <Shield className="h-3 w-3" />
+                                  Access
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell>
                               <code className="text-xs bg-muted px-1 py-0.5 rounded">
                                 {policy.catalog_pattern}.{policy.namespace_pattern}.{policy.table_pattern}
                               </code>
                             </TableCell>
                             <TableCell>
-                              {policy.effect === "deny" ? (
+                              {policy.policy_type === "masking" ? (
+                                <span className="text-xs text-muted-foreground">&mdash;</span>
+                              ) : policy.effect === "deny" ? (
                                 <Badge variant="destructive" className="gap-1">
                                   <ShieldX className="h-3 w-3" />
                                   Deny
@@ -550,18 +586,58 @@ export default function DataPoliciesPage() {
               {editingPolicy ? "Edit Policy" : "Create Policy"}
             </DialogTitle>
             <DialogDescription>
-              Define table-level access control rules.
+              Define access control or column masking rules for tables.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {/* Policy Type Selector */}
+            <div className="space-y-2">
+              <Label>Policy Type</Label>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant={formData.policy_type === "access" ? "default" : "outline"}
+                  size="sm"
+                  className="gap-1"
+                  onClick={() => {
+                    updateForm("policy_type", "access");
+                    updateForm("masking_columns", []);
+                    updateForm("masking_function", undefined);
+                    updateForm("masking_config", {});
+                  }}
+                >
+                  <Shield className="h-3.5 w-3.5" />
+                  Access
+                </Button>
+                <Button
+                  type="button"
+                  variant={formData.policy_type === "masking" ? "default" : "outline"}
+                  size="sm"
+                  className="gap-1"
+                  onClick={() => {
+                    updateForm("policy_type", "masking");
+                    updateForm("effect", "allow");
+                  }}
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                  Masking
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {formData.policy_type === "access"
+                  ? "Control who can access specific tables (allow/deny)."
+                  : "Mask sensitive columns in query results without blocking access."}
+              </p>
+            </div>
+
             <div className="space-y-2">
               <Label htmlFor="name">Policy Name</Label>
               <Input
                 id="name"
                 value={formData.name}
                 onChange={(e) => updateForm("name", e.target.value)}
-                placeholder="e.g., deny-pii-tables"
+                placeholder={formData.policy_type === "masking" ? "e.g., mask-ssn-columns" : "e.g., deny-pii-tables"}
               />
             </div>
 
@@ -611,33 +687,116 @@ export default function DataPoliciesPage() {
               Example: <code>baseball.mlb_*.batting</code>
             </p>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label>Effect</Label>
-                <Select
-                  value={formData.effect}
-                  onValueChange={(v) => updateForm("effect", v)}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="deny">Deny</SelectItem>
-                    <SelectItem value="allow">Allow</SelectItem>
-                  </SelectContent>
-                </Select>
+            {/* Masking-specific fields */}
+            {formData.policy_type === "masking" && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="masking_columns">Columns to Mask</Label>
+                  <Input
+                    id="masking_columns"
+                    value={(formData.masking_columns || []).join(", ")}
+                    onChange={(e) =>
+                      updateForm(
+                        "masking_columns",
+                        e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                      )
+                    }
+                    placeholder="e.g., ssn, email, salary"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Comma-separated column names (case-insensitive match on result columns).
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <Label>Masking Function</Label>
+                    <Select
+                      value={formData.masking_function || ""}
+                      onValueChange={(v) => updateForm("masking_function", v as MaskingFunction)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select function..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="redact">Redact (***)</SelectItem>
+                        <SelectItem value="hash">Hash (SHA-256)</SelectItem>
+                        <SelectItem value="nullify">Nullify (null)</SelectItem>
+                        <SelectItem value="partial">Partial (show last N)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {formData.masking_function === "partial" && (
+                    <div className="space-y-2">
+                      <Label htmlFor="show_last">Show Last N Characters</Label>
+                      <Input
+                        id="show_last"
+                        type="number"
+                        value={formData.masking_config?.show_last ?? 4}
+                        onChange={(e) =>
+                          updateForm("masking_config", {
+                            ...formData.masking_config,
+                            show_last: parseInt(e.target.value) || 4,
+                          })
+                        }
+                        min={1}
+                        max={20}
+                      />
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Effect selector (only for access policies) */}
+            {formData.policy_type === "access" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>Effect</Label>
+                  <Select
+                    value={formData.effect}
+                    onValueChange={(v) => updateForm("effect", v)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="deny">Deny</SelectItem>
+                      <SelectItem value="allow">Allow</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="priority">Priority</Label>
+                  <Input
+                    id="priority"
+                    type="number"
+                    value={formData.priority}
+                    onChange={(e) => updateForm("priority", parseInt(e.target.value) || 0)}
+                  />
+                  <p className="text-xs text-muted-foreground">Higher = evaluated first</p>
+                </div>
               </div>
+            )}
+
+            {/* Priority for masking policies */}
+            {formData.policy_type === "masking" && (
               <div className="space-y-2">
-                <Label htmlFor="priority">Priority</Label>
+                <Label htmlFor="priority-masking">Priority</Label>
                 <Input
-                  id="priority"
+                  id="priority-masking"
                   type="number"
                   value={formData.priority}
                   onChange={(e) => updateForm("priority", parseInt(e.target.value) || 0)}
                 />
-                <p className="text-xs text-muted-foreground">Higher = evaluated first</p>
+                <p className="text-xs text-muted-foreground">
+                  Higher = evaluated first. For each column, the highest-priority policy wins.
+                </p>
               </div>
-            </div>
+            )}
 
             <div className="space-y-2">
               <Label>Assign to Groups</Label>
@@ -682,7 +841,15 @@ export default function DataPoliciesPage() {
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleSave} disabled={saving || !formData.name}>
+            <Button
+              onClick={handleSave}
+              disabled={
+                saving ||
+                !formData.name ||
+                (formData.policy_type === "masking" &&
+                  (!formData.masking_columns?.length || !formData.masking_function))
+              }
+            >
               {saving ? "Saving..." : editingPolicy ? "Update" : "Create"}
             </Button>
           </DialogFooter>

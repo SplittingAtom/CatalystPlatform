@@ -15,6 +15,9 @@ import (
 //  5. If only allow policies match, allow.
 //  6. If no policies match, default to allow.
 func Evaluate(req models.EvalRequest, policies []models.Policy) []models.EvalResult {
+	// Pre-filter to only access policies.
+	accessPolicies := filterByType(policies, "access")
+
 	results := make([]models.EvalResult, 0, len(req.Tables))
 
 	for _, table := range req.Tables {
@@ -29,7 +32,7 @@ func Evaluate(req models.EvalRequest, policies []models.Policy) []models.EvalRes
 			continue
 		}
 
-		matching := findMatchingPolicies(req, table, policies)
+		matching := findMatchingPolicies(req, table, accessPolicies)
 
 		if len(matching) == 0 {
 			results = append(results, models.EvalResult{
@@ -66,6 +69,23 @@ func Evaluate(req models.EvalRequest, policies []models.Policy) []models.EvalRes
 	}
 
 	return results
+}
+
+// filterByType returns policies of the given type.
+func filterByType(policies []models.Policy, policyType string) []models.Policy {
+	filtered := make([]models.Policy, 0, len(policies))
+	for _, p := range policies {
+		if p.PolicyType == policyType {
+			filtered = append(filtered, p)
+		}
+	}
+	return filtered
+}
+
+// FindMatchingPolicies returns policies that match both the table patterns
+// and the requesting principal (user or group).
+func FindMatchingPolicies(req models.EvalRequest, table models.TableRef, policies []models.Policy) []models.Policy {
+	return findMatchingPolicies(req, table, policies)
 }
 
 // findMatchingPolicies returns policies that match both the table patterns

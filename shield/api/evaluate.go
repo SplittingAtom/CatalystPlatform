@@ -26,7 +26,7 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Super admins always allowed — skip cache and evaluation.
+	// Super admins always allowed with no masking — skip cache and evaluation.
 	if req.IsSuperAdmin {
 		results := make([]models.EvalResult, 0, len(req.Tables))
 		for _, table := range req.Tables {
@@ -40,7 +40,7 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check cache for all requested tables.
+	// Check access cache for all requested tables.
 	results := make([]models.EvalResult, 0, len(req.Tables))
 	uncachedTables := make([]models.TableRef, 0)
 	cachedResults := make(map[string]models.EvalResult)
@@ -54,27 +54,78 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Evaluate uncached tables.
-	if len(uncachedTables) > 0 {
-		policies, err := s.policies.GetEnabledPolicies(r.Context())
+	// Load policies once (shared between access and masking evaluation).
+	var allPolicies []models.Policy
+	needPolicies := len(uncachedTables) > 0
+
+	// Check masking cache and find tables needing masking evaluation.
+	var maskingUncachedTables []models.TableRef
+	allMaskingDirectives := make([]models.MaskingDirective, 0)
+
+	for _, table := range req.Tables {
+		key := engine.CacheKey(req.UserID, req.UserGroups, table.Identifier())
+		if directives, ok := s.maskingCache.Get(key); ok {
+			allMaskingDirectives = append(allMaskingDirectives, directives...)
+		} else {
+			maskingUncachedTables = append(maskingUncachedTables, table)
+			needPolicies = true
+		}
+	}
+
+	// Load policies if needed by either access or masking evaluation.
+	if needPolicies {
+		var err error
+		allPolicies, err = s.policies.GetEnabledPolicies(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to load policies: "+err.Error())
 			return
 		}
+	}
 
+	// Evaluate uncached access tables.
+	if len(uncachedTables) > 0 {
 		uncachedReq := models.EvalRequest{
 			UserID:       req.UserID,
 			UserGroups:   req.UserGroups,
 			IsSuperAdmin: req.IsSuperAdmin,
 			Tables:       uncachedTables,
 		}
-		evalResults := engine.Evaluate(uncachedReq, policies)
+		evalResults := engine.Evaluate(uncachedReq, allPolicies)
 
 		for i, result := range evalResults {
 			key := engine.CacheKey(req.UserID, req.UserGroups, uncachedTables[i].Identifier())
 			s.cache.Set(key, result)
 			cachedResults[uncachedTables[i].Identifier()] = result
 		}
+	}
+
+	// Evaluate uncached masking directives.
+	if len(maskingUncachedTables) > 0 {
+		maskingReq := models.EvalRequest{
+			UserID:       req.UserID,
+			UserGroups:   req.UserGroups,
+			IsSuperAdmin: req.IsSuperAdmin,
+			Tables:       maskingUncachedTables,
+		}
+		directives := engine.EvaluateMasking(maskingReq, allPolicies)
+
+		// Group directives by table for caching.
+		tableDirectives := make(map[string][]models.MaskingDirective)
+		for _, d := range directives {
+			tableDirectives[d.Table] = append(tableDirectives[d.Table], d)
+		}
+
+		// Cache per table (including empty results to avoid re-evaluation).
+		for _, table := range maskingUncachedTables {
+			key := engine.CacheKey(req.UserID, req.UserGroups, table.Identifier())
+			td := tableDirectives[table.Identifier()]
+			if td == nil {
+				td = []models.MaskingDirective{}
+			}
+			s.maskingCache.Set(key, td)
+		}
+
+		allMaskingDirectives = append(allMaskingDirectives, directives...)
 	}
 
 	// Build results in original request order and write audit entries.
@@ -111,5 +162,14 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, models.EvalResponse{Results: results})
+	// Return masking directives only if non-empty.
+	var maskingResult []models.MaskingDirective
+	if len(allMaskingDirectives) > 0 {
+		maskingResult = allMaskingDirectives
+	}
+
+	writeJSON(w, http.StatusOK, models.EvalResponse{
+		Results: results,
+		Masking: maskingResult,
+	})
 }

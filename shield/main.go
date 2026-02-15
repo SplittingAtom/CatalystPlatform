@@ -36,8 +36,9 @@ func main() {
 	defer auditWriter.Close()
 
 	cache := engine.NewCache(cfg.CacheTTL)
+	maskingCache := engine.NewMaskingCache(cfg.CacheTTL)
 
-	router := api.NewRouter(pool, auditWriter, cache, cfg.JWTSecret)
+	router := api.NewRouter(pool, auditWriter, cache, maskingCache, cfg.JWTSecret)
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{

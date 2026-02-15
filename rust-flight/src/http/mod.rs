@@ -574,7 +574,7 @@ async fn execute_sql(
     // Execute the query
     let batches = {
         let mut executor = state.executor.write().await;
-        executor
+        let (raw_batches, masking_directives) = executor
             .execute_sql_with_token(sql, token.as_deref())
             .await
             .map_err(|e| {
@@ -586,7 +586,9 @@ async fn execute_sql(
                         error: sanitize_error(&error_str),
                     }),
                 )
-            })?
+            })?;
+        // Apply column masking to result batches.
+        crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives)
     };
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
@@ -665,10 +667,10 @@ async fn explain_sql(
     info!("HTTP explain: {}", explain_sql);
     let start = std::time::Instant::now();
 
-    // Execute the EXPLAIN query
+    // Execute the EXPLAIN query (masking not applicable to EXPLAIN output)
     let batches = {
         let mut executor = state.executor.write().await;
-        executor
+        let (batches, _masking_directives) = executor
             .execute_sql_with_token(&explain_sql, token.as_deref())
             .await
             .map_err(|e| {
@@ -680,7 +682,8 @@ async fn explain_sql(
                         error: sanitize_error(&error_str),
                     }),
                 )
-            })?
+            })?;
+        batches
     };
 
     let execution_time_ms = start.elapsed().as_millis() as u64;

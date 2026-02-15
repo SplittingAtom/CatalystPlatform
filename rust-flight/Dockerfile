@@ -43,6 +43,7 @@ FROM debian:bookworm-slim AS runtime
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y \
     ca-certificates \
+    curl \
     libssl3 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -62,9 +63,9 @@ USER catalyst
 # Expose Flight (gRPC) and HTTP ports
 EXPOSE 8816 8817
 
-# Health check
+# Health check via HTTP endpoint
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD /app/catalyst-flight healthcheck || exit 1
+    CMD curl -sf http://localhost:8817/health || exit 1
 
 # Environment variables with defaults
 ENV FLIGHT_RUST_HOST=0.0.0.0

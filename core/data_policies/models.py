@@ -1,10 +1,10 @@
 """Pydantic models for Shield data policy evaluation."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class TableRef(BaseModel):
@@ -44,10 +44,21 @@ class EvalResult(BaseModel):
     denial_reason: Optional[str] = None
 
 
+class MaskingDirective(BaseModel):
+    """Describes how to mask a specific column in query results."""
+
+    table: str
+    column: str
+    function: str  # redact, hash, nullify, partial
+    config: dict[str, Any] = Field(default_factory=dict)
+    matched_policy: str
+
+
 class EvalResponse(BaseModel):
     """Response from Shield policy evaluation."""
 
     results: list[EvalResult]
+    masking: list[MaskingDirective] = Field(default_factory=list)
 
 
 class PolicyPrincipal(BaseModel):
@@ -73,6 +84,9 @@ class DataPolicy(BaseModel):
     priority: int = 0
     is_enabled: bool = True
     principals: list[PolicyPrincipal] = Field(default_factory=list)
+    masking_columns: list[str] = Field(default_factory=list)
+    masking_function: Optional[str] = None
+    masking_config: dict[str, Any] = Field(default_factory=dict)
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
     created_at: Optional[datetime] = None
@@ -93,6 +107,22 @@ class PolicyCreate(BaseModel):
     is_enabled: bool = True
     group_ids: list[str] = Field(default_factory=list)
     user_ids: list[str] = Field(default_factory=list)
+    masking_columns: list[str] = Field(default_factory=list)
+    masking_function: Optional[str] = None
+    masking_config: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_masking_fields(self) -> "PolicyCreate":
+        if self.policy_type == "masking":
+            if not self.masking_columns:
+                raise ValueError("masking_columns required for masking policies")
+            valid = {"redact", "hash", "nullify", "partial"}
+            if self.masking_function not in valid:
+                raise ValueError(
+                    f"masking_function must be one of: {', '.join(sorted(valid))}"
+                )
+            self.effect = "allow"
+        return self
 
 
 class PolicyUpdate(BaseModel):
@@ -108,6 +138,9 @@ class PolicyUpdate(BaseModel):
     is_enabled: Optional[bool] = None
     group_ids: Optional[list[str]] = None
     user_ids: Optional[list[str]] = None
+    masking_columns: Optional[list[str]] = None
+    masking_function: Optional[str] = None
+    masking_config: Optional[dict[str, Any]] = None
 
 
 class AuditEntry(BaseModel):

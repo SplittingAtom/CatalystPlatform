@@ -17,6 +17,7 @@ use url::Url;
 use crate::catalog::{RestCatalogClient, rest::S3Credentials};
 use crate::config::Config;
 use crate::policy::ShieldClient;
+use crate::policy::models::MaskingDirective;
 use crate::storage::S3StorageConfig;
 
 /// SQL query executor using DataFusion.
@@ -62,19 +63,23 @@ impl QueryExecutor {
     }
 
     /// Execute a SQL query and return results as Arrow RecordBatches.
+    /// Masking directives are discarded for callers that don't need them.
     pub async fn execute_sql(&mut self, sql: &str) -> Result<Vec<RecordBatch>> {
-        self.execute_sql_with_token(sql, None).await
+        let (batches, _directives) = self.execute_sql_with_token(sql, None).await?;
+        Ok(batches)
     }
 
     /// Execute a SQL query with explicit authentication token.
-    pub async fn execute_sql_with_token(&mut self, sql: &str, token: Option<&str>) -> Result<Vec<RecordBatch>> {
+    /// Returns both the result batches and any masking directives from Shield.
+    pub async fn execute_sql_with_token(&mut self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
         info!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL
         let table_refs = self.extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
 
-        // Check data policies via Shield (if enabled)
+        // Check data policies via Shield (if enabled) and collect masking directives.
+        let mut masking_directives: Vec<MaskingDirective> = Vec::new();
         if let Some(ref shield) = self.shield_client {
             if shield.is_enabled() && !table_refs.is_empty() {
                 // Extract user context from JWT token if available
@@ -82,14 +87,37 @@ impl QueryExecutor {
                     Self::extract_user_context(token, &self.config);
 
                 if let Some(uid) = user_id {
-                    shield
-                        .check_table_access(
+                    let (results, directives) = shield
+                        .evaluate_with_masking(
                             &uid,
                             &user_groups,
                             is_super_admin,
                             &table_refs,
                         )
                         .await?;
+
+                    // Check for denied tables.
+                    let denied: Vec<&crate::policy::models::EvalResult> =
+                        results.iter().filter(|r| !r.allowed).collect();
+                    if !denied.is_empty() {
+                        let denied_tables: Vec<&str> =
+                            denied.iter().map(|r| r.table.as_str()).collect();
+                        let reasons: Vec<String> = denied
+                            .iter()
+                            .map(|r| {
+                                r.denial_reason
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Access denied to {}", r.table))
+                            })
+                            .collect();
+                        anyhow::bail!(
+                            "Access denied to table(s): {}. {}",
+                            denied_tables.join(", "),
+                            reasons.join("; ")
+                        );
+                    }
+
+                    masking_directives = directives;
                 }
             }
         }
@@ -122,7 +150,7 @@ impl QueryExecutor {
         let batches = df.collect().await.context("Failed to execute query")?;
 
         info!("Query returned {} batches", batches.len());
-        Ok(batches)
+        Ok((batches, masking_directives))
     }
 
     /// Register a table with DataFusion using REST Catalog metadata.

@@ -30,8 +30,21 @@ pub struct EvalResult {
     pub denial_reason: Option<String>,
 }
 
+/// Describes how to mask a specific column in query results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaskingDirective {
+    pub table: String,
+    pub column: String,
+    pub function: String,
+    #[serde(default)]
+    pub config: std::collections::HashMap<String, serde_json::Value>,
+    pub matched_policy: String,
+}
+
 /// Response from Shield policy evaluation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvalResponse {
     pub results: Vec<EvalResult>,
+    #[serde(default)]
+    pub masking: Vec<MaskingDirective>,
 }

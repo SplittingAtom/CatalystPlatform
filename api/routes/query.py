@@ -80,17 +80,37 @@ def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
     Extracts table references from SQL and validates access via Shield.
     No-op if data_policies feature flag is disabled or Shield is unreachable.
     """
+    directives = _check_data_policies_with_masking(sql, request)
+    # Discard masking directives — legacy callers only need access check.
+    return None
+
+
+def _check_data_policies_with_masking(
+    sql: str, request: Optional[Request] = None
+) -> list:
+    """Check data policies and return masking directives.
+
+    Extracts table references from SQL, validates access via Shield,
+    and returns masking directives for post-query column masking.
+    No-op if data_policies feature flag is disabled or Shield is unreachable.
+
+    Returns:
+        List of MaskingDirective objects (empty if no masking needed).
+
+    Raises:
+        PermissionError: If any table access is denied.
+    """
     from config.settings import is_feature_enabled
 
     if not is_feature_enabled("data_policies"):
-        return
+        return []
 
     if request is None:
-        return
+        return []
 
     user = getattr(request.state, "user", None)
     if user is None:
-        return
+        return []
 
     # Extract table references from SQL
     catalog = get_catalog()
@@ -103,10 +123,10 @@ def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
         referenced_tables = _extract_table_references(sql, available_tables)
     except Exception as e:
         logger.warning(f"Could not extract table references for policy check: {e}")
-        return
+        return []
 
     if not referenced_tables:
-        return
+        return []
 
     try:
         from core.data_policies.client import get_shield_client
@@ -114,17 +134,87 @@ def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
         client = get_shield_client()
         user_groups = [str(g.id) for g in getattr(user, "groups", [])]
         logger.debug(f"Shield check: user={user.email} groups={user_groups} tables={referenced_tables}")
-        client.check_table_access(
+        results, masking_directives = client.evaluate_with_masking(
             user_id=str(user.id),
             user_groups=user_groups,
             is_super_admin=getattr(user, "is_super_admin", False),
             table_identifiers=list(referenced_tables),
         )
+
+        # Check for denied tables.
+        denied = [r for r in results if not r.allowed]
+        if denied:
+            denied_tables = ", ".join(r.table for r in denied)
+            reasons = "; ".join(
+                r.denial_reason or f"Access denied to {r.table}" for r in denied
+            )
+            raise PermissionError(
+                f"Access denied to table(s): {denied_tables}. {reasons}"
+            )
+
+        return masking_directives
     except PermissionError:
         raise
     except Exception as e:
         # Shield unavailable - log and allow (fail-open)
         logger.warning(f"Shield policy check failed (allowing query): {e}")
+        return []
+
+
+def _check_table_policies_with_masking(
+    table_identifier: str, request: Optional[Request] = None
+) -> list:
+    """Check data policies for a specific table identifier and return masking directives.
+
+    Unlike _check_data_policies_with_masking which parses SQL, this takes a table
+    identifier directly (catalog.namespace.table) and evaluates policies for it.
+
+    Returns:
+        List of MaskingDirective objects (empty if no masking needed).
+
+    Raises:
+        PermissionError: If table access is denied.
+    """
+    from config.settings import is_feature_enabled
+
+    if not is_feature_enabled("data_policies"):
+        return []
+
+    if request is None:
+        return []
+
+    user = getattr(request.state, "user", None)
+    if user is None:
+        return []
+
+    try:
+        from core.data_policies.client import get_shield_client
+
+        client = get_shield_client()
+        user_groups = [str(g.id) for g in getattr(user, "groups", [])]
+        results, masking_directives = client.evaluate_with_masking(
+            user_id=str(user.id),
+            user_groups=user_groups,
+            is_super_admin=getattr(user, "is_super_admin", False),
+            table_identifiers=[table_identifier],
+        )
+
+        denied = [r for r in results if not r.allowed]
+        if denied:
+            denied_tables = ", ".join(r.table for r in denied)
+            reasons = "; ".join(
+                r.denial_reason or f"Access denied to {r.table}" for r in denied
+            )
+            raise PermissionError(
+                f"Access denied to table(s): {denied_tables}. {reasons}"
+            )
+
+        return masking_directives
+    except PermissionError:
+        raise
+    except Exception as e:
+        logger.warning(f"Shield policy check failed (allowing query): {e}")
+        return []
 
 
 class SQLQueryRequest(BaseModel):
@@ -290,9 +380,10 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
 
-    # Check data policies before executing
+    # Check data policies before executing (returns masking directives)
+    masking_directives = []
     try:
-        _check_data_policies(body.sql, request)
+        masking_directives = _check_data_policies_with_masking(body.sql, request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
@@ -306,6 +397,11 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             catalog,
             body.sql
         )
+        # Apply column masking to result data.
+        if masking_directives and "data" in result:
+            from core.data_policies.masking import apply_masking
+            result_columns = [col["name"] for col in result.get("schema", [])]
+            result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except RuntimeError as e:
         # Table loading errors
@@ -404,9 +500,10 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
 
-    # Check data policies before executing
+    # Check data policies before executing (returns masking directives)
+    masking_directives = []
     try:
-        _check_data_policies(body.sql, request)
+        masking_directives = _check_data_policies_with_masking(body.sql, request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
@@ -426,6 +523,11 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
                 body.sort_direction,
             ),
         )
+        # Apply column masking to result data.
+        if masking_directives and "data" in result:
+            from core.data_policies.masking import apply_masking
+            result_columns = [col["name"] for col in result.get("schema", [])]
+            result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except RuntimeError as e:
         logger.error(f"Paginated query failed (table loading): {e}")
@@ -572,11 +674,20 @@ async def explain_sql_query(request: ExplainRequest):
 
 
 @router.post("")
-async def execute_query(request: QueryRequest):
+async def execute_query(body: QueryRequest, request: Request):
     """Execute a query with optional filters.
 
     The query runs in a thread pool to avoid blocking other requests.
     """
+    # Check data policies for the target table.
+    masking_directives = []
+    try:
+        masking_directives = _check_table_policies_with_masking(
+            body.table_identifier, request
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
@@ -585,11 +696,16 @@ async def execute_query(request: QueryRequest):
             _get_executor(),
             _execute_table_query_sync,
             catalog,
-            request.table_identifier,
-            request.columns,
-            request.row_filter,
-            request.limit,
+            body.table_identifier,
+            body.columns,
+            body.row_filter,
+            body.limit,
         )
+        # Apply column masking to result data.
+        if masking_directives and "data" in result:
+            from core.data_policies.masking import apply_masking
+            result_columns = [col["name"] for col in result.get("schema", [])]
+            result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Query failed: {str(e)}")
@@ -597,6 +713,7 @@ async def execute_query(request: QueryRequest):
 
 @router.get("/{namespace:path}/{table_name}")
 async def query_table_get(
+    request: Request,
     namespace: str,
     table_name: str,
     columns: Optional[str] = Query(None, description="Comma-separated column names"),
@@ -610,6 +727,15 @@ async def query_table_get(
     table_identifier = f"{namespace}.{table_name}"
     loop = asyncio.get_event_loop()
 
+    # Check data policies for the target table.
+    masking_directives = []
+    try:
+        masking_directives = _check_table_policies_with_masking(
+            table_identifier, request
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
     try:
         cols = columns.split(",") if columns else None
         result = await loop.run_in_executor(
@@ -621,6 +747,11 @@ async def query_table_get(
             None,  # row_filter
             limit,
         )
+        # Apply column masking to result data.
+        if masking_directives and "data" in result:
+            from core.data_policies.masking import apply_masking
+            result_columns = [col["name"] for col in result.get("schema", [])]
+            result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")

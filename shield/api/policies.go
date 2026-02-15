@@ -63,6 +63,21 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		create.TablePattern = "*"
 	}
 
+	// Masking policy validation.
+	if create.PolicyType == "masking" {
+		if len(create.MaskingColumns) == 0 {
+			writeError(w, http.StatusBadRequest, "masking_columns required for masking policies")
+			return
+		}
+		validFunctions := map[string]bool{"redact": true, "hash": true, "nullify": true, "partial": true}
+		if !validFunctions[create.MaskingFunction] {
+			writeError(w, http.StatusBadRequest, "masking_function must be one of: redact, hash, nullify, partial")
+			return
+		}
+		// Force effect to 'allow' for masking policies (they don't block access).
+		create.Effect = "allow"
+	}
+
 	createdBy := UserIDFromContext(r.Context())
 	policy, err := s.policies.CreatePolicy(r.Context(), create, createdBy)
 	if err != nil {
@@ -71,6 +86,7 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cache.Invalidate()
+	s.maskingCache.Invalidate()
 	writeJSON(w, http.StatusCreated, policy)
 }
 
@@ -88,6 +104,15 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate masking fields if provided.
+	if update.MaskingFunction != nil {
+		validFunctions := map[string]bool{"redact": true, "hash": true, "nullify": true, "partial": true}
+		if !validFunctions[*update.MaskingFunction] {
+			writeError(w, http.StatusBadRequest, "masking_function must be one of: redact, hash, nullify, partial")
+			return
+		}
+	}
+
 	updatedBy := UserIDFromContext(r.Context())
 	policy, err := s.policies.UpdatePolicy(r.Context(), id, update, updatedBy)
 	if err != nil {
@@ -100,6 +125,7 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cache.Invalidate()
+	s.maskingCache.Invalidate()
 	writeJSON(w, http.StatusOK, policy)
 }
 
@@ -112,5 +138,6 @@ func (s *Server) handleDeletePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cache.Invalidate()
+	s.maskingCache.Invalidate()
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -2,6 +2,14 @@
  * Types for the Data Policies (Shield) module.
  */
 
+export type MaskingFunction = "redact" | "hash" | "nullify" | "partial";
+
+export interface MaskingConfig {
+  show_last?: number;
+  mask_char?: string;
+  hash_length?: number;
+}
+
 export interface PolicyPrincipal {
   id: number;
   policy_id: string;
@@ -21,6 +29,9 @@ export interface DataPolicy {
   priority: number;
   is_enabled: boolean;
   principals: PolicyPrincipal[];
+  masking_columns: string[];
+  masking_function?: MaskingFunction;
+  masking_config: MaskingConfig;
   created_by?: string;
   updated_by?: string;
   created_at: string;
@@ -30,7 +41,7 @@ export interface DataPolicy {
 export interface PolicyCreate {
   name: string;
   description?: string;
-  policy_type: "access";
+  policy_type: "access" | "masking";
   catalog_pattern: string;
   namespace_pattern: string;
   table_pattern: string;
@@ -39,6 +50,9 @@ export interface PolicyCreate {
   is_enabled: boolean;
   group_ids: string[];
   user_ids: string[];
+  masking_columns?: string[];
+  masking_function?: MaskingFunction;
+  masking_config?: MaskingConfig;
 }
 
 export interface PolicyUpdate {
@@ -52,6 +66,9 @@ export interface PolicyUpdate {
   is_enabled?: boolean;
   group_ids?: string[];
   user_ids?: string[];
+  masking_columns?: string[];
+  masking_function?: MaskingFunction;
+  masking_config?: MaskingConfig;
 }
 
 export interface AuditEntry {

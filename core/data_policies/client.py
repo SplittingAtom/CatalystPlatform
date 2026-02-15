@@ -12,6 +12,7 @@ from core.data_policies.models import (
     EvalRequest,
     EvalResponse,
     EvalResult,
+    MaskingDirective,
     PolicyCreate,
     PolicyUpdate,
     TableRef,
@@ -129,6 +130,50 @@ class ShieldClient:
             raise PermissionError(
                 f"Access denied to table(s): {denied_tables}. {reasons}"
             )
+
+    def evaluate_with_masking(
+        self,
+        user_id: str,
+        user_groups: list[str],
+        is_super_admin: bool,
+        table_identifiers: list[str],
+    ) -> tuple[list[EvalResult], list[MaskingDirective]]:
+        """Evaluate data policies and return both access results and masking directives.
+
+        Args:
+            user_id: UUID of the requesting user.
+            user_groups: List of group UUIDs the user belongs to.
+            is_super_admin: Whether the user is a super admin.
+            table_identifiers: List of table identifiers (catalog.namespace.table).
+
+        Returns:
+            Tuple of (access results, masking directives).
+        """
+        tables = []
+        for identifier in table_identifiers:
+            try:
+                tables.append(TableRef.from_identifier(identifier))
+            except ValueError:
+                logger.warning(f"Skipping invalid table identifier: {identifier}")
+                continue
+
+        if not tables:
+            return [], []
+
+        request = EvalRequest(
+            user_id=user_id,
+            user_groups=user_groups,
+            is_super_admin=is_super_admin,
+            tables=tables,
+        )
+
+        response = self._client.post(
+            "/evaluate",
+            json=request.model_dump(),
+        )
+        response.raise_for_status()
+        eval_response = EvalResponse.model_validate(response.json())
+        return eval_response.results, eval_response.masking
 
     # =========================================================================
     # Policy CRUD (Admin)

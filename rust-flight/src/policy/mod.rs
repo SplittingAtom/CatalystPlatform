@@ -3,12 +3,13 @@
 //! Calls the Shield microservice to evaluate data policies before query execution.
 //! When the Shield service is unavailable, queries are allowed (fail-open).
 
+pub mod masking;
 pub mod models;
 
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
-use models::{EvalRequest, EvalResponse, EvalResult, TableRef};
+use models::{EvalRequest, EvalResponse, EvalResult, MaskingDirective, TableRef};
 
 /// HTTP client for the Shield policy evaluation service.
 #[derive(Clone)]
@@ -55,7 +56,7 @@ impl ShieldClient {
                     denial_reason: None,
                 })
                 .collect();
-            return Ok(EvalResponse { results });
+            return Ok(EvalResponse { results, masking: vec![] });
         }
 
         let url = format!("{}/evaluate", self.base_url);
@@ -149,6 +150,61 @@ impl ShieldClient {
         Ok(())
     }
 
+    /// Evaluate data policies and return both access results and masking directives.
+    ///
+    /// If Shield is unreachable, returns allow-all with no masking (fail-open).
+    pub async fn evaluate_with_masking(
+        &self,
+        user_id: &str,
+        user_groups: &[String],
+        is_super_admin: bool,
+        table_identifiers: &[String],
+    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>)> {
+        if !self.enabled || table_identifiers.is_empty() {
+            let results: Vec<EvalResult> = table_identifiers
+                .iter()
+                .map(|id| EvalResult {
+                    table: id.clone(),
+                    allowed: true,
+                    matched_policy: None,
+                    denial_reason: None,
+                })
+                .collect();
+            return Ok((results, vec![]));
+        }
+
+        let tables: Vec<TableRef> = table_identifiers
+            .iter()
+            .filter_map(|id| {
+                let parts: Vec<&str> = id.split('.').collect();
+                if parts.len() == 3 {
+                    Some(TableRef {
+                        catalog: parts[0].to_string(),
+                        namespace: parts[1].to_string(),
+                        table: parts[2].to_string(),
+                    })
+                } else {
+                    warn!("Invalid table identifier for policy check: {}", id);
+                    None
+                }
+            })
+            .collect();
+
+        if tables.is_empty() {
+            return Ok((vec![], vec![]));
+        }
+
+        let request = EvalRequest {
+            user_id: user_id.to_string(),
+            user_groups: user_groups.to_vec(),
+            is_super_admin,
+            tables,
+        };
+
+        let response = self.evaluate(&request).await?;
+        Ok((response.results, response.masking))
+    }
+
     /// Generate an allow-all response (used for fail-open).
     fn allow_all_response(request: &EvalRequest) -> EvalResponse {
         let results = request
@@ -161,6 +217,6 @@ impl ShieldClient {
                 denial_reason: None,
             })
             .collect();
-        EvalResponse { results }
+        EvalResponse { results, masking: vec![] }
     }
 }

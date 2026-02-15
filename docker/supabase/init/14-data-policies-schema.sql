@@ -1,7 +1,8 @@
 -- Data Policies Schema (Catalyst Shield)
 -- Lightweight fine-grained access control for Iceberg tables.
 -- Phase 1: Table-level access control (allow/deny).
--- Future: Column masking, row filtering, tag-based ABAC.
+-- Phase 2: Column masking (redact/hash/nullify/partial).
+-- Future: Row filtering, tag-based ABAC.
 
 -- Use public schema for Catalyst app tables (auth schema is reserved for GoTrue)
 SET search_path TO public;
@@ -41,10 +42,24 @@ CREATE TABLE IF NOT EXISTS data_policies (
     priority INTEGER NOT NULL DEFAULT 0,  -- higher = evaluated first
     is_enabled BOOLEAN NOT NULL DEFAULT true,
 
+    -- Column masking (Phase 2)
+    masking_columns TEXT[] NOT NULL DEFAULT '{}',
+    masking_function VARCHAR(50),           -- redact, hash, nullify, partial
+    masking_config JSONB NOT NULL DEFAULT '{}',
+
     created_by UUID,
     updated_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    -- Masking policies must specify columns and function
+    CONSTRAINT chk_masking_fields CHECK (
+        policy_type != 'masking' OR (
+            array_length(masking_columns, 1) > 0
+            AND masking_function IS NOT NULL
+            AND masking_function IN ('redact', 'hash', 'nullify', 'partial')
+        )
+    )
 );
 
 -- ============================================================================

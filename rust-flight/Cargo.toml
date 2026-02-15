@@ -62,6 +62,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 anyhow = "1"
 thiserror = "1"
 
+# Hashing (for column masking)
+sha2 = "0.10"
+
 # Utilities
 bytes = "1"
 uuid = { version = "1", features = ["v4", "serde"] }

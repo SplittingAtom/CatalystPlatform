@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -25,7 +26,8 @@ func (s *PolicyStore) ListPolicies(ctx context.Context) ([]models.Policy, error)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
-		       is_enabled, created_by, updated_by, created_at, updated_at
+		       is_enabled, created_by, updated_by, created_at, updated_at,
+		       masking_columns, masking_function, masking_config
 		FROM data_policies
 		ORDER BY priority DESC, name
 	`)
@@ -47,23 +49,37 @@ func (s *PolicyStore) GetPolicy(ctx context.Context, id string) (*models.Policy,
 	row := s.pool.QueryRow(ctx, `
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
-		       is_enabled, created_by, updated_by, created_at, updated_at
+		       is_enabled, created_by, updated_by, created_at, updated_at,
+		       masking_columns, masking_function, masking_config
 		FROM data_policies
 		WHERE id = $1
 	`, id)
 
 	var p models.Policy
+	var maskingConfigJSON []byte
 	err := row.Scan(
 		&p.ID, &p.Name, &p.Description, &p.PolicyType,
 		&p.CatalogPattern, &p.NamespacePattern, &p.TablePattern,
 		&p.Effect, &p.Priority, &p.IsEnabled,
 		&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
+		&p.MaskingColumns, &p.MaskingFunction, &maskingConfigJSON,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("querying policy %s: %w", id, err)
+	}
+	if maskingConfigJSON != nil {
+		if uerr := json.Unmarshal(maskingConfigJSON, &p.MaskingConfig); uerr != nil {
+			p.MaskingConfig = map[string]interface{}{}
+		}
+	}
+	if p.MaskingColumns == nil {
+		p.MaskingColumns = []string{}
+	}
+	if p.MaskingConfig == nil {
+		p.MaskingConfig = map[string]interface{}{}
 	}
 
 	principals, err := s.getPrincipals(ctx, p.ID)
@@ -83,28 +99,60 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 	}
 	defer tx.Rollback(ctx)
 
+	// Marshal masking config to JSON.
+	maskingCols := create.MaskingColumns
+	if maskingCols == nil {
+		maskingCols = []string{}
+	}
+	var maskingConfigJSON []byte
+	if create.MaskingConfig != nil {
+		var merr error
+		maskingConfigJSON, merr = json.Marshal(create.MaskingConfig)
+		if merr != nil {
+			maskingConfigJSON = []byte("{}")
+		}
+	} else {
+		maskingConfigJSON = []byte("{}")
+	}
+
 	var p models.Policy
+	var returnedMaskingConfig []byte
 	err = tx.QueryRow(ctx, `
 		INSERT INTO data_policies
 			(name, description, policy_type, catalog_pattern,
 			 namespace_pattern, table_pattern, effect, priority,
-			 is_enabled, created_by, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+			 is_enabled, created_by, updated_by,
+			 masking_columns, masking_function, masking_config)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13)
 		RETURNING id, name, description, policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
-		          is_enabled, created_by, updated_by, created_at, updated_at
+		          is_enabled, created_by, updated_by, created_at, updated_at,
+		          masking_columns, masking_function, masking_config
 	`,
 		create.Name, create.Description, create.PolicyType,
 		create.CatalogPattern, create.NamespacePattern, create.TablePattern,
 		create.Effect, create.Priority, create.IsEnabled, createdBy,
+		maskingCols, create.MaskingFunction, maskingConfigJSON,
 	).Scan(
 		&p.ID, &p.Name, &p.Description, &p.PolicyType,
 		&p.CatalogPattern, &p.NamespacePattern, &p.TablePattern,
 		&p.Effect, &p.Priority, &p.IsEnabled,
 		&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
+		&p.MaskingColumns, &p.MaskingFunction, &returnedMaskingConfig,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("inserting policy: %w", err)
+	}
+	if returnedMaskingConfig != nil {
+		if uerr := json.Unmarshal(returnedMaskingConfig, &p.MaskingConfig); uerr != nil {
+			p.MaskingConfig = map[string]interface{}{}
+		}
+	}
+	if p.MaskingColumns == nil {
+		p.MaskingColumns = []string{}
+	}
+	if p.MaskingConfig == nil {
+		p.MaskingConfig = map[string]interface{}{}
 	}
 
 	principals, err := insertPrincipals(ctx, tx, p.ID, create.GroupIDs, create.UserIDs)
@@ -173,27 +221,60 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 		args = append(args, *update.IsEnabled)
 		argIdx++
 	}
+	if update.MaskingColumns != nil {
+		setClauses += fmt.Sprintf(", masking_columns = $%d", argIdx)
+		args = append(args, update.MaskingColumns)
+		argIdx++
+	}
+	if update.MaskingFunction != nil {
+		setClauses += fmt.Sprintf(", masking_function = $%d", argIdx)
+		args = append(args, *update.MaskingFunction)
+		argIdx++
+	}
+	if update.MaskingConfig != nil {
+		mcJSON, merr := json.Marshal(update.MaskingConfig)
+		if merr != nil {
+			mcJSON = []byte("{}")
+		}
+		setClauses += fmt.Sprintf(", masking_config = $%d", argIdx)
+		args = append(args, mcJSON)
+		argIdx++
+	}
 
 	query := fmt.Sprintf(`
 		UPDATE data_policies SET %s
 		WHERE id = $1
 		RETURNING id, name, description, policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
-		          is_enabled, created_by, updated_by, created_at, updated_at
+		          is_enabled, created_by, updated_by, created_at, updated_at,
+		          masking_columns, masking_function, masking_config
 	`, setClauses)
 
 	var p models.Policy
+	var maskingConfigJSON []byte
 	err = tx.QueryRow(ctx, query, args...).Scan(
 		&p.ID, &p.Name, &p.Description, &p.PolicyType,
 		&p.CatalogPattern, &p.NamespacePattern, &p.TablePattern,
 		&p.Effect, &p.Priority, &p.IsEnabled,
 		&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
+		&p.MaskingColumns, &p.MaskingFunction, &maskingConfigJSON,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("updating policy %s: %w", id, err)
+	}
+	if maskingConfigJSON != nil {
+		if uerr := json.Unmarshal(maskingConfigJSON, &p.MaskingConfig); uerr != nil {
+			p.MaskingConfig = map[string]interface{}{}
+		}
+	}
+	if p.MaskingColumns == nil {
+		p.MaskingColumns = []string{}
+	}
+	if p.MaskingConfig == nil {
+		p.MaskingConfig = map[string]interface{}{}
 	}
 
 	// Replace principals if either list is provided.
@@ -249,7 +330,8 @@ func (s *PolicyStore) GetEnabledPolicies(ctx context.Context) ([]models.Policy, 
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
-		       is_enabled, created_by, updated_by, created_at, updated_at
+		       is_enabled, created_by, updated_by, created_at, updated_at,
+		       masking_columns, masking_function, masking_config
 		FROM data_policies
 		WHERE is_enabled = true
 		ORDER BY priority DESC
@@ -272,14 +354,27 @@ func scanPolicies(rows pgx.Rows) ([]models.Policy, error) {
 	var policies []models.Policy
 	for rows.Next() {
 		var p models.Policy
+		var maskingConfigJSON []byte
 		err := rows.Scan(
 			&p.ID, &p.Name, &p.Description, &p.PolicyType,
 			&p.CatalogPattern, &p.NamespacePattern, &p.TablePattern,
 			&p.Effect, &p.Priority, &p.IsEnabled,
 			&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
+			&p.MaskingColumns, &p.MaskingFunction, &maskingConfigJSON,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scanning policy row: %w", err)
+		}
+		if maskingConfigJSON != nil {
+			if uerr := json.Unmarshal(maskingConfigJSON, &p.MaskingConfig); uerr != nil {
+				p.MaskingConfig = map[string]interface{}{}
+			}
+		}
+		if p.MaskingColumns == nil {
+			p.MaskingColumns = []string{}
+		}
+		if p.MaskingConfig == nil {
+			p.MaskingConfig = map[string]interface{}{}
 		}
 		policies = append(policies, p)
 	}
