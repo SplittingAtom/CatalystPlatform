@@ -1,6 +1,6 @@
 # Catalyst Operations Runbook
 
-**Last Updated:** 2026-02-05
+**Last Updated:** 2026-02-13
 **Source of Truth:** `docker-compose.yml`, `.env.example`, `docker/prometheus/alerts.yml`
 
 ---
@@ -181,12 +181,15 @@ docker compose up -d
 Schema init scripts are in:
 - `docker/postgres/init/` -- Iceberg Catalog DB
 - `docker/supabase/init/` -- Supabase App DB
-- `docker/supabase/migrations/` -- Incremental migrations
+- `docker/supabase/migrations/` -- Incremental migrations (e.g., `add_query_history.sql`)
 
 To apply new init scripts on an existing database, execute them manually:
 
 ```bash
-# App DB migration
+# App DB migration (example: query history)
+docker exec -i catalyst-supabase-db psql -U supabase -d supabase < docker/supabase/migrations/add_query_history.sql
+
+# App DB migration (generic)
 docker exec -i catalyst-supabase-db psql -U supabase -d supabase < docker/supabase/migrations/<migration>.sql
 
 # Catalog DB migration

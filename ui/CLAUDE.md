@@ -309,6 +309,24 @@ Auto-suggests joins based on column patterns:
 - Sanitizes identifiers to prevent SQL injection
 - Auto-adds `LIMIT 1000` for safety
 
+### SQL-to-Visual Parsing (`sql-to-visual.ts`)
+Reverse of `sql-generator.ts`. Parses SQL into `ParsedVisualQuery` using `node-sql-parser` (PostgreSQL mode).
+
+**Key function:** `parseSqlToVisual(sql: string): ParsedVisualQuery`
+
+**Architecture:**
+- Pure parsing logic (no React). Returns an intermediate `ParsedVisualQuery` representation
+- `visual-builder.tsx` exposes `loadFromSql(sql)` via `useImperativeHandle` which calls `parseSqlToVisual`, fetches table schemas in parallel, then builds and sets `VisualQueryState`
+
+**AST column handling:** `node-sql-parser` v5 produces nested `binary_expr` trees with `.` operators for 4-part column refs (`catalog.namespace.table.column`). The recursive `flattenDotExpr()` helper walks these trees to extract leaf values.
+
+**Bidirectional sync in `query-tab.tsx`:**
+- Visual→SQL: reads `visualBuilderRef.current.getGeneratedSql()` and sets it in the SQL editor
+- SQL→Visual: stores SQL in `pendingSqlForVisualRef`, then a `useEffect` calls `visualBuilderRef.current.loadFromSql()` after the Visual tab mounts (with `requestAnimationFrame` fallback for Radix Tabs remount timing)
+
+**Supported:** SELECT, FROM, JOIN (INNER/LEFT/RIGHT/FULL), WHERE, GROUP BY, ORDER BY, LIMIT, aggregate functions (COUNT/SUM/AVG/MIN/MAX/COUNT DISTINCT), table aliases
+**Skipped with warning:** Subqueries, HAVING, CTEs, window functions, CROSS JOIN, UNION/INTERSECT
+
 ### State Management
 ```typescript
 interface VisualQueryState {

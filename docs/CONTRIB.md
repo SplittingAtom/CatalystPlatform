@@ -1,6 +1,6 @@
 # Contributing to Catalyst
 
-**Last Updated:** 2026-02-05
+**Last Updated:** 2026-02-13
 **Source of Truth:** `package.json`, `.env.example`, `docker-compose.yml`, `requirements.txt`
 
 ---
@@ -167,6 +167,7 @@ npm run lint      # Lint check
 | `pytest tests/unit/` | Run unit tests |
 | `pytest tests/integration/` | Run integration tests |
 | `pytest tests/ --cov=api --cov=core --cov-report=term` | Run all tests with coverage |
+| `pytest tests/ -k "query_history"` | Run query history tests only |
 
 ### E2E Test Commands
 
@@ -238,6 +239,8 @@ Stores all platform data: configuration, users, roles, BI dashboards, gists, fun
 | `APP_DB_DATABASE` | No | `supabase` | Database name |
 | `APP_DB_USER` | No | `supabase` | Database user |
 | `APP_DB_PASSWORD` | Yes | `supabase_secret` | Database password |
+
+Stores: configuration, users, roles, BI dashboards, gists, functions, scheduler jobs, **query history**.
 
 ### DuckDB Query Engine
 
@@ -411,8 +414,8 @@ The `auth_enabled` feature flag is stored in the database. These variables confi
 ```
 catalyst/
 +-- api/                    # FastAPI backend (routes, middleware)
-+-- core/                   # Business logic (catalog, query, wrangling)
-+-- models/                 # Pydantic request/response models
++-- core/                   # Business logic (catalog, query, wrangling, query_history_repository)
++-- models/                 # Pydantic request/response models (including query_history)
 +-- config/                 # Settings module
 +-- ui/                     # Next.js 15 frontend
 |   +-- src/app/            # Pages and API routes
