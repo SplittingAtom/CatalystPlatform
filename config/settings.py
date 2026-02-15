@@ -401,6 +401,16 @@ class RustFlightConfig:
 
 
 @dataclass
+class FusionConfig:
+    """Fusion Tables configuration."""
+
+    hot_tier_base_path: str = os.getenv("FUSION_HOT_TIER_PATH", "data/fusion")
+    default_row_threshold: int = int(os.getenv("FUSION_ROW_THRESHOLD", "50000"))
+    default_time_threshold_hours: int = int(os.getenv("FUSION_TIME_THRESHOLD_HOURS", "6"))
+    default_target_file_size_mb: int = int(os.getenv("FUSION_TARGET_FILE_SIZE_MB", "128"))
+
+
+@dataclass
 class Settings:
     """Main settings container."""
 
@@ -416,6 +426,7 @@ class Settings:
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     flight: FlightConfig = field(default_factory=FlightConfig)
     rust_flight: RustFlightConfig = field(default_factory=RustFlightConfig)
+    fusion: FusionConfig = field(default_factory=FusionConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -996,3 +1007,14 @@ def is_rust_flight_enabled() -> bool:
         True if RUST_FLIGHT_ENABLED is true, False otherwise
     """
     return get_rust_flight_config().enabled
+
+
+def get_fusion_config() -> FusionConfig:
+    """
+    Get the Fusion Tables configuration.
+
+    Returns:
+        FusionConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.fusion
