@@ -57,6 +57,9 @@ tests/e2e/screenshots/
 *.log
 /tmp/
 
+# Rust
+rust-flight/target/
+
 # OS
 .DS_Store
 Thumbs.db
