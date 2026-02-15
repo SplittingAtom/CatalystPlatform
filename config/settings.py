@@ -103,17 +103,33 @@ class CorsConfig:
 
     @property
     def origins_list(self) -> list[str]:
-        """Get list of allowed origins."""
+        """Get list of allowed origins.
+
+        When allow_credentials is True, wildcard origins ("*") are rejected
+        per the CORS specification and explicit origins are used instead.
+        """
+        platform_url = os.getenv("PLATFORM_URL", "192.168.1.18")
+        default_origins = [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            f"http://{platform_url}:3000",
+        ]
+
         if not self.allowed_origins:
-            # Default to common development origins + platform URL
-            platform_url = os.getenv("PLATFORM_URL", "192.168.1.18")
-            return [
-                "http://localhost:3000",
-                "http://127.0.0.1:3000",
-                f"http://{platform_url}:3000",
-            ]
+            return default_origins
+
         if self.allowed_origins == "*":
+            if self.allow_credentials:
+                logger.warning(
+                    "CORS: Wildcard origins ('*') are not allowed when credentials "
+                    "are enabled. Falling back to default origins: %s. "
+                    "Set CORS_ALLOWED_ORIGINS to explicit origins or set "
+                    "CORS_ALLOW_CREDENTIALS=false to use wildcard.",
+                    default_origins,
+                )
+                return default_origins
             return ["*"]
+
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
 
 

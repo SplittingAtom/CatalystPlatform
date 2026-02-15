@@ -1,4 +1,4 @@
-"""Unit tests for CORS origin validation in auth middleware."""
+"""Unit tests for CORS origin validation in auth middleware and CorsConfig."""
 
 from unittest.mock import MagicMock, patch
 
@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.testclient import TestClient
 
 from api.middleware.auth import cors_error_response
+from config.settings import CorsConfig
 
 
 def _make_request(origin: str = None) -> Request:
@@ -95,3 +96,38 @@ class TestCorsErrorResponse:
 
         assert "Access-Control-Allow-Methods" in response.headers
         assert "Access-Control-Allow-Headers" in response.headers
+
+
+class TestCorsConfigOriginsList:
+    """Test CorsConfig.origins_list rejects wildcard when credentials are enabled."""
+
+    @patch.dict("os.environ", {"PLATFORM_URL": "10.0.0.1"}, clear=False)
+    def test_wildcard_with_credentials_falls_back_to_defaults(self):
+        config = CorsConfig(allowed_origins="*", allow_credentials=True)
+        origins = config.origins_list
+        assert "*" not in origins
+        assert "http://localhost:3000" in origins
+        assert "http://127.0.0.1:3000" in origins
+        assert "http://10.0.0.1:3000" in origins
+
+    def test_wildcard_without_credentials_allowed(self):
+        config = CorsConfig(allowed_origins="*", allow_credentials=False)
+        assert config.origins_list == ["*"]
+
+    @patch.dict("os.environ", {"PLATFORM_URL": "10.0.0.1"}, clear=False)
+    def test_empty_origins_returns_defaults(self):
+        config = CorsConfig(allowed_origins="", allow_credentials=True)
+        origins = config.origins_list
+        assert "http://localhost:3000" in origins
+        assert "http://10.0.0.1:3000" in origins
+
+    def test_explicit_origins_returned_as_list(self):
+        config = CorsConfig(
+            allowed_origins="https://app.example.com, https://other.example.com",
+            allow_credentials=True,
+        )
+        assert config.origins_list == ["https://app.example.com", "https://other.example.com"]
+
+    def test_single_origin(self):
+        config = CorsConfig(allowed_origins="https://app.example.com", allow_credentials=True)
+        assert config.origins_list == ["https://app.example.com"]

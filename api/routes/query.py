@@ -404,12 +404,11 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except RuntimeError as e:
-        # Table loading errors
         logger.error(f"Table loading error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
     except Exception as e:
         logger.error(f"Query error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
 
 
 def _execute_paginated_sql_sync(
@@ -531,10 +530,10 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
         return result
     except RuntimeError as e:
         logger.error(f"Paginated query failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
     except Exception as e:
         logger.error(f"Paginated query error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
 
 
 @router.post("/sql/column-stats")
@@ -601,10 +600,10 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
         return result
     except RuntimeError as e:
         logger.error(f"Column stats failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Column statistics computation failed due to a server error")
     except Exception as e:
         logger.error(f"Column stats error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="Column statistics computation failed. Check SQL syntax and column name.")
 
 
 def _execute_explain_sync(catalog: Catalog, sql: str, analyze: bool) -> dict:
@@ -691,10 +690,10 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
         return result
     except RuntimeError as e:
         logger.error(f"Explain failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Query plan generation failed due to a server error")
     except Exception as e:
         logger.error(f"Explain error: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="Query plan generation failed. Check SQL syntax and table references.")
 
 
 @router.post("")
@@ -732,7 +731,8 @@ async def execute_query(body: QueryRequest, request: Request):
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Query failed: {str(e)}")
+        logger.error(f"Table query failed for {body.table_identifier}: {e}")
+        raise HTTPException(status_code=404, detail=f"Query failed for table: {body.table_identifier}")
 
 
 @router.get("/{namespace:path}/{table_name}")
@@ -778,6 +778,7 @@ async def query_table_get(
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         return result
     except Exception as e:
+        logger.error(f"Table query GET failed for {table_identifier}: {e}")
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
@@ -800,6 +801,7 @@ async def get_row_count(namespace: str, table_name: str):
         )
         return {"count": count, "table": table_identifier}
     except Exception as e:
+        logger.error(f"Row count failed for {table_identifier}: {e}")
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
@@ -849,7 +851,8 @@ def _execute_ctas_sync(
     try:
         result_table = query_sql(catalog, sql)
     except Exception as e:
-        raise ValueError(f"Query execution failed: {str(e)}")
+        logger.error(f"CTAS source query failed: {e}")
+        raise ValueError("Source query execution failed. Check SQL syntax and table references.")
 
     if result_table.num_rows == 0:
         raise ValueError("Query returned no rows. Cannot create empty table.")
@@ -993,8 +996,8 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
         result = await loop.run_in_executor(_get_executor(), ctas_func)
         return result
     except ValueError as e:
-        # Validation or business logic errors
+        # Validation or business logic errors (safe to expose - these are user-facing messages)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"CTAS failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to create table: {str(e)}")
+        logger.error(f"CTAS failed for {request.target_table}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to create table due to a server error")

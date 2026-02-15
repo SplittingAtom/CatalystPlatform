@@ -90,17 +90,9 @@ app = FastAPI(
 )
 
 # Configure CORS from settings
+# CorsConfig.origins_list enforces that wildcard is rejected when credentials are enabled
 _settings = get_settings()
 _cors_origins = _settings.cors.origins_list
-
-# Note: When allow_credentials=True, origins cannot be ["*"] per CORS spec
-# If wildcard is needed without credentials, set CORS_ALLOW_CREDENTIALS=false
-if _cors_origins == ["*"] and _settings.cors.allow_credentials:
-    import logging
-    logging.warning(
-        "CORS: Wildcard origins with credentials is insecure. "
-        "Set CORS_ALLOWED_ORIGINS to specific origins for production."
-    )
 
 # Add security headers middleware (outermost after CORS, adds headers to all responses)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -222,7 +214,9 @@ def get_domain_info(domain: str):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        import logging as _logging
+        _logging.getLogger(__name__).error(f"Failed to get domain info for {domain}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve domain information")
 
 
 @app.get("/catalog/database/{domain}/{database}", tags=["Catalog"])
@@ -241,6 +235,8 @@ def get_database_info(domain: str, database: str, include_snapshots: bool = Fals
         info = catalog.get_database_info(domain, database, include_snapshots=include_snapshots)
         return info
     except Exception as e:
+        import logging as _logging
+        _logging.getLogger(__name__).error(f"Failed to get database info for {domain}.{database}: {e}")
         raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
 
 
@@ -253,6 +249,8 @@ def get_full_table_info(domain: str, database: str, table_name: str):
     try:
         return catalog.get_full_table_metadata(table_identifier)
     except Exception as e:
+        import logging as _logging
+        _logging.getLogger(__name__).error(f"Failed to get table metadata for {table_identifier}: {e}")
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
