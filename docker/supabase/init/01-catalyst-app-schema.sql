@@ -744,7 +744,7 @@ $$ LANGUAGE plpgsql;
 
 DO $$ BEGIN
     CREATE TYPE job_type AS ENUM (
-        'pipeline', 'ingestion', 'query', 'script'
+        'pipeline', 'ingestion', 'query', 'script', 'fusion_compaction'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;
