@@ -218,6 +218,8 @@ fn arrow_type_to_string(data_type: &arrow::datatypes::DataType) -> String {
         DataType::LargeBinary => "binary".to_string(),
         DataType::Utf8 => "string".to_string(),
         DataType::LargeUtf8 => "string".to_string(),
+        DataType::Utf8View => "string".to_string(),
+        DataType::BinaryView => "binary".to_string(),
         DataType::List(_) => "list".to_string(),
         DataType::FixedSizeList(_, _) => "list".to_string(),
         DataType::LargeList(_) => "list".to_string(),
@@ -376,6 +378,16 @@ fn array_to_json_values(
         }
         DataType::LargeUtf8 => {
             let arr = array.as_any().downcast_ref::<LargeStringArray>().unwrap();
+            for i in 0..len {
+                if arr.is_null(i) {
+                    values.push(Value::Null);
+                } else {
+                    values.push(Value::String(arr.value(i).to_string()));
+                }
+            }
+        }
+        DataType::Utf8View => {
+            let arr = array.as_any().downcast_ref::<StringViewArray>().unwrap();
             for i in 0..len {
                 if arr.is_null(i) {
                     values.push(Value::Null);

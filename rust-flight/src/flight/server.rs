@@ -69,6 +69,21 @@ impl FlightServer {
         })
     }
 
+    /// Create a Flight server with pre-created shared resources.
+    pub fn with_shared(
+        config: Config,
+        catalog_client: Arc<RestCatalogClient>,
+        query_executor: Arc<RwLock<QueryExecutor>>,
+        jwt_validator: Option<JwtValidator>,
+    ) -> Self {
+        Self {
+            config,
+            catalog_client,
+            query_executor,
+            jwt_validator,
+        }
+    }
+
     /// Start the Flight server.
     pub async fn serve(self, addr: &str) -> Result<()> {
         let addr = addr.parse().context("Invalid server address")?;

@@ -59,8 +59,8 @@ RUN chown -R catalyst:catalyst /app
 
 USER catalyst
 
-# Expose Flight port
-EXPOSE 8816
+# Expose Flight (gRPC) and HTTP ports
+EXPOSE 8816 8817
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
@@ -69,6 +69,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # Environment variables with defaults
 ENV FLIGHT_RUST_HOST=0.0.0.0
 ENV FLIGHT_RUST_PORT=8816
+ENV FLIGHT_HTTP_PORT=8817
 ENV ICEBERG_REST_URI=http://api:8000/v1/catalyst
 ENV RUST_LOG=info,catalyst_flight_rust=debug
 
