@@ -1160,9 +1160,9 @@ curl -X PUT http://192.168.1.18:8000/tables/baseball/bronze/batting/data \
   }'
 ```
 
-## Catalog
+## Neutron Catalog
 
-Catalog endpoints provide metadata about domains, databases, and tables. These endpoints automatically resolve the correct S3 bucket credentials based on the namespace's quality tier (bronze/silver/gold).
+Catalyst Neutron catalog endpoints provide metadata about domains, databases, and tables. These endpoints automatically resolve the correct S3 bucket credentials based on the namespace's quality tier (bronze/silver/gold).
 
 ### GET /catalog/tree
 Get full catalog hierarchy as a tree structure.

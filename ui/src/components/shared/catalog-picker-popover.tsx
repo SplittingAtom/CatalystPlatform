@@ -178,7 +178,7 @@ export function CatalogPickerPopover({
         <div className="max-h-64 overflow-y-auto p-1">
           {error && (
             <div className="p-2 text-sm text-red-500">
-              Failed to load catalog: {error}
+              Failed to load Neutron catalog: {error}
             </div>
           )}
           {loading && (

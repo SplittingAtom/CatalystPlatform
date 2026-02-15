@@ -139,7 +139,7 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 - `GET /info` - Platform info
 - `GET /auth/status` - Auth configuration
 
-### Catalog Module (catalog)
+### Neutron Catalog Module (catalog)
 | Access | Endpoints |
 |--------|-----------|
 | `reader` | `GET /namespaces`, `GET /tables`, `GET /tables/{ns}`, `GET /tables/{ns}/{tbl}/schema`, `GET /tables/{ns}/{tbl}/metadata`, `GET /tables/{ns}/{tbl}/snapshots` |
@@ -549,7 +549,7 @@ When the `auth_enabled` feature flag is enabled, each API module can be configur
 
 | Module | Description | Can be Public? |
 |--------|-------------|----------------|
-| `catalog` | Browse and manage data catalog | Yes |
+| `catalog` | Neutron — Browse and manage Iceberg catalog | Yes |
 | `ingestion` | Import data files | Yes |
 | `wrangling` | Transform data with pipelines | Yes |
 | `query` | Execute SQL queries | Yes |

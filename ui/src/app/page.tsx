@@ -327,7 +327,7 @@ export default function Home() {
                 {canRead("catalog") && (
                   <TabsTrigger value="catalog" className="flex items-center gap-2">
                     <Database className="h-4 w-4" />
-                    <span className="hidden lg:inline">Catalog</span>
+                    <span className="hidden lg:inline">Neutron</span>
                   </TabsTrigger>
                 )}
                 {canRead("logs") && (

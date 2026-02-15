@@ -15,7 +15,7 @@ export const MODULES: Module[] = [
 export const ACCESS_LEVELS: AccessLevel[] = ["none", "reader", "contributor"];
 
 export const MODULE_DISPLAY_NAMES: Record<Module, string> = {
-  catalog: "Catalog",
+  catalog: "Neutron",
   ingestion: "Ingestion",
   wrangling: "Wrangling",
   query: "Query",

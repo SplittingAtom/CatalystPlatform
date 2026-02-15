@@ -15,7 +15,7 @@ source "$(dirname "$0")/_common.sh"
 usage() {
     echo "Usage: catalog.sh [catalog] [namespace] [table]"
     echo ""
-    echo "Browse the Catalyst data catalog progressively."
+    echo "Browse the Catalyst Neutron catalog progressively."
     echo ""
     echo "Arguments:"
     echo "  (none)                     Show full catalog tree"

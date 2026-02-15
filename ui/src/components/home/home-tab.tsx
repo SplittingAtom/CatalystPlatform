@@ -129,8 +129,8 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
   }> = [
     {
       id: "catalog",
-      title: "Catalog",
-      description: "Browse databases, schemas, and tables in your data lake",
+      title: "Neutron",
+      description: "Explore your Iceberg catalog — databases, schemas, and tables",
       icon: <Database className="h-5 w-5" />,
       module: "catalog",
     },

@@ -218,7 +218,7 @@ export function CatalogBackupDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FileArchive className="h-5 w-5" />
-            Catalog Backup & Restore
+            Neutron Backup & Restore
           </DialogTitle>
           <DialogDescription>
             Create password-protected backups of storage bucket configurations

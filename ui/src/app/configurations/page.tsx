@@ -281,10 +281,10 @@ export default function ConfigurationsPage() {
                     <div>
                       <CardTitle className="flex items-center gap-2">
                         <Database className="h-5 w-5" />
-                        Iceberg Catalog Configuration
+                        Neutron Catalog Configuration
                       </CardTitle>
                       <CardDescription>
-                        Configure the Apache Iceberg catalog for metadata management.
+                        Configure the Catalyst Neutron Iceberg catalog for metadata management.
                       </CardDescription>
                     </div>
                     <Button

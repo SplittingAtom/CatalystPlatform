@@ -343,7 +343,7 @@ Built-in Polars-based data preparation with:
 > "Self-hosted Iceberg catalog with integrated data platform"
 
 ### Target Positioning
-> "The intelligent enterprise data catalog—with all the features of AWS Glue, none of the vendor lock-in"
+> "Catalyst Neutron — The self-healing Iceberg catalog with tier-based storage routing. Enterprise power, startup simplicity."
 
 ### Key Messages by Audience
 

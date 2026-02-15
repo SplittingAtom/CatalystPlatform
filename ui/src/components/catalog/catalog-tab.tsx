@@ -390,7 +390,7 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
         <CardHeader className="flex-shrink-0">
           <CardTitle className="flex items-center gap-2">
             <Database className="h-5 w-5" />
-            Catalog
+            Neutron
           </CardTitle>
           <CardDescription>Browse catalogs, namespaces, and tables</CardDescription>
         </CardHeader>
@@ -399,7 +399,7 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
           <div className="relative flex-shrink-0">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search catalog..."
+              placeholder="Search Neutron..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-8 h-9 text-sm"
@@ -541,11 +541,11 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
             {selection.type === "none" && "Select an item"}
           </CardTitle>
           <CardDescription>
-            {selection.type === "catalog" && "Catalog overview and namespaces"}
+            {selection.type === "catalog" && "Neutron catalog overview and namespaces"}
             {selection.type === "namespace" && "Namespace tables and views"}
             {selection.type === "table" && "Iceberg table metadata"}
             {selection.type === "view" && "Saved SQL view"}
-            {selection.type === "none" && "Click on a catalog, namespace, or table to view details"}
+            {selection.type === "none" && "Select an item from the Neutron catalog tree"}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex-1 overflow-auto">
@@ -553,7 +553,7 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
             <DetailPanelSkeleton />
           ) : selection.type === "none" ? (
             <div className="text-center py-12 text-muted-foreground">
-              Select a catalog, namespace, or table from the tree to view its metadata.
+              Select a catalog, namespace, or table from the Neutron tree to view its metadata.
             </div>
           ) : selection.type === "catalog" && catalogInfo ? (
             <CatalogPanel info={catalogInfo} tree={tree} storage={catalogStorage} storageLoading={storageLoading} />

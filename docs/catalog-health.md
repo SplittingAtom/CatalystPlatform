@@ -1,6 +1,6 @@
-# Catalog Health Checks & Auto-Repair
+# Neutron Catalog Health Checks & Auto-Repair
 
-Catalyst includes a comprehensive health monitoring system for the Iceberg catalog with automated issue detection and optional repair capabilities.
+Catalyst Neutron includes a comprehensive health monitoring system for the Iceberg catalog with automated issue detection and optional repair capabilities.
 
 ## Overview
 

@@ -73,8 +73,8 @@ export interface ModuleMetadata {
  */
 export const MODULE_METADATA: Record<string, ModuleMetadata> = {
   catalog: {
-    label: "Catalog",
-    description: "Browse and manage data catalog, tables, and schemas",
+    label: "Neutron",
+    description: "Browse and manage your Iceberg catalog, tables, and schemas",
     icon: "Database",
     isProtected: false,
   },
