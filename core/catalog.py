@@ -764,10 +764,31 @@ class Catalog:
                     # Get namespace properties to extract quality tier
                     props = self.get_namespace_properties(namespace)
                     quality = props.get("quality", "bronze")
-                    tree[catalog_name]["namespaces"][namespace_name] = {"tables": [], "quality": quality}
+                    tree[catalog_name]["namespaces"][namespace_name] = {"tables": [], "quality": quality, "fusionTables": []}
 
                 tables = self.list_tables(namespace)
                 tree[catalog_name]["namespaces"][namespace_name]["tables"] = tables
+
+        # Annotate fusion tables
+        try:
+            from config.settings import get_catalog_db_uri
+
+            uri = get_catalog_db_uri()
+            if uri:
+                from core.fusion_repository import FusionRepository
+
+                repo = FusionRepository(uri)
+                for ident in repo.list_all_identifiers():
+                    parts = ident.split(".")
+                    if len(parts) == 3:
+                        cat, ns, tbl = parts
+                        if cat in tree and ns in tree[cat]["namespaces"]:
+                            ns_node = tree[cat]["namespaces"][ns]
+                            ns_node.setdefault("fusionTables", [])
+                            if tbl in ns_node["tables"]:
+                                ns_node["fusionTables"].append(tbl)
+        except Exception as e:
+            logger.debug(f"Could not annotate fusion tables: {e}")
 
         return tree
 

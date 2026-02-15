@@ -286,6 +286,50 @@ def _get_available_views() -> dict[str, str]:
         return {}
 
 
+def _get_fusion_identifiers() -> dict[str, str]:
+    """Get fusion table identifiers and hot tier paths. Returns empty dict on error."""
+    try:
+        from config.settings import get_catalog_db_uri, is_feature_enabled
+
+        if not is_feature_enabled("fusion_enabled"):
+            return {}
+        uri = get_catalog_db_uri()
+        if not uri:
+            return {}
+        from core.fusion_repository import FusionRepository
+
+        repo = FusionRepository(uri)
+        return {k.lower(): v for k, v in repo.list_all_identifiers().items()}
+    except Exception as e:
+        logger.debug(f"Could not load fusion identifiers: {e}")
+        return {}
+
+
+def _align_arrow_schema(hot_table: pa.Table, target_schema: pa.Schema) -> pa.Table:
+    """Align hot tier Arrow schema to match cold tier.
+
+    Reorders columns, fills missing columns with nulls, and casts types
+    to match the target (cold tier) schema.
+    """
+    columns = []
+    for field in target_schema:
+        if field.name in hot_table.column_names:
+            col = hot_table.column(field.name)
+            if col.type != field.type:
+                try:
+                    col = col.cast(field.type)
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to cast column {field.name} from {col.type} to "
+                        f"{field.type}, filling with NULLs: {e}"
+                    )
+                    col = pa.nulls(hot_table.num_rows, type=field.type)
+            columns.append(col)
+        else:
+            columns.append(pa.nulls(hot_table.num_rows, type=field.type))
+    return pa.table(columns, schema=target_schema)
+
+
 def _expand_view_references(sql: str, available_views: dict[str, str]) -> tuple[str, set[str]]:
     """
     Expand view references in SQL to their underlying SQL as CTEs.
@@ -436,6 +480,9 @@ def _setup_duckdb_with_tables(
             except Exception as e:
                 logger.warning(f"Error enumerating catalog tables: {e}")
 
+        # Load fusion table identifiers for hot tier merging
+        fusion_identifiers = _get_fusion_identifiers()
+
         created_databases: set[str] = set()
         created_schemas: set[str] = set()
 
@@ -481,6 +528,30 @@ def _setup_duckdb_with_tables(
                 )
                 con.execute(f"DROP VIEW {temp_name}")
                 logger.debug(f"Registered {full_table_name} with DuckDB")
+
+                # Merge hot tier data if this is a fusion table
+                if full_table_name.lower() in fusion_identifiers:
+                    try:
+                        hot_path = fusion_identifiers[full_table_name.lower()]
+                        from core.fusion_hot_tier import FusionHotTier
+
+                        ht = FusionHotTier(hot_path)
+                        hot_arrow = ht.read_all_as_arrow()
+                        if hot_arrow.num_rows > 0:
+                            hot_arrow = _align_arrow_schema(hot_arrow, arrow_table.schema)
+                            hot_temp = f"_hot_{db_name}_{schema_name}_{table_name}"
+                            con.register(hot_temp, hot_arrow)
+                            con.execute(
+                                f'CREATE OR REPLACE TABLE "{db_name}"."{schema_name}"."{table_name}" AS '
+                                f'SELECT * FROM "{db_name}"."{schema_name}"."{table_name}" '
+                                f'UNION ALL SELECT * FROM "{hot_temp}"'
+                            )
+                            con.execute(f'DROP VIEW IF EXISTS "{hot_temp}"')
+                            logger.info(
+                                f"Fusion merge: {full_table_name} += {hot_arrow.num_rows} hot rows"
+                            )
+                    except Exception as e:
+                        logger.warning(f"Hot tier merge failed for {full_table_name}: {e}")
             except Exception as e:
                 logger.error(f"Failed to load table {full_table_name}: {e}")
                 raise RuntimeError(f"Failed to load table {full_table_name}: {e}")

@@ -240,6 +240,22 @@ class FusionRepository(BaseRepository):
                 ),
             )
 
+    def list_all_identifiers(self) -> dict[str, str]:
+        """Return dict mapping 'catalog.namespace.table' -> hot_tier_path.
+
+        Lightweight query used by the query engine to detect which tables
+        have a Fusion hot tier that needs merging.
+        """
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT catalog_name, namespace, table_name, hot_tier_path FROM fusion_tables"
+            )
+            result = {}
+            for row in cursor.fetchall():
+                key = f"{row['catalog_name']}.{row['namespace']}.{row['table_name']}"
+                result[key] = row["hot_tier_path"]
+            return result
+
     def get_compaction_history(self, fusion_table_id: UUID, limit: int = 20) -> list[CompactionHistoryItem]:
         """Get compaction history for a Fusion Table."""
         with self._get_cursor() as cursor:

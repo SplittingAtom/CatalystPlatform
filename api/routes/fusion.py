@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pyarrow as pa
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from api.middleware.auth import get_current_user
 from config.settings import get_app_db_uri, get_catalog_db_uri, get_fusion_config
@@ -309,6 +310,59 @@ def get_compaction_history(
         raise HTTPException(status_code=404, detail=f"Fusion table not found: {fusion_id}")
 
     return repo.get_compaction_history(fusion_id, limit)
+
+
+# ============================================================================
+# Hot-Data (Arrow IPC)
+# ============================================================================
+
+
+@router.get("/tables/{catalog}/{namespace}/{table}/hot-data")
+def get_hot_data(
+    catalog: str,
+    namespace: str,
+    table: str,
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_fusion_enabled),
+):
+    """Return hot tier data as Arrow IPC stream bytes.
+
+    Used by external consumers (e.g. Rust Flight server) to read hot tier
+    data for a fusion table without needing direct DuckDB file access.
+
+    Returns:
+        200 with application/vnd.apache.arrow.stream body + X-Arrow-Row-Count header
+        204 if hot tier is empty
+        404 if not a fusion table
+    """
+    repo = get_repository()
+    fusion_table = repo.get_by_identifier(catalog, namespace, table)
+    if not fusion_table:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No fusion table found for {catalog}.{namespace}.{table}",
+        )
+
+    hot_tier = FusionHotTier(fusion_table.hot_tier_path)
+    try:
+        arrow_table = hot_tier.read_all_as_arrow()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read hot tier: {e}")
+
+    if arrow_table.num_rows == 0:
+        return Response(status_code=204)
+
+    # Serialize to Arrow IPC stream format
+    sink = pa.BufferOutputStream()
+    writer = pa.ipc.new_stream(sink, arrow_table.schema)
+    writer.write_table(arrow_table)
+    writer.close()
+
+    return Response(
+        content=bytes(sink.getvalue()),
+        media_type="application/vnd.apache.arrow.stream",
+        headers={"X-Arrow-Row-Count": str(arrow_table.num_rows)},
+    )
 
 
 # ============================================================================
