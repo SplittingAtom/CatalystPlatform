@@ -99,11 +99,11 @@ class PolicyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
     policy_type: str = "access"
-    catalog_pattern: str = "*"
-    namespace_pattern: str = "*"
-    table_pattern: str = "*"
+    catalog_pattern: str = Field(default="*", max_length=255)
+    namespace_pattern: str = Field(default="*", max_length=255)
+    table_pattern: str = Field(default="*", max_length=255)
     effect: str = "deny"
-    priority: int = 0
+    priority: int = Field(default=0, ge=0, le=1000000)
     is_enabled: bool = True
     group_ids: list[str] = Field(default_factory=list)
     user_ids: list[str] = Field(default_factory=list)
@@ -116,12 +116,20 @@ class PolicyCreate(BaseModel):
         if self.policy_type == "masking":
             if not self.masking_columns:
                 raise ValueError("masking_columns required for masking policies")
+            if len(self.masking_columns) > 100:
+                raise ValueError("too many masking columns (max 100)")
             valid = {"redact", "hash", "nullify", "partial"}
             if self.masking_function not in valid:
                 raise ValueError(
                     f"masking_function must be one of: {', '.join(sorted(valid))}"
                 )
             self.effect = "allow"
+        else:
+            # Access policies should not have masking fields.
+            if self.masking_columns:
+                raise ValueError("masking_columns not allowed for access policies")
+            if self.masking_function:
+                raise ValueError("masking_function not allowed for access policies")
         return self
 
 

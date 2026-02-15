@@ -12,6 +12,7 @@ const maxMaskingCacheEntries = 10000
 type maskingCacheEntry struct {
 	directives []models.MaskingDirective
 	expiresAt  time.Time
+	lastAccess time.Time
 }
 
 // MaskingCache is an LRU-like cache with TTL for masking directives.
@@ -33,15 +34,27 @@ func NewMaskingCache(ttlSeconds int) *MaskingCache {
 // Get retrieves cached masking directives if they exist and have not expired.
 func (c *MaskingCache) Get(key string) ([]models.MaskingDirective, bool) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-
 	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+
 	if !ok {
 		return nil, false
 	}
+
 	if time.Now().After(entry.expiresAt) {
+		// Remove expired entry to prevent unbounded memory growth.
+		c.mu.Lock()
+		delete(c.entries, key)
+		c.mu.Unlock()
 		return nil, false
 	}
+
+	// Update last access time for LRU eviction.
+	c.mu.Lock()
+	entry.lastAccess = time.Now()
+	c.entries[key] = entry
+	c.mu.Unlock()
+
 	return entry.directives, true
 }
 
@@ -50,19 +63,32 @@ func (c *MaskingCache) Set(key string, directives []models.MaskingDirective) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	now := time.Now()
+
 	if len(c.entries) >= maxMaskingCacheEntries {
 		c.purgeExpiredLocked()
 	}
+	// Evict least-recently-used entry if still at capacity.
 	if len(c.entries) >= maxMaskingCacheEntries {
-		for k := range c.entries {
-			delete(c.entries, k)
-			break
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range c.entries {
+			if first || v.lastAccess.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.lastAccess
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(c.entries, oldestKey)
 		}
 	}
 
 	c.entries[key] = maskingCacheEntry{
 		directives: directives,
-		expiresAt:  time.Now().Add(c.ttl),
+		expiresAt:  now.Add(c.ttl),
+		lastAccess: now,
 	}
 }
 

@@ -2,12 +2,17 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"regexp"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/catalyst/shield/models"
 )
+
+// validColumnName allows alphanumeric, underscores, and dots (for qualified names).
+var validColumnName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.]*$`)
 
 func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 	policies, err := s.policies.ListPolicies(r.Context())
@@ -53,6 +58,10 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "effect must be 'allow' or 'deny'")
 		return
 	}
+	if create.Priority < 0 || create.Priority > 1000000 {
+		writeError(w, http.StatusBadRequest, "priority must be between 0 and 1000000")
+		return
+	}
 	if create.CatalogPattern == "" {
 		create.CatalogPattern = "*"
 	}
@@ -68,6 +77,20 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		if len(create.MaskingColumns) == 0 {
 			writeError(w, http.StatusBadRequest, "masking_columns required for masking policies")
 			return
+		}
+		if len(create.MaskingColumns) > 100 {
+			writeError(w, http.StatusBadRequest, "too many masking columns (max 100)")
+			return
+		}
+		for _, col := range create.MaskingColumns {
+			if len(col) == 0 || len(col) > 255 {
+				writeError(w, http.StatusBadRequest, "masking column name must be 1-255 characters")
+				return
+			}
+			if !validColumnName.MatchString(col) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid masking column name: %s", col))
+				return
+			}
 		}
 		validFunctions := map[string]bool{"redact": true, "hash": true, "nullify": true, "partial": true}
 		if !validFunctions[create.MaskingFunction] {
@@ -103,21 +126,26 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "effect must be 'allow' or 'deny'")
 		return
 	}
+	if update.Priority != nil && (*update.Priority < 0 || *update.Priority > 1000000) {
+		writeError(w, http.StatusBadRequest, "priority must be between 0 and 1000000")
+		return
+	}
 
-	// Block policy_type changes — create a new policy instead.
-	if update.PolicyType != nil {
-		existing, err := s.policies.GetPolicy(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to get policy: "+err.Error())
+	// Validate masking column names if provided.
+	if update.MaskingColumns != nil {
+		if len(update.MaskingColumns) > 100 {
+			writeError(w, http.StatusBadRequest, "too many masking columns (max 100)")
 			return
 		}
-		if existing == nil {
-			writeError(w, http.StatusNotFound, "policy not found")
-			return
-		}
-		if *update.PolicyType != existing.PolicyType {
-			writeError(w, http.StatusBadRequest, "cannot change policy_type after creation; delete and recreate instead")
-			return
+		for _, col := range update.MaskingColumns {
+			if len(col) == 0 || len(col) > 255 {
+				writeError(w, http.StatusBadRequest, "masking column name must be 1-255 characters")
+				return
+			}
+			if !validColumnName.MatchString(col) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid masking column name: %s", col))
+				return
+			}
 		}
 	}
 
@@ -130,10 +158,24 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Force effect to 'allow' for masking policies.
-	if update.Effect != nil {
-		existing, lookupErr := s.policies.GetPolicy(r.Context(), id)
-		if lookupErr == nil && existing != nil && existing.PolicyType == "masking" {
+	// Fetch existing policy once for policy_type and effect validation.
+	if update.PolicyType != nil || update.Effect != nil {
+		existing, err := s.policies.GetPolicy(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to get policy: "+err.Error())
+			return
+		}
+		if existing == nil {
+			writeError(w, http.StatusNotFound, "policy not found")
+			return
+		}
+		// Block policy_type changes — create a new policy instead.
+		if update.PolicyType != nil && *update.PolicyType != existing.PolicyType {
+			writeError(w, http.StatusBadRequest, "cannot change policy_type after creation; delete and recreate instead")
+			return
+		}
+		// Force effect to 'allow' for masking policies.
+		if update.Effect != nil && existing.PolicyType == "masking" {
 			allow := "allow"
 			update.Effect = &allow
 		}

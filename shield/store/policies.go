@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/catalyst/shield/models"
 )
+
+// txTimeout is the maximum duration for a policy CRUD transaction.
+const txTimeout = 10 * time.Second
 
 // PolicyStore provides CRUD operations for policies backed by PostgreSQL.
 type PolicyStore struct {
@@ -93,11 +97,14 @@ func (s *PolicyStore) GetPolicy(ctx context.Context, id string) (*models.Policy,
 
 // CreatePolicy inserts a new policy and its principals in a transaction.
 func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCreate, createdBy string) (*models.Policy, error) {
-	tx, err := s.pool.Begin(ctx)
+	txCtx, cancel := context.WithTimeout(ctx, txTimeout)
+	defer cancel()
+
+	tx, err := s.pool.Begin(txCtx)
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(txCtx)
 
 	// Marshal masking config to JSON.
 	maskingCols := create.MaskingColumns
@@ -117,7 +124,7 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 
 	var p models.Policy
 	var returnedMaskingConfig []byte
-	err = tx.QueryRow(ctx, `
+	err = tx.QueryRow(txCtx, `
 		INSERT INTO data_policies
 			(name, description, policy_type, catalog_pattern,
 			 namespace_pattern, table_pattern, effect, priority,
@@ -155,13 +162,13 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 		p.MaskingConfig = map[string]interface{}{}
 	}
 
-	principals, err := insertPrincipals(ctx, tx, p.ID, create.GroupIDs, create.UserIDs)
+	principals, err := insertPrincipals(txCtx, tx, p.ID, create.GroupIDs, create.UserIDs)
 	if err != nil {
 		return nil, err
 	}
 	p.Principals = principals
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(txCtx); err != nil {
 		return nil, fmt.Errorf("committing transaction: %w", err)
 	}
 
@@ -170,11 +177,14 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 
 // UpdatePolicy partially updates a policy and replaces its principals.
 func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models.PolicyUpdate, updatedBy string) (*models.Policy, error) {
-	tx, err := s.pool.Begin(ctx)
+	txCtx, cancel := context.WithTimeout(ctx, txTimeout)
+	defer cancel()
+
+	tx, err := s.pool.Begin(txCtx)
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(txCtx)
 
 	// Build dynamic SET clauses.
 	setClauses := "updated_by = $2, updated_at = NOW()"
@@ -241,6 +251,8 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 		argIdx++
 	}
 
+	// SECURITY: setClauses contains only hardcoded column names with parameterized
+	// values ($N placeholders). Never interpolate user input into setClauses.
 	query := fmt.Sprintf(`
 		UPDATE data_policies SET %s
 		WHERE id = $1
@@ -252,7 +264,7 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 
 	var p models.Policy
 	var maskingConfigJSON []byte
-	err = tx.QueryRow(ctx, query, args...).Scan(
+	err = tx.QueryRow(txCtx, query, args...).Scan(
 		&p.ID, &p.Name, &p.Description, &p.PolicyType,
 		&p.CatalogPattern, &p.NamespacePattern, &p.TablePattern,
 		&p.Effect, &p.Priority, &p.IsEnabled,
@@ -279,7 +291,7 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 
 	// Replace principals if either list is provided.
 	if update.GroupIDs != nil || update.UserIDs != nil {
-		_, err = tx.Exec(ctx, `DELETE FROM policy_principals WHERE policy_id = $1`, id)
+		_, err = tx.Exec(txCtx, `DELETE FROM policy_principals WHERE policy_id = $1`, id)
 		if err != nil {
 			return nil, fmt.Errorf("deleting old principals: %w", err)
 		}
@@ -293,20 +305,20 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 			userIDs = []string{}
 		}
 
-		principals, err := insertPrincipals(ctx, tx, p.ID, groupIDs, userIDs)
+		principals, err := insertPrincipals(txCtx, tx, p.ID, groupIDs, userIDs)
 		if err != nil {
 			return nil, err
 		}
 		p.Principals = principals
 	} else {
-		principals, err := getPrincipalsTx(ctx, tx, p.ID)
+		principals, err := getPrincipalsTx(txCtx, tx, p.ID)
 		if err != nil {
 			return nil, err
 		}
 		p.Principals = principals
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(txCtx); err != nil {
 		return nil, fmt.Errorf("committing transaction: %w", err)
 	}
 

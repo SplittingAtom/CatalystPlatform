@@ -159,10 +159,20 @@ impl FlightServiceImpl {
         Ok(self.extract_token(request))
     }
 
+    /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
+    const MAX_QUERY_LENGTH: usize = 100_000;
+
     /// Parse SQL query from a ticket.
     fn parse_sql_ticket(ticket: &Ticket) -> Result<String, Status> {
         let ticket_str = std::str::from_utf8(&ticket.ticket)
             .map_err(|_| Status::invalid_argument("Invalid ticket encoding"))?;
+
+        // Check query length (consistent with HTTP endpoint limit).
+        if ticket_str.len() > Self::MAX_QUERY_LENGTH {
+            return Err(Status::invalid_argument(format!(
+                "Query exceeds maximum length ({} bytes)", Self::MAX_QUERY_LENGTH
+            )));
+        }
 
         // Support both "sql:SELECT ..." and plain SQL
         let sql = if let Some(sql) = ticket_str.strip_prefix("sql:") {

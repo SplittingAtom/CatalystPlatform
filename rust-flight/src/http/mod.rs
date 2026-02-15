@@ -595,7 +595,8 @@ async fn execute_sql(
 
     // Convert Arrow batches to columnar JSON
     let mut schema = Vec::new();
-    let mut data: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+    let col_count = batches.first().map(|b| b.num_columns()).unwrap_or(0);
+    let mut data: HashMap<String, Vec<serde_json::Value>> = HashMap::with_capacity(col_count);
     let mut row_count = 0;
 
     // Extract schema from first batch

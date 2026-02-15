@@ -10,13 +10,11 @@ ALTER TABLE data_policies ADD COLUMN IF NOT EXISTS masking_config JSONB NOT NULL
 
 -- Add CHECK constraint for masking policy validation.
 -- Drop and re-create to allow idempotent execution.
-DO $$ BEGIN
-    ALTER TABLE data_policies DROP CONSTRAINT IF EXISTS chk_masking_fields;
-    ALTER TABLE data_policies ADD CONSTRAINT chk_masking_fields CHECK (
-        policy_type != 'masking' OR (
-            array_length(masking_columns, 1) > 0
-            AND masking_function IS NOT NULL
-            AND masking_function IN ('redact', 'hash', 'nullify', 'partial')
-        )
-    );
-END $$;
+ALTER TABLE data_policies DROP CONSTRAINT IF EXISTS chk_masking_fields;
+ALTER TABLE data_policies ADD CONSTRAINT chk_masking_fields CHECK (
+    policy_type != 'masking' OR (
+        array_length(masking_columns, 1) > 0
+        AND masking_function IS NOT NULL
+        AND masking_function IN ('redact', 'hash', 'nullify', 'partial')
+    )
+);

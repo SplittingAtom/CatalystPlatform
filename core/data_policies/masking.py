@@ -12,10 +12,13 @@ Supported masking functions:
 """
 
 import hashlib
+import logging
 import os
 from typing import Any
 
 from core.data_policies.models import MaskingDirective
+
+logger = logging.getLogger(__name__)
 
 
 def apply_masking(
@@ -52,7 +55,14 @@ def apply_masking(
             result[col_name] = values
             continue
 
-        result[col_name] = _apply_function(values, directive.function, directive.config)
+        try:
+            result[col_name] = _apply_function(values, directive.function, directive.config)
+        except Exception as e:
+            logger.error(
+                "Masking function '%s' failed for column '%s': %s — falling back to redact",
+                directive.function, col_name, e,
+            )
+            result[col_name] = _mask_redact(values)
 
     # Copy any columns not in result_columns (shouldn't happen, but be safe).
     for col_name, values in data.items():
@@ -73,8 +83,9 @@ def _apply_function(
     elif function == "nullify":
         return _mask_nullify(values)
     elif function == "partial":
-        show_last = int(config.get("show_last", 4))
-        mask_char = str(config.get("mask_char", "*"))
+        show_last = max(0, min(int(config.get("show_last", 4)), 100))
+        raw_mask_char = str(config.get("mask_char", "*"))
+        mask_char = raw_mask_char[0] if raw_mask_char else "*"
         return _mask_partial(values, show_last, mask_char)
     else:
         # Unknown function — redact as fallback.
@@ -94,7 +105,7 @@ def _mask_hash(values: list, config: dict[str, Any]) -> list:
     2. MASKING_HASH_SALT env var (system-wide)
     3. "catalyst-default-salt" (fallback)
     """
-    length = int(config.get("hash_length", 16))
+    length = max(1, min(int(config.get("hash_length", 16)), 64))
     salt = str(
         config.get("hash_salt")
         or os.environ.get("MASKING_HASH_SALT")

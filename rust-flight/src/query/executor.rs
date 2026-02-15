@@ -348,7 +348,13 @@ impl QueryExecutor {
                     .and_then(|m| m.is_super_admin)
                     .unwrap_or(false);
                 // Groups would need to be resolved from the database;
-                // for now pass empty and let Shield handle it
+                // for now pass empty and let Shield handle it.
+                // NOTE: Group-based masking policies are not enforced
+                // in the Rust Flight server until group resolution is
+                // implemented here or delegated to Shield.
+                if user_id.is_some() {
+                    warn!("User group resolution not implemented in Rust Flight — group-based masking policies will not be enforced via this path");
+                }
                 (user_id, vec![], is_super_admin)
             }
             Err(e) => {

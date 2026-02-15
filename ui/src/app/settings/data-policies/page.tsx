@@ -706,6 +706,7 @@ export default function DataPoliciesPage() {
                           .split(",")
                           .map((s) => s.trim())
                           .filter(Boolean)
+                          .filter((col) => /^[a-zA-Z_][a-zA-Z0-9_.]*$/.test(col) && col.length <= 255)
                       )
                     }
                     placeholder="e.g., ssn, email, salary"
