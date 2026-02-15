@@ -129,7 +129,7 @@ def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
 
 class SQLQueryRequest(BaseModel):
     """Request for SQL query execution."""
-    sql: str
+    sql: str = Field(..., max_length=100_000)
 
 
 class ExplainRequest(BaseModel):
@@ -272,6 +272,24 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    sql = body.sql.strip()
+    if not sql:
+        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
+
+    if len(body.sql) > MAX_QUERY_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
+        )
+
+    # Block DDL/DML statements
+    first_word = sql.upper().split()[0] if sql.split() else ""
+    if first_word in BLOCKED_SQL_KEYWORDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
+        )
+
     # Check data policies before executing
     try:
         _check_data_policies(body.sql, request)

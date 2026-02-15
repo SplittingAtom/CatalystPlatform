@@ -1,7 +1,9 @@
 """Authentication middleware for FastAPI."""
 
+import asyncio
 import logging
-from typing import Optional
+import time
+from typing import Any, Optional
 from uuid import UUID
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -109,15 +111,31 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
 
 
 def cors_error_response(status_code: int, detail: str, request: Request) -> JSONResponse:
-    """Create a JSONResponse with CORS headers for error responses."""
-    origin = request.headers.get("origin", "*")
+    """Create a JSONResponse with CORS headers for error responses.
+
+    Only reflects the request origin if it's in the allowed origins list.
+    This prevents arbitrary origin reflection (CWE-942).
+    """
+    from config.settings import get_settings as _get_settings
+
     response = JSONResponse(
         status_code=status_code,
         content={"detail": detail},
     )
-    # Add CORS headers
-    response.headers["Access-Control-Allow-Origin"] = origin
-    response.headers["Access-Control-Allow-Credentials"] = "true"
+
+    settings = _get_settings()
+    allowed_origins = settings.cors.origins_list
+    request_origin = request.headers.get("origin")
+
+    if allowed_origins == ["*"]:
+        # Wildcard configured - reflect * (no credentials)
+        response.headers["Access-Control-Allow-Origin"] = "*"
+    elif request_origin and request_origin in allowed_origins:
+        # Origin is in the allowed list - reflect it
+        response.headers["Access-Control-Allow-Origin"] = request_origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+    # else: no CORS headers set - browser will block the response
+
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS, PATCH"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key, X-Session-ID"
     return response
@@ -226,6 +244,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self._auth_repository = None
         self._user_api_keys_repository = None
         self._endpoint_security_repository = None
+        # Module auth mode cache: {module: (timestamp, mode)}
+        self._module_auth_cache: dict[str, tuple[float, Optional[str]]] = {}
+        self._module_auth_cache_ttl: float = 60.0  # 60s TTL
+        # Last login debounce: {user_id: last_update_time}
+        self._last_login_tracker: dict[UUID, float] = {}
+        self._last_login_debounce: float = 300.0  # 5 minutes
 
     def _get_auth_repository(self):
         """Lazy load auth repository to avoid import issues."""
@@ -254,8 +278,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 self._endpoint_security_repository = EndpointSecurityRepository(conn_string)
         return self._endpoint_security_repository
 
-    def _get_module_auth_mode(self, module: str) -> Optional[str]:
-        """Get the authentication mode for a module.
+    async def _get_module_auth_mode(self, module: str) -> Optional[str]:
+        """Get the authentication mode for a module (cached, non-blocking).
+
+        Uses a 60-second in-memory cache and runs DB calls in a thread executor
+        to avoid blocking the async event loop.
 
         Args:
             module: Module name
@@ -263,11 +290,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
         Returns:
             'no_auth' or 'key_auth', or None if repository unavailable
         """
+        # Check cache
+        cached = self._module_auth_cache.get(module)
+        if cached is not None:
+            cached_at, mode = cached
+            if time.time() - cached_at < self._module_auth_cache_ttl:
+                return mode
+
         try:
             repo = self._get_endpoint_security_repository()
             if repo:
-                auth_mode = repo.get_auth_mode(module)
-                return auth_mode.value
+                loop = asyncio.get_event_loop()
+                auth_mode = await loop.run_in_executor(
+                    None, lambda: repo.get_auth_mode(module)
+                )
+                result = auth_mode.value
+                self._module_auth_cache[module] = (time.time(), result)
+                return result
         except Exception as e:
             logger.warning(f"Failed to get auth mode for module {module}: {e}")
         return None
@@ -303,7 +342,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Check if module allows anonymous access via endpoint security policy
         module = get_module_for_endpoint(request.url.path)
         if module:
-            auth_mode = self._get_module_auth_mode(module)
+            auth_mode = await self._get_module_auth_mode(module)
             if auth_mode == "no_auth":
                 # Module allows public access - grant limited anonymous user
                 request.state.user = create_module_anonymous_user(module)
@@ -333,11 +372,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return cors_error_response(401, "Not authenticated", request)
 
     async def _validate_api_key(self, api_key: str, request: Request) -> Optional[CurrentUser]:
-        """Validate API key and return user context.
+        """Validate API key and return user context (non-blocking).
 
         Supports both service account keys (sk_live_) and personal keys (pk_live_).
+        DB calls are run in a thread executor to avoid blocking the event loop.
         """
         from core.api_keys import is_personal_key
+
+        loop = asyncio.get_event_loop()
 
         # Check if this is a personal key (pk_live_)
         if is_personal_key(api_key):
@@ -347,7 +389,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 return None
 
             try:
-                return user_keys_repo.validate_personal_key(api_key)
+                return await loop.run_in_executor(
+                    None, lambda: user_keys_repo.validate_personal_key(api_key)
+                )
             except Exception as e:
                 logger.error(f"Error validating personal API key: {e}")
                 return None
@@ -359,17 +403,27 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         try:
-            return auth_repo.validate_api_key(api_key)
+            return await loop.run_in_executor(
+                None, lambda: auth_repo.validate_api_key(api_key)
+            )
         except Exception as e:
             logger.error(f"Error validating API key: {e}")
             return None
 
     async def _validate_jwt(self, token: str, request: Request) -> Optional[CurrentUser]:
-        """Validate JWT token and return user context."""
+        """Validate JWT token and return user context (non-blocking).
+
+        DB calls are run in a thread executor to avoid blocking the event loop.
+        update_last_login is debounced to once per 5 minutes per user.
+        """
         supabase = get_supabase_client()
 
-        # Validate token
-        payload = supabase.validate_token_sync(token)
+        loop = asyncio.get_event_loop()
+
+        # Validate token (sync call, run in executor)
+        payload = await loop.run_in_executor(
+            None, lambda: supabase.validate_token_sync(token)
+        )
         if not payload:
             return None
 
@@ -380,7 +434,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         try:
-            from uuid import UUID
             supabase_id = UUID(sub)
         except ValueError:
             logger.warning(f"Invalid UUID in 'sub' claim: {sub}")
@@ -393,25 +446,37 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         try:
-            user = auth_repo.get_user_by_supabase_id(supabase_id)
+            user = await loop.run_in_executor(
+                None, lambda: auth_repo.get_user_by_supabase_id(supabase_id)
+            )
             if not user:
                 # User exists in Supabase but not in our DB - sync them
                 email = payload.get("email", "")
                 user_metadata = payload.get("user_metadata", {})
                 display_name = user_metadata.get("display_name") or user_metadata.get("name")
 
-                user = auth_repo.sync_from_supabase(
-                    supabase_id=supabase_id,
-                    email=email,
-                    display_name=display_name,
+                user = await loop.run_in_executor(
+                    None,
+                    lambda: auth_repo.sync_from_supabase(
+                        supabase_id=supabase_id,
+                        email=email,
+                        display_name=display_name,
+                    ),
                 )
 
             if not user.is_active:
                 logger.warning(f"User {user.id} is inactive")
                 return None
 
-            # Update last login
-            auth_repo.update_last_login(user.id)
+            # Debounced update_last_login (once per 5 min per user)
+            now = time.time()
+            last_updated = self._last_login_tracker.get(user.id, 0)
+            if now - last_updated > self._last_login_debounce:
+                self._last_login_tracker[user.id] = now
+                # Fire and forget in executor (non-blocking)
+                loop.run_in_executor(
+                    None, lambda: auth_repo.update_last_login(user.id)
+                )
 
             # Build CurrentUser
             return CurrentUser(

@@ -691,6 +691,11 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
 async def preview_api_endpoint(request: APIIngestPreviewRequest):
     """Preview data from an external API endpoint before ingesting."""
     try:
+        validate_source_url(request.url)
+    except JobExecutionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(request.url, headers=request.headers or {})
             response.raise_for_status()
@@ -742,6 +747,11 @@ async def ingest_from_api(
     request: APIIngestRequest,
 ):
     """Ingest data from an external API endpoint into an Iceberg table."""
+    try:
+        validate_source_url(request.url)
+    except JobExecutionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
 

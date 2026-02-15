@@ -108,6 +108,9 @@ class Catalog:
         self._storage_repo = None
         self._auditor = None
         self._audit_context: dict[str, Optional[str]] = {}  # User/request context for auditing
+        # In-memory listing cache with TTL
+        self._listing_cache: dict[str, tuple[float, Any]] = {}
+        self._listing_cache_ttl: float = 30.0  # seconds
 
     def _get_auditor(self):
         """Lazy-load the catalog auditor."""
@@ -144,6 +147,30 @@ class Catalog:
     def clear_audit_context(self) -> None:
         """Clear the audit context."""
         self._audit_context = {}
+
+    def _cache_get(self, key: str) -> Optional[Any]:
+        """Get a value from the listing cache if not expired."""
+        entry = self._listing_cache.get(key)
+        if entry is None:
+            return None
+        cached_at, value = entry
+        if time.time() - cached_at > self._listing_cache_ttl:
+            del self._listing_cache[key]
+            return None
+        return value
+
+    def _cache_set(self, key: str, value: Any) -> None:
+        """Set a value in the listing cache."""
+        self._listing_cache[key] = (time.time(), value)
+
+    def _cache_invalidate(self, prefix: Optional[str] = None) -> None:
+        """Invalidate cache entries. If prefix is None, clears all."""
+        if prefix is None:
+            self._listing_cache.clear()
+        else:
+            keys_to_remove = [k for k in self._listing_cache if k.startswith(prefix)]
+            for k in keys_to_remove:
+                del self._listing_cache[k]
 
     def _audit_log(
         self,
@@ -340,6 +367,7 @@ class Catalog:
 
         try:
             self.catalog.create_namespace(namespace, properties=properties or {})
+            self._cache_invalidate()  # invalidate all listing caches
         except NamespaceAlreadyExistsError:
             pass  # Namespace already exists, that's fine
 
@@ -453,6 +481,7 @@ class Catalog:
 
         try:
             target_catalog.create_table(**create_kwargs)
+            self._cache_invalidate()  # invalidate all listing caches
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
                 operation=CatalogOperationType.CREATE_TABLE,
@@ -693,6 +722,10 @@ class Catalog:
     @track_operation()
     def list_namespaces(self) -> list[str]:
         """List all namespaces in the catalog (two-level: catalog.namespace)."""
+        cached = self._cache_get("namespaces:all")
+        if cached is not None:
+            return list(cached)  # return copy
+
         result = []
         # Get top-level namespaces (catalogs)
         for catalog_ns in self.catalog.list_namespaces():
@@ -700,7 +733,9 @@ class Catalog:
             sub_namespaces = self.catalog.list_namespaces(catalog_ns)
             for ns in sub_namespaces:
                 result.append(".".join(ns))
-        return result
+
+        self._cache_set("namespaces:all", result)
+        return list(result)  # return copy
 
     @track_operation()
     def list_all_tables(self) -> list[str]:
@@ -714,7 +749,14 @@ class Catalog:
     @track_operation()
     def list_tables(self, namespace: str) -> list[str]:
         """List all tables in a namespace."""
-        return [t[2] for t in self.catalog.list_tables(namespace)]
+        cache_key = f"tables:{namespace}"
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return list(cached)  # return copy
+
+        result = [t[2] for t in self.catalog.list_tables(namespace)]
+        self._cache_set(cache_key, result)
+        return list(result)  # return copy
 
     @track_operation()
     def drop_table(self, table_identifier: str) -> None:
@@ -722,6 +764,7 @@ class Catalog:
         start_time = time.perf_counter()
         try:
             self.catalog.drop_table(table_identifier)
+            self._cache_invalidate()  # invalidate all listing caches
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
                 operation=CatalogOperationType.DROP_TABLE,
@@ -794,9 +837,16 @@ class Catalog:
 
     def get_namespace_properties(self, namespace: str) -> dict[str, str]:
         """Get properties of a namespace."""
+        cache_key = f"ns_props:{namespace}"
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return dict(cached)  # return copy
+
         try:
             props = self.catalog.load_namespace_properties(namespace)
-            return dict(props) if props else {}
+            result = dict(props) if props else {}
+            self._cache_set(cache_key, result)
+            return dict(result)  # return copy
         except Exception:
             return {}
 

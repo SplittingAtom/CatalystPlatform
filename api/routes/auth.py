@@ -339,8 +339,14 @@ def _verify_webhook_signature(request: Request, body: bytes) -> bool:
     webhook_secret = settings.auth.webhook_secret
 
     if not webhook_secret:
-        # No secret configured - allow unsigned requests (dev mode)
-        # In production, always set AUTH_WEBHOOK_SECRET
+        # No secret configured - reject when auth is enabled (production)
+        if is_auth_enabled():
+            logger.warning(
+                "Webhook signature verification failed: AUTH_WEBHOOK_SECRET not configured "
+                "but auth is enabled. Set AUTH_WEBHOOK_SECRET for webhook security."
+            )
+            return False
+        # Auth disabled (dev mode) - allow unsigned requests
         return True
 
     signature = request.headers.get("X-Webhook-Signature")

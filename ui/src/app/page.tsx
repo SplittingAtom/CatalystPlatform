@@ -27,6 +27,7 @@ import { AppMenu } from "@/components/app-menu";
 import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/terminal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { ErrorBoundary } from "@/components/error-boundary";
 import { HomeTab } from "@/components/home";
 import { StorageBreakdownDialog } from "@/components/storage";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
@@ -458,54 +459,72 @@ export default function Home() {
       {/* Main Content */}
       <main id="main-content" tabIndex={-1} className="px-4 py-4 flex-1 overflow-hidden">
         <TabsContent value="home" className="h-full overflow-hidden mt-0">
-          <HomeTab onNavigate={handleTabChange} />
+          <ErrorBoundary name="Home">
+            <HomeTab onNavigate={handleTabChange} />
+          </ErrorBoundary>
         </TabsContent>
 
         {canRead("catalog") && (
           <TabsContent value="catalog" className="h-full overflow-hidden mt-0">
-            <CatalogTab onNavigateToQuery={handleNavigateToQuery} />
+            <ErrorBoundary name="Catalog">
+              <CatalogTab onNavigateToQuery={handleNavigateToQuery} />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("ingestion") && (
           <TabsContent value="ingestion" className="h-full overflow-hidden mt-0">
-            <IngestionTab />
+            <ErrorBoundary name="Ingestion">
+              <IngestionTab />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("wrangling") && (
           <TabsContent value="wrangling" className="h-full overflow-hidden mt-0">
-            <WranglingTab />
+            <ErrorBoundary name="Wrangling">
+              <WranglingTab />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("query") && (
           <TabsContent value="query" className="h-full overflow-hidden mt-0">
-            <QueryTab initialSql={queryInitSql} onInitialSqlConsumed={() => setQueryInitSql(null)} />
+            <ErrorBoundary name="Query">
+              <QueryTab initialSql={queryInitSql} onInitialSqlConsumed={() => setQueryInitSql(null)} />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("bi") && (
           <TabsContent value="bi" className="h-full overflow-hidden mt-0">
-            <BiTab />
+            <ErrorBoundary name="Insights">
+              <BiTab />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("query") && (
           <TabsContent value="functions" className="h-full overflow-hidden mt-0">
-            <FunctionsTab />
+            <ErrorBoundary name="Functions">
+              <FunctionsTab />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("logs") && (
           <TabsContent value="logs" className="h-full overflow-hidden mt-0">
-            <LogsTab />
+            <ErrorBoundary name="Logs">
+              <LogsTab />
+            </ErrorBoundary>
           </TabsContent>
         )}
 
         {canRead("scheduler") && (
           <TabsContent value="scheduler" className="h-full overflow-hidden mt-0">
-            <SchedulerTab initialJobId={searchParams.get("job")} />
+            <ErrorBoundary name="Scheduler">
+              <SchedulerTab initialJobId={searchParams.get("job")} />
+            </ErrorBoundary>
           </TabsContent>
         )}
       </main>

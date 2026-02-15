@@ -863,21 +863,52 @@ def is_feature_enabled_strict(flag_key: str) -> bool:
 
 def is_auth_enabled() -> bool:
     """
-    Check if authentication is enabled.
+    Check if authentication is enabled (fail-closed).
 
-    Note: This uses non-strict mode for backwards compatibility.
-    For high-security environments, consider using:
-        is_feature_enabled("auth_enabled", strict=True)
+    When the database is available, queries the auth_enabled feature flag.
+    When the database is unavailable:
+    - If FEATURE_AUTH_ENABLED env var is explicitly set, honor it
+    - Otherwise, default to True (auth enabled) for security
 
     Returns:
-        True if FEATURE_AUTH_ENABLED is true, False otherwise
+        True if auth should be enabled, False only if explicitly disabled
     """
-    return is_feature_enabled("auth_enabled")
+    loader = get_hybrid_loader()
+
+    if loader.is_db_available() and loader._repository:
+        try:
+            return loader._repository.is_flag_enabled("auth_enabled")
+        except Exception as e:
+            logger.warning(
+                f"Database error checking auth_enabled flag: {e}. "
+                "Failing closed (auth enabled)."
+            )
+            return True  # fail-closed
+
+    # Database unavailable - check for explicit env var override
+    env_key = "FEATURE_AUTH_ENABLED"
+    env_value = os.getenv(env_key)
+
+    if env_value is not None:
+        # Operator explicitly set the env var - honor their choice
+        result = env_value.lower() == "true"
+        logger.warning(
+            f"Auth flag loaded from environment ({env_key}={env_value}) "
+            "because database is unavailable"
+        )
+        return result
+
+    # No DB, no env var - fail-closed (auth enabled)
+    logger.warning(
+        "Database unavailable and FEATURE_AUTH_ENABLED not set. "
+        "Defaulting to auth ENABLED (fail-closed)."
+    )
+    return True
 
 
 def is_dev_super_admin_bypass() -> bool:
     """
-    Check if dev super admin bypass is enabled.
+    Check if dev super admin bypass is enabled (strict mode, fail-closed).
 
     When enabled AND auth is enabled:
     - Login flow still works (UI can authenticate)
@@ -887,9 +918,12 @@ def is_dev_super_admin_bypass() -> bool:
     This is for DEVELOPMENT ONLY. Never enable in production.
 
     Returns:
-        True if dev_super_admin_bypass flag is enabled
+        True if dev_super_admin_bypass flag is enabled, False if DB unavailable
     """
-    return is_feature_enabled("dev_super_admin_bypass")
+    try:
+        return is_feature_enabled_strict("dev_super_admin_bypass")
+    except RuntimeError:
+        return False  # fail-closed: bypass disabled when DB unavailable
 
 
 def get_auth_config() -> AuthConfig:

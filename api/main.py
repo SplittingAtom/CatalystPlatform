@@ -5,6 +5,7 @@ from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -77,6 +78,7 @@ from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.timeout import TimeoutMiddleware
+from api.middleware.security_headers import SecurityHeadersMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
 from config.settings import get_settings
@@ -99,6 +101,12 @@ if _cors_origins == ["*"] and _settings.cors.allow_credentials:
         "CORS: Wildcard origins with credentials is insecure. "
         "Set CORS_ALLOWED_ORIGINS to specific origins for production."
     )
+
+# Add security headers middleware (outermost after CORS, adds headers to all responses)
+app.add_middleware(SecurityHeadersMiddleware)
+
+# Add GZip compression for responses >= 1KB
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # Add Prometheus metrics middleware
 app.add_middleware(PrometheusMiddleware)
@@ -281,6 +289,18 @@ async def startup_event():
             logger.info("Scheduler cron poller started")
     except Exception as e:
         logger.warning(f"Failed to start scheduler cron poller: {e}")
+
+    # Warn if dev super admin bypass is enabled
+    try:
+        from config.settings import is_dev_super_admin_bypass
+        if is_dev_super_admin_bypass():
+            logger.warning(
+                "⚠️  dev_super_admin_bypass is ENABLED. "
+                "All API requests bypass authentication. "
+                "This should NEVER be enabled in production."
+            )
+    except Exception:
+        pass  # Non-critical startup check
 
     # Start Arrow Flight server if enabled
     settings = get_settings()
