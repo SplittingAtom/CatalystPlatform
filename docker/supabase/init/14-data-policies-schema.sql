@@ -41,8 +41,8 @@ CREATE TABLE IF NOT EXISTS data_policies (
     priority INTEGER NOT NULL DEFAULT 0,  -- higher = evaluated first
     is_enabled BOOLEAN NOT NULL DEFAULT true,
 
-    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
-    updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_by UUID,
+    updated_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -54,8 +54,8 @@ CREATE TABLE IF NOT EXISTS data_policies (
 CREATE TABLE IF NOT EXISTS policy_principals (
     id SERIAL PRIMARY KEY,
     policy_id UUID NOT NULL REFERENCES data_policies(id) ON DELETE CASCADE,
-    group_id UUID REFERENCES groups(id) ON DELETE CASCADE,
-    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    group_id UUID,
+    user_id UUID,
     CONSTRAINT chk_principal CHECK (
         (group_id IS NOT NULL AND user_id IS NULL) OR
         (group_id IS NULL AND user_id IS NOT NULL)

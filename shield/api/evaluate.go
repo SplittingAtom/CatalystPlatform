@@ -25,6 +25,20 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Super admins always allowed — skip cache and evaluation.
+	if req.IsSuperAdmin {
+		results := make([]models.EvalResult, 0, len(req.Tables))
+		for _, table := range req.Tables {
+			results = append(results, models.EvalResult{
+				Table:         table.Identifier(),
+				Allowed:       true,
+				MatchedPolicy: "super_admin",
+			})
+		}
+		writeJSON(w, http.StatusOK, models.EvalResponse{Results: results})
+		return
+	}
+
 	// Check cache for all requested tables.
 	results := make([]models.EvalResult, 0, len(req.Tables))
 	uncachedTables := make([]models.TableRef, 0)
