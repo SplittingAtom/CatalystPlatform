@@ -89,7 +89,7 @@ func (w *AuditWriter) QueryAudit(ctx context.Context, userID, tableIdentifier st
 	query := `
 		SELECT id, policy_id, policy_name, user_id, user_email,
 		       table_identifier, effect, reason, ip_address, evaluated_at
-		FROM shield_audit_log
+		FROM policy_audit_log
 		WHERE 1=1
 	`
 	args := []interface{}{}
@@ -163,7 +163,7 @@ func (w *AuditWriter) batchInsert(ctx context.Context, entries []models.AuditEnt
 
 	for _, e := range entries {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO shield_audit_log
+			INSERT INTO policy_audit_log
 				(policy_id, policy_name, user_id, user_email,
 				 table_identifier, effect, reason, ip_address, evaluated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

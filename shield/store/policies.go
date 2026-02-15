@@ -26,7 +26,7 @@ func (s *PolicyStore) ListPolicies(ctx context.Context) ([]models.Policy, error)
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at
-		FROM shield_policies
+		FROM data_policies
 		ORDER BY priority DESC, name
 	`)
 	if err != nil {
@@ -48,7 +48,7 @@ func (s *PolicyStore) GetPolicy(ctx context.Context, id string) (*models.Policy,
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at
-		FROM shield_policies
+		FROM data_policies
 		WHERE id = $1
 	`, id)
 
@@ -85,7 +85,7 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 
 	var p models.Policy
 	err = tx.QueryRow(ctx, `
-		INSERT INTO shield_policies
+		INSERT INTO data_policies
 			(name, description, policy_type, catalog_pattern,
 			 namespace_pattern, table_pattern, effect, priority,
 			 is_enabled, created_by, updated_by)
@@ -175,7 +175,7 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 	}
 
 	query := fmt.Sprintf(`
-		UPDATE shield_policies SET %s
+		UPDATE data_policies SET %s
 		WHERE id = $1
 		RETURNING id, name, description, policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
@@ -198,7 +198,7 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 
 	// Replace principals if either list is provided.
 	if update.GroupIDs != nil || update.UserIDs != nil {
-		_, err = tx.Exec(ctx, `DELETE FROM shield_principals WHERE policy_id = $1`, id)
+		_, err = tx.Exec(ctx, `DELETE FROM policy_principals WHERE policy_id = $1`, id)
 		if err != nil {
 			return nil, fmt.Errorf("deleting old principals: %w", err)
 		}
@@ -234,7 +234,7 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 
 // DeletePolicy removes a policy and its principals (via CASCADE or explicit delete).
 func (s *PolicyStore) DeletePolicy(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM shield_policies WHERE id = $1`, id)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM data_policies WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("deleting policy %s: %w", id, err)
 	}
@@ -250,7 +250,7 @@ func (s *PolicyStore) GetEnabledPolicies(ctx context.Context) ([]models.Policy, 
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at
-		FROM shield_policies
+		FROM data_policies
 		WHERE is_enabled = true
 		ORDER BY priority DESC
 	`)
@@ -299,7 +299,7 @@ func (s *PolicyStore) attachPrincipals(ctx context.Context, policies []models.Po
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, policy_id, group_id, user_id
-		FROM shield_principals
+		FROM policy_principals
 		WHERE policy_id = ANY($1)
 	`, ids)
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *PolicyStore) attachPrincipals(ctx context.Context, policies []models.Po
 func (s *PolicyStore) getPrincipals(ctx context.Context, policyID string) ([]models.Principal, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, policy_id, group_id, user_id
-		FROM shield_principals
+		FROM policy_principals
 		WHERE policy_id = $1
 	`, policyID)
 	if err != nil {
@@ -350,7 +350,7 @@ func (s *PolicyStore) getPrincipals(ctx context.Context, policyID string) ([]mod
 func getPrincipalsTx(ctx context.Context, tx pgx.Tx, policyID string) ([]models.Principal, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, policy_id, group_id, user_id
-		FROM shield_principals
+		FROM policy_principals
 		WHERE policy_id = $1
 	`, policyID)
 	if err != nil {
@@ -383,7 +383,7 @@ func insertPrincipals(ctx context.Context, tx pgx.Tx, policyID string, groupIDs,
 	for _, gid := range groupIDs {
 		var pr models.Principal
 		err := tx.QueryRow(ctx, `
-			INSERT INTO shield_principals (policy_id, group_id)
+			INSERT INTO policy_principals (policy_id, group_id)
 			VALUES ($1, $2)
 			RETURNING id, policy_id, group_id, user_id
 		`, policyID, gid).Scan(&pr.ID, &pr.PolicyID, &pr.GroupID, &pr.UserID)
@@ -396,7 +396,7 @@ func insertPrincipals(ctx context.Context, tx pgx.Tx, policyID string, groupIDs,
 	for _, uid := range userIDs {
 		var pr models.Principal
 		err := tx.QueryRow(ctx, `
-			INSERT INTO shield_principals (policy_id, user_id)
+			INSERT INTO policy_principals (policy_id, user_id)
 			VALUES ($1, $2)
 			RETURNING id, policy_id, group_id, user_id
 		`, policyID, uid).Scan(&pr.ID, &pr.PolicyID, &pr.GroupID, &pr.UserID)
