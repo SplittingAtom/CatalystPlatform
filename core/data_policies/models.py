@@ -1,0 +1,134 @@
+"""Pydantic models for Shield data policy evaluation."""
+
+from datetime import datetime
+from typing import Optional
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class TableRef(BaseModel):
+    """Reference to an Iceberg table."""
+
+    catalog: str
+    namespace: str
+    table: str
+
+    @classmethod
+    def from_identifier(cls, identifier: str) -> "TableRef":
+        """Parse 'catalog.namespace.table' into a TableRef."""
+        parts = identifier.split(".")
+        if len(parts) != 3:
+            raise ValueError(
+                f"Invalid table identifier: {identifier}. "
+                "Expected format: catalog.namespace.table"
+            )
+        return cls(catalog=parts[0], namespace=parts[1], table=parts[2])
+
+
+class EvalRequest(BaseModel):
+    """Request to evaluate data policies for table access."""
+
+    user_id: str
+    user_groups: list[str] = Field(default_factory=list)
+    is_super_admin: bool = False
+    tables: list[TableRef]
+
+
+class EvalResult(BaseModel):
+    """Evaluation result for a single table."""
+
+    table: str
+    allowed: bool
+    matched_policy: Optional[str] = None
+    denial_reason: Optional[str] = None
+
+
+class EvalResponse(BaseModel):
+    """Response from Shield policy evaluation."""
+
+    results: list[EvalResult]
+
+
+class PolicyPrincipal(BaseModel):
+    """Principal (user or group) assigned to a policy."""
+
+    id: int
+    policy_id: str
+    group_id: Optional[str] = None
+    user_id: Optional[str] = None
+
+
+class DataPolicy(BaseModel):
+    """Data access policy definition."""
+
+    id: str
+    name: str
+    description: Optional[str] = None
+    policy_type: str = "access"
+    catalog_pattern: str = "*"
+    namespace_pattern: str = "*"
+    table_pattern: str = "*"
+    effect: str = "deny"
+    priority: int = 0
+    is_enabled: bool = True
+    principals: list[PolicyPrincipal] = Field(default_factory=list)
+    created_by: Optional[str] = None
+    updated_by: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class PolicyCreate(BaseModel):
+    """Request to create a new data policy."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
+    policy_type: str = "access"
+    catalog_pattern: str = "*"
+    namespace_pattern: str = "*"
+    table_pattern: str = "*"
+    effect: str = "deny"
+    priority: int = 0
+    is_enabled: bool = True
+    group_ids: list[str] = Field(default_factory=list)
+    user_ids: list[str] = Field(default_factory=list)
+
+
+class PolicyUpdate(BaseModel):
+    """Request to update an existing data policy."""
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    description: Optional[str] = None
+    catalog_pattern: Optional[str] = None
+    namespace_pattern: Optional[str] = None
+    table_pattern: Optional[str] = None
+    effect: Optional[str] = None
+    priority: Optional[int] = None
+    is_enabled: Optional[bool] = None
+    group_ids: Optional[list[str]] = None
+    user_ids: Optional[list[str]] = None
+
+
+class AuditEntry(BaseModel):
+    """Policy audit log entry."""
+
+    id: int
+    policy_id: Optional[str] = None
+    policy_name: Optional[str] = None
+    user_id: str
+    user_email: Optional[str] = None
+    table_identifier: Optional[str] = None
+    effect: str
+    reason: Optional[str] = None
+    ip_address: Optional[str] = None
+    evaluated_at: datetime
+
+
+class AuditLogResponse(BaseModel):
+    """Response for audit log queries."""
+
+    entries: list[AuditEntry]
+    total: int
+    limit: int
+    offset: int

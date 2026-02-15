@@ -12,6 +12,9 @@ pub struct Config {
     /// Flight server configuration
     pub flight: FlightConfig,
 
+    /// HTTP server configuration
+    pub http: HttpConfig,
+
     /// Iceberg REST Catalog configuration
     pub catalog: CatalogConfig,
 
@@ -20,6 +23,9 @@ pub struct Config {
 
     /// Authentication configuration
     pub auth: AuthConfig,
+
+    /// Shield (data policies) configuration
+    pub shield: ShieldConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -35,6 +41,15 @@ pub struct FlightConfig {
 
     /// Batch size for streaming results
     pub batch_size: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HttpConfig {
+    /// Host to bind to
+    pub host: String,
+
+    /// Port to listen on
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -59,6 +74,15 @@ pub struct S3Config {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct ShieldConfig {
+    /// Shield service URL
+    pub url: String,
+
+    /// Whether data policy evaluation is enabled
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct AuthConfig {
     /// Whether authentication is required
     pub enabled: bool,
@@ -77,6 +101,15 @@ impl Default for FlightConfig {
             port: 8816,
             max_message_size: 64 * 1024 * 1024, // 64MB
             batch_size: 10000,
+        }
+    }
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            host: "0.0.0.0".to_string(),
+            port: 8817,
         }
     }
 }
@@ -110,12 +143,23 @@ impl Default for AuthConfig {
     }
 }
 
+impl Default for ShieldConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://localhost:8818".to_string(),
+            enabled: false,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             flight: FlightConfig::default(),
+            http: HttpConfig::default(),
             catalog: CatalogConfig::default(),
             s3: S3Config::default(),
+            shield: ShieldConfig::default(),
             auth: AuthConfig::default(),
         }
     }
@@ -143,6 +187,13 @@ impl Config {
                     .parse()
                     .context("Invalid FLIGHT_BATCH_SIZE")?,
             },
+            http: HttpConfig {
+                host: env::var("FLIGHT_RUST_HOST").unwrap_or_else(|_| "0.0.0.0".to_string()),
+                port: env::var("FLIGHT_HTTP_PORT")
+                    .unwrap_or_else(|_| "8817".to_string())
+                    .parse()
+                    .context("Invalid FLIGHT_HTTP_PORT")?,
+            },
             catalog: CatalogConfig {
                 rest_uri: env::var("ICEBERG_REST_URI")
                     .unwrap_or_else(|_| "http://localhost:8000/v1/catalyst".to_string()),
@@ -157,6 +208,14 @@ impl Config {
                 endpoint: env::var("S3_ENDPOINT")
                     .unwrap_or_else(|_| "http://localhost:9000".to_string()),
                 region: env::var("S3_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
+            },
+            shield: ShieldConfig {
+                url: env::var("SHIELD_URL")
+                    .unwrap_or_else(|_| "http://localhost:8818".to_string()),
+                enabled: env::var("SHIELD_ENABLED")
+                    .unwrap_or_else(|_| "false".to_string())
+                    .parse()
+                    .unwrap_or(false),
             },
             auth: AuthConfig {
                 enabled: env::var("FLIGHT_REQUIRE_AUTH")
@@ -188,12 +247,25 @@ impl Config {
             anyhow::bail!("Flight port cannot be 0");
         }
 
+        if self.http.port == 0 {
+            anyhow::bail!("HTTP port cannot be 0");
+        }
+
+        if self.flight.port == self.http.port {
+            anyhow::bail!("Flight and HTTP ports must be different");
+        }
+
         Ok(())
     }
 
     /// Get the Flight server address string.
     pub fn flight_addr(&self) -> String {
         format!("{}:{}", self.flight.host, self.flight.port)
+    }
+
+    /// Get the HTTP server address string.
+    pub fn http_addr(&self) -> String {
+        format!("{}:{}", self.http.host, self.http.port)
     }
 }
 

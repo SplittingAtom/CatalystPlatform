@@ -426,6 +426,12 @@ export default function Home() {
                         </DropdownMenuItem>
                       )}
                       {user?.is_super_admin && (
+                        <DropdownMenuItem onClick={() => router.push("/settings/data-policies")}>
+                          <ShieldAlert className="mr-2 h-4 w-4" />
+                          Data Policies
+                        </DropdownMenuItem>
+                      )}
+                      {user?.is_super_admin && (
                         <DropdownMenuItem onClick={() => router.push("/infrastructure")}>
                           <Server className="mr-2 h-4 w-4" />
                           Infrastructure

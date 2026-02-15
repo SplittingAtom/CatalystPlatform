@@ -12,13 +12,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
 from core.ingestion import ingest_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
 from core.query import (
+    _extract_table_references,
     count_rows,
     query_column_stats,
     query_sql,
@@ -71,6 +72,58 @@ def set_catalog(catalog: Catalog) -> None:
     """Set the catalog instance."""
     global _catalog
     _catalog = catalog
+
+
+def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
+    """Check data policies before query execution.
+
+    Extracts table references from SQL and validates access via Shield.
+    No-op if data_policies feature flag is disabled or Shield is unreachable.
+    """
+    from config.settings import is_feature_enabled
+
+    if not is_feature_enabled("data_policies"):
+        return
+
+    if request is None:
+        return
+
+    user = getattr(request.state, "user", None)
+    if user is None:
+        return
+
+    # Extract table references from SQL
+    catalog = get_catalog()
+    try:
+        available_tables: set[str] = set()
+        for namespace in catalog.list_namespaces():
+            for table_name in catalog.list_tables(namespace):
+                available_tables.add(f"{namespace}.{table_name}".lower())
+
+        referenced_tables = _extract_table_references(sql, available_tables)
+    except Exception as e:
+        logger.warning(f"Could not extract table references for policy check: {e}")
+        return
+
+    if not referenced_tables:
+        return
+
+    try:
+        from core.data_policies.client import get_shield_client
+
+        client = get_shield_client()
+        user_groups = [str(g.id) for g in getattr(user, "groups", [])]
+        client.check_table_access(
+            user_id=str(user.id),
+            user_groups=user_groups,
+            is_super_admin=getattr(user, "is_super_admin", False),
+            table_identifiers=list(referenced_tables),
+        )
+    except PermissionError:
+        raise
+    except Exception as e:
+        # Shield unavailable - log and allow (fail-open)
+        logger.warning(f"Shield policy check failed (allowing query): {e}")
 
 
 class SQLQueryRequest(BaseModel):
@@ -212,11 +265,18 @@ def _execute_table_query_sync(
 
 
 @router.post("/sql")
-async def execute_sql_query(request: SQLQueryRequest):
+async def execute_sql_query(body: SQLQueryRequest, request: Request):
     """Execute a SQL query against the data platform tables.
 
     The query runs in a thread pool to avoid blocking other requests.
+    Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    # Check data policies before executing
+    try:
+        _check_data_policies(body.sql, request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
@@ -225,7 +285,7 @@ async def execute_sql_query(request: SQLQueryRequest):
             _get_executor(),
             _execute_sql_sync,
             catalog,
-            request.sql
+            body.sql
         )
         return result
     except RuntimeError as e:
@@ -298,19 +358,20 @@ def _execute_column_stats_sync(catalog: Catalog, sql: str, column: str) -> dict:
 
 
 @router.post("/sql/paginated")
-async def execute_paginated_sql_query(request: PaginatedSQLRequest):
+async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Request):
     """Execute a paginated SQL query with server-side sorting.
 
     Returns one page of results plus the total row count. Supports server-side
     sorting by specifying sort_column and sort_direction.
 
     The query runs in a thread pool to avoid blocking other requests.
+    Data policy checks are enforced when the data_policies feature flag is enabled.
     """
-    sql = request.sql.strip()
+    sql = body.sql.strip()
     if not sql:
         raise HTTPException(status_code=400, detail="SQL query cannot be empty")
 
-    if len(request.sql) > MAX_QUERY_LENGTH:
+    if len(body.sql) > MAX_QUERY_LENGTH:
         raise HTTPException(
             status_code=400,
             detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
@@ -324,6 +385,12 @@ async def execute_paginated_sql_query(request: PaginatedSQLRequest):
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
 
+    # Check data policies before executing
+    try:
+        _check_data_policies(body.sql, request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
 
@@ -333,11 +400,11 @@ async def execute_paginated_sql_query(request: PaginatedSQLRequest):
             functools.partial(
                 _execute_paginated_sql_sync,
                 catalog,
-                request.sql,
-                request.limit,
-                request.offset,
-                request.sort_column,
-                request.sort_direction,
+                body.sql,
+                body.limit,
+                body.offset,
+                body.sort_column,
+                body.sort_direction,
             ),
         )
         return result

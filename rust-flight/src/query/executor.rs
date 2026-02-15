@@ -16,6 +16,7 @@ use url::Url;
 
 use crate::catalog::{RestCatalogClient, rest::S3Credentials};
 use crate::config::Config;
+use crate::policy::ShieldClient;
 use crate::storage::S3StorageConfig;
 
 /// SQL query executor using DataFusion.
@@ -25,6 +26,9 @@ pub struct QueryExecutor {
 
     /// REST catalog client
     catalog_client: Arc<RestCatalogClient>,
+
+    /// Shield policy client
+    shield_client: Option<Arc<ShieldClient>>,
 
     /// Registered tables (table_id -> registered)
     registered_tables: HashMap<String, bool>,
@@ -46,9 +50,15 @@ impl QueryExecutor {
         Ok(Self {
             ctx,
             catalog_client,
+            shield_client: None,
             registered_tables: HashMap::new(),
             config: config.clone(),
         })
+    }
+
+    /// Set the Shield client for data policy evaluation.
+    pub fn set_shield_client(&mut self, client: Arc<ShieldClient>) {
+        self.shield_client = Some(client);
     }
 
     /// Execute a SQL query and return results as Arrow RecordBatches.
@@ -63,6 +73,26 @@ impl QueryExecutor {
         // Extract table references from the SQL
         let table_refs = self.extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
+
+        // Check data policies via Shield (if enabled)
+        if let Some(ref shield) = self.shield_client {
+            if shield.is_enabled() && !table_refs.is_empty() {
+                // Extract user context from JWT token if available
+                let (user_id, user_groups, is_super_admin) =
+                    Self::extract_user_context(token, &self.config);
+
+                if let Some(uid) = user_id {
+                    shield
+                        .check_table_access(
+                            &uid,
+                            &user_groups,
+                            is_super_admin,
+                            &table_refs,
+                        )
+                        .await?;
+                }
+            }
+        }
 
         // Transform SQL to use safe table names (dots -> underscores)
         let mut transformed_sql = sql.to_string();
@@ -246,6 +276,58 @@ impl QueryExecutor {
         tables.sort();
         tables.dedup();
         tables
+    }
+
+    /// Extract user context from a JWT token for policy evaluation.
+    fn extract_user_context(
+        token: Option<&str>,
+        config: &Config,
+    ) -> (Option<String>, Vec<String>, bool) {
+        let Some(token) = token else {
+            return (None, vec![], false);
+        };
+
+        let Some(ref secret) = config.auth.jwt_secret else {
+            return (None, vec![], false);
+        };
+
+        // Decode JWT to extract user claims (sub, role)
+        use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
+
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.set_audience(&[&config.auth.jwt_audience]);
+        // Be lenient - allow missing audience
+        validation.validate_aud = false;
+
+        #[derive(serde::Deserialize)]
+        struct Claims {
+            sub: Option<String>,
+            role: Option<String>,
+            user_metadata: Option<UserMetadata>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct UserMetadata {
+            is_super_admin: Option<bool>,
+        }
+
+        match decode::<Claims>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation) {
+            Ok(data) => {
+                let user_id = data.claims.sub;
+                let is_super_admin = data
+                    .claims
+                    .user_metadata
+                    .and_then(|m| m.is_super_admin)
+                    .unwrap_or(false);
+                // Groups would need to be resolved from the database;
+                // for now pass empty and let Shield handle it
+                (user_id, vec![], is_super_admin)
+            }
+            Err(e) => {
+                warn!("Failed to decode JWT for policy check: {}", e);
+                (None, vec![], false)
+            }
+        }
     }
 
     /// Get the DataFusion session context.

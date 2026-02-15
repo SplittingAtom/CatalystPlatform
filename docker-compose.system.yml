@@ -129,6 +129,39 @@ services:
           memory: 256M
           cpus: '0.25'
 
+  # Shield - Data policy evaluation microservice
+  shield:
+    build: ./shield
+    container_name: catalyst-shield
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://supabase:${SUPABASE_DB_PASSWORD:-supabase_secret}@supabase-db:5432/supabase
+      - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET}
+      - PORT=8818
+      - CACHE_TTL=300
+      - AUDIT_BATCH_SIZE=50
+      - AUDIT_FLUSH_SECONDS=5
+    ports:
+      - "8818:8818"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8818/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - catalyst-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+        reservations:
+          memory: 64M
+          cpus: '0.1'
+
   # Scheduler worker for processing queued jobs
   scheduler-worker:
     build:

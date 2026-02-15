@@ -45,10 +45,12 @@ from api.routes import (
     config_backup,
     config_v2,
     data,
+    data_policies,
     databases,
     domains,
     endpoint_security,
     functions,
+    fusion,
     gists,
     groups,
     health,
@@ -146,6 +148,7 @@ def get_catalog() -> Catalog:
         data.set_catalog(_catalog)
         polars.set_catalog(_catalog)
         bi.set_catalog(_catalog)
+        fusion.set_catalog(_catalog)
     return _catalog
 
 
@@ -185,6 +188,8 @@ app.include_router(table_maintenance.router)
 app.include_router(terminal.router)
 app.include_router(infrastructure.router)
 app.include_router(query_history.router)
+app.include_router(data_policies.router)
+app.include_router(fusion.router)
 app.include_router(iceberg_rest.router)
 
 
