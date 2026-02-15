@@ -85,34 +85,45 @@ func (w *AuditWriter) Close() {
 }
 
 // QueryAudit retrieves audit entries with optional filters.
-func (w *AuditWriter) QueryAudit(ctx context.Context, userID, tableIdentifier string, limit, offset int) ([]models.AuditEntry, error) {
-	query := `
-		SELECT id, policy_id, policy_name, user_id, user_email,
-		       table_identifier, effect, reason, ip_address, evaluated_at
-		FROM policy_audit_log
-		WHERE 1=1
-	`
+// Returns the entries, total count (before pagination), and any error.
+func (w *AuditWriter) QueryAudit(ctx context.Context, userID, tableIdentifier string, limit, offset int) ([]models.AuditEntry, int, error) {
+	whereClause := " WHERE 1=1"
 	args := []interface{}{}
 	argIdx := 1
 
 	if userID != "" {
-		query += fmt.Sprintf(" AND user_id = $%d", argIdx)
+		whereClause += fmt.Sprintf(" AND user_id = $%d", argIdx)
 		args = append(args, userID)
 		argIdx++
 	}
 	if tableIdentifier != "" {
-		query += fmt.Sprintf(" AND table_identifier = $%d", argIdx)
+		whereClause += fmt.Sprintf(" AND table_identifier = $%d", argIdx)
 		args = append(args, tableIdentifier)
 		argIdx++
 	}
 
+	// Get total count.
+	countQuery := "SELECT COUNT(*) FROM policy_audit_log" + whereClause
+	var total int
+	if err := w.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting audit entries: %w", err)
+	}
+
+	// Get paginated entries.
+	query := `
+		SELECT id, policy_id, policy_name, user_id, user_email,
+		       table_identifier, effect, reason,
+		       COALESCE(host(ip_address)::text, '') AS ip_address,
+		       evaluated_at
+		FROM policy_audit_log
+	` + whereClause
 	query += " ORDER BY evaluated_at DESC"
 	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
-	args = append(args, limit, offset)
+	paginatedArgs := append(args, limit, offset)
 
-	rows, err := w.pool.Query(ctx, query, args...)
+	rows, err := w.pool.Query(ctx, query, paginatedArgs...)
 	if err != nil {
-		return nil, fmt.Errorf("querying audit log: %w", err)
+		return nil, 0, fmt.Errorf("querying audit log: %w", err)
 	}
 	defer rows.Close()
 
@@ -124,7 +135,7 @@ func (w *AuditWriter) QueryAudit(ctx context.Context, userID, tableIdentifier st
 			&e.TableIdentifier, &e.Effect, &e.Reason, &e.IPAddress, &e.EvaluatedAt,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("scanning audit entry: %w", err)
+			return nil, 0, fmt.Errorf("scanning audit entry: %w", err)
 		}
 		entries = append(entries, e)
 	}
@@ -132,7 +143,7 @@ func (w *AuditWriter) QueryAudit(ctx context.Context, userID, tableIdentifier st
 	if entries == nil {
 		entries = []models.AuditEntry{}
 	}
-	return entries, rows.Err()
+	return entries, total, rows.Err()
 }
 
 func (w *AuditWriter) flushLoop(interval time.Duration) {

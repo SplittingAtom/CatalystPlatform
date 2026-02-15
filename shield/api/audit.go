@@ -23,11 +23,16 @@ func (s *Server) handleQueryAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	entries, err := s.audit.QueryAudit(r.Context(), userID, tableIdentifier, limit, offset)
+	entries, total, err := s.audit.QueryAudit(r.Context(), userID, tableIdentifier, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query audit log: "+err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, entries)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"entries": entries,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
+	})
 }
