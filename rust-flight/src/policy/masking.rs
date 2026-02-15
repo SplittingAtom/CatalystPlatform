@@ -104,7 +104,8 @@ fn apply_masking_to_batch(
             let col_lower = field.name().to_lowercase();
             if let Some(directive) = find_directive(&col_lower, qualified_map, column_only_map) {
                 if directive.function == "nullify" {
-                    field.clone()
+                    // Preserve original data type but mark as nullable (all values are null).
+                    Arc::new(Field::new(field.name(), field.data_type().clone(), true))
                 } else {
                     Arc::new(Field::new(field.name(), DataType::Utf8, true))
                 }
@@ -490,7 +491,8 @@ mod tests {
         let directives = vec![directive("c.n.t", "age", "nullify")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 
-        let field = result[0].schema().field_with_name("age").unwrap();
+        let schema = result[0].schema();
+        let field = schema.field_with_name("age").unwrap();
         assert_eq!(field.data_type(), &DataType::Int64);
     }
 
@@ -638,7 +640,8 @@ mod tests {
         let directives = vec![directive("c.n.t", "age", "redact")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 
-        let field = result[0].schema().field_with_name("age").unwrap();
+        let schema = result[0].schema();
+        let field = schema.field_with_name("age").unwrap();
         assert_eq!(field.data_type(), &DataType::Utf8);
     }
 
@@ -648,7 +651,8 @@ mod tests {
         let directives = vec![directive("c.n.t", "age", "hash")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 
-        let field = result[0].schema().field_with_name("age").unwrap();
+        let schema = result[0].schema();
+        let field = schema.field_with_name("age").unwrap();
         assert_eq!(field.data_type(), &DataType::Utf8);
     }
 
@@ -658,7 +662,8 @@ mod tests {
         let directives = vec![directive("c.n.t", "age", "nullify")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 
-        let field = result[0].schema().field_with_name("age").unwrap();
+        let schema = result[0].schema();
+        let field = schema.field_with_name("age").unwrap();
         assert_eq!(field.data_type(), &DataType::Int64);
     }
 
