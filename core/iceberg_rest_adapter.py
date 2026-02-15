@@ -628,7 +628,10 @@ class IcebergRestAdapter:
             if snap.manifest_list:
                 snap_dict["manifest-list"] = snap.manifest_list
             if snap.summary:
-                snap_dict["summary"] = {"operation": snap.summary.operation}
+                operation = snap.summary.operation
+                snap_dict["summary"] = {
+                    "operation": operation.value if hasattr(operation, "value") else str(operation),
+                }
             if snap.schema_id is not None:
                 snap_dict["schema-id"] = snap.schema_id
 
