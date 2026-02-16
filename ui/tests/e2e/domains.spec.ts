@@ -27,34 +27,7 @@ async function goToDomainsPage(page: Page): Promise<void> {
 }
 
 test.describe('Domain Modeling Page', () => {
-  test.beforeEach(async ({ page }) => {
-    // Login first
-    await page.goto('/login')
-    await page.waitForLoadState('networkidle')
-
-    // Fill in credentials
-    const emailInput = page.locator('input[type="email"]')
-    const passwordInput = page.locator('input[type="password"]')
-
-    // Wait for inputs to be visible
-    await emailInput.waitFor({ state: 'visible', timeout: 10000 })
-
-    await emailInput.fill('claude@splittingatom.com')
-    await passwordInput.fill('catalyst123')
-
-    // Take screenshot of login form (only first test)
-    await page.screenshot({ path: `${SCREENSHOT_DIR}/01-login-form.png` })
-
-    // Click sign in button
-    const signInButton = page.locator('button[type="submit"]')
-    await signInButton.click()
-
-    // Wait for redirect after login
-    await page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 15000 })
-
-    // Take screenshot after login
-    await page.screenshot({ path: `${SCREENSHOT_DIR}/02-after-login.png` })
-  })
+  // Uses shared auth state from auth.setup.ts (injected via playwright.config.ts)
 
   test('should load the domains page', async ({ page }) => {
     await goToDomainsPage(page)
