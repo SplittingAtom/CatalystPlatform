@@ -53,6 +53,16 @@ from models.storage import BucketResolution, StorageTier
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
 
+
+def _read_arrow_ipc(content: bytes) -> pa.Table:
+    """Read Arrow IPC data, supporting both file and stream formats."""
+    buf = io.BytesIO(content)
+    try:
+        return pa.ipc.open_file(buf).read_all()
+    except pa.ArrowInvalid:
+        buf.seek(0)
+        return pa.ipc.open_stream(buf).read_all()
+
 _catalog: Optional[Catalog] = None
 
 
@@ -279,7 +289,7 @@ async def preview_file(
     elif file_type == "parquet":
         df = pq.read_table(io.BytesIO(content))
     elif file_type in ("arrow", "feather"):
-        df = pa.ipc.open_file(io.BytesIO(content)).read_all()
+        df = _read_arrow_ipc(content)
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {file_type}")
 
@@ -466,7 +476,7 @@ async def bulk_import(
             elif ext == "parquet":
                 df = pq.read_table(io.BytesIO(content))
             elif ext in ("arrow", "feather"):
-                df = pa.ipc.open_file(io.BytesIO(content)).read_all()
+                df = _read_arrow_ipc(content)
             else:
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
@@ -602,7 +612,7 @@ async def bulk_merge_import(
             elif ext == "parquet":
                 df = pq.read_table(io.BytesIO(content))
             elif ext in ("arrow", "feather"):
-                df = pa.ipc.open_file(io.BytesIO(content)).read_all()
+                df = _read_arrow_ipc(content)
             else:
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
@@ -717,7 +727,7 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
             elif ext == "parquet":
                 df = pq.read_table(io.BytesIO(content))
             elif ext in ("arrow", "feather"):
-                df = pa.ipc.open_file(io.BytesIO(content)).read_all()
+                df = _read_arrow_ipc(content)
             else:
                 previews.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
