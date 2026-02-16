@@ -88,6 +88,23 @@ EVENTS_STREAM_LENGTH = Gauge(
     ['stream']
 )
 
+WEBHOOK_DELIVERIES_TOTAL = Counter(
+    'catalyst_webhook_deliveries_total',
+    'Total webhook delivery attempts',
+    ['status']
+)
+
+SSE_CONNECTIONS_ACTIVE = Gauge(
+    'catalyst_sse_connections_active',
+    'Number of active SSE connections'
+)
+
+EVENTS_CONSUMED_TOTAL = Counter(
+    'catalyst_events_consumed_total',
+    'Total events consumed via consumer groups',
+    ['stream', 'consumer_group']
+)
+
 
 def init_app_info(version: str = "0.1.0", catalog_type: str = "sqlite"):
     """Initialize application info metric."""

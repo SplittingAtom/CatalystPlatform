@@ -523,6 +523,21 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             result_columns = [col["name"] for col in result.get("schema", [])]
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
         _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0))
+
+        # Publish query event
+        try:
+            from core.event_publishers import publish_query_event
+            user = getattr(getattr(request, "state", None), "user", None)
+            publish_query_event(
+                "query.executed", body.sql,
+                user_id=str(getattr(user, "id", "system")),
+                user_email=getattr(user, "email", "system"),
+                duration_ms=result.get("execution_time_ms"),
+                row_count=result.get("row_count"),
+            )
+        except Exception as e:
+            logger.warning("Failed to publish query event: %s", e)
+
         return result
     except ValueError as e:
         _audit_query(request, "sql_error", body.sql, error="result_too_large")
@@ -534,6 +549,20 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     except Exception as e:
         logger.error(f"Query error: {e}")
         _audit_query(request, "sql_error", body.sql, error="query_error")
+
+        # Publish query failure event
+        try:
+            from core.event_publishers import publish_query_event
+            user = getattr(getattr(request, "state", None), "user", None)
+            publish_query_event(
+                "query.failed", body.sql,
+                user_id=str(getattr(user, "id", "system")),
+                user_email=getattr(user, "email", "system"),
+                error=str(e)[:500],
+            )
+        except Exception as exc:
+            logger.warning("Failed to publish query failure event: %s", exc)
+
         raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
 
 

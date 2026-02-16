@@ -108,6 +108,17 @@ class EventHub:
             except Exception:
                 pass
 
+            # Best-effort pub/sub fanout for real-time SSE consumers
+            try:
+                import json as _json
+                pubsub_payload = _json.dumps({
+                    "entry_id": entry_id,
+                    **fields,
+                })
+                client.publish(f"pubsub:{stream}", pubsub_payload)
+            except Exception:
+                pass  # pub/sub is best-effort
+
             return entry_id
         except Exception as e:
             logger.warning("Event Hub publish error on %s: %s", stream, e)
@@ -320,6 +331,20 @@ class EventHub:
                 pass
 
         return result
+
+    def get_pubsub(self) -> Optional[Any]:
+        """Get a Valkey Pub/Sub object for SSE consumers.
+
+        Returns ``None`` if Valkey is unavailable.
+        """
+        client = self._valkey.client
+        if client is None:
+            return None
+        try:
+            return client.pubsub()
+        except Exception as e:
+            logger.warning("Event Hub get_pubsub error: %s", e)
+            return None
 
     def close(self) -> None:
         """Close the underlying Valkey connection."""

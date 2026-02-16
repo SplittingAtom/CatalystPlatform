@@ -122,6 +122,19 @@ def create_user(
             )
 
     user = auth_repo.create_user(user_data, actor_id=current_user.id)
+
+    try:
+        from core.event_publishers import publish_auth_event
+        publish_auth_event(
+            "user.created",
+            user_id=str(current_user.id),
+            user_email=current_user.email,
+            target_user_id=str(user.id),
+            target_email=user.email,
+        )
+    except Exception as e:
+        logger.warning("Failed to publish user.created event: %s", e)
+
     return user
 
 
@@ -209,6 +222,17 @@ def delete_user(
 
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
+
+    try:
+        from core.event_publishers import publish_auth_event
+        publish_auth_event(
+            "user.deleted",
+            user_id=str(current_user.id),
+            user_email=current_user.email,
+            target_user_id=str(user_id),
+        )
+    except Exception as e:
+        logger.warning("Failed to publish user.deleted event: %s", e)
 
     return {"success": True, "message": "User deactivated"}
 

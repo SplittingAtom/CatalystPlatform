@@ -96,10 +96,24 @@ async def login(request: LoginRequest):
                 },
             )
 
-            # Return the response from GoTrue
+            response_data = response.json()
+
+            # Publish auth event on successful login
+            if response.status_code == 200:
+                try:
+                    from core.event_publishers import publish_auth_event
+                    user_id = response_data.get("user", {}).get("id", "unknown")
+                    publish_auth_event(
+                        "user.login",
+                        user_id=str(user_id),
+                        user_email=request.email,
+                    )
+                except Exception as e:
+                    logger.warning("Failed to publish login event: %s", e)
+
             return JSONResponse(
                 status_code=response.status_code,
-                content=response.json(),
+                content=response_data,
             )
     except httpx.RequestError as e:
         logger.error(f"Failed to connect to GoTrue: {e}")

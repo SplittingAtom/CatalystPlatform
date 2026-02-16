@@ -333,6 +333,15 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start Event Hub trimmer: {e}")
 
+    # Start webhook delivery worker if Event Hub is enabled
+    try:
+        if is_feature_enabled("event_hub_enabled"):
+            from core.webhook_delivery_worker import start_webhook_delivery_worker
+            start_webhook_delivery_worker()
+            logger.info("Webhook delivery worker started")
+    except Exception as e:
+        logger.warning(f"Failed to start webhook delivery worker: {e}")
+
     # Start Arrow Flight server if enabled
     settings = get_settings()
     if settings.flight.enabled:
@@ -382,6 +391,14 @@ async def shutdown_event():
         stop_cron_scheduler()
     except Exception as e:
         logger.warning(f"Error stopping scheduler cron poller: {e}")
+
+    # Stop webhook delivery worker
+    try:
+        from core.webhook_delivery_worker import stop_webhook_delivery_worker
+        logger.info("Stopping webhook delivery worker...")
+        stop_webhook_delivery_worker()
+    except Exception as e:
+        logger.warning(f"Error stopping webhook delivery worker: {e}")
 
     # Stop Event Hub trimmer and close hub
     try:

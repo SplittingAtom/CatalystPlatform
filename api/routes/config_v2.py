@@ -293,6 +293,19 @@ def toggle_feature_flag(key: str, request: Request):
         result = repo.toggle_flag(key, actor="api", actor_ip=_get_client_ip(request))
         if not result:
             raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+
+        try:
+            from core.event_publishers import publish_config_event
+            user = getattr(getattr(request, "state", None), "user", None)
+            publish_config_event(
+                "flag.toggled", key,
+                user_id=str(getattr(user, "id", "system")),
+                user_email=getattr(user, "email", "system"),
+                new_value=str(result.enabled),
+            )
+        except Exception as e:
+            logger.warning("Failed to publish flag.toggled event: %s", e)
+
         return result
     except HTTPException:
         raise

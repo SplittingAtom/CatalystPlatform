@@ -315,9 +315,23 @@ async def ingest_csv(
         rows = ingest_dataframe(catalog, table_identifier, df, mode)
         INGESTION_TOTAL.labels(source_type="csv", status="success").inc()
         INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+
+        try:
+            from core.event_publishers import publish_ingestion_event
+            publish_ingestion_event("ingestion.completed", table_identifier, source_type="csv", rows=rows)
+        except Exception as e:
+            logger.warning("Failed to publish ingestion event: %s", e)
+
         return {"rows_ingested": rows, "table": table_identifier}
     except Exception as e:
         INGESTION_TOTAL.labels(source_type="csv", status="error").inc()
+
+        try:
+            from core.event_publishers import publish_ingestion_event
+            publish_ingestion_event("ingestion.failed", table_identifier, source_type="csv", error=str(e))
+        except Exception as e:
+            logger.warning("Failed to publish ingestion event: %s", e)
+
         raise
 
 
@@ -339,9 +353,23 @@ async def ingest_json(
         rows = ingest_dataframe(catalog, table_identifier, df, mode)
         INGESTION_TOTAL.labels(source_type="json", status="success").inc()
         INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+
+        try:
+            from core.event_publishers import publish_ingestion_event
+            publish_ingestion_event("ingestion.completed", table_identifier, source_type="json", rows=rows)
+        except Exception as e:
+            logger.warning("Failed to publish ingestion event: %s", e)
+
         return {"rows_ingested": rows, "table": table_identifier}
     except Exception as e:
         INGESTION_TOTAL.labels(source_type="json", status="error").inc()
+
+        try:
+            from core.event_publishers import publish_ingestion_event
+            publish_ingestion_event("ingestion.failed", table_identifier, source_type="json", error=str(e))
+        except Exception as e:
+            logger.warning("Failed to publish ingestion event: %s", e)
+
         raise
 
 
@@ -363,9 +391,23 @@ async def ingest_parquet(
         rows = ingest_dataframe(catalog, table_identifier, df, mode)
         INGESTION_TOTAL.labels(source_type="parquet", status="success").inc()
         INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+
+        try:
+            from core.event_publishers import publish_ingestion_event
+            publish_ingestion_event("ingestion.completed", table_identifier, source_type="parquet", rows=rows)
+        except Exception as e:
+            logger.warning("Failed to publish ingestion event: %s", e)
+
         return {"rows_ingested": rows, "table": table_identifier}
     except Exception as e:
         INGESTION_TOTAL.labels(source_type="parquet", status="error").inc()
+
+        try:
+            from core.event_publishers import publish_ingestion_event
+            publish_ingestion_event("ingestion.failed", table_identifier, source_type="parquet", error=str(e))
+        except Exception as e:
+            logger.warning("Failed to publish ingestion event: %s", e)
+
         raise
 
 

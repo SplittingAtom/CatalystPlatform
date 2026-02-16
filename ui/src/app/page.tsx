@@ -25,6 +25,7 @@ import {
 import { LassoIcon } from "@/components/icons/lasso-icon";
 import { AppMenu } from "@/components/app-menu";
 import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/terminal";
+import { EventHubProvider, NotificationBell, ActivityFeedPanel } from "@/components/event-hub";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -261,7 +262,8 @@ export default function Home() {
 
   return (
     <TerminalProvider>
-    <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
+      <EventHubProvider>
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 bg-primary text-primary-foreground px-4 py-2 rounded"
@@ -371,6 +373,8 @@ export default function Home() {
             </div>
             {/* Terminal */}
             <TerminalButton />
+            {/* Notifications */}
+            <NotificationBell />
             {/* User Menu */}
             {authEnabled && user && (
               <DropdownMenu>
@@ -543,7 +547,9 @@ export default function Home() {
         open={shortcutsDialogOpen}
         onOpenChange={setShortcutsDialogOpen}
       />
-    </Tabs>
+        </Tabs>
+        <ActivityFeedPanel />
+      </EventHubProvider>
     </TerminalProvider>
   );
 }
