@@ -27,7 +27,10 @@ ui/src/
 │   │   └── table-selector.tsx   # Catalog tree for selecting tables and views
 │   ├── wrangling/           # Data transformation
 │   ├── query/               # Query builder
-│   │   ├── query-tab.tsx    # Main query interface
+│   │   ├── query-tab.tsx    # Main query interface with multi-tab orchestration
+│   │   ├── query-tabs-bar.tsx   # Draggable tab strip (DnD reorder, rename, context menu)
+│   │   ├── query-tab-types.ts   # Tab state types, MAX_TABS, title derivation
+│   │   ├── use-query-tabs.ts    # Tab state hook with localStorage persistence
 │   │   ├── table-tree.tsx   # Hierarchical table browser with click-to-insert fields
 │   │   ├── sql-editor.tsx   # CodeMirror SQL editor with backend toggle (Python/Rust), exposes SqlEditorHandle ref
 │   │   ├── tokyo-night-theme.ts # Custom CodeMirror theme
@@ -278,6 +281,93 @@ Auth: JWT sent as first WebSocket frame (`{"token": "<jwt>"}`) — not in URL qu
 - Accents: cyan (`#7dcfff`), green (`#9ece6a`), purple (`#bb9af7`), orange (`#ff9e64`)
 
 Custom CodeMirror theme in `query/tokyo-night-theme.ts`.
+
+## Multi-Tab Query Editor (`components/query/`)
+
+The Query module supports multiple concurrent query tabs, allowing users to work on several SQL queries or visual builders simultaneously.
+
+### Tab Strip Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│  [batting] [pitching] [New Query]  [+]                              │
+│   active     inactive                                                │
+└──────────────────────────────────────────────────────────────────────┘
+│  ┌────────────────────────────────────────────────────────────────┐  │
+│  │  SQL Editor / Visual Builder (per-tab content)                │  │
+│  └────────────────────────────────────────────────────────────────┘  │
+```
+
+- **Tab bar**: `bg-background` (matches page background)
+- **Active tab**: `bg-card` with border (matches query pane Card background)
+- **Inactive tabs**: `bg-muted` with border (matches inactive navigation items)
+
+### Key Components
+
+| File | Purpose |
+|------|---------|
+| `query-tab.tsx` | Main orchestrator: manages tab lifecycle, keyboard shortcuts, mode switching, drag-and-drop, and snapshot/restore of tab state on switch |
+| `query-tabs-bar.tsx` | Tab strip with drag-to-reorder (`@dnd-kit/sortable`), inline rename on double-click, right-click context menu (Duplicate, Close, Close Others, Close All) |
+| `query-tab-types.ts` | `QueryTabState` interface, `MAX_TABS` (10), `createDefaultTab()`, `deriveTabTitle()` |
+| `use-query-tabs.ts` | State hook: create, close, switch, rename, reorder, duplicate tabs with debounced localStorage persistence |
+
+### Per-Tab State
+
+Each tab independently persists:
+
+```typescript
+interface QueryTabState {
+  id: string;
+  title: string;
+  titleManuallySet: boolean;
+  sql: string;
+  mode: QueryMode;              // "sql" | "visual"
+  queryBackend: "rest" | "rust";
+  visualState?: VisualQueryState;
+  cursorPosition?: { head: number; from: number; to: number };
+  editorHeight?: number;
+  createdAt: number;
+}
+```
+
+### Auto-Derived Tab Titles
+
+When the user has not manually renamed a tab, the title updates automatically from the SQL content:
+1. Extracts the table name from the first `FROM` clause (e.g., `baseball.mlb.batting` → `batting`)
+2. Falls back to the first 30 characters of the SQL
+3. Shows "New Query" for empty tabs
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl+T` | New tab |
+| `Ctrl+W` | Close active tab |
+| `Ctrl+Tab` | Next tab |
+| `Ctrl+Shift+Tab` | Previous tab |
+
+### Persistence
+
+- Tab state persisted to `localStorage` with 500ms debounce
+- Flushes synchronously on `beforeunload` to prevent data loss
+- Migrates legacy `query-mode` key on first load
+- Storage key: `STORAGE_KEYS.QUERY_TABS`
+
+### Tab Switching State Snapshot
+
+Before switching tabs, `query-tab.tsx` snapshots the active tab's live state from child component refs:
+- Cursor position from `SqlEditorHandle.getCursorPosition()`
+- Editor height from `SqlEditorHandle.getEditorHeight()`
+- Visual builder state from `VisualBuilderRef.getState()`
+- Generated SQL from `VisualBuilderRef.getGeneratedSql()`
+
+This ensures no data is lost when toggling between tabs.
+
+### External SQL Navigation
+
+When navigating to Query from another module (e.g., catalog preview "Query this table"):
+- If the active tab is empty, the SQL loads into it
+- If the active tab has content, a new tab is created with the SQL
 
 ## Visual Query Builder (`components/query/visual-builder/`)
 

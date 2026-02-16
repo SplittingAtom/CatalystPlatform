@@ -113,8 +113,8 @@ function SortableTab({
           className={cn(
             "group relative flex items-center gap-1 px-3 h-8 rounded-md text-sm cursor-pointer select-none shrink-0 max-w-[180px]",
             isActive
-              ? "bg-background shadow-sm border text-foreground"
-              : "bg-transparent hover:bg-muted/50 text-muted-foreground",
+              ? "bg-card border text-foreground"
+              : "bg-muted border hover:bg-muted/70 text-muted-foreground",
             isDragging && "opacity-50 z-50"
           )}
           onClick={() => {
@@ -214,7 +214,7 @@ export function QueryTabsBar({
   const atLimit = tabs.length >= MAX_TABS;
 
   return (
-    <div className="flex items-center gap-0.5 px-2 py-1 border-b bg-muted/30 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+    <div className="flex items-center gap-0.5 px-2 py-1 border-b bg-background overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
