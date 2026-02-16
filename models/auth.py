@@ -202,6 +202,7 @@ class UserUpdate(BaseModel):
 class UserSummary(UserBase):
     """Minimal user representation for listings."""
 
+    email: str  # Override EmailStr - response model must accept internal emails like anonymous@catalyst.local
     id: UUID
     is_active: bool
     is_super_admin: bool
@@ -216,6 +217,7 @@ class UserSummary(UserBase):
 class User(UserBase):
     """Full user response model."""
 
+    email: str  # Override EmailStr - response model must accept internal emails like anonymous@catalyst.local
     id: UUID
     supabase_id: Optional[UUID] = None
     role_id: Optional[UUID] = None
