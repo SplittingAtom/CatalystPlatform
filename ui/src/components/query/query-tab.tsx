@@ -49,6 +49,8 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
   const snapshotActiveTab = useCallback(() => {
     const cursorPosition = sqlEditorRef.current?.getCursorPosition();
     const editorHeight = sqlEditorRef.current?.getEditorHeight();
+    const viewMode = sqlEditorRef.current?.getViewMode();
+    const chartConfig = sqlEditorRef.current?.getChartConfig();
     const visualState = activeTab.mode === "visual"
       ? visualBuilderRef.current?.getState()
       : activeTab.visualState;
@@ -59,6 +61,8 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
     updateTabState(activeTab.id, {
       cursorPosition: cursorPosition ?? activeTab.cursorPosition,
       editorHeight: editorHeight ?? activeTab.editorHeight,
+      viewMode: viewMode ?? activeTab.viewMode,
+      chartConfig: chartConfig ?? activeTab.chartConfig,
       visualState: visualState ?? activeTab.visualState,
       sql: generatedSql && !generatedSql.startsWith("--")
         ? generatedSql
@@ -320,8 +324,12 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
                   initialCursorPosition={activeTab.cursorPosition}
                   initialQueryBackend={activeTab.queryBackend}
                   initialEditorHeight={activeTab.editorHeight}
+                  initialViewMode={activeTab.viewMode}
+                  initialChartConfig={activeTab.chartConfig}
                   onQueryBackendChange={(backend) => updateTabState(activeTab.id, { queryBackend: backend })}
                   onEditorHeightChange={(height) => updateTabState(activeTab.id, { editorHeight: height })}
+                  onViewModeChange={(mode) => updateTabState(activeTab.id, { viewMode: mode })}
+                  onChartConfigChange={(config) => updateTabState(activeTab.id, { chartConfig: config })}
                 />
               </div>
             </TabsContent>

@@ -4,6 +4,22 @@ function generateId(): string {
   return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 }
 
+export type ResultViewMode = "table" | "chart";
+export type InlineChartType = "bar" | "line" | "pie";
+
+export type XAxisSort = "none" | "asc" | "desc";
+
+export interface InlineChartConfig {
+  chartType: InlineChartType;
+  xAxis: string | null;
+  xAxisSort?: XAxisSort;
+  yAxis: string[];
+  seriesColors?: Record<string, string>;
+  showLegend: boolean;
+  smooth: boolean;
+  stacked: boolean;
+}
+
 export interface QueryTabState {
   id: string;
   title: string;
@@ -14,6 +30,8 @@ export interface QueryTabState {
   visualState?: VisualQueryState;
   cursorPosition?: { head: number; from: number; to: number };
   editorHeight?: number;
+  viewMode?: ResultViewMode;
+  chartConfig?: InlineChartConfig;
   createdAt: number;
 }
 

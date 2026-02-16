@@ -20,6 +20,8 @@ import {
   Loader2,
   Table as TableIcon,
   Eye,
+  BarChart3,
+  Table2,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -40,6 +42,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type PaginatedQueryResult, type QueryResult, executeSqlPaginated } from "@/lib/api";
 import { ColumnStatsPopover } from "./column-stats-popover";
+import { ChartView } from "./chart-view";
+import type { ResultViewMode, InlineChartConfig } from "./query-tab-types";
 
 interface ResultsPanelProps {
   result: PaginatedQueryResult | QueryResult | null;
@@ -50,6 +54,10 @@ interface ResultsPanelProps {
   queryBackend?: string;
   onCreateTable?: () => void;
   onCreateView?: () => void;
+  viewMode?: ResultViewMode;
+  chartConfig?: InlineChartConfig;
+  onViewModeChange?: (mode: ResultViewMode) => void;
+  onChartConfigChange?: (config: InlineChartConfig) => void;
 }
 
 interface SortState {
@@ -72,6 +80,10 @@ export function ResultsPanel({
   queryBackend,
   onCreateTable,
   onCreateView,
+  viewMode = "table",
+  chartConfig,
+  onViewModeChange,
+  onChartConfigChange,
 }: ResultsPanelProps) {
   const [sort, setSort] = useState<SortState>({ column: null, direction: "asc" });
   const [page, setPage] = useState(0);
@@ -348,6 +360,30 @@ export function ResultsPanel({
                 {totalRows.toLocaleString()} rows
               </Badge>
             )}
+            {activeResult && onViewModeChange && (
+              <div className="flex ml-1">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={`h-6 w-6 rounded-r-none ${viewMode === "table" ? "bg-muted" : ""}`}
+                  onClick={() => onViewModeChange("table")}
+                  title="Table view"
+                  aria-label="Table view"
+                >
+                  <Table2 className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={`h-6 w-6 rounded-l-none ${viewMode === "chart" ? "bg-muted" : ""}`}
+                  onClick={() => onViewModeChange("chart")}
+                  title="Chart view"
+                  aria-label="Chart view"
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
             <Button
               variant="ghost"
               size="icon"
@@ -437,6 +473,14 @@ export function ResultsPanel({
             <span className="text-muted-foreground">Executing query...</span>
           </div>
         ) : activeResult && displayData ? (
+          viewMode === "chart" ? (
+            <ChartView
+              data={activeResult.data}
+              schema={activeResult.schema}
+              initialConfig={chartConfig}
+              onConfigChange={onChartConfigChange}
+            />
+          ) : (
           <>
             {/* Table */}
             <div className={`flex-1 overflow-auto ${paginationLoading ? "opacity-60 pointer-events-none" : ""}`}>
@@ -593,6 +637,7 @@ export function ResultsPanel({
               </div>
             )}
           </>
+          )
         ) : (
           <div className="text-center py-8 text-muted-foreground">
             {emptyMessage}

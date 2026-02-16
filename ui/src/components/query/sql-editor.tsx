@@ -27,6 +27,7 @@ import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
 import { findStatementAtCursor } from "@/lib/sql-split";
 import { useTheme } from "next-themes";
 import { ApiHintButton } from "@/components/shared/api-hint";
+import type { ResultViewMode, InlineChartConfig } from "./query-tab-types";
 
 type RightPanel = "history" | "saved" | null;
 
@@ -38,8 +39,12 @@ interface SqlEditorProps {
   initialCursorPosition?: { head: number; from: number; to: number };
   initialQueryBackend?: "rest" | "rust";
   initialEditorHeight?: number;
+  initialViewMode?: ResultViewMode;
+  initialChartConfig?: InlineChartConfig;
   onQueryBackendChange?: (backend: "rest" | "rust") => void;
   onEditorHeightChange?: (height: number) => void;
+  onViewModeChange?: (mode: ResultViewMode) => void;
+  onChartConfigChange?: (config: InlineChartConfig) => void;
 }
 
 export interface SqlEditorHandle {
@@ -49,6 +54,10 @@ export interface SqlEditorHandle {
   getCursorPosition: () => { head: number; from: number; to: number };
   /** Returns the current editor height in pixels. */
   getEditorHeight: () => number;
+  /** Returns the current result view mode. */
+  getViewMode: () => ResultViewMode;
+  /** Returns the current inline chart config, if any. */
+  getChartConfig: () => InlineChartConfig | undefined;
 }
 
 /**
@@ -172,8 +181,12 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     initialCursorPosition,
     initialQueryBackend,
     initialEditorHeight,
+    initialViewMode,
+    initialChartConfig,
     onQueryBackendChange,
     onEditorHeightChange,
+    onViewModeChange,
+    onChartConfigChange,
   },
   ref
 ) {
@@ -193,6 +206,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
   const [explainDialogOpen, setExplainDialogOpen] = useState(false);
   const [queryBackend, setQueryBackendState] = useState<"rest" | "rust">(initialQueryBackend ?? "rest");
+  const [viewMode, setViewModeState] = useState<ResultViewMode>(initialViewMode ?? "table");
+  const [chartConfig, setChartConfigState] = useState<InlineChartConfig | undefined>(initialChartConfig);
   const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [columnPickerTable, setColumnPickerTable] = useState<string | null>(null);
   const [columnPickerColumns, setColumnPickerColumns] = useState<Array<{ name: string; type: string }>>([]);
@@ -422,6 +437,16 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   function setEditorHeight(h: number) {
     setEditorHeightState(h);
     onEditorHeightChange?.(h);
+  }
+
+  function setViewMode(mode: ResultViewMode) {
+    setViewModeState(mode);
+    onViewModeChange?.(mode);
+  }
+
+  function setChartConfig(config: InlineChartConfig) {
+    setChartConfigState(config);
+    onChartConfigChange?.(config);
   }
 
   function handleCreateEditor(view: EditorView) {
@@ -707,6 +732,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     insertFieldInSelect,
     getCursorPosition: () => selectionRef.current,
     getEditorHeight: () => editorHeight,
+    getViewMode: () => viewMode,
+    getChartConfig: () => chartConfig,
   }));
 
   // Ref-based keymap handlers to avoid stale closures and unnecessary extension churn.
@@ -995,6 +1022,10 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         emptyMessage="Enter a SQL query and click Execute to see results"
         onCreateTable={result ? () => setCtasDialogOpen(true) : undefined}
         onCreateView={result ? () => setCreateViewDialogOpen(true) : undefined}
+        viewMode={viewMode}
+        chartConfig={chartConfig}
+        onViewModeChange={setViewMode}
+        onChartConfigChange={setChartConfig}
       />
       </div>
 
