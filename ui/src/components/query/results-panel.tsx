@@ -26,6 +26,12 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -350,8 +356,8 @@ export function ResultsPanel({
   const showLoading = loading || paginationLoading;
 
   return (
-    <Card className={`flex flex-col overflow-hidden min-h-0 ${collapsed ? "flex-none" : "flex-1"}`}>
-      <CardHeader className="pb-3 flex-shrink-0">
+    <Card className={`flex flex-col overflow-hidden min-h-0 py-2 gap-1 ${collapsed ? "flex-none" : "flex-1"}`}>
+      <CardHeader className="pb-1 flex-shrink-0">
         <div className="flex items-center justify-between">
           <CardTitle className="text-base flex items-center gap-2">
             Results
@@ -484,7 +490,7 @@ export function ResultsPanel({
           <>
             {/* Table */}
             <div className={`flex-1 overflow-auto ${paginationLoading ? "opacity-60 pointer-events-none" : ""}`}>
-              <table className="w-full text-sm">
+              <table className="min-w-full text-sm">
                 <thead>
                   <tr className="border-b">
                     {activeResult.schema.map((col) => (
@@ -494,10 +500,16 @@ export function ResultsPanel({
                         onClick={() => handleSort(col.name)}
                       >
                         <div className="flex items-center gap-1">
-                          {col.name}
-                          <Badge variant="outline" className="text-xs ml-1">
-                            {col.type}
-                          </Badge>
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span>{col.name}</span>
+                              </TooltipTrigger>
+                              <TooltipContent side="bottom">
+                                <span className="font-mono text-xs">{col.type}</span>
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
                           {currentSql && (
                             <ColumnStatsPopover
                               columnName={col.name}
@@ -552,7 +564,7 @@ export function ResultsPanel({
 
             {/* Pagination controls */}
             {totalRows > 25 && (
-              <div className="flex items-center justify-between pt-3 border-t mt-2">
+              <div className="flex items-center justify-between pt-2 border-t mt-1">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <span>Rows per page:</span>
                   <Select value={String(pageSize)} onValueChange={handlePageSizeChange}>

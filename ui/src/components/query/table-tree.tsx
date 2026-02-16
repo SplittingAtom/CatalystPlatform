@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronDown,
   Database,
+  Hammer,
   Table2,
   Folder,
   GripVertical,
@@ -673,7 +674,8 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
                           const nsKey = `${domain}.${namespace}`;
                           // Try to get quality from namespace name pattern
                           const quality = nsData.quality ||
-                            (namespace.includes("bronze") ? "bronze" :
+                            (namespace.includes("sandbox") ? "sandbox" :
+                             namespace.includes("bronze") ? "bronze" :
                              namespace.includes("silver") ? "silver" :
                              namespace.includes("gold") ? "gold" : undefined);
                           return (
@@ -690,7 +692,11 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
                                     <ChevronRight className="h-4 w-4" />
                                   )}
                                 </span>
-                                <Database className={`h-4 w-4 ${getDatabaseIconColor(quality)}`} />
+                                {quality === "sandbox" ? (
+                                  <Hammer className="h-4 w-4 text-purple-500" />
+                                ) : (
+                                  <Database className={`h-4 w-4 ${getDatabaseIconColor(quality)}`} />
+                                )}
                                 <span className="text-sm">{namespace}</span>
                               </button>
 

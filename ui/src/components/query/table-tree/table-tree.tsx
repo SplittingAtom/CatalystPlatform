@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Database,
   Folder,
+  Hammer,
   Search,
   Wand2,
 } from "lucide-react";
@@ -22,7 +23,6 @@ import { SelectFieldsDialog } from "../select-fields-dialog";
 import { TreeSkeleton } from "@/components/ui/loading-skeletons";
 import type { TableTreeProps, TableMetaCache } from "./types";
 import { MAX_VIEWS_IN_TREE } from "./constants";
-import { TierIcon } from "@/components/shared/tier-icon";
 import { FieldTypeIcon } from "./field-type-icon";
 import { DraggableTableItem } from "./draggable-table-item";
 import { DraggableViewItem } from "./draggable-view-item";
@@ -360,7 +360,8 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
                           const nsKey = `${domain}.${namespace}`;
                           // Try to get quality from namespace name pattern
                           const quality = nsData.quality ||
-                            (namespace.includes("bronze") ? "bronze" :
+                            (namespace.includes("sandbox") ? "sandbox" :
+                             namespace.includes("bronze") ? "bronze" :
                              namespace.includes("silver") ? "silver" :
                              namespace.includes("gold") ? "gold" : undefined);
                           return (
@@ -377,7 +378,15 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
                                     <ChevronRight className="h-4 w-4" />
                                   )}
                                 </span>
-                                <TierIcon tier={quality} size="sm" />
+                                {quality === "sandbox" ? (
+                                  <Hammer className="h-4 w-4 text-purple-500" />
+                                ) : (
+                                  <Database className={`h-4 w-4 ${
+                                    quality === "bronze" ? "text-amber-500" :
+                                    quality === "silver" ? "text-slate-400" :
+                                    "text-yellow-500"
+                                  }`} />
+                                )}
                                 <span className="text-sm">{namespace}</span>
                               </button>
 
