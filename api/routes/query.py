@@ -163,22 +163,22 @@ def _check_data_policies(sql: str, request: Optional[Request] = None) -> None:
     Extracts table references from SQL and validates access via Shield.
     No-op if data_policies feature flag is disabled or Shield is unreachable.
     """
-    directives = _check_data_policies_with_masking(sql, request)
-    # Discard masking directives — legacy callers only need access check.
+    _check_data_policies_with_masking(sql, request)
+    # Discard masking/row_filter directives — legacy callers only need access check.
     return None
 
 
 def _check_data_policies_with_masking(
     sql: str, request: Optional[Request] = None
-) -> list:
-    """Check data policies and return masking directives.
+) -> tuple[list, list]:
+    """Check data policies and return masking and row filter directives.
 
     Extracts table references from SQL, validates access via Shield,
-    and returns masking directives for post-query column masking.
+    and returns masking + row filter directives.
     No-op if data_policies feature flag is disabled or Shield is unreachable.
 
     Returns:
-        List of MaskingDirective objects (empty if no masking needed).
+        Tuple of (masking directives, row filter directives).
 
     Raises:
         PermissionError: If any table access is denied.
@@ -186,14 +186,14 @@ def _check_data_policies_with_masking(
     from config.settings import is_feature_enabled
 
     if not is_feature_enabled("data_policies"):
-        return []
+        return [], []
 
     if request is None:
-        return []
+        return [], []
 
     user = getattr(request.state, "user", None)
     if user is None:
-        return []
+        return [], []
 
     # Extract table references from SQL
     catalog = get_catalog()
@@ -206,22 +206,26 @@ def _check_data_policies_with_masking(
         referenced_tables = _extract_table_references(sql, available_tables)
     except Exception as e:
         logger.warning(f"Could not extract table references for policy check: {e}")
-        return []
+        return [], []
 
     if not referenced_tables:
-        return []
+        return [], []
 
     try:
         from core.data_policies.client import get_shield_client
 
         client = get_shield_client()
         user_groups = [str(g.id) for g in getattr(user, "groups", [])]
+        user_email = getattr(user, "email", "") or ""
+        user_group_names = [g.name for g in getattr(user, "groups", []) if hasattr(g, "name")]
         logger.debug(f"Shield check: user={user.email} groups={user_groups} tables={referenced_tables}")
-        results, masking_directives = client.evaluate_with_masking(
+        results, masking_directives, row_filter_directives = client.evaluate_with_masking(
             user_id=str(user.id),
             user_groups=user_groups,
             is_super_admin=getattr(user, "is_super_admin", False),
             table_identifiers=list(referenced_tables),
+            user_email=user_email,
+            user_group_names=user_group_names,
         )
 
         # Check for denied tables.
@@ -235,25 +239,25 @@ def _check_data_policies_with_masking(
                 f"Access denied to table(s): {denied_tables}. {reasons}"
             )
 
-        return masking_directives
+        return masking_directives, row_filter_directives
     except PermissionError:
         raise
     except Exception as e:
         # Shield unavailable - log and allow (fail-open)
         logger.warning(f"Shield policy check failed (allowing query): {e}")
-        return []
+        return [], []
 
 
 def _check_table_policies_with_masking(
     table_identifier: str, request: Optional[Request] = None
-) -> list:
-    """Check data policies for a specific table identifier and return masking directives.
+) -> tuple[list, list]:
+    """Check data policies for a specific table identifier and return directives.
 
     Unlike _check_data_policies_with_masking which parses SQL, this takes a table
     identifier directly (catalog.namespace.table) and evaluates policies for it.
 
     Returns:
-        List of MaskingDirective objects (empty if no masking needed).
+        Tuple of (masking directives, row filter directives).
 
     Raises:
         PermissionError: If table access is denied.
@@ -261,25 +265,29 @@ def _check_table_policies_with_masking(
     from config.settings import is_feature_enabled
 
     if not is_feature_enabled("data_policies"):
-        return []
+        return [], []
 
     if request is None:
-        return []
+        return [], []
 
     user = getattr(request.state, "user", None)
     if user is None:
-        return []
+        return [], []
 
     try:
         from core.data_policies.client import get_shield_client
 
         client = get_shield_client()
         user_groups = [str(g.id) for g in getattr(user, "groups", [])]
-        results, masking_directives = client.evaluate_with_masking(
+        user_email = getattr(user, "email", "") or ""
+        user_group_names = [g.name for g in getattr(user, "groups", []) if hasattr(g, "name")]
+        results, masking_directives, row_filter_directives = client.evaluate_with_masking(
             user_id=str(user.id),
             user_groups=user_groups,
             is_super_admin=getattr(user, "is_super_admin", False),
             table_identifiers=[table_identifier],
+            user_email=user_email,
+            user_group_names=user_group_names,
         )
 
         denied = [r for r in results if not r.allowed]
@@ -292,12 +300,12 @@ def _check_table_policies_with_masking(
                 f"Access denied to table(s): {denied_tables}. {reasons}"
             )
 
-        return masking_directives
+        return masking_directives, row_filter_directives
     except PermissionError:
         raise
     except Exception as e:
         logger.warning(f"Shield policy check failed (allowing query): {e}")
-        return []
+        return [], []
 
 
 class SQLQueryRequest(BaseModel):
@@ -482,12 +490,20 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
 
-    # Check data policies before executing (returns masking directives)
+    # Check data policies before executing (returns masking + row filter directives)
     masking_directives = []
+    row_filter_directives = []
     try:
-        masking_directives = _check_data_policies_with_masking(body.sql, request)
+        masking_directives, row_filter_directives = _check_data_policies_with_masking(body.sql, request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+    # Apply row filters PRE-query (inject WHERE clauses).
+    effective_sql = body.sql
+    if row_filter_directives:
+        from core.data_policies.row_filter import apply_row_filters
+        effective_sql = apply_row_filters(body.sql, row_filter_directives)
+        logger.debug(f"Row-filtered SQL: {effective_sql[:200]}")
 
     _audit_query(request, "sql", body.sql)
 
@@ -499,7 +515,7 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             _get_executor(),
             _execute_sql_sync,
             catalog,
-            body.sql
+            effective_sql
         )
         # Apply column masking to result data.
         if masking_directives and "data" in result:
@@ -612,12 +628,20 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
             detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
         )
 
-    # Check data policies before executing (returns masking directives)
+    # Check data policies before executing (returns masking + row filter directives)
     masking_directives = []
+    row_filter_directives = []
     try:
-        masking_directives = _check_data_policies_with_masking(body.sql, request)
+        masking_directives, row_filter_directives = _check_data_policies_with_masking(body.sql, request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+    # Apply row filters PRE-query (inject WHERE clauses).
+    effective_sql = body.sql
+    if row_filter_directives:
+        from core.data_policies.row_filter import apply_row_filters
+        effective_sql = apply_row_filters(body.sql, row_filter_directives)
+        logger.debug(f"Row-filtered paginated SQL: {effective_sql[:200]}")
 
     _audit_query(request, "sql_paginated", body.sql, limit=body.limit, offset=body.offset)
 
@@ -630,7 +654,7 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
             functools.partial(
                 _execute_paginated_sql_sync,
                 catalog,
-                body.sql,
+                effective_sql,
                 body.limit,
                 body.offset,
                 body.sort_column,
@@ -690,7 +714,7 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
 
     # Check data policies (access check only — stats are scalar aggregates).
     try:
-        masking_directives = _check_data_policies_with_masking(request.sql, http_request)
+        masking_directives, _row_filters = _check_data_policies_with_masking(request.sql, http_request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
@@ -797,7 +821,7 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
 
     # Check data policies (access check — EXPLAIN ANALYZE executes the query).
     try:
-        _check_data_policies_with_masking(request.sql, http_request)
+        _masking, _row_filters = _check_data_policies_with_masking(request.sql, http_request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
@@ -826,12 +850,21 @@ async def execute_query(body: QueryRequest, request: Request):
     """
     # Check data policies for the target table.
     masking_directives = []
+    row_filter_directives = []
     try:
-        masking_directives = _check_table_policies_with_masking(
+        masking_directives, row_filter_directives = _check_table_policies_with_masking(
             body.table_identifier, request
         )
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+    # For table queries, row filters are applied as an additional row_filter condition.
+    effective_row_filter = body.row_filter
+    if row_filter_directives:
+        filter_exprs = [d.expression for d in row_filter_directives if d.table == body.table_identifier]
+        if filter_exprs:
+            combined = " AND ".join(f"({e})" for e in filter_exprs)
+            effective_row_filter = f"({combined}) AND ({body.row_filter})" if body.row_filter else combined
 
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
@@ -843,7 +876,7 @@ async def execute_query(body: QueryRequest, request: Request):
             catalog,
             body.table_identifier,
             body.columns,
-            body.row_filter,
+            effective_row_filter,
             body.limit,
         )
         # Apply column masking to result data.
@@ -875,12 +908,20 @@ async def query_table_get(
 
     # Check data policies for the target table.
     masking_directives = []
+    row_filter_directives = []
     try:
-        masking_directives = _check_table_policies_with_masking(
+        masking_directives, row_filter_directives = _check_table_policies_with_masking(
             table_identifier, request
         )
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+    # Apply row filters as WHERE conditions.
+    effective_row_filter = None
+    if row_filter_directives:
+        filter_exprs = [d.expression for d in row_filter_directives if d.table == table_identifier]
+        if filter_exprs:
+            effective_row_filter = " AND ".join(f"({e})" for e in filter_exprs)
 
     try:
         cols = columns.split(",") if columns else None
@@ -890,7 +931,7 @@ async def query_table_get(
             catalog,
             table_identifier,
             cols,
-            None,  # row_filter
+            effective_row_filter,
             limit,
         )
         # Apply column masking to result data.
@@ -1102,7 +1143,7 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
 
     # Check data policies before executing source query.
     try:
-        _check_data_policies_with_masking(request.sql, http_request)
+        _masking, _row_filters = _check_data_policies_with_masking(request.sql, http_request)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 

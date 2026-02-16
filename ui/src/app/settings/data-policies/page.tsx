@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowLeft,
   EyeOff,
+  Filter,
   Plus,
   RefreshCw,
   Shield,
@@ -88,6 +89,7 @@ const EMPTY_POLICY: PolicyCreate = {
   masking_columns: [],
   masking_function: undefined,
   masking_config: {},
+  filter_expression: undefined,
 };
 
 export default function DataPoliciesPage() {
@@ -162,7 +164,7 @@ export default function DataPoliciesPage() {
     setFormData({
       name: policy.name,
       description: policy.description || "",
-      policy_type: policy.policy_type === "masking" ? "masking" : "access",
+      policy_type: policy.policy_type,
       catalog_pattern: policy.catalog_pattern,
       namespace_pattern: policy.namespace_pattern,
       table_pattern: policy.table_pattern,
@@ -178,6 +180,7 @@ export default function DataPoliciesPage() {
       masking_columns: policy.masking_columns || [],
       masking_function: policy.masking_function,
       masking_config: policy.masking_config || {},
+      filter_expression: policy.filter_expression || undefined,
     });
     setDialogOpen(true);
   };
@@ -201,6 +204,9 @@ export default function DataPoliciesPage() {
             masking_columns: formData.masking_columns,
             masking_function: formData.masking_function,
             masking_config: formData.masking_config,
+          }),
+          ...(formData.policy_type === "row_filter" && {
+            filter_expression: formData.filter_expression,
           }),
         });
         if (result.error) {
@@ -367,7 +373,8 @@ export default function DataPoliciesPage() {
                   <CardTitle>Data Policies</CardTitle>
                   <CardDescription>
                     Access policies control who can access tables. Masking policies
-                    mask sensitive columns in query results. No policy = full access.
+                    mask sensitive columns. Row filter policies restrict which rows are visible.
+                    No policy = full access.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -419,6 +426,18 @@ export default function DataPoliciesPage() {
                                     </div>
                                   )}
                                 </div>
+                              ) : policy.policy_type === "row_filter" ? (
+                                <div>
+                                  <Badge variant="outline" className="gap-1 text-blue-600 border-blue-300">
+                                    <Filter className="h-3 w-3" />
+                                    Row Filter
+                                  </Badge>
+                                  {policy.filter_expression && (
+                                    <div className="text-xs text-muted-foreground mt-1 max-w-[200px] truncate" title={policy.filter_expression}>
+                                      {policy.filter_expression}
+                                    </div>
+                                  )}
+                                </div>
                               ) : (
                                 <Badge variant="outline" className="gap-1">
                                   <Shield className="h-3 w-3" />
@@ -432,7 +451,7 @@ export default function DataPoliciesPage() {
                               </code>
                             </TableCell>
                             <TableCell>
-                              {policy.policy_type === "masking" ? (
+                              {(policy.policy_type === "masking" || policy.policy_type === "row_filter") ? (
                                 <span className="text-xs text-muted-foreground">&mdash;</span>
                               ) : policy.effect === "deny" ? (
                                 <Badge variant="destructive" className="gap-1">
@@ -620,10 +639,28 @@ export default function DataPoliciesPage() {
                   onClick={() => {
                     updateForm("policy_type", "masking");
                     updateForm("effect", "allow");
+                    updateForm("filter_expression", undefined);
                   }}
                 >
                   <EyeOff className="h-3.5 w-3.5" />
                   Masking
+                </Button>
+                <Button
+                  type="button"
+                  variant={formData.policy_type === "row_filter" ? "default" : "outline"}
+                  size="sm"
+                  className="gap-1"
+                  disabled={!!editingPolicy}
+                  onClick={() => {
+                    updateForm("policy_type", "row_filter");
+                    updateForm("effect", "allow");
+                    updateForm("masking_columns", []);
+                    updateForm("masking_function", undefined);
+                    updateForm("masking_config", {});
+                  }}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  Row Filter
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
@@ -631,7 +668,9 @@ export default function DataPoliciesPage() {
                   ? "Policy type cannot be changed after creation."
                   : formData.policy_type === "access"
                     ? "Control who can access specific tables (allow/deny)."
-                    : "Mask sensitive columns in query results without blocking access."}
+                    : formData.policy_type === "masking"
+                      ? "Mask sensitive columns in query results without blocking access."
+                      : "Restrict which rows users can see by injecting WHERE clauses."}
               </p>
             </div>
 
@@ -756,6 +795,27 @@ export default function DataPoliciesPage() {
               </>
             )}
 
+            {/* Row filter-specific fields */}
+            {formData.policy_type === "row_filter" && (
+              <div className="space-y-2">
+                <Label htmlFor="filter_expression">Filter Expression</Label>
+                <Textarea
+                  id="filter_expression"
+                  value={formData.filter_expression || ""}
+                  onChange={(e) => updateForm("filter_expression", e.target.value)}
+                  placeholder="e.g., dept = 'engineering' AND active = true"
+                  rows={3}
+                  className="font-mono text-sm"
+                />
+                <p className="text-xs text-muted-foreground">
+                  SQL WHERE clause expression. Supports variables:{" "}
+                  <code className="bg-muted px-1 rounded">{"${user.id}"}</code>,{" "}
+                  <code className="bg-muted px-1 rounded">{"${user.email}"}</code>,{" "}
+                  <code className="bg-muted px-1 rounded">{"${user.groups}"}</code>
+                </p>
+              </div>
+            )}
+
             {/* Effect selector (only for access policies) */}
             {formData.policy_type === "access" && (
               <div className="grid grid-cols-2 gap-3">
@@ -787,8 +847,8 @@ export default function DataPoliciesPage() {
               </div>
             )}
 
-            {/* Priority for masking policies */}
-            {formData.policy_type === "masking" && (
+            {/* Priority for masking and row_filter policies */}
+            {(formData.policy_type === "masking" || formData.policy_type === "row_filter") && (
               <div className="space-y-2">
                 <Label htmlFor="priority-masking">Priority</Label>
                 <Input
@@ -852,7 +912,9 @@ export default function DataPoliciesPage() {
                 saving ||
                 !formData.name ||
                 (formData.policy_type === "masking" &&
-                  (!formData.masking_columns?.length || !formData.masking_function))
+                  (!formData.masking_columns?.length || !formData.masking_function)) ||
+                (formData.policy_type === "row_filter" &&
+                  !formData.filter_expression?.trim())
               }
             >
               {saving ? "Saving..." : editingPolicy ? "Update" : "Create"}

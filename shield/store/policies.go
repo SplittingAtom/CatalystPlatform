@@ -31,7 +31,8 @@ func (s *PolicyStore) ListPolicies(ctx context.Context) ([]models.Policy, error)
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at,
-		       masking_columns, masking_function, masking_config
+		       masking_columns, masking_function, masking_config,
+		       filter_expression
 		FROM data_policies
 		ORDER BY priority DESC, name
 	`)
@@ -54,7 +55,8 @@ func (s *PolicyStore) GetPolicy(ctx context.Context, id string) (*models.Policy,
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at,
-		       masking_columns, masking_function, masking_config
+		       masking_columns, masking_function, masking_config,
+		       filter_expression
 		FROM data_policies
 		WHERE id = $1
 	`, id)
@@ -67,6 +69,7 @@ func (s *PolicyStore) GetPolicy(ctx context.Context, id string) (*models.Policy,
 		&p.Effect, &p.Priority, &p.IsEnabled,
 		&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 		&p.MaskingColumns, &p.MaskingFunction, &maskingConfigJSON,
+		&p.FilterExpression,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -122,6 +125,12 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 		maskingConfigJSON = []byte("{}")
 	}
 
+	// Normalize filter expression for row_filter policies.
+	var filterExpr *string
+	if create.FilterExpression != "" {
+		filterExpr = &create.FilterExpression
+	}
+
 	var p models.Policy
 	var returnedMaskingConfig []byte
 	err = tx.QueryRow(txCtx, `
@@ -129,23 +138,27 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 			(name, description, policy_type, catalog_pattern,
 			 namespace_pattern, table_pattern, effect, priority,
 			 is_enabled, created_by, updated_by,
-			 masking_columns, masking_function, masking_config)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13)
+			 masking_columns, masking_function, masking_config,
+			 filter_expression)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13, $14)
 		RETURNING id, name, description, policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
 		          is_enabled, created_by, updated_by, created_at, updated_at,
-		          masking_columns, masking_function, masking_config
+		          masking_columns, masking_function, masking_config,
+		          filter_expression
 	`,
 		create.Name, create.Description, create.PolicyType,
 		create.CatalogPattern, create.NamespacePattern, create.TablePattern,
 		create.Effect, create.Priority, create.IsEnabled, createdBy,
 		maskingCols, create.MaskingFunction, maskingConfigJSON,
+		filterExpr,
 	).Scan(
 		&p.ID, &p.Name, &p.Description, &p.PolicyType,
 		&p.CatalogPattern, &p.NamespacePattern, &p.TablePattern,
 		&p.Effect, &p.Priority, &p.IsEnabled,
 		&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 		&p.MaskingColumns, &p.MaskingFunction, &returnedMaskingConfig,
+		&p.FilterExpression,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("inserting policy: %w", err)
@@ -250,6 +263,11 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 		args = append(args, mcJSON)
 		argIdx++
 	}
+	if update.FilterExpression != nil {
+		setClauses += fmt.Sprintf(", filter_expression = $%d", argIdx)
+		args = append(args, *update.FilterExpression)
+		argIdx++
+	}
 
 	// SECURITY: setClauses contains only hardcoded column names with parameterized
 	// values ($N placeholders). Never interpolate user input into setClauses.
@@ -259,7 +277,8 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 		RETURNING id, name, description, policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
 		          is_enabled, created_by, updated_by, created_at, updated_at,
-		          masking_columns, masking_function, masking_config
+		          masking_columns, masking_function, masking_config,
+		          filter_expression
 	`, setClauses)
 
 	var p models.Policy
@@ -270,6 +289,7 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 		&p.Effect, &p.Priority, &p.IsEnabled,
 		&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 		&p.MaskingColumns, &p.MaskingFunction, &maskingConfigJSON,
+		&p.FilterExpression,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -343,7 +363,8 @@ func (s *PolicyStore) GetEnabledPolicies(ctx context.Context) ([]models.Policy, 
 		SELECT id, name, description, policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at,
-		       masking_columns, masking_function, masking_config
+		       masking_columns, masking_function, masking_config,
+		       filter_expression
 		FROM data_policies
 		WHERE is_enabled = true
 		ORDER BY priority DESC
@@ -373,6 +394,7 @@ func scanPolicies(rows pgx.Rows) ([]models.Policy, error) {
 			&p.Effect, &p.Priority, &p.IsEnabled,
 			&p.CreatedBy, &p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 			&p.MaskingColumns, &p.MaskingFunction, &maskingConfigJSON,
+			&p.FilterExpression,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scanning policy row: %w", err)

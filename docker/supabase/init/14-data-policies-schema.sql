@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS data_policies (
     masking_function VARCHAR(50),           -- redact, hash, nullify, partial
     masking_config JSONB NOT NULL DEFAULT '{}',
 
+    -- Row filtering (Phase 3)
+    filter_expression TEXT,                 -- SQL WHERE clause with variable substitution
+
     created_by UUID,
     updated_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -58,6 +61,14 @@ CREATE TABLE IF NOT EXISTS data_policies (
             array_length(masking_columns, 1) > 0
             AND masking_function IS NOT NULL
             AND masking_function IN ('redact', 'hash', 'nullify', 'partial')
+        )
+    ),
+
+    -- Row filter policies must specify a filter expression
+    CONSTRAINT chk_row_filter_fields CHECK (
+        policy_type != 'row_filter' OR (
+            filter_expression IS NOT NULL
+            AND char_length(filter_expression) > 0
         )
     )
 );

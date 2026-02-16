@@ -5,11 +5,12 @@
 
 pub mod masking;
 pub mod models;
+pub mod row_filter;
 
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
-use models::{EvalRequest, EvalResponse, EvalResult, MaskingDirective, TableRef};
+use models::{EvalRequest, EvalResponse, EvalResult, MaskingDirective, RowFilterDirective, TableRef};
 
 /// HTTP client for the Shield policy evaluation service.
 #[derive(Clone)]
@@ -56,7 +57,7 @@ impl ShieldClient {
                     denial_reason: None,
                 })
                 .collect();
-            return Ok(EvalResponse { results, masking: vec![] });
+            return Ok(EvalResponse { results, masking: vec![], row_filters: vec![] });
         }
 
         let url = format!("{}/evaluate", self.base_url);
@@ -124,6 +125,8 @@ impl ShieldClient {
             user_groups: user_groups.to_vec(),
             is_super_admin,
             tables,
+            user_email: String::new(),
+            user_group_names: vec![],
         };
 
         let response = self.evaluate(&request).await?;
@@ -150,16 +153,16 @@ impl ShieldClient {
         Ok(())
     }
 
-    /// Evaluate data policies and return both access results and masking directives.
+    /// Evaluate data policies and return access results, masking, and row filter directives.
     ///
-    /// If Shield is unreachable, returns allow-all with no masking (fail-open).
+    /// If Shield is unreachable, returns allow-all with no masking/filters (fail-open).
     pub async fn evaluate_with_masking(
         &self,
         user_id: &str,
         user_groups: &[String],
         is_super_admin: bool,
         table_identifiers: &[String],
-    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>)> {
+    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
         if !self.enabled || table_identifiers.is_empty() {
             let results: Vec<EvalResult> = table_identifiers
                 .iter()
@@ -170,7 +173,7 @@ impl ShieldClient {
                     denial_reason: None,
                 })
                 .collect();
-            return Ok((results, vec![]));
+            return Ok((results, vec![], vec![]));
         }
 
         let tables: Vec<TableRef> = table_identifiers
@@ -191,7 +194,7 @@ impl ShieldClient {
             .collect();
 
         if tables.is_empty() {
-            return Ok((vec![], vec![]));
+            return Ok((vec![], vec![], vec![]));
         }
 
         let request = EvalRequest {
@@ -199,10 +202,12 @@ impl ShieldClient {
             user_groups: user_groups.to_vec(),
             is_super_admin,
             tables,
+            user_email: String::new(),
+            user_group_names: vec![],
         };
 
         let response = self.evaluate(&request).await?;
-        Ok((response.results, response.masking))
+        Ok((response.results, response.masking, response.row_filters))
     }
 
     /// Generate an allow-all response (used for fail-open).
@@ -217,6 +222,6 @@ impl ShieldClient {
                 denial_reason: None,
             })
             .collect();
-        EvalResponse { results, masking: vec![] }
+        EvalResponse { results, masking: vec![], row_filters: vec![] }
     }
 }

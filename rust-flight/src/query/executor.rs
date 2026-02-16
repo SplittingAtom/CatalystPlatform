@@ -17,7 +17,8 @@ use url::Url;
 use crate::catalog::{RestCatalogClient, rest::S3Credentials};
 use crate::config::Config;
 use crate::policy::ShieldClient;
-use crate::policy::models::MaskingDirective;
+use crate::policy::models::{MaskingDirective, RowFilterDirective};
+use crate::policy::row_filter::apply_row_filters;
 use crate::storage::S3StorageConfig;
 
 /// SQL query executor using DataFusion.
@@ -78,8 +79,9 @@ impl QueryExecutor {
         let table_refs = self.extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
 
-        // Check data policies via Shield (if enabled) and collect masking directives.
+        // Check data policies via Shield (if enabled) and collect masking/row-filter directives.
         let mut masking_directives: Vec<MaskingDirective> = Vec::new();
+        let mut row_filter_directives: Vec<RowFilterDirective> = Vec::new();
         if let Some(ref shield) = self.shield_client {
             if shield.is_enabled() && !table_refs.is_empty() {
                 // Extract user context from JWT token if available
@@ -87,7 +89,7 @@ impl QueryExecutor {
                     Self::extract_user_context(token, &self.config);
 
                 if let Some(uid) = user_id {
-                    let (results, directives) = shield
+                    let (results, masking, row_filters) = shield
                         .evaluate_with_masking(
                             &uid,
                             &user_groups,
@@ -117,13 +119,23 @@ impl QueryExecutor {
                         );
                     }
 
-                    masking_directives = directives;
+                    masking_directives = masking;
+                    row_filter_directives = row_filters;
                 }
             }
         }
 
+        // Apply row filters PRE-query (inject WHERE clauses).
+        let effective_sql = if row_filter_directives.is_empty() {
+            sql.to_string()
+        } else {
+            let filtered = apply_row_filters(sql, &row_filter_directives);
+            debug!("Row-filtered SQL: {}", filtered);
+            filtered
+        };
+
         // Transform SQL to use safe table names (dots -> underscores)
-        let mut transformed_sql = sql.to_string();
+        let mut transformed_sql = effective_sql;
         for table_ref in &table_refs {
             let safe_name = table_ref.replace('.', "_");
             // Replace the table reference with the safe name in SQL

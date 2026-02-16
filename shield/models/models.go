@@ -21,6 +21,9 @@ type Policy struct {
 	MaskingFunction string                 `json:"masking_function,omitempty"`
 	MaskingConfig   map[string]interface{} `json:"masking_config"`
 
+	// Row filtering (Phase 3)
+	FilterExpression string `json:"filter_expression,omitempty"`
+
 	CreatedBy *string   `json:"created_by,omitempty"`
 	UpdatedBy *string   `json:"updated_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -49,10 +52,12 @@ func (t TableRef) Identifier() string {
 
 // EvalRequest is the input to the policy evaluation endpoint.
 type EvalRequest struct {
-	UserID       string     `json:"user_id"`
-	UserGroups   []string   `json:"user_groups"`
-	IsSuperAdmin bool       `json:"is_super_admin"`
-	Tables       []TableRef `json:"tables"`
+	UserID         string     `json:"user_id"`
+	UserGroups     []string   `json:"user_groups"`
+	IsSuperAdmin   bool       `json:"is_super_admin"`
+	Tables         []TableRef `json:"tables"`
+	UserEmail      string     `json:"user_email,omitempty"`
+	UserGroupNames []string   `json:"user_group_names,omitempty"`
 }
 
 // EvalResult is the evaluation outcome for a single table.
@@ -72,10 +77,18 @@ type MaskingDirective struct {
 	MatchedPolicy string                 `json:"matched_policy"`
 }
 
+// RowFilterDirective describes a row-level filter to apply before query execution.
+type RowFilterDirective struct {
+	Table         string `json:"table"`
+	Expression    string `json:"expression"`
+	MatchedPolicy string `json:"matched_policy"`
+}
+
 // EvalResponse wraps the list of evaluation results.
 type EvalResponse struct {
-	Results []EvalResult       `json:"results"`
-	Masking []MaskingDirective `json:"masking,omitempty"`
+	Results    []EvalResult         `json:"results"`
+	Masking    []MaskingDirective   `json:"masking,omitempty"`
+	RowFilters []RowFilterDirective `json:"row_filters,omitempty"`
 }
 
 // PolicyCreate is the request body for creating a new policy.
@@ -96,6 +109,9 @@ type PolicyCreate struct {
 	MaskingColumns  []string               `json:"masking_columns,omitempty"`
 	MaskingFunction string                 `json:"masking_function,omitempty"`
 	MaskingConfig   map[string]interface{} `json:"masking_config,omitempty"`
+
+	// Row filter fields
+	FilterExpression string `json:"filter_expression,omitempty"`
 }
 
 // PolicyUpdate is the request body for partially updating a policy.
@@ -116,6 +132,9 @@ type PolicyUpdate struct {
 	MaskingColumns  []string                `json:"masking_columns,omitempty"`
 	MaskingFunction *string                 `json:"masking_function,omitempty"`
 	MaskingConfig   map[string]interface{}  `json:"masking_config,omitempty"`
+
+	// Row filter fields
+	FilterExpression *string `json:"filter_expression,omitempty"`
 }
 
 // AuditEntry records a single policy evaluation decision.

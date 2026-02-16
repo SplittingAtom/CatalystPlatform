@@ -33,6 +33,8 @@ class EvalRequest(BaseModel):
     user_groups: list[str] = Field(default_factory=list)
     is_super_admin: bool = False
     tables: list[TableRef]
+    user_email: str = ""
+    user_group_names: list[str] = Field(default_factory=list)
 
 
 class EvalResult(BaseModel):
@@ -54,11 +56,20 @@ class MaskingDirective(BaseModel):
     matched_policy: str
 
 
+class RowFilterDirective(BaseModel):
+    """Describes a row-level filter to apply before query execution."""
+
+    table: str
+    expression: str
+    matched_policy: str
+
+
 class EvalResponse(BaseModel):
     """Response from Shield policy evaluation."""
 
     results: list[EvalResult]
     masking: list[MaskingDirective] = Field(default_factory=list)
+    row_filters: list[RowFilterDirective] = Field(default_factory=list)
 
 
 class PolicyPrincipal(BaseModel):
@@ -87,6 +98,7 @@ class DataPolicy(BaseModel):
     masking_columns: list[str] = Field(default_factory=list)
     masking_function: Optional[str] = None
     masking_config: dict[str, Any] = Field(default_factory=dict)
+    filter_expression: Optional[str] = None
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
     created_at: Optional[datetime] = None
@@ -110,10 +122,21 @@ class PolicyCreate(BaseModel):
     masking_columns: list[str] = Field(default_factory=list)
     masking_function: Optional[str] = None
     masking_config: dict[str, Any] = Field(default_factory=dict)
+    filter_expression: Optional[str] = None
 
     @model_validator(mode="after")
-    def validate_masking_fields(self) -> "PolicyCreate":
-        if self.policy_type == "masking":
+    def validate_policy_fields(self) -> "PolicyCreate":
+        if self.policy_type == "row_filter":
+            if not self.filter_expression or not self.filter_expression.strip():
+                raise ValueError("filter_expression required for row_filter policies")
+            if len(self.filter_expression) > 4000:
+                raise ValueError("filter_expression exceeds maximum length (4000)")
+            self.effect = "allow"
+            if self.masking_columns:
+                raise ValueError("masking_columns not allowed for row_filter policies")
+            if self.masking_function:
+                raise ValueError("masking_function not allowed for row_filter policies")
+        elif self.policy_type == "masking":
             if not self.masking_columns:
                 raise ValueError("masking_columns required for masking policies")
             if len(self.masking_columns) > 100:
@@ -124,12 +147,16 @@ class PolicyCreate(BaseModel):
                     f"masking_function must be one of: {', '.join(sorted(valid))}"
                 )
             self.effect = "allow"
+            if self.filter_expression:
+                raise ValueError("filter_expression not allowed for masking policies")
         else:
-            # Access policies should not have masking fields.
+            # Access policies should not have masking or filter fields.
             if self.masking_columns:
                 raise ValueError("masking_columns not allowed for access policies")
             if self.masking_function:
                 raise ValueError("masking_function not allowed for access policies")
+            if self.filter_expression:
+                raise ValueError("filter_expression not allowed for access policies")
         return self
 
 
@@ -149,6 +176,7 @@ class PolicyUpdate(BaseModel):
     masking_columns: Optional[list[str]] = None
     masking_function: Optional[str] = None
     masking_config: Optional[dict[str, Any]] = None
+    filter_expression: Optional[str] = None
 
 
 class AuditEntry(BaseModel):

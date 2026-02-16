@@ -72,6 +72,22 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Check row filter cache and find tables needing row filter evaluation.
+	// Row filter cache key includes user email and group names because
+	// variable substitution depends on user identity.
+	var rowFilterUncachedTables []models.TableRef
+	allRowFilterDirectives := make([]models.RowFilterDirective, 0)
+
+	for _, table := range req.Tables {
+		key := engine.CacheKey(req.UserID, req.UserGroups, table.Identifier())
+		if directives, ok := s.rowFilterCache.Get(key); ok {
+			allRowFilterDirectives = append(allRowFilterDirectives, directives...)
+		} else {
+			rowFilterUncachedTables = append(rowFilterUncachedTables, table)
+			needPolicies = true
+		}
+	}
+
 	// Load policies if needed by either access or masking evaluation.
 	if needPolicies {
 		var err error
@@ -128,6 +144,37 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		allMaskingDirectives = append(allMaskingDirectives, directives...)
 	}
 
+	// Evaluate uncached row filter directives.
+	if len(rowFilterUncachedTables) > 0 {
+		rowFilterReq := models.EvalRequest{
+			UserID:         req.UserID,
+			UserGroups:     req.UserGroups,
+			IsSuperAdmin:   req.IsSuperAdmin,
+			Tables:         rowFilterUncachedTables,
+			UserEmail:      req.UserEmail,
+			UserGroupNames: req.UserGroupNames,
+		}
+		directives := engine.EvaluateRowFilters(rowFilterReq, allPolicies)
+
+		// Group directives by table for caching.
+		tableDirectives := make(map[string][]models.RowFilterDirective)
+		for _, d := range directives {
+			tableDirectives[d.Table] = append(tableDirectives[d.Table], d)
+		}
+
+		// Cache per table (including empty results to avoid re-evaluation).
+		for _, table := range rowFilterUncachedTables {
+			key := engine.CacheKey(req.UserID, req.UserGroups, table.Identifier())
+			td := tableDirectives[table.Identifier()]
+			if td == nil {
+				td = []models.RowFilterDirective{}
+			}
+			s.rowFilterCache.Set(key, td)
+		}
+
+		allRowFilterDirectives = append(allRowFilterDirectives, directives...)
+	}
+
 	// Build results in original request order and write audit entries.
 	clientIP := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(clientIP); err == nil {
@@ -168,8 +215,15 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		maskingResult = allMaskingDirectives
 	}
 
+	// Return row filter directives only if non-empty.
+	var rowFilterResult []models.RowFilterDirective
+	if len(allRowFilterDirectives) > 0 {
+		rowFilterResult = allRowFilterDirectives
+	}
+
 	writeJSON(w, http.StatusOK, models.EvalResponse{
-		Results: results,
-		Masking: maskingResult,
+		Results:    results,
+		Masking:    maskingResult,
+		RowFilters: rowFilterResult,
 	})
 }

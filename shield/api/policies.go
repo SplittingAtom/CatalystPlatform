@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/catalyst/shield/engine"
 	"github.com/catalyst/shield/models"
 )
 
@@ -72,6 +73,16 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		create.TablePattern = "*"
 	}
 
+	// Row filter policy validation.
+	if create.PolicyType == "row_filter" {
+		if errMsg := engine.ValidateFilterExpression(create.FilterExpression); errMsg != "" {
+			writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+		// Force effect to 'allow' for row filter policies (they restrict rows, not access).
+		create.Effect = "allow"
+	}
+
 	// Masking policy validation.
 	if create.PolicyType == "masking" {
 		if len(create.MaskingColumns) == 0 {
@@ -110,6 +121,7 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 
 	s.cache.Invalidate()
 	s.maskingCache.Invalidate()
+	s.rowFilterCache.Invalidate()
 	writeJSON(w, http.StatusCreated, policy)
 }
 
@@ -149,6 +161,14 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Validate filter expression if provided.
+	if update.FilterExpression != nil {
+		if errMsg := engine.ValidateFilterExpression(*update.FilterExpression); errMsg != "" {
+			writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+	}
+
 	// Validate masking fields if provided.
 	if update.MaskingFunction != nil {
 		validFunctions := map[string]bool{"redact": true, "hash": true, "nullify": true, "partial": true}
@@ -174,8 +194,8 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "cannot change policy_type after creation; delete and recreate instead")
 			return
 		}
-		// Force effect to 'allow' for masking policies.
-		if update.Effect != nil && existing.PolicyType == "masking" {
+		// Force effect to 'allow' for masking and row_filter policies.
+		if update.Effect != nil && (existing.PolicyType == "masking" || existing.PolicyType == "row_filter") {
 			allow := "allow"
 			update.Effect = &allow
 		}
@@ -194,6 +214,7 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 
 	s.cache.Invalidate()
 	s.maskingCache.Invalidate()
+	s.rowFilterCache.Invalidate()
 	writeJSON(w, http.StatusOK, policy)
 }
 
@@ -207,5 +228,6 @@ func (s *Server) handleDeletePolicy(w http.ResponseWriter, r *http.Request) {
 
 	s.cache.Invalidate()
 	s.maskingCache.Invalidate()
+	s.rowFilterCache.Invalidate()
 	w.WriteHeader(http.StatusNoContent)
 }

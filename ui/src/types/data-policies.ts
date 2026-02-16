@@ -32,6 +32,7 @@ export interface DataPolicy {
   masking_columns: string[];
   masking_function?: MaskingFunction;
   masking_config: MaskingConfig;
+  filter_expression?: string;
   created_by?: string;
   updated_by?: string;
   created_at: string;
@@ -41,7 +42,7 @@ export interface DataPolicy {
 export interface PolicyCreate {
   name: string;
   description?: string;
-  policy_type: "access" | "masking";
+  policy_type: "access" | "masking" | "row_filter";
   catalog_pattern: string;
   namespace_pattern: string;
   table_pattern: string;
@@ -53,6 +54,7 @@ export interface PolicyCreate {
   masking_columns?: string[];
   masking_function?: MaskingFunction;
   masking_config?: MaskingConfig;
+  filter_expression?: string;
 }
 
 export interface PolicyUpdate {
@@ -69,6 +71,7 @@ export interface PolicyUpdate {
   masking_columns?: string[];
   masking_function?: MaskingFunction;
   masking_config?: MaskingConfig;
+  filter_expression?: string;
 }
 
 export interface AuditEntry {

@@ -17,6 +17,10 @@ pub struct EvalRequest {
     pub user_groups: Vec<String>,
     pub is_super_admin: bool,
     pub tables: Vec<TableRef>,
+    #[serde(default)]
+    pub user_email: String,
+    #[serde(default)]
+    pub user_group_names: Vec<String>,
 }
 
 /// Evaluation result for a single table.
@@ -41,10 +45,20 @@ pub struct MaskingDirective {
     pub matched_policy: String,
 }
 
+/// Describes a row-level filter to apply before query execution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RowFilterDirective {
+    pub table: String,
+    pub expression: String,
+    pub matched_policy: String,
+}
+
 /// Response from Shield policy evaluation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvalResponse {
     pub results: Vec<EvalResult>,
     #[serde(default)]
     pub masking: Vec<MaskingDirective>,
+    #[serde(default)]
+    pub row_filters: Vec<RowFilterDirective>,
 }

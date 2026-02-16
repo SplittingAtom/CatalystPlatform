@@ -37,8 +37,9 @@ func main() {
 
 	cache := engine.NewCache(cfg.CacheTTL)
 	maskingCache := engine.NewMaskingCache(cfg.CacheTTL)
+	rowFilterCache := engine.NewRowFilterCache(cfg.CacheTTL)
 
-	router := api.NewRouter(pool, auditWriter, cache, maskingCache, cfg.JWTSecret)
+	router := api.NewRouter(pool, auditWriter, cache, maskingCache, rowFilterCache, cfg.JWTSecret)
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{

@@ -16,6 +16,7 @@ from core.data_policies.models import (
     PolicyCreate,
     PolicyPrincipal,
     PolicyUpdate,
+    RowFilterDirective,
     TableRef,
 )
 
@@ -189,6 +190,70 @@ class TestEvalResponse:
     def test_requires_results(self):
         with pytest.raises(ValidationError):
             EvalResponse()
+
+    def test_with_row_filters(self):
+        resp = EvalResponse(
+            results=[EvalResult(table="c.n.t", allowed=True)],
+            row_filters=[
+                RowFilterDirective(
+                    table="c.n.t",
+                    expression="active = true",
+                    matched_policy="p-1",
+                )
+            ],
+        )
+        assert len(resp.row_filters) == 1
+        assert resp.row_filters[0].expression == "active = true"
+
+    def test_default_row_filters(self):
+        resp = EvalResponse(results=[])
+        assert resp.row_filters == []
+
+    def test_json_round_trip_with_row_filters(self):
+        data = {
+            "results": [{"table": "c.n.t", "allowed": True}],
+            "masking": [],
+            "row_filters": [
+                {
+                    "table": "c.n.t",
+                    "expression": "dept = 'eng'",
+                    "matched_policy": "p-1",
+                }
+            ],
+        }
+        resp = EvalResponse.model_validate(data)
+        assert len(resp.row_filters) == 1
+
+
+# ===========================================================================
+# RowFilterDirective
+# ===========================================================================
+
+
+class TestRowFilterDirective:
+    def test_basic_creation(self):
+        d = RowFilterDirective(
+            table="c.n.t",
+            expression="active = true",
+            matched_policy="p-1",
+        )
+        assert d.table == "c.n.t"
+        assert d.expression == "active = true"
+        assert d.matched_policy == "p-1"
+
+    def test_json_round_trip(self):
+        d = RowFilterDirective(
+            table="c.n.t",
+            expression="dept = 'eng'",
+            matched_policy="p-2",
+        )
+        data = d.model_dump()
+        d2 = RowFilterDirective.model_validate(data)
+        assert d == d2
+
+    def test_requires_all_fields(self):
+        with pytest.raises(ValidationError):
+            RowFilterDirective(table="c.n.t", expression="x = 1")
 
 
 # ===========================================================================
@@ -375,6 +440,69 @@ class TestPolicyCreate:
             masking_config={"show_last": 4, "mask_char": "#"},
         )
         assert pc.masking_config["show_last"] == 4
+
+    # --- Row filter policy ---
+
+    def test_row_filter_policy_valid(self):
+        pc = PolicyCreate(
+            name="filter by dept",
+            policy_type="row_filter",
+            filter_expression="dept = 'eng'",
+        )
+        assert pc.effect == "allow"
+        assert pc.filter_expression == "dept = 'eng'"
+
+    def test_row_filter_requires_expression(self):
+        with pytest.raises(ValidationError, match="filter_expression required"):
+            PolicyCreate(name="bad", policy_type="row_filter")
+
+    def test_row_filter_empty_expression_rejected(self):
+        with pytest.raises(ValidationError, match="filter_expression required"):
+            PolicyCreate(name="bad", policy_type="row_filter", filter_expression="   ")
+
+    def test_row_filter_too_long_expression(self):
+        with pytest.raises(ValidationError, match="maximum length"):
+            PolicyCreate(
+                name="bad",
+                policy_type="row_filter",
+                filter_expression="a" * 4001,
+            )
+
+    def test_row_filter_rejects_masking_columns(self):
+        with pytest.raises(ValidationError, match="masking_columns not allowed"):
+            PolicyCreate(
+                name="bad",
+                policy_type="row_filter",
+                filter_expression="x = 1",
+                masking_columns=["ssn"],
+            )
+
+    def test_row_filter_rejects_masking_function(self):
+        with pytest.raises(ValidationError, match="masking_function not allowed"):
+            PolicyCreate(
+                name="bad",
+                policy_type="row_filter",
+                filter_expression="x = 1",
+                masking_function="redact",
+            )
+
+    def test_access_rejects_filter_expression(self):
+        with pytest.raises(ValidationError, match="filter_expression not allowed"):
+            PolicyCreate(
+                name="bad",
+                policy_type="access",
+                filter_expression="x = 1",
+            )
+
+    def test_masking_rejects_filter_expression(self):
+        with pytest.raises(ValidationError, match="filter_expression not allowed"):
+            PolicyCreate(
+                name="bad",
+                policy_type="masking",
+                masking_columns=["ssn"],
+                masking_function="redact",
+                filter_expression="x = 1",
+            )
 
 
 # ===========================================================================

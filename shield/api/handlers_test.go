@@ -25,8 +25,9 @@ import (
 // that don't touch the database.
 func testServer() *Server {
 	return &Server{
-		cache:        engine.NewCache(60),
-		maskingCache: engine.NewMaskingCache(60),
+		cache:          engine.NewCache(60),
+		maskingCache:   engine.NewMaskingCache(60),
+		rowFilterCache: engine.NewRowFilterCache(60),
 	}
 }
 

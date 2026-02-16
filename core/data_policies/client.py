@@ -15,6 +15,7 @@ from core.data_policies.models import (
     MaskingDirective,
     PolicyCreate,
     PolicyUpdate,
+    RowFilterDirective,
     TableRef,
 )
 
@@ -137,17 +138,21 @@ class ShieldClient:
         user_groups: list[str],
         is_super_admin: bool,
         table_identifiers: list[str],
-    ) -> tuple[list[EvalResult], list[MaskingDirective]]:
-        """Evaluate data policies and return both access results and masking directives.
+        user_email: str = "",
+        user_group_names: list[str] | None = None,
+    ) -> tuple[list[EvalResult], list[MaskingDirective], list[RowFilterDirective]]:
+        """Evaluate data policies and return access results, masking, and row filters.
 
         Args:
             user_id: UUID of the requesting user.
             user_groups: List of group UUIDs the user belongs to.
             is_super_admin: Whether the user is a super admin.
             table_identifiers: List of table identifiers (catalog.namespace.table).
+            user_email: Email address for variable substitution in row filters.
+            user_group_names: Group names for variable substitution in row filters.
 
         Returns:
-            Tuple of (access results, masking directives).
+            Tuple of (access results, masking directives, row filter directives).
         """
         tables = []
         for identifier in table_identifiers:
@@ -158,13 +163,15 @@ class ShieldClient:
                 continue
 
         if not tables:
-            return [], []
+            return [], [], []
 
         request = EvalRequest(
             user_id=user_id,
             user_groups=user_groups,
             is_super_admin=is_super_admin,
             tables=tables,
+            user_email=user_email,
+            user_group_names=user_group_names or [],
         )
 
         response = self._client.post(
@@ -173,7 +180,7 @@ class ShieldClient:
         )
         response.raise_for_status()
         eval_response = EvalResponse.model_validate(response.json())
-        return eval_response.results, eval_response.masking
+        return eval_response.results, eval_response.masking, eval_response.row_filters
 
     # =========================================================================
     # Policy CRUD (Admin)

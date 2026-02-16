@@ -293,25 +293,28 @@ class TestEvaluateWithMasking:
     def test_returns_results_and_masking(self, client, mock_http):
         mock_http.post.return_value = _mock_response(EVAL_WITH_MASKING)
 
-        results, masking = client.evaluate_with_masking("u-1", [], False, ["c.n.t"])
+        results, masking, row_filters = client.evaluate_with_masking("u-1", [], False, ["c.n.t"])
 
         assert len(results) == 1
         assert results[0].allowed is True
         assert len(masking) == 1
         assert masking[0].column == "email"
         assert masking[0].function == "redact"
+        assert row_filters == []
 
     def test_returns_empty_tuples_for_no_tables(self, client, mock_http):
-        results, masking = client.evaluate_with_masking("u-1", [], False, [])
+        results, masking, row_filters = client.evaluate_with_masking("u-1", [], False, [])
 
         assert results == []
         assert masking == []
+        assert row_filters == []
 
     def test_returns_empty_tuples_for_invalid_tables(self, client, mock_http):
-        results, masking = client.evaluate_with_masking("u-1", [], False, ["bad"])
+        results, masking, row_filters = client.evaluate_with_masking("u-1", [], False, ["bad"])
 
         assert results == []
         assert masking == []
+        assert row_filters == []
         mock_http.post.assert_not_called()
 
     def test_skips_invalid_identifiers(self, client, mock_http):
@@ -325,9 +328,10 @@ class TestEvaluateWithMasking:
     def test_empty_masking_list(self, client, mock_http):
         mock_http.post.return_value = _mock_response(EVAL_ALLOWED)
 
-        results, masking = client.evaluate_with_masking("u-1", [], False, ["c.n.t"])
+        results, masking, row_filters = client.evaluate_with_masking("u-1", [], False, ["c.n.t"])
 
         assert masking == []
+        assert row_filters == []
 
 
 # ===========================================================================
