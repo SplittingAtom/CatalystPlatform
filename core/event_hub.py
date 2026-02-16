@@ -1,0 +1,389 @@
+"""Event Hub — Valkey Streams wrapper for real-time event publishing.
+
+Provides a singleton EventHub class that publishes, reads, and manages
+Valkey Streams. Uses a separate Valkey DB (default: 1) so events are
+isolated from the cache/rate-limiting DB (0).
+
+Usage:
+    from core.event_hub import get_event_hub
+
+    hub = get_event_hub()
+    if hub is not None:
+        hub.publish("events:catalog", event_envelope)
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from core.valkey_client import ValkeyClient
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Stream retention configuration
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StreamRetention:
+    """Retention policy for a single stream."""
+
+    max_length: int
+    max_age_days: int
+
+
+STREAM_RETENTION: dict[str, StreamRetention] = {
+    "events:catalog": StreamRetention(max_length=10_000, max_age_days=30),
+    "events:schema": StreamRetention(max_length=10_000, max_age_days=30),
+    "events:auth": StreamRetention(max_length=50_000, max_age_days=7),
+    "events:query": StreamRetention(max_length=50_000, max_age_days=3),
+    "events:ingestion": StreamRetention(max_length=25_000, max_age_days=14),
+    "events:config": StreamRetention(max_length=5_000, max_age_days=90),
+    "events:scheduler": StreamRetention(max_length=25_000, max_age_days=14),
+    "events:workloads": StreamRetention(max_length=25_000, max_age_days=7),
+    "events:storage": StreamRetention(max_length=5_000, max_age_days=30),
+    "events:system": StreamRetention(max_length=10_000, max_age_days=7),
+}
+
+
+# ---------------------------------------------------------------------------
+# EventHub
+# ---------------------------------------------------------------------------
+
+class EventHub:
+    """Wraps Valkey Streams for event publishing and consumption.
+
+    Every public method is fail-safe: exceptions are caught, logged,
+    and a safe default is returned. The caller is *never* impacted by
+    Event Hub failures.
+    """
+
+    def __init__(self, valkey_client: ValkeyClient) -> None:
+        self._valkey = valkey_client
+
+    # -- publishing --------------------------------------------------------
+
+    def publish(
+        self,
+        stream: str,
+        event: Any,
+        max_len: Optional[int] = None,
+    ) -> Optional[str]:
+        """Publish an event to a stream via XADD.
+
+        Args:
+            stream: Stream key (e.g. ``events:catalog``).
+            event: An ``EventEnvelope`` (must have ``to_stream_dict()``).
+            max_len: Approximate MAXLEN for the stream. Defaults to the
+                     configured retention for the stream.
+
+        Returns:
+            The stream entry ID on success, ``None`` on failure.
+        """
+        client = self._valkey.client
+        if client is None:
+            return None
+
+        try:
+            if max_len is None:
+                retention = STREAM_RETENTION.get(stream)
+                max_len = retention.max_length if retention else 10_000
+
+            fields = event.to_stream_dict()
+            entry_id: str = client.xadd(
+                stream, fields, maxlen=max_len, approximate=True
+            )
+
+            try:
+                from core.metrics import EVENTS_PUBLISHED_TOTAL
+                EVENTS_PUBLISHED_TOTAL.labels(
+                    stream=stream,
+                    event_type=fields.get("event_type", "unknown"),
+                ).inc()
+            except Exception:
+                pass
+
+            return entry_id
+        except Exception as e:
+            logger.warning("Event Hub publish error on %s: %s", stream, e)
+            try:
+                from core.metrics import EVENTS_PUBLISH_ERRORS_TOTAL
+                EVENTS_PUBLISH_ERRORS_TOTAL.labels(stream=stream).inc()
+            except Exception:
+                pass
+            return None
+
+    # -- reading -----------------------------------------------------------
+
+    def read(
+        self,
+        stream: str,
+        last_id: str = "0",
+        count: int = 100,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Simple read (XREAD) for polling.
+
+        Returns:
+            List of ``(entry_id, fields)`` tuples, or empty list on error.
+        """
+        client = self._valkey.client
+        if client is None:
+            return []
+
+        try:
+            result = client.xread({stream: last_id}, count=count)
+            if not result:
+                return []
+            # result is [(stream_name, [(id, fields), ...])]
+            return result[0][1]
+        except Exception as e:
+            logger.warning("Event Hub read error on %s: %s", stream, e)
+            return []
+
+    # -- consumer groups ---------------------------------------------------
+
+    def create_consumer_group(
+        self,
+        stream: str,
+        group: str,
+        start_id: str = "0",
+    ) -> bool:
+        """Create a consumer group (idempotent).
+
+        Returns ``True`` on success or if the group already exists.
+        """
+        client = self._valkey.client
+        if client is None:
+            return False
+
+        try:
+            client.xgroup_create(stream, group, id=start_id, mkstream=True)
+            return True
+        except Exception as e:
+            # "BUSYGROUP Consumer Group name already exists"
+            if "BUSYGROUP" in str(e):
+                return True
+            logger.warning(
+                "Event Hub create_consumer_group error (%s/%s): %s",
+                stream, group, e,
+            )
+            return False
+
+    def subscribe(
+        self,
+        stream: str,
+        group: str,
+        consumer: str,
+        count: int = 10,
+        block_ms: Optional[int] = None,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Read from a consumer group (XREADGROUP).
+
+        Returns:
+            List of ``(entry_id, fields)`` tuples, or empty list.
+        """
+        client = self._valkey.client
+        if client is None:
+            return []
+
+        try:
+            kwargs: dict[str, Any] = {
+                "groupname": group,
+                "consumername": consumer,
+                "streams": {stream: ">"},
+                "count": count,
+            }
+            if block_ms is not None:
+                kwargs["block"] = block_ms
+
+            result = client.xreadgroup(**kwargs)
+            if not result:
+                return []
+            return result[0][1]
+        except Exception as e:
+            logger.warning(
+                "Event Hub subscribe error (%s/%s/%s): %s",
+                stream, group, consumer, e,
+            )
+            return []
+
+    def ack(self, stream: str, group: str, *entry_ids: str) -> int:
+        """Acknowledge entries in a consumer group (XACK).
+
+        Returns:
+            Number of entries acknowledged.
+        """
+        client = self._valkey.client
+        if client is None:
+            return 0
+
+        try:
+            return client.xack(stream, group, *entry_ids)
+        except Exception as e:
+            logger.warning(
+                "Event Hub ack error (%s/%s): %s", stream, group, e,
+            )
+            return 0
+
+    # -- stream info -------------------------------------------------------
+
+    def stream_info(self, stream: str) -> Optional[dict[str, Any]]:
+        """Get stream info via XINFO STREAM.
+
+        Returns ``None`` if the stream does not exist or on error.
+        """
+        client = self._valkey.client
+        if client is None:
+            return None
+
+        try:
+            return client.xinfo_stream(stream)
+        except Exception as e:
+            if "no such key" in str(e).lower():
+                return None
+            logger.warning("Event Hub stream_info error on %s: %s", stream, e)
+            return None
+
+    def stream_length(self, stream: str) -> int:
+        """Get the number of entries in a stream (XLEN)."""
+        client = self._valkey.client
+        if client is None:
+            return 0
+
+        try:
+            return client.xlen(stream)
+        except Exception as e:
+            logger.warning("Event Hub stream_length error on %s: %s", stream, e)
+            return 0
+
+    # -- trimming ----------------------------------------------------------
+
+    def trim_streams(self) -> dict[str, int]:
+        """Trim all known streams per retention config.
+
+        Returns:
+            Dict mapping stream key to number of entries trimmed.
+        """
+        client = self._valkey.client
+        if client is None:
+            return {}
+
+        results: dict[str, int] = {}
+        for stream, retention in STREAM_RETENTION.items():
+            try:
+                trimmed = client.xtrim(
+                    stream, maxlen=retention.max_length, approximate=True
+                )
+                if trimmed > 0:
+                    results[stream] = trimmed
+            except Exception as e:
+                logger.warning("Event Hub trim error on %s: %s", stream, e)
+
+        if results:
+            logger.info("Event Hub trimmed streams: %s", results)
+        return results
+
+    # -- health ------------------------------------------------------------
+
+    def health_check(self) -> dict[str, Any]:
+        """Check Valkey connectivity and stream status."""
+        result: dict[str, Any] = {
+            "status": "unhealthy",
+            "valkey_connected": False,
+            "streams": {},
+        }
+
+        if not self._valkey.is_available():
+            return result
+
+        result["valkey_connected"] = True
+        result["status"] = "healthy"
+
+        for stream in STREAM_RETENTION:
+            length = self.stream_length(stream)
+            info = self.stream_info(stream)
+            stream_status: dict[str, Any] = {"length": length}
+            if info:
+                groups = info.get("groups", 0)
+                stream_status["groups"] = groups
+            result["streams"][stream] = stream_status
+
+            try:
+                from core.metrics import EVENTS_STREAM_LENGTH
+                EVENTS_STREAM_LENGTH.labels(stream=stream).set(length)
+            except Exception:
+                pass
+
+        return result
+
+    def close(self) -> None:
+        """Close the underlying Valkey connection."""
+        self._valkey.close()
+
+
+# ---------------------------------------------------------------------------
+# Singleton management
+# ---------------------------------------------------------------------------
+
+_event_hub: Optional[EventHub] = None
+_event_hub_lock = threading.Lock()
+
+
+def get_event_hub() -> Optional[EventHub]:
+    """Get the global EventHub singleton.
+
+    Returns ``None`` when the ``event_hub_enabled`` feature flag is off
+    or when Valkey is unavailable.
+    """
+    global _event_hub
+
+    # Always check the feature flag first so disabling it takes effect
+    # without requiring a restart or explicit close_event_hub() call.
+    try:
+        from config.settings import is_feature_enabled
+        if not is_feature_enabled("event_hub_enabled"):
+            return None
+    except Exception:
+        return None
+
+    if _event_hub is not None:
+        return _event_hub
+
+    with _event_hub_lock:
+        if _event_hub is not None:
+            return _event_hub
+
+        try:
+            client = ValkeyClient(
+                host=os.getenv("VALKEY_HOST", "localhost"),
+                port=int(os.getenv("VALKEY_PORT", "6379")),
+                db=int(os.getenv("EVENT_HUB_VALKEY_DB", "1")),
+                password=os.getenv("VALKEY_PASSWORD") or None,
+                max_connections=int(os.getenv("EVENT_HUB_MAX_CONNECTIONS", "10")),
+            )
+
+            if not client.is_available():
+                logger.warning("Event Hub Valkey not available, hub disabled")
+                return None
+
+            _event_hub = EventHub(client)
+            logger.info("Event Hub initialized (Valkey DB %s)", os.getenv("EVENT_HUB_VALKEY_DB", "1"))
+            return _event_hub
+        except Exception as e:
+            logger.warning("Failed to initialize Event Hub: %s", e)
+            return None
+
+
+def close_event_hub() -> None:
+    """Close and reset the global EventHub singleton."""
+    global _event_hub
+
+    with _event_hub_lock:
+        if _event_hub is not None:
+            _event_hub.close()
+            _event_hub = None

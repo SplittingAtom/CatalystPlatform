@@ -199,6 +199,76 @@ class Catalog:
                 duration_ms=duration_ms,
             )
 
+        # Publish event to the Event Hub on successful operations
+        if status == AuditStatus.SUCCESS:
+            self._publish_event(operation, resource_type, resource_id, metadata)
+
+    def _publish_event(
+        self,
+        operation: CatalogOperationType,
+        resource_type: CatalogResourceType,
+        resource_id: str,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Publish a catalog event to the Event Hub.
+
+        Never raises — failures are logged and silently ignored so that
+        catalog operations are never impacted by Event Hub issues.
+        """
+        try:
+            from core.event_hub import get_event_hub
+            from core.event_type_mapping import CATALOG_EVENT_MAP
+
+            hub = get_event_hub()
+            if hub is None:
+                return
+
+            mapping = CATALOG_EVENT_MAP.get(operation)
+            if mapping is None:
+                return
+
+            stream_key, event_type = mapping
+
+            from models.events import (
+                Actor,
+                ActorType,
+                EventEnvelope,
+                EventMetadata,
+                Subject,
+            )
+
+            # Parse resource identifier for subject fields
+            parts = resource_id.split(".")
+            catalog_name = parts[0] if len(parts) > 0 else ""
+            namespace_name = parts[1] if len(parts) > 1 else ""
+
+            actor_type = ActorType.SYSTEM
+            actor_id = self._audit_context.get("user_id") or "system"
+            actor_name = self._audit_context.get("user_email") or "system"
+            if self._audit_context.get("user_id"):
+                actor_type = ActorType.USER
+
+            event = EventEnvelope(
+                event_type=event_type,
+                source="catalog-service",
+                actor=Actor(type=actor_type, id=actor_id, name=actor_name),
+                subject=Subject(
+                    type=resource_type.value,
+                    identifier=resource_id,
+                    catalog=catalog_name,
+                    namespace=namespace_name,
+                ),
+                data=metadata or {},
+                metadata=EventMetadata(
+                    module="catalog",
+                    access_level_required="reader",
+                ),
+            )
+
+            hub.publish(stream_key, event)
+        except Exception as e:
+            logger.debug("Event Hub publish failed (non-critical): %s", e)
+
     def _get_storage_repository(self):
         """Lazy-load the storage repository."""
         if self._storage_repo is None:

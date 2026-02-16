@@ -50,6 +50,7 @@ from api.routes import (
     databases,
     domains,
     endpoint_security,
+    event_hub,
     functions,
     fusion,
     gists,
@@ -190,6 +191,7 @@ app.include_router(infrastructure.router)
 app.include_router(query_history.router)
 app.include_router(data_policies.router)
 app.include_router(fusion.router)
+app.include_router(event_hub.router)
 app.include_router(iceberg_rest.router)
 
 
@@ -322,6 +324,15 @@ async def startup_event():
     except Exception:
         pass  # Non-critical startup check
 
+    # Start Event Hub trimmer if enabled
+    try:
+        if is_feature_enabled("event_hub_enabled"):
+            from core.event_hub_trimmer import start_event_hub_trimmer
+            start_event_hub_trimmer()
+            logger.info("Event Hub trimmer started")
+    except Exception as e:
+        logger.warning(f"Failed to start Event Hub trimmer: {e}")
+
     # Start Arrow Flight server if enabled
     settings = get_settings()
     if settings.flight.enabled:
@@ -371,6 +382,21 @@ async def shutdown_event():
         stop_cron_scheduler()
     except Exception as e:
         logger.warning(f"Error stopping scheduler cron poller: {e}")
+
+    # Stop Event Hub trimmer and close hub
+    try:
+        from core.event_hub_trimmer import stop_event_hub_trimmer
+        logger.info("Stopping Event Hub trimmer...")
+        stop_event_hub_trimmer()
+    except Exception as e:
+        logger.warning(f"Error stopping Event Hub trimmer: {e}")
+
+    try:
+        from core.event_hub import close_event_hub
+        logger.info("Closing Event Hub...")
+        close_event_hub()
+    except Exception as e:
+        logger.warning(f"Error closing Event Hub: {e}")
 
     # Close query thread pool executor
     logger.info("Closing query thread pool executor...")

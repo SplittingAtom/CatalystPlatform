@@ -69,6 +69,26 @@ WRANGLING_OPERATIONS_TOTAL = Counter(
 )
 
 
+# Event Hub metrics
+EVENTS_PUBLISHED_TOTAL = Counter(
+    'catalyst_events_published_total',
+    'Total events published to the Event Hub',
+    ['stream', 'event_type']
+)
+
+EVENTS_PUBLISH_ERRORS_TOTAL = Counter(
+    'catalyst_events_publish_errors_total',
+    'Total Event Hub publish errors',
+    ['stream']
+)
+
+EVENTS_STREAM_LENGTH = Gauge(
+    'catalyst_events_stream_length',
+    'Current length of each Event Hub stream',
+    ['stream']
+)
+
+
 def init_app_info(version: str = "0.1.0", catalog_type: str = "sqlite"):
     """Initialize application info metric."""
     APP_INFO.info({

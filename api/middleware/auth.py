@@ -48,6 +48,7 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/roles": "user_management",
     "/groups": "user_management",
     "/service-accounts": "user_management",
+    "/event-hub": "event_hub",
     "/api-keys": "user_management",
 }
 
