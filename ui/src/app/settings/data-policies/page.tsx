@@ -93,7 +93,7 @@ const EMPTY_POLICY: PolicyCreate = {
 };
 
 export default function DataPoliciesPage() {
-  const { isLoading: authLoading } = useAuth();
+  const { isLoading: authLoading, canRead: userCanRead, canWrite: userCanWrite } = useAuth();
   const [policies, setPolicies] = useState<DataPolicy[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
@@ -298,6 +298,43 @@ export default function DataPoliciesPage() {
     );
   };
 
+  const hasReadAccess = userCanRead("shield");
+  const hasWriteAccess = userCanWrite("shield");
+
+  if (!authLoading && !hasReadAccess) {
+    return (
+      <div className="h-screen flex flex-col bg-background">
+        <header className="border-b flex-shrink-0">
+          <div className="px-4 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <AppMenu />
+            </div>
+            <div className="flex items-center gap-4">
+              <ThemeToggle />
+            </div>
+          </div>
+        </header>
+        <main className="flex-1 flex items-center justify-center">
+          <div className="text-center space-y-3">
+            <ShieldX className="h-12 w-12 text-muted-foreground mx-auto" />
+            <h2 className="text-xl font-semibold">Access Denied</h2>
+            <p className="text-muted-foreground max-w-md">
+              You need <strong>shield:reader</strong> permission to view Data Policies.
+              Contact your administrator to request access.
+            </p>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-2 text-sm text-primary hover:underline mt-4"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Home
+            </Link>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen flex flex-col bg-background">
       <header className="border-b flex-shrink-0">
@@ -331,16 +368,18 @@ export default function DataPoliciesPage() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={handleInvalidateCache}>
-                <RefreshCw className="h-4 w-4 mr-1" />
-                Clear Cache
-              </Button>
-              <Button size="sm" onClick={handleCreate}>
-                <Plus className="h-4 w-4 mr-1" />
-                New Policy
-              </Button>
-            </div>
+            {hasWriteAccess && (
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={handleInvalidateCache}>
+                  <RefreshCw className="h-4 w-4 mr-1" />
+                  Clear Cache
+                </Button>
+                <Button size="sm" onClick={handleCreate}>
+                  <Plus className="h-4 w-4 mr-1" />
+                  New Policy
+                </Button>
+              </div>
+            )}
           </div>
 
           {error && (
@@ -397,7 +436,7 @@ export default function DataPoliciesPage() {
                           <TableHead>Priority</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Principals</TableHead>
-                          <TableHead className="w-[100px]">Actions</TableHead>
+                          {hasWriteAccess && <TableHead className="w-[100px]">Actions</TableHead>}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -474,24 +513,26 @@ export default function DataPoliciesPage() {
                             <TableCell>
                               {renderPrincipalBadges(policy)}
                             </TableCell>
-                            <TableCell>
-                              <div className="flex items-center gap-1">
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() => handleEdit(policy)}
-                                >
-                                  <Pencil className="h-4 w-4" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() => handleDelete(policy.id)}
-                                >
-                                  <Trash2 className="h-4 w-4 text-destructive" />
-                                </Button>
-                              </div>
-                            </TableCell>
+                            {hasWriteAccess && (
+                              <TableCell>
+                                <div className="flex items-center gap-1">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => handleEdit(policy)}
+                                  >
+                                    <Pencil className="h-4 w-4" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => handleDelete(policy.id)}
+                                  >
+                                    <Trash2 className="h-4 w-4 text-destructive" />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            )}
                           </TableRow>
                         ))}
                       </TableBody>

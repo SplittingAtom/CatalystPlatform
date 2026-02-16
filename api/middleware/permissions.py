@@ -124,6 +124,16 @@ def require_config_contributor(request: Request) -> CurrentUser:
     return require_access(Module.CONFIGURATIONS, AccessLevel.CONTRIBUTOR)(request)
 
 
+def require_shield_reader(request: Request) -> CurrentUser:
+    """Requires reader access to shield module."""
+    return require_access(Module.SHIELD, AccessLevel.READER)(request)
+
+
+def require_shield_contributor(request: Request) -> CurrentUser:
+    """Requires contributor access to shield module."""
+    return require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)(request)
+
+
 def require_user_management(request: Request) -> CurrentUser:
     """Requires contributor access to user management module."""
     return require_access(Module.USER_MANAGEMENT, AccessLevel.CONTRIBUTOR)(request)

@@ -433,7 +433,7 @@ export default function Home() {
                           User Management
                         </DropdownMenuItem>
                       )}
-                      {user?.is_super_admin && (
+                      {canRead("shield") && (
                         <DropdownMenuItem onClick={() => router.push("/settings/data-policies")}>
                           <ShieldAlert className="mr-2 h-4 w-4" />
                           Data Policies

@@ -32,6 +32,7 @@ ANONYMOUS_USER = CurrentUser(
         scheduler=AccessLevel.CONTRIBUTOR,
         configurations=AccessLevel.CONTRIBUTOR,
         user_management=AccessLevel.CONTRIBUTOR,
+        shield=AccessLevel.CONTRIBUTOR,
     ),
     is_service_account=False,
 )
@@ -72,6 +73,7 @@ def calculate_effective_permissions(
             scheduler=AccessLevel.CONTRIBUTOR,
             configurations=AccessLevel.CONTRIBUTOR,
             user_management=AccessLevel.CONTRIBUTOR,
+            shield=AccessLevel.CONTRIBUTOR,
         )
 
     # Initialize with no access
@@ -105,6 +107,7 @@ def calculate_effective_permissions(
         scheduler=effective[Module.SCHEDULER],
         configurations=effective[Module.CONFIGURATIONS],
         user_management=effective[Module.USER_MANAGEMENT],
+        shield=effective[Module.SHIELD],
     )
 
 

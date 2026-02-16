@@ -10,6 +10,7 @@ export const MODULES: Module[] = [
   "scheduler",
   "configurations",
   "user_management",
+  "shield",
 ];
 
 export const ACCESS_LEVELS: AccessLevel[] = ["none", "reader", "contributor"];
@@ -24,4 +25,5 @@ export const MODULE_DISPLAY_NAMES: Record<Module, string> = {
   scheduler: "Scheduler",
   configurations: "Configurations",
   user_management: "User Management",
+  shield: "Data Policies",
 };

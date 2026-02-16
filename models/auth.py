@@ -25,6 +25,7 @@ class Module(str, Enum):
     SCHEDULER = "scheduler"
     CONFIGURATIONS = "configurations"
     USER_MANAGEMENT = "user_management"
+    SHIELD = "shield"
 
 
 class AccessLevel(str, Enum):
@@ -117,6 +118,7 @@ class PermissionMatrix(BaseModel):
     scheduler: AccessLevel = AccessLevel.NONE
     configurations: AccessLevel = AccessLevel.NONE
     user_management: AccessLevel = AccessLevel.NONE
+    shield: AccessLevel = AccessLevel.NONE
 
     def get(self, module: Module) -> AccessLevel:
         """Get access level for a module."""

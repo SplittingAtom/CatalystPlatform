@@ -42,7 +42,7 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/gists": "gists",
     "/reactors": "reactors",
     "/config": "configurations",
-    "/data-policies": "configurations",
+    "/data-policies": "shield",
     "/endpoint-security": "configurations",
     "/users": "user_management",
     "/roles": "user_management",
@@ -92,6 +92,7 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
         "scheduler": AccessLevel.NONE,
         "configurations": AccessLevel.NONE,
         "user_management": AccessLevel.NONE,
+        "shield": AccessLevel.NONE,
     }
 
     # Grant reader access to the module (if it's a standard module)

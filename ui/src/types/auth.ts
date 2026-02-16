@@ -12,7 +12,8 @@ export type Module =
   | "logs"
   | "scheduler"
   | "configurations"
-  | "user_management";
+  | "user_management"
+  | "shield";
 
 // Access levels for permissions
 export type AccessLevel = "none" | "reader" | "contributor";
@@ -34,6 +35,7 @@ export interface PermissionMatrix {
   scheduler: AccessLevel;
   configurations: AccessLevel;
   user_management: AccessLevel;
+  shield: AccessLevel;
 }
 
 // Role with permissions
@@ -272,6 +274,7 @@ export const ANONYMOUS_PERMISSIONS: PermissionMatrix = {
   scheduler: "contributor",
   configurations: "contributor",
   user_management: "contributor",
+  shield: "contributor",
 };
 
 // Default anonymous user

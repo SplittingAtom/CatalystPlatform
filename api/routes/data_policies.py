@@ -1,31 +1,23 @@
 """Data Policies admin API routes.
 
 Proxies requests to the Shield microservice for policy management.
-All endpoints require super_admin access.
+Read endpoints require shield:reader access, write endpoints require shield:contributor.
 """
 
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from api.middleware.permissions import require_access
 from config.settings import is_feature_enabled
 from core.data_policies.client import get_shield_client
 from core.data_policies.models import PolicyCreate, PolicyUpdate
+from models.auth import AccessLevel, CurrentUser, Module
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/data-policies", tags=["Data Policies"])
-
-
-def _require_super_admin(request: Request) -> None:
-    """Ensure the requesting user is a super admin."""
-    user = getattr(request.state, "user", None)
-    if user is None or not getattr(user, "is_super_admin", False):
-        raise HTTPException(
-            status_code=403,
-            detail="Data policy management requires super_admin access",
-        )
 
 
 def _get_auth_token(request: Request) -> Optional[str]:
@@ -52,10 +44,12 @@ def _check_feature_enabled() -> None:
 
 
 @router.get("")
-def list_policies(request: Request):
+def list_policies(
+    request: Request,
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.READER)),
+):
     """List all data policies."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
@@ -70,10 +64,13 @@ def list_policies(request: Request):
 
 
 @router.post("", status_code=201)
-def create_policy(policy: PolicyCreate, request: Request):
+def create_policy(
+    policy: PolicyCreate,
+    request: Request,
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+):
     """Create a new data policy."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
@@ -99,10 +96,10 @@ def get_audit_log(
     table_identifier: Optional[str] = Query(default=None, alias="table"),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.READER)),
 ):
     """Query the policy audit log."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
@@ -123,10 +120,12 @@ def get_audit_log(
 
 
 @router.post("/cache/invalidate", status_code=204)
-def invalidate_cache(request: Request):
+def invalidate_cache(
+    request: Request,
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+):
     """Clear the Shield policy evaluation cache."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
@@ -145,10 +144,13 @@ def invalidate_cache(request: Request):
 
 
 @router.get("/{policy_id}")
-def get_policy(policy_id: str, request: Request):
+def get_policy(
+    policy_id: str,
+    request: Request,
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.READER)),
+):
     """Get a policy by ID."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
@@ -163,10 +165,14 @@ def get_policy(policy_id: str, request: Request):
 
 
 @router.put("/{policy_id}")
-def update_policy(policy_id: str, update: PolicyUpdate, request: Request):
+def update_policy(
+    policy_id: str,
+    update: PolicyUpdate,
+    request: Request,
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+):
     """Update an existing data policy."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
@@ -181,10 +187,13 @@ def update_policy(policy_id: str, update: PolicyUpdate, request: Request):
 
 
 @router.delete("/{policy_id}", status_code=204)
-def delete_policy(policy_id: str, request: Request):
+def delete_policy(
+    policy_id: str,
+    request: Request,
+    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+):
     """Delete a data policy."""
     _check_feature_enabled()
-    _require_super_admin(request)
 
     try:
         client = get_shield_client()
