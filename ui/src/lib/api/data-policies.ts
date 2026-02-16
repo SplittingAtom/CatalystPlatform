@@ -2,7 +2,7 @@
  * API client for Data Policies (Shield) module.
  */
 
-import { getAuthToken } from "./client";
+import { fetchApi } from "./client";
 import type { ApiResponse } from "./client";
 import type {
   DataPolicy,
@@ -11,54 +11,6 @@ import type {
   PolicyListResponse,
   AuditLogResponse,
 } from "@/types/data-policies";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-function getHeaders(): HeadersInit {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  const authToken = getAuthToken();
-  if (authToken) {
-    headers["Authorization"] = `Bearer ${authToken}`;
-  }
-  return headers;
-}
-
-async function fetchApi<T>(
-  endpoint: string,
-  options?: RequestInit
-): Promise<ApiResponse<T>> {
-  try {
-    const response = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers: {
-        ...getHeaders(),
-        ...options?.headers,
-      },
-    });
-
-    if (!response.ok) {
-      const error = await response.text();
-      try {
-        const parsed = JSON.parse(error);
-        return { error: parsed.detail || `HTTP ${response.status}` };
-      } catch {
-        return { error: error || `HTTP ${response.status}` };
-      }
-    }
-
-    // Handle 204 No Content
-    if (response.status === 204) {
-      return { data: undefined as unknown as T };
-    }
-
-    const data = await response.json();
-    return { data };
-  } catch (error) {
-    return { error: String(error) };
-  }
-}
 
 // ============================================================================
 // Policy CRUD

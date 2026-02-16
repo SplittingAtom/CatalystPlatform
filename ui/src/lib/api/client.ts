@@ -11,6 +11,12 @@ export const RUST_API_BASE = process.env.NEXT_PUBLIC_RUST_API_URL || "http://loc
 // Global auth token - set by AuthProvider when session changes
 let globalAuthToken: string | null = null;
 
+// Callback to attempt token refresh on 401 - set by AuthProvider
+let tokenRefreshFn: (() => Promise<string | null>) | null = null;
+
+// Guard to prevent concurrent refresh attempts
+let refreshInProgress: Promise<string | null> | null = null;
+
 /**
  * Set the global auth token for API requests.
  * Called by AuthProvider when the session changes.
@@ -24,6 +30,31 @@ export function setAuthToken(token: string | null) {
  */
 export function getAuthToken(): string | null {
   return globalAuthToken;
+}
+
+/**
+ * Register a callback that attempts to refresh the auth token.
+ * Called by AuthProvider on mount. Returns the new token or null.
+ */
+export function setTokenRefreshFn(fn: (() => Promise<string | null>) | null) {
+  tokenRefreshFn = fn;
+}
+
+/**
+ * Attempt to refresh the auth token (deduplicated).
+ * Returns the new token or null if refresh failed.
+ */
+async function attemptTokenRefresh(): Promise<string | null> {
+  if (!tokenRefreshFn) return null;
+
+  // Deduplicate: if a refresh is already in progress, wait for it
+  if (refreshInProgress) return refreshInProgress;
+
+  refreshInProgress = tokenRefreshFn().finally(() => {
+    refreshInProgress = null;
+  });
+
+  return refreshInProgress;
 }
 
 export interface ApiResponse<T> {
@@ -60,28 +91,40 @@ export function deduplicatedFetch<T>(
 }
 
 /**
- * Base fetch wrapper with auth token injection and error handling.
+ * Base fetch wrapper with auth token injection, 401 retry, and error handling.
  */
 export async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
 ): Promise<ApiResponse<T>> {
-  try {
+  const doFetch = async (token: string | null): Promise<Response> => {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
 
-    if (globalAuthToken && !options?.headers?.hasOwnProperty("Authorization")) {
-      headers["Authorization"] = `Bearer ${globalAuthToken}`;
+    if (token && !options?.headers?.hasOwnProperty("Authorization")) {
+      headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${API_BASE}${endpoint}`, {
+    return fetch(`${API_BASE}${endpoint}`, {
       ...options,
       headers: {
         ...headers,
         ...options?.headers,
       },
     });
+  };
+
+  try {
+    let response = await doFetch(globalAuthToken);
+
+    // On 401, attempt a single token refresh and retry
+    if (response.status === 401 && globalAuthToken) {
+      const newToken = await attemptTokenRefresh();
+      if (newToken) {
+        response = await doFetch(newToken);
+      }
+    }
 
     if (!response.ok) {
       const error = await response.text();

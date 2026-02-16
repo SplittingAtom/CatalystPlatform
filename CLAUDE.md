@@ -220,6 +220,10 @@ When testing Catalyst features that require authentication, use:
 
 This account is for AI/automated testing purposes only.
 
+### Admin Account
+- **Email**: `admin@splittingatom.com`
+- **Password**: `Catalyst123`
+
 ## Technology Stack
 
 | Layer | Technologies |

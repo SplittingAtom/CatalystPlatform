@@ -111,6 +111,10 @@ For development and automated testing:
 - **Email:** `claude@splittingatom.com`
 - **Password:** `catalyst123`
 
+### Admin Account
+- **Email:** `admin@splittingatom.com`
+- **Password:** `Catalyst123`
+
 ---
 
 ## 2. Available Scripts

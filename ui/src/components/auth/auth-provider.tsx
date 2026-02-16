@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { Session, AuthChangeEvent } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import { getAuthStatus, getCurrentUser, syncUser, logout as apiLogout, setAuthToken } from "@/lib/api";
+import { getAuthStatus, getCurrentUser, syncUser, logout as apiLogout, setAuthToken, setTokenRefreshFn } from "@/lib/api";
 import type {
   AuthContextType,
   CurrentUser,
@@ -65,12 +65,43 @@ export function AuthProvider({ children }: AuthProviderProps) {
         return;
       }
 
-      // Get initial session
+      // Register token refresh callback for automatic 401 retry
+      setTokenRefreshFn(async () => {
+        const { data: { session: refreshed } } = await supabase.auth.refreshSession();
+        if (refreshed) {
+          setSession(refreshed);
+          setAuthToken(refreshed.access_token);
+          return refreshed.access_token;
+        }
+        return null;
+      });
+
+      // Get initial session and refresh if expired
       const { data: { session: initialSession } } = await supabase.auth.getSession();
       if (initialSession) {
-        setSession(initialSession);
-        setAuthToken(initialSession.access_token);
-        await fetchUserFromApi(initialSession.access_token);
+        const isExpired = initialSession.expires_at
+          ? initialSession.expires_at * 1000 <= Date.now()
+          : false;
+
+        if (isExpired) {
+          // Token expired - refresh before using it
+          const { data: { session: refreshedSession }, error: refreshError } =
+            await supabase.auth.refreshSession();
+          if (refreshedSession) {
+            setSession(refreshedSession);
+            setAuthToken(refreshedSession.access_token);
+            await fetchUserFromApi(refreshedSession.access_token);
+          } else {
+            // Refresh failed - clear stale session, user must re-login
+            console.warn("[Auth] Session expired and refresh failed:", refreshError?.message);
+            setUser(null);
+            setAuthToken(null);
+          }
+        } else {
+          setSession(initialSession);
+          setAuthToken(initialSession.access_token);
+          await fetchUserFromApi(initialSession.access_token);
+        }
       }
       setIsLoading(false);
 
@@ -92,6 +123,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       return () => {
         subscription.unsubscribe();
+        setTokenRefreshFn(null);
       };
     };
 
