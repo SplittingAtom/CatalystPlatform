@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { History, Bookmark } from "lucide-react";
 import { DndContext, DragEndEvent, DragOverlay, DragStartEvent, useSensor, useSensors, PointerSensor } from "@dnd-kit/core";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -11,6 +11,8 @@ import { VisualBuilder, VisualBuilderRef } from "./visual-builder";
 import { QueryHistory } from "./query-history";
 import { SavedQueries } from "./saved-queries";
 import { QueryMode, DRAG_TYPES, DragTableData, DragColumnData } from "./types";
+import { useQueryTabs } from "./use-query-tabs";
+import { QueryTabsBar } from "./query-tabs-bar";
 
 type RightPanel = "history" | "saved" | null;
 
@@ -19,45 +21,107 @@ interface QueryTabProps {
   onInitialSqlConsumed?: () => void;
 }
 
-import { STORAGE_KEYS } from "@/lib/constants";
-
-const QUERY_MODE_KEY = STORAGE_KEYS.QUERY_MODE;
-
-function loadPersistedMode(): QueryMode {
-  if (typeof window === "undefined") return "sql";
-  const stored = localStorage.getItem(QUERY_MODE_KEY);
-  return stored === "visual" ? "visual" : "sql";
-}
-
 export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {}) {
-  const [mode, setModeState] = useState<QueryMode>(loadPersistedMode);
+  const {
+    tabs,
+    activeTab,
+    createTab,
+    closeTab,
+    switchTab,
+    updateTabState,
+    renameTab,
+    reorderTabs,
+    duplicateTab,
+    closeOtherTabs,
+    closeAllTabs,
+  } = useQueryTabs();
 
-  function setMode(newMode: QueryMode) {
-    setModeState(newMode);
-    localStorage.setItem(QUERY_MODE_KEY, newMode);
-  }
-  const [sql, setSql] = useState("");
   const [activeDragItem, setActiveDragItem] = useState<DragTableData | null>(null);
   const [rightPanel, setRightPanel] = useState<RightPanel>(null);
   // Pending SQL to load into visual builder after it mounts
   const pendingSqlForVisualRef = useRef<string | null>(null);
 
+  // Refs to access child component imperative methods
+  const visualBuilderRef = useRef<VisualBuilderRef>(null);
+  const sqlEditorRef = useRef<SqlEditorHandle>(null);
+
+  // Snapshot active tab state from child refs before switching
+  const snapshotActiveTab = useCallback(() => {
+    const cursorPosition = sqlEditorRef.current?.getCursorPosition();
+    const editorHeight = sqlEditorRef.current?.getEditorHeight();
+    const visualState = activeTab.mode === "visual"
+      ? visualBuilderRef.current?.getState()
+      : activeTab.visualState;
+    const generatedSql = activeTab.mode === "visual"
+      ? visualBuilderRef.current?.getGeneratedSql()
+      : undefined;
+
+    updateTabState(activeTab.id, {
+      cursorPosition: cursorPosition ?? activeTab.cursorPosition,
+      editorHeight: editorHeight ?? activeTab.editorHeight,
+      visualState: visualState ?? activeTab.visualState,
+      sql: generatedSql && !generatedSql.startsWith("--")
+        ? generatedSql
+        : activeTab.sql,
+    });
+  }, [activeTab, updateTabState]);
+
+  // Wrap switchTab to snapshot before switching
+  function handleSwitchTab(tabId: string) {
+    if (tabId === activeTab.id) return;
+    snapshotActiveTab();
+    switchTab(tabId);
+  }
+
   // Accept initial SQL from external navigation (e.g., catalog preview)
   useEffect(() => {
     if (initialSql) {
-      setSql(initialSql);
-      if (mode !== "sql") {
-        setMode("sql");
+      if (activeTab.sql.trim()) {
+        // Active tab has content — create a new tab
+        createTab(initialSql);
+      } else {
+        // Active tab is empty — load into it
+        updateTabState(activeTab.id, { sql: initialSql, mode: "sql" });
       }
       onInitialSqlConsumed?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to initialSql changes
   }, [initialSql]);
 
-  // Ref to access VisualBuilder's addTable method
-  const visualBuilderRef = useRef<VisualBuilderRef>(null);
-  // Ref to access SqlEditor's imperative methods
-  const sqlEditorRef = useRef<SqlEditorHandle>(null);
+  // Keyboard shortcuts
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      const mod = e.metaKey || e.ctrlKey;
+
+      // Ctrl+T — new tab
+      if (mod && e.key === "t" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        createTab();
+        return;
+      }
+
+      // Ctrl+W — close active tab
+      if (mod && e.key === "w" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        snapshotActiveTab();
+        closeTab(activeTab.id);
+        return;
+      }
+
+      // Ctrl+Tab / Ctrl+Shift+Tab — cycle tabs
+      if (e.ctrlKey && e.key === "Tab") {
+        e.preventDefault();
+        const currentIndex = tabs.findIndex((t) => t.id === activeTab.id);
+        const direction = e.shiftKey ? -1 : 1;
+        const nextIndex = (currentIndex + direction + tabs.length) % tabs.length;
+        handleSwitchTab(tabs[nextIndex].id);
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, activeTab.id, createTab, closeTab, snapshotActiveTab]);
 
   // Configure drag sensors
   const sensors = useSensors(
@@ -67,6 +131,21 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
       },
     })
   );
+
+  // Convenience accessors for active tab state
+  const mode = activeTab.mode;
+
+  function setMode(newMode: QueryMode) {
+    updateTabState(activeTab.id, { mode: newMode });
+  }
+
+  function setSql(sqlOrUpdater: string | ((prev: string) => string)) {
+    if (typeof sqlOrUpdater === "function") {
+      updateTabState(activeTab.id, { sql: sqlOrUpdater(activeTab.sql) });
+    } else {
+      updateTabState(activeTab.id, { sql: sqlOrUpdater });
+    }
+  }
 
   // Handle table click for SQL mode
   function handleTableClick(domain: string, database: string, table: string) {
@@ -81,14 +160,12 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
     if (mode === "visual") {
       visualBuilderRef.current?.addTable(domain, database, table);
     } else {
-      // In SQL mode, double-click generates a full SELECT query
-      // Standard SQL format: catalog.namespace.table
       const tableName = `${domain}.${database}.${table}`;
       setSql(`SELECT *\nFROM ${tableName}\nLIMIT 1000`);
     }
   }
 
-  // Handle field click from table tree - insert into SELECT clause if cursor is there
+  // Handle field click from table tree
   function handleFieldClick(_domain: string, _database: string, _table: string, fieldName: string) {
     if (mode === "sql") {
       sqlEditorRef.current?.insertFieldInSelect(fieldName);
@@ -119,16 +196,14 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
         setSql(generatedSql);
       }
     } else if (mode === "sql" && newMode === "visual") {
-      if (sql.trim()) {
-        pendingSqlForVisualRef.current = sql;
+      if (activeTab.sql.trim()) {
+        pendingSqlForVisualRef.current = activeTab.sql;
       }
     }
     setMode(newMode);
   }
 
-  // Load pending SQL into visual builder after the visual tab mounts.
-  // Uses requestAnimationFrame as fallback in case the ref isn't set yet
-  // (Radix Tabs may unmount/remount content on tab switch).
+  // Load pending SQL into visual builder after the visual tab mounts
   useEffect(() => {
     if (mode !== "visual" || !pendingSqlForVisualRef.current) return;
 
@@ -167,7 +242,6 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
     // Handle drops on visual canvas
     if (over?.id === "visual-canvas" && data?.type === DRAG_TYPES.TABLE) {
       visualBuilderRef.current?.addTable(data.domain, data.database, data.table);
-      // Switch to visual mode if not already
       if (mode !== "visual") {
         setMode("visual");
       }
@@ -211,6 +285,24 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
 
         {/* Query Interface */}
         <div className="flex-1 flex flex-col min-w-0">
+          {/* Tab Strip */}
+          <QueryTabsBar
+            tabs={tabs}
+            activeTabId={activeTab.id}
+            onSwitch={handleSwitchTab}
+            onClose={(tabId) => {
+              snapshotActiveTab();
+              closeTab(tabId);
+            }}
+            onCreate={() => createTab()}
+            onRename={renameTab}
+            onReorder={reorderTabs}
+            onDuplicate={duplicateTab}
+            onCloseOthers={closeOtherTabs}
+            onCloseAll={closeAllTabs}
+          />
+
+          {/* SQL / Visual Mode Tabs */}
           <Tabs
             value={mode}
             onValueChange={(v) => handleModeChange(v as QueryMode)}
@@ -219,17 +311,24 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
             <TabsContent value="sql" className="flex-1 mt-0 min-h-0 flex flex-col">
               <div className="flex-1 min-h-0">
                 <SqlEditor
+                  key={activeTab.id}
                   ref={sqlEditorRef}
-                  initialSql={sql}
-                  onSqlChange={setSql}
+                  initialSql={activeTab.sql}
+                  onSqlChange={(newSql) => updateTabState(activeTab.id, { sql: newSql })}
                   rightPanel={rightPanel}
                   onToggleRightPanel={toggleRightPanel}
+                  initialCursorPosition={activeTab.cursorPosition}
+                  initialQueryBackend={activeTab.queryBackend}
+                  initialEditorHeight={activeTab.editorHeight}
+                  onQueryBackendChange={(backend) => updateTabState(activeTab.id, { queryBackend: backend })}
+                  onEditorHeightChange={(height) => updateTabState(activeTab.id, { editorHeight: height })}
                 />
               </div>
             </TabsContent>
 
             <TabsContent value="visual" className="flex-1 mt-0 min-h-0 flex flex-col">
               <VisualBuilder
+                key={activeTab.id}
                 ref={visualBuilderRef}
                 onSwitchToSql={(generatedSql) => {
                   setSql(generatedSql);
@@ -237,6 +336,7 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
                 }}
                 rightPanel={rightPanel}
                 onToggleRightPanel={toggleRightPanel}
+                initialState={activeTab.visualState}
               />
             </TabsContent>
           </Tabs>
@@ -264,7 +364,7 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
                 <QueryHistory onLoadQuery={handleLoadQuery} />
               </TabsContent>
               <TabsContent value="saved" className="flex-1 mt-0 overflow-hidden">
-                <SavedQueries onLoadQuery={handleLoadQuery} currentSql={sql} />
+                <SavedQueries onLoadQuery={handleLoadQuery} currentSql={activeTab.sql} />
               </TabsContent>
             </Tabs>
           </div>

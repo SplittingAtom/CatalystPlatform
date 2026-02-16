@@ -59,6 +59,7 @@ interface VisualBuilderProps {
   onSwitchToSql?: (sql: string) => void;
   rightPanel?: RightPanel;
   onToggleRightPanel?: (panel: RightPanel) => void;
+  initialState?: VisualQueryState;
 }
 
 export interface VisualBuilderRef {
@@ -68,27 +69,31 @@ export interface VisualBuilderRef {
   getGeneratedSql: () => string;
   /** Parse SQL and populate the visual builder canvas */
   loadFromSql: (sql: string) => Promise<void>;
+  /** Returns the current visual query state */
+  getState: () => VisualQueryState;
 }
 
 export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
-  function VisualBuilder({ onSwitchToSql, rightPanel, onToggleRightPanel }, ref) {
+  function VisualBuilder({ onSwitchToSql, rightPanel, onToggleRightPanel, initialState }, ref) {
     // Visual query state
-    const [state, setState] = useState<VisualQueryState>({
-      tables: [],
-      joins: [],
-      selectedColumns: [],
-      filters: {
-        id: "root-filter",
-        logic: "AND",
-        conditions: [],
-      },
-      sorts: [],
-      aggregation: {
-        enabled: false,
-        groupByColumns: [],
-        aggregates: [],
-      },
-    });
+    const [state, setState] = useState<VisualQueryState>(
+      initialState ?? {
+        tables: [],
+        joins: [],
+        selectedColumns: [],
+        filters: {
+          id: "root-filter",
+          logic: "AND",
+          conditions: [],
+        },
+        sorts: [],
+        aggregation: {
+          enabled: false,
+          groupByColumns: [],
+          aggregates: [],
+        },
+      }
+    );
 
     // UI state
     const [parsingFromSql, setParsingFromSql] = useState(false);
@@ -685,7 +690,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
       handleColumnDrop,
       getGeneratedSql: () => generatedSql,
       loadFromSql,
-    }), [addTableToCanvas, handleColumnDrop, generatedSql, loadFromSql]);
+      getState: () => state,
+    }), [addTableToCanvas, handleColumnDrop, generatedSql, loadFromSql, state]);
 
     // Handle removing a table
     const removeTable = useCallback((tableId: string) => {

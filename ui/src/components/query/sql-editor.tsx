@@ -35,11 +35,20 @@ interface SqlEditorProps {
   onSqlChange?: (sql: string) => void;
   rightPanel?: RightPanel;
   onToggleRightPanel?: (panel: RightPanel) => void;
+  initialCursorPosition?: { head: number; from: number; to: number };
+  initialQueryBackend?: "rest" | "rust";
+  initialEditorHeight?: number;
+  onQueryBackendChange?: (backend: "rest" | "rust") => void;
+  onEditorHeightChange?: (height: number) => void;
 }
 
 export interface SqlEditorHandle {
   /** Insert a field name into the SELECT clause at the cursor. Returns true if successful. */
   insertFieldInSelect: (fieldName: string) => boolean;
+  /** Returns the current cursor/selection position. */
+  getCursorPosition: () => { head: number; from: number; to: number };
+  /** Returns the current editor height in pixels. */
+  getEditorHeight: () => number;
 }
 
 /**
@@ -155,7 +164,17 @@ const SQL_KEYWORDS = [
 ];
 
 export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
-  { initialSql = "", onSqlChange, rightPanel, onToggleRightPanel },
+  {
+    initialSql = "",
+    onSqlChange,
+    rightPanel,
+    onToggleRightPanel,
+    initialCursorPosition,
+    initialQueryBackend,
+    initialEditorHeight,
+    onQueryBackendChange,
+    onEditorHeightChange,
+  },
   ref
 ) {
   const { user, isLoading: authLoading } = useAuth();
@@ -173,7 +192,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
   const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
   const [explainDialogOpen, setExplainDialogOpen] = useState(false);
-  const [queryBackend, setQueryBackend] = useState<"rest" | "rust">("rest");
+  const [queryBackend, setQueryBackendState] = useState<"rest" | "rust">(initialQueryBackend ?? "rest");
   const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [columnPickerTable, setColumnPickerTable] = useState<string | null>(null);
   const [columnPickerColumns, setColumnPickerColumns] = useState<Array<{ name: string; type: string }>>([]);
@@ -184,7 +203,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   const selectionRef = useRef<{ head: number; from: number; to: number }>({ head: 0, from: 0, to: 0 });
 
   // Resizable editor height
-  const [editorHeight, setEditorHeight] = useState<number>(SQL_EDITOR.DEFAULT_HEIGHT);
+  const [editorHeight, setEditorHeightState] = useState<number>(initialEditorHeight ?? SQL_EDITOR.DEFAULT_HEIGHT);
   const resizeDrag = useRef<{ startY: number; startH: number } | null>(null);
 
   // Elapsed timer during query execution
@@ -395,8 +414,26 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     }
   }
 
+  function setQueryBackend(backend: "rest" | "rust") {
+    setQueryBackendState(backend);
+    onQueryBackendChange?.(backend);
+  }
+
+  function setEditorHeight(h: number) {
+    setEditorHeightState(h);
+    onEditorHeightChange?.(h);
+  }
+
   function handleCreateEditor(view: EditorView) {
     editorRef.current = view;
+    // Restore cursor position from tab state
+    if (initialCursorPosition) {
+      const docLen = view.state.doc.length;
+      const head = Math.min(initialCursorPosition.head, docLen);
+      const from = Math.min(initialCursorPosition.from, docLen);
+      const to = Math.min(initialCursorPosition.to, docLen);
+      view.dispatch({ selection: { anchor: from, head: to === from ? head : to } });
+    }
   }
 
   // Stable extension that tracks cursor/selection on every editor state change.
@@ -668,6 +705,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 
   useImperativeHandle(ref, () => ({
     insertFieldInSelect,
+    getCursorPosition: () => selectionRef.current,
+    getEditorHeight: () => editorHeight,
   }));
 
   // Ref-based keymap handlers to avoid stale closures and unnecessary extension churn.

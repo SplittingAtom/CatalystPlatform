@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   BI_SESSION_ID: "catalyst-bi-session-id",
   SAVED_QUERIES: "catalyst-saved-queries",
   QUERIES_MIGRATED: "catalyst-queries-migrated",
+  QUERY_TABS: "catalyst-query-tabs",
 } as const;
 
 // ============================================================================
