@@ -163,6 +163,20 @@ class IcebergRestAdapter:
                 "s3.region": settings.s3.region,
             },
             overrides={},
+            endpoints=[
+                "GET /v1/{prefix}/namespaces",
+                "POST /v1/{prefix}/namespaces",
+                "GET /v1/{prefix}/namespaces/{namespace}",
+                "HEAD /v1/{prefix}/namespaces/{namespace}",
+                "DELETE /v1/{prefix}/namespaces/{namespace}",
+                "POST /v1/{prefix}/namespaces/{namespace}/properties",
+                "GET /v1/{prefix}/namespaces/{namespace}/tables",
+                "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                "POST /v1/{prefix}/tables/rename",
+            ],
         )
 
     # =========================================================================

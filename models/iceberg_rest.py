@@ -266,6 +266,10 @@ class CatalogConfigResponse(BaseModel):
 
     defaults: dict[str, str] = Field(default_factory=dict)
     overrides: dict[str, str] = Field(default_factory=dict)
+    endpoints: list[str] | None = Field(
+        default=None,
+        description="List of supported Iceberg REST Catalog endpoints",
+    )
 
 
 class ListNamespacesResponse(BaseModel):
