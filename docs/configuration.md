@@ -554,6 +554,7 @@ await toggleFeatureFlag("maintenance_mode");
 |----------|---------|-------------|
 | `auth_enabled` | `false` | Enable authentication (requires Supabase configuration) |
 | `functions_enabled` | `false` | Enable Functions module (playground, saved functions, code execution) |
+| `event_hub_enabled` | `false` | Enable Event Hub real-time event publishing via Valkey Streams. See [Event Hub](event-hub.md). |
 | `dark_mode` | `true` | Enable dark mode UI theme |
 | `experimental_features` | `false` | Enable experimental features |
 | `maintenance_mode` | `false` | Put application in maintenance mode |
@@ -564,6 +565,8 @@ await toggleFeatureFlag("maintenance_mode");
 **Per-Module Authentication**: When `auth_enabled` is true, administrators can configure individual modules to allow public access (no authentication required) while keeping other modules protected. See [Authentication - Endpoint Security](authentication.md#endpoint-security-per-module-authentication) for details.
 
 **Important**: The `functions_enabled` flag must be enabled to use the Functions module. All `/functions/*` endpoints return 404 when disabled. See [docs/functions.md](functions.md) for setup instructions.
+
+**Important**: The `event_hub_enabled` flag must be enabled to publish events and access Event Hub endpoints. When disabled, catalog operations skip event publishing and `/event-hub/*` endpoints return 404. See [docs/event-hub.md](event-hub.md) for setup instructions.
 
 ### 6.2 Usage Patterns
 

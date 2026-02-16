@@ -30,7 +30,8 @@ api/
     ├── bi.py            # Insights dashboards/charts
     ├── gists.py         # Code snippets
     ├── views.py         # Views CRUD, versioning, stars, tags
-    └── functions.py     # Python functions and playground
+    ├── functions.py     # Python functions and playground
+    └── event_hub.py     # Event Hub health and stream info
 ```
 
 ## Key Implementation Details

@@ -1,0 +1,421 @@
+# Event Hub
+
+Real-time event publishing and consumption for the Catalyst Data Platform using Valkey Streams.
+
+**Status:** Phase 1 (Foundation)
+**Last Updated:** 2026-02-15
+
+---
+
+## 1. Overview
+
+The Event Hub provides a centralized publish/subscribe system built on Valkey Streams. It enables real-time event publishing when things happen in Catalyst -- tables created, schemas changed, data ingested, jobs completed, and more.
+
+Phase 1 delivers the foundational infrastructure:
+- Valkey Streams wrapper with fail-safe publishing
+- Standardized event envelope format
+- 10 platform streams with configurable retention
+- Background stream trimmer daemon
+- Prometheus metrics for observability
+- Catalog event integration (automatic publishing on catalog operations)
+- Health and stream info API endpoints
+
+### Design Principles
+
+1. **Graceful Degradation** -- The Event Hub never impacts the caller. All public methods catch exceptions, log warnings, and return safe defaults. If Valkey is unavailable, catalog operations continue unaffected.
+2. **Isolation** -- Event Hub uses a separate Valkey database (default: DB 1) from the cache and rate-limiting database (DB 0).
+3. **Feature-Gated** -- Controlled by the `event_hub_enabled` feature flag. When disabled, `get_event_hub()` returns `None` and all endpoints return 404.
+
+---
+
+## 2. Feature Flag
+
+The Event Hub is gated by the `event_hub_enabled` feature flag stored in the `feature_flags` table.
+
+**Enable via API:**
+```bash
+curl -X POST http://192.168.1.18:8000/config/v2/flags \
+  -H "Content-Type: application/json" \
+  -d '{"flag_key": "event_hub_enabled", "enabled": true, "description": "Enable Event Hub real-time event publishing"}'
+```
+
+**Toggle:**
+```bash
+curl -X POST http://192.168.1.18:8000/config/v2/flags/event_hub_enabled/toggle
+```
+
+When disabled:
+- `get_event_hub()` returns `None`
+- Catalog operations skip event publishing silently
+- `/event-hub/health` and `/event-hub/streams` return 404
+- The trimmer daemon skips trim cycles
+
+---
+
+## 3. Event Envelope
+
+Every event published to the Event Hub follows a standardized envelope structure regardless of stream.
+
+```json
+{
+  "event_type": "table.created",
+  "source": "catalog-service",
+  "timestamp": "2026-02-15T10:30:00.000000+00:00",
+  "correlation_id": "550e8400-e29b-41d4-a716-446655440000",
+  "actor": {
+    "type": "user",
+    "id": "uuid-of-user",
+    "name": "admin@example.com"
+  },
+  "subject": {
+    "type": "table",
+    "identifier": "baseball.mlb.batting",
+    "catalog": "baseball",
+    "namespace": "mlb"
+  },
+  "data": {
+    "operation": "create_table",
+    "details": "..."
+  },
+  "metadata": {
+    "module": "catalog",
+    "access_level_required": "reader",
+    "ttl_hours": 168
+  }
+}
+```
+
+### Envelope Fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `event_type` | string | Dot-notation event type (e.g., `table.created`, `column.added`) |
+| `source` | string | Service that produced the event (e.g., `catalog-service`) |
+| `timestamp` | string | ISO 8601 timestamp in UTC |
+| `correlation_id` | string | UUID for tracing related events |
+| `actor` | object | Who or what caused the event |
+| `actor.type` | enum | `user`, `service_account`, `agent`, or `system` |
+| `actor.id` | string | Actor identifier (user UUID, service account ID, etc.) |
+| `actor.name` | string | Human-readable actor name |
+| `subject` | object | What the event is about |
+| `subject.type` | string | Resource type (`namespace`, `table`, `column`, etc.) |
+| `subject.identifier` | string | Full resource identifier (e.g., `baseball.mlb.batting`) |
+| `subject.catalog` | string | Catalog name extracted from identifier |
+| `subject.namespace` | string | Namespace name extracted from identifier |
+| `data` | object | Event-specific payload (free-form) |
+| `metadata` | object | Access control and retention metadata |
+| `metadata.module` | string | Catalyst module that produced the event |
+| `metadata.access_level_required` | string | Minimum permission level to read this event |
+| `metadata.ttl_hours` | int | Suggested time-to-live in hours (default: 168 = 7 days) |
+
+### Serialization
+
+Valkey Streams require all field values to be strings. The `EventEnvelope.to_stream_dict()` method serializes complex fields (actor, subject, data, metadata) as JSON strings. Use `EventEnvelope.from_stream_dict()` to deserialize entries read from a stream.
+
+---
+
+## 4. Stream Topology
+
+The Event Hub defines 10 streams, each with its own retention policy.
+
+| Stream Key | Max Length | Max Age (Days) | Purpose |
+|------------|-----------|----------------|---------|
+| `events:catalog` | 10,000 | 30 | Namespace, table, and domain lifecycle events |
+| `events:schema` | 10,000 | 30 | Column add, drop, rename, update events |
+| `events:auth` | 50,000 | 7 | Authentication and authorization events |
+| `events:query` | 50,000 | 3 | SQL query execution events |
+| `events:ingestion` | 25,000 | 14 | Data ingestion events |
+| `events:config` | 5,000 | 90 | Configuration and feature flag changes |
+| `events:scheduler` | 25,000 | 14 | Scheduled job execution events |
+| `events:workloads` | 25,000 | 7 | Reactor workload events |
+| `events:storage` | 5,000 | 30 | S3 storage operations |
+| `events:system` | 10,000 | 7 | System-level events (startup, shutdown, health) |
+
+Retention is enforced in two ways:
+1. **On publish** -- `XADD` with approximate `MAXLEN` trims the stream when adding new entries.
+2. **Background trimmer** -- A daemon thread runs `XTRIM` on all streams at a configurable interval (default: every 5 minutes).
+
+---
+
+## 5. Catalog Event Mapping
+
+Catalog operations are automatically published to the Event Hub when `event_hub_enabled` is active. The mapping from `CatalogOperationType` to stream and event type is defined in `core/event_type_mapping.py`.
+
+### Namespace and Table Operations (events:catalog)
+
+| Operation | Event Type |
+|-----------|-----------|
+| CREATE_NAMESPACE | `namespace.created` |
+| DROP_NAMESPACE | `namespace.dropped` |
+| UPDATE_NAMESPACE | `namespace.updated` |
+| CREATE_TABLE | `table.created` |
+| DROP_TABLE | `table.dropped` |
+| UPDATE_TABLE | `table.updated` |
+| DELETE_ROWS | `rows.deleted` |
+| OVERWRITE_FILTERED | `rows.overwritten` |
+| ROLLBACK_TABLE | `table.rolledback` |
+| CREATE_DOMAIN | `domain.created` |
+| DROP_DOMAIN | `domain.dropped` |
+
+### Schema Operations (events:schema)
+
+| Operation | Event Type |
+|-----------|-----------|
+| ADD_COLUMN | `column.added` |
+| DROP_COLUMN | `column.dropped` |
+| RENAME_COLUMN | `column.renamed` |
+| UPDATE_COLUMN | `column.updated` |
+
+### How It Works
+
+The `CatalogManager._publish_event()` method is called after each catalog audit entry is recorded. It:
+
+1. Checks if the Event Hub is available (feature flag enabled and Valkey connected)
+2. Looks up the operation in `CATALOG_EVENT_MAP` to find the target stream and event type
+3. Builds an `EventEnvelope` with actor information from the audit context
+4. Publishes to the appropriate stream via `hub.publish(stream_key, event)`
+5. Never raises exceptions -- failures are logged and silently ignored
+
+---
+
+## 6. API Endpoints
+
+Both endpoints are gated by the `event_hub_enabled` feature flag. They return 404 when the flag is disabled.
+
+### GET /event-hub/health
+
+Returns Event Hub health status including Valkey connectivity and per-stream information.
+
+**Response (healthy):**
+```json
+{
+  "status": "healthy",
+  "valkey_connected": true,
+  "streams": {
+    "events:catalog": {
+      "length": 42,
+      "groups": 0
+    },
+    "events:schema": {
+      "length": 15,
+      "groups": 0
+    }
+  }
+}
+```
+
+**Response (unavailable):**
+```json
+{
+  "status": "unavailable",
+  "valkey_connected": false,
+  "streams": {}
+}
+```
+
+### GET /event-hub/streams
+
+Lists all streams with current length and retention policy configuration.
+
+**Response:**
+```json
+{
+  "streams": {
+    "events:catalog": {
+      "max_length": 10000,
+      "max_age_days": 30,
+      "current_length": 42
+    },
+    "events:schema": {
+      "max_length": 10000,
+      "max_age_days": 30,
+      "current_length": 15
+    },
+    "events:auth": {
+      "max_length": 50000,
+      "max_age_days": 7,
+      "current_length": 0
+    }
+  }
+}
+```
+
+---
+
+## 7. Configuration
+
+The Event Hub uses the shared Valkey connection settings plus its own configuration variables.
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `VALKEY_HOST` | `localhost` | Valkey server host (shared with cache/rate-limiting) |
+| `VALKEY_PORT` | `6379` | Valkey server port (shared) |
+| `VALKEY_PASSWORD` | *(none)* | Valkey password if authentication is enabled (shared) |
+| `EVENT_HUB_VALKEY_DB` | `1` | Valkey database number for Event Hub streams. Must differ from `VALKEY_DB` (default: 0) used by cache and rate-limiting. |
+| `EVENT_HUB_MAX_CONNECTIONS` | `10` | Maximum connections in the Event Hub connection pool |
+| `EVENT_HUB_TRIM_INTERVAL_SECONDS` | `300` | Seconds between background stream trim operations (default: 5 minutes) |
+
+### Feature Flag
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `event_hub_enabled` | `false` | Master switch for Event Hub. When disabled, no events are published and API endpoints return 404. |
+
+---
+
+## 8. Prometheus Metrics
+
+Three metrics are exposed at `/metrics` for monitoring Event Hub activity.
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `catalyst_events_published_total` | Counter | `stream`, `event_type` | Total events successfully published |
+| `catalyst_events_publish_errors_total` | Counter | `stream` | Total publish failures (Valkey errors, serialization errors) |
+| `catalyst_events_stream_length` | Gauge | `stream` | Current number of entries in each stream (updated on health check) |
+
+### Example PromQL Queries
+
+**Event publish rate by stream:**
+```promql
+sum(rate(catalyst_events_published_total[5m])) by (stream)
+```
+
+**Error rate:**
+```promql
+sum(rate(catalyst_events_publish_errors_total[5m])) by (stream)
+```
+
+**Stream sizes:**
+```promql
+catalyst_events_stream_length
+```
+
+---
+
+## 9. Graceful Degradation
+
+The Event Hub is designed to never impact core platform operations.
+
+| Scenario | Behavior |
+|----------|----------|
+| Feature flag disabled | `get_event_hub()` returns `None`. Catalog operations skip publishing. API endpoints return 404. |
+| Valkey unavailable | `get_event_hub()` returns `None` during initialization. Existing hub instance returns safe defaults (empty lists, zero counts, `None`). |
+| Publish failure | Exception caught, warning logged, `EVENTS_PUBLISH_ERRORS_TOTAL` incremented. Caller receives `None` instead of entry ID. |
+| Trim failure | Exception caught, warning logged. Trimmer continues to next stream. |
+| Metrics failure | Exception caught silently. Event publishing is not blocked by metric recording failures. |
+
+---
+
+## 10. Background Trimmer
+
+The trimmer is a daemon thread that runs `XTRIM` on all configured streams at a regular interval.
+
+- **Started** during API startup (`startup_event` in `api/main.py`) when `event_hub_enabled` is active
+- **Stopped** during API shutdown (`shutdown_event`)
+- **Interval** controlled by `EVENT_HUB_TRIM_INTERVAL_SECONDS` (default: 300 seconds)
+- **Behavior** runs approximate `XTRIM` with each stream's configured `max_length`
+- **Logging** logs trimmed stream counts at INFO level when entries are trimmed
+
+---
+
+## 11. Usage Examples
+
+### Publishing Events (Python)
+
+```python
+from core.event_hub import get_event_hub
+from models.events import EventEnvelope, Actor, ActorType, Subject, EventMetadata
+
+hub = get_event_hub()
+if hub is not None:
+    event = EventEnvelope(
+        event_type="ingestion.completed",
+        source="ingestion-service",
+        actor=Actor(type=ActorType.USER, id="user-uuid", name="admin@example.com"),
+        subject=Subject(
+            type="table",
+            identifier="baseball.mlb.batting",
+            catalog="baseball",
+            namespace="mlb",
+        ),
+        data={"rows_ingested": 5000, "file": "batting_2024.csv"},
+        metadata=EventMetadata(module="ingestion"),
+    )
+    entry_id = hub.publish("events:ingestion", event)
+```
+
+### Reading Events (Polling)
+
+```python
+hub = get_event_hub()
+if hub is not None:
+    entries = hub.read("events:catalog", last_id="0", count=50)
+    for entry_id, fields in entries:
+        event = EventEnvelope.from_stream_dict(fields)
+        print(f"{event.event_type}: {event.subject.identifier}")
+```
+
+### Consumer Groups
+
+```python
+hub = get_event_hub()
+if hub is not None:
+    # Create a consumer group (idempotent)
+    hub.create_consumer_group("events:catalog", "my-processor", start_id="0")
+
+    # Read as a consumer in the group
+    entries = hub.subscribe(
+        stream="events:catalog",
+        group="my-processor",
+        consumer="worker-1",
+        count=10,
+    )
+
+    for entry_id, fields in entries:
+        event = EventEnvelope.from_stream_dict(fields)
+        # Process event...
+        hub.ack("events:catalog", "my-processor", entry_id)
+```
+
+---
+
+## 12. File Reference
+
+| File | Purpose |
+|------|---------|
+| `core/event_hub.py` | EventHub class, singleton management, stream retention config |
+| `core/event_hub_trimmer.py` | Background daemon thread for stream trimming |
+| `core/event_type_mapping.py` | CatalogOperationType to stream/event_type mapping |
+| `models/events.py` | EventEnvelope, Actor, Subject, EventMetadata Pydantic models |
+| `api/routes/event_hub.py` | Health and streams API endpoints |
+| `core/metrics.py` | Prometheus metric definitions (3 Event Hub metrics) |
+| `core/catalog.py` | CatalogManager._publish_event() integration |
+
+---
+
+## 13. Phase Roadmap
+
+### Phase 1 -- Foundation (Current)
+- Valkey Streams wrapper with fail-safe publishing
+- Standardized event envelope format
+- 10 platform streams with retention policies
+- Background stream trimmer
+- Prometheus metrics
+- Catalog event integration
+- Health and stream info endpoints
+
+### Phase 2 -- Consumer Infrastructure (Future)
+- SSE/WebSocket real-time delivery to UI
+- Valkey Pub/Sub fanout for connected clients
+- Consumer group management API
+- Event replay and filtering endpoints
+- Additional event producers (auth, query, ingestion, config)
+
+### Phase 3 -- AI Agent Integration (Future)
+- Agent task streams (`agents:tasks`, `agents:status`, `agents:messages`)
+- Agent-to-agent communication channels
+- Persona-based subscriptions (Data Engineer, Data Shepherd, Data Scientist)
+- Webhook delivery for external consumers
+- Event-driven automation triggers

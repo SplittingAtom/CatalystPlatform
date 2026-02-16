@@ -2367,3 +2367,65 @@ Global filters support four types:
 - Range values must be numeric (integers or floats)
 - All values are properly escaped to prevent SQL injection
 
+---
+
+## Event Hub
+
+Real-time event publishing and stream management. Both endpoints require the `event_hub_enabled` feature flag to be enabled. See [Event Hub Guide](./event-hub.md) for full documentation.
+
+### GET /event-hub/health
+Event Hub health status including Valkey connectivity and per-stream info.
+
+**Response:**
+```json
+{
+  "status": "healthy",
+  "valkey_connected": true,
+  "streams": {
+    "events:catalog": {
+      "length": 42,
+      "groups": 0
+    },
+    "events:schema": {
+      "length": 15,
+      "groups": 0
+    }
+  }
+}
+```
+
+**Status Values:**
+| Field | Values | Description |
+|-------|--------|-------------|
+| `status` | `healthy`, `unavailable` | Overall Event Hub status |
+| `valkey_connected` | boolean | Whether Valkey is reachable |
+
+**Notes:**
+- Returns 404 when `event_hub_enabled` feature flag is disabled
+- When Valkey is unavailable, returns `status: "unavailable"` with empty streams
+
+### GET /event-hub/streams
+List all streams with current length and retention policy.
+
+**Response:**
+```json
+{
+  "streams": {
+    "events:catalog": {
+      "max_length": 10000,
+      "max_age_days": 30,
+      "current_length": 42
+    },
+    "events:auth": {
+      "max_length": 50000,
+      "max_age_days": 7,
+      "current_length": 0
+    }
+  }
+}
+```
+
+**Notes:**
+- Returns 404 when `event_hub_enabled` feature flag is disabled
+- `current_length` is 0 when Valkey is unavailable
+
