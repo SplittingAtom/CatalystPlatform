@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getCatalogTree, getFullTableInfo } from "@/lib/api";
-import { listViews } from "@/lib/views-api";
+import { listViews, getViewSchema } from "@/lib/views-api";
 import type { ViewSummary } from "@/types/views";
 import { useDraggable } from "@dnd-kit/core";
 import { CatalogTree, DRAG_TYPES, DragTableData, QueryMode } from "./types";
@@ -368,7 +368,9 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
   const [expandedDatabases, setExpandedDatabases] = useState<Set<string>>(new Set());
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
+  const [expandedViews, setExpandedViews] = useState<Set<string>>(new Set());
   const [tableMeta, setTableMeta] = useState<TableMetaCache>({});
+  const viewIdMapRef = useRef<Map<string, string>>(new Map());
 
   // Select Fields dialog state
   const [selectFieldsOpen, setSelectFieldsOpen] = useState(false);
@@ -408,7 +410,8 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
         }
       }
 
-      // Add views to tree
+      // Add views to tree and build view ID map
+      const newViewIdMap = new Map<string, string>();
       if (viewsResult.data?.views) {
         for (const view of viewsResult.data.views) {
           // Ensure catalog exists in tree
@@ -426,8 +429,11 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
           if (!treeWithViews[view.catalog].namespaces[view.namespace].views.includes(view.name)) {
             treeWithViews[view.catalog].namespaces[view.namespace].views.push(view.name);
           }
+          // Map view identifier to its ID for schema lookups
+          newViewIdMap.set(`${view.catalog}.${view.namespace}.${view.name}`, view.id);
         }
       }
+      viewIdMapRef.current = newViewIdMap;
 
       setTree(treeWithViews);
 
@@ -524,6 +530,57 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
       loadTableMeta(domain, database, table);
     }
     setExpandedTables(newExpanded);
+  }
+
+  // Load view schema on expand
+  const loadViewMeta = useCallback(async (domain: string, database: string, view: string) => {
+    const key = `view:${domain}.${database}.${view}`;
+    if (tableMeta[key] && !tableMeta[key].loading) return;
+    if (tableMeta[key]?.loading) return;
+
+    const viewId = viewIdMapRef.current.get(`${domain}.${database}.${view}`);
+    if (!viewId) return;
+
+    setTableMeta((prev) => ({
+      ...prev,
+      [key]: { loading: true },
+    }));
+
+    try {
+      const result = await getViewSchema(viewId);
+      if (result.data) {
+        setTableMeta((prev) => ({
+          ...prev,
+          [key]: {
+            loading: false,
+            columnCount: result.data!.length,
+            columns: result.data!.map((c) => ({ name: c.name, type: c.type })),
+          },
+        }));
+      } else {
+        setTableMeta((prev) => ({
+          ...prev,
+          [key]: { loading: false },
+        }));
+      }
+    } catch {
+      setTableMeta((prev) => ({
+        ...prev,
+        [key]: { loading: false },
+      }));
+    }
+  }, [tableMeta]);
+
+  function toggleView(key: string, domain: string, database: string, view: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    const newExpanded = new Set(expandedViews);
+    if (newExpanded.has(key)) {
+      newExpanded.delete(key);
+    } else {
+      newExpanded.add(key);
+      loadViewMeta(domain, database, view);
+    }
+    setExpandedViews(newExpanded);
   }
 
   // Filter tree based on search query
@@ -762,21 +819,50 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
                                   {/* Views */}
                                   {(nsData.views || []).sort((a, b) => a.localeCompare(b)).map((view) => {
                                     const viewKey = `${domain}.${namespace}.view.${view}`;
+                                    const viewMetaKey = `view:${domain}.${namespace}.${view}`;
                                     return (
-                                      <div key={viewKey} className="flex items-center">
-                                        {/* Placeholder for alignment with tables */}
-                                        <div className="w-5" />
-                                        <div className="flex-1">
-                                          <DraggableViewItem
-                                            domain={domain}
-                                            database={namespace}
-                                            view={view}
-                                            onTableClick={onTableClick}
-                                            onTableDoubleClick={onTableDoubleClick}
-                                            onGenerateQuery={onGenerateQuery}
-                                            draggable={true}
-                                          />
+                                      <div key={viewKey}>
+                                        <div className="flex items-center">
+                                          <button
+                                            onClick={(e) => toggleView(viewKey, domain, namespace, view, e)}
+                                            className="p-0.5 hover:bg-accent/50 rounded"
+                                          >
+                                            {expandedViews.has(viewKey) ? (
+                                              <ChevronDown className="h-3 w-3" />
+                                            ) : (
+                                              <ChevronRight className="h-3 w-3" />
+                                            )}
+                                          </button>
+                                          <div className="flex-1">
+                                            <DraggableViewItem
+                                              domain={domain}
+                                              database={namespace}
+                                              view={view}
+                                              onTableClick={onTableClick}
+                                              onTableDoubleClick={onTableDoubleClick}
+                                              onGenerateQuery={onGenerateQuery}
+                                              draggable={true}
+                                            />
+                                          </div>
                                         </div>
+
+                                        {/* View fields (when expanded) */}
+                                        {expandedViews.has(viewKey) && tableMeta[viewMetaKey]?.columns && (
+                                          <div className="ml-8 space-y-0.5 py-1">
+                                            {tableMeta[viewMetaKey].columns!.map((col) => (
+                                              <button
+                                                key={col.name}
+                                                onClick={() => onFieldClick?.(domain, namespace, view, col.name)}
+                                                className="flex items-center gap-2 px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground rounded w-full text-left cursor-pointer"
+                                                title={`Click to add ${col.name} to SELECT`}
+                                              >
+                                                <FieldTypeIcon type={col.type} />
+                                                <span className="font-mono truncate">{col.name}</span>
+                                                <span className="text-[10px]">({col.type})</span>
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
                                       </div>
                                     );
                                   })}
