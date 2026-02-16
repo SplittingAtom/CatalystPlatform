@@ -33,7 +33,7 @@ export function buildLineOption(
   }
 
   // Get x-axis data
-  const xData = data[xField] as unknown[];
+  const xData = (data[xField] ?? []) as unknown[];
 
   // Build series
   const series = yFields.map((field) => ({

@@ -39,7 +39,7 @@ export function ChartRenderer({
   // Get summary stats
   const stats = useMemo(() => {
     const columns = Object.keys(data);
-    const rowCount = columns.length > 0 ? (data[columns[0]] as unknown[]).length : 0;
+    const rowCount = columns.length > 0 ? (data[columns[0]] as unknown[] | undefined)?.length ?? 0 : 0;
     return { columns, rowCount };
   }, [data]);
 
