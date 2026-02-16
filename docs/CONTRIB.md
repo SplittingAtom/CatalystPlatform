@@ -1,6 +1,6 @@
 # Contributing to Catalyst
 
-**Last Updated:** 2026-02-13
+**Last Updated:** 2026-02-15
 **Source of Truth:** `package.json`, `.env.example`, `docker-compose.yml`, `requirements.txt`
 
 ---
@@ -168,6 +168,8 @@ npm run lint      # Lint check
 | `pytest tests/integration/` | Run integration tests |
 | `pytest tests/ --cov=api --cov=core --cov-report=term` | Run all tests with coverage |
 | `pytest tests/ -k "query_history"` | Run query history tests only |
+| `pytest tests/unit/test_event_hub_routes.py tests/unit/test_event_publisher*.py tests/unit/test_event_subscription*.py tests/unit/test_event_stream_access.py tests/unit/test_webhook_delivery_worker.py -v` | Run Event Hub unit tests |
+| `pytest tests/unit/test_event_hub_routes.py tests/unit/test_event_publisher*.py tests/unit/test_event_subscription*.py tests/unit/test_event_stream_access.py tests/unit/test_webhook_delivery_worker.py --cov=core.event_publisher --cov=core.event_publishers --cov=core.event_subscription_repository --cov=core.event_stream_access --cov=core.webhook_delivery_worker --cov=api.routes.event_hub --cov=models.event_subscriptions --cov-report=term-missing` | Event Hub tests with coverage |
 
 ### E2E Test Commands
 
@@ -414,7 +416,7 @@ The `auth_enabled` feature flag is stored in the database. These variables confi
 ```
 catalyst/
 +-- api/                    # FastAPI backend (routes, middleware)
-+-- core/                   # Business logic (catalog, query, wrangling, query_history_repository)
++-- core/                   # Business logic (catalog, query, wrangling, event_hub, webhooks)
 +-- models/                 # Pydantic request/response models (including query_history)
 +-- config/                 # Settings module
 +-- ui/                     # Next.js 15 frontend

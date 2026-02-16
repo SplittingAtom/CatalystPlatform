@@ -1,6 +1,6 @@
 # Catalyst Operations Runbook
 
-**Last Updated:** 2026-02-13
+**Last Updated:** 2026-02-15
 **Source of Truth:** `docker-compose.yml`, `.env.example`, `docker/prometheus/alerts.yml`
 
 ---
@@ -504,6 +504,39 @@ curl -sf http://localhost:7681/ > /dev/null && echo "ttyd OK"
 | Container not running | `docker compose start terminal` |
 | API proxy not working | Check `api/routes/terminal.py` is registered. Verify terminal feature flag is enabled. |
 | Auth handshake failing | Check browser console for WebSocket errors. Verify JWT is valid. |
+
+### 4.10 Event Hub / Webhook Delivery Issues
+
+**Symptoms:** Events not publishing, webhook deliveries stuck in `pending`, SSE streams not receiving events.
+
+**Diagnosis:**
+```bash
+# Check if Event Hub feature flag is enabled
+curl -sf http://localhost:8000/config/v2/flags | python3 -c "import sys,json; flags=json.load(sys.stdin); print('event_hub:', next((f for f in flags if f.get('key')=='event_hub'), 'NOT FOUND'))"
+
+# Check Event Hub health
+curl -sf http://localhost:8000/event-hub/health | python3 -m json.tool
+
+# Check Valkey connectivity (Event Hub uses Valkey Streams)
+docker exec catalyst-valkey valkey-cli ping
+
+# Check pending webhook deliveries (in App DB)
+docker exec catalyst-supabase-db psql -U supabase -d supabase -c "SELECT status, COUNT(*) FROM webhook_deliveries GROUP BY status;"
+
+# Check API logs for webhook worker errors
+grep -i "webhook\|delivery" /tmp/api.log | tail -20
+```
+
+**Fixes:**
+
+| Cause | Fix |
+|-------|-----|
+| Feature flag disabled | Enable via API: `curl -X POST http://localhost:8000/config/v2/flags/event_hub/toggle` |
+| Valkey down | `docker compose restart valkey`. Event Hub requires Valkey for streams. |
+| Webhook deliveries stuck | Check `webhook_deliveries` table for `exhausted` status. Verify webhook URLs are reachable. |
+| Webhook delivery worker not running | The worker starts automatically with the API. Restart API to reset. |
+| HMAC signature mismatch | Verify `webhook_secret` matches between subscription and receiving endpoint. |
+| Deliveries exhausted (max retries) | Default: 5 retries with exponential backoff (10s, 40s, 160s, 640s, 2560s). Reset delivery status in DB if endpoint was temporarily down. |
 
 ---
 
