@@ -45,6 +45,8 @@ import {
 } from "@/components/tables";
 import { TreeSkeleton, DetailPanelSkeleton } from "@/components/ui/loading-skeletons";
 import { DataPreviewTab } from "./data-preview-tab";
+import { useArrowExportFlag } from "./hooks/use-arrow-export-flag";
+import { ArrowExportButton } from "./arrow-export-button";
 
 // CatalogTree and ViewCache types imported from use-catalog-data hook
 
@@ -94,6 +96,7 @@ function formatBytes(bytes: string | undefined): string {
 export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: string) => void } = {}) {
   const { user, isLoading: authLoading, canRead: userCanRead, canWrite: userCanWrite } = useAuth();
   const { tree, viewCache, loading, refresh: refreshCatalog } = useCatalogData();
+  const { enabled: arrowExportEnabled } = useArrowExportFlag();
 
   // Data policies state
   const [policies, setPolicies] = useState<DataPolicy[]>([]);
@@ -468,18 +471,26 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
       {/* Details Panel */}
       <Card className="flex-1 flex flex-col">
         <CardHeader className="flex-shrink-0">
-          <CardTitle className="flex items-center gap-2">
-            {selection.type === "catalog" && <Folder className="h-5 w-5 text-blue-500" />}
-            {selection.type === "namespace" && <Database className="h-5 w-5 text-yellow-500" />}
-            {selection.type === "table" && <Table2 className="h-5 w-5" />}
-            {selection.type === "view" && <Eye className="h-5 w-5 text-purple-500" />}
-            {selection.type === "none" && <Layers className="h-5 w-5" />}
-            {selection.type === "catalog" && selection.catalog}
-            {selection.type === "namespace" && `${selection.catalog}.${selection.namespace}`}
-            {selection.type === "table" && `${selection.catalog}.${selection.namespace}.${selection.table}`}
-            {selection.type === "view" && `${selection.catalog}.${selection.namespace}.${selection.view}`}
-            {selection.type === "none" && "Select an item"}
-          </CardTitle>
+          <div className="flex items-center justify-between">
+            <CardTitle className="flex items-center gap-2">
+              {selection.type === "catalog" && <Folder className="h-5 w-5 text-blue-500" />}
+              {selection.type === "namespace" && <Database className="h-5 w-5 text-yellow-500" />}
+              {selection.type === "table" && <Table2 className="h-5 w-5" />}
+              {selection.type === "view" && <Eye className="h-5 w-5 text-purple-500" />}
+              {selection.type === "none" && <Layers className="h-5 w-5" />}
+              {selection.type === "catalog" && selection.catalog}
+              {selection.type === "namespace" && `${selection.catalog}.${selection.namespace}`}
+              {selection.type === "table" && `${selection.catalog}.${selection.namespace}.${selection.table}`}
+              {selection.type === "view" && `${selection.catalog}.${selection.namespace}.${selection.view}`}
+              {selection.type === "none" && "Select an item"}
+            </CardTitle>
+            {arrowExportEnabled && (selection.type === "table" || selection.type === "view") && (
+              <ArrowExportButton
+                type={selection.type}
+                identifier={`${selection.catalog}.${selection.namespace}.${selection[selection.type]}`}
+              />
+            )}
+          </div>
           <CardDescription>
             {selection.type === "catalog" && "Neutron catalog overview and namespaces"}
             {selection.type === "namespace" && "Namespace tables and views"}

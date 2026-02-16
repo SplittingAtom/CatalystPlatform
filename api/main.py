@@ -37,6 +37,7 @@ load_env_file()
 from api.routes import (
     analytics,
     api_keys,
+    arrow_export,
     audit,
     auth,
     bi,
@@ -146,6 +147,7 @@ def get_catalog() -> Catalog:
         tables.set_catalog(_catalog)
         ingestion.set_catalog(_catalog)
         query.set_catalog(_catalog)
+        arrow_export.set_catalog(_catalog)
         data.set_catalog(_catalog)
         polars.set_catalog(_catalog)
         bi.set_catalog(_catalog)
@@ -170,6 +172,7 @@ app.include_router(namespaces.router)
 app.include_router(tables.router)
 app.include_router(ingestion.router)
 app.include_router(query.router)
+app.include_router(arrow_export.router)
 app.include_router(data.router)
 app.include_router(polars.router)
 app.include_router(bi.router)
