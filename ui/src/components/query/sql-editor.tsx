@@ -824,8 +824,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   return (
     <div className="flex flex-col flex-1 min-h-0">
       {/* Query Editor */}
-      <Card>
-        <CardHeader className="pb-3">
+      <Card className="py-2 gap-1">
+        <CardHeader className="pb-1">
           <div className="flex items-center justify-between">
             <CardTitle className="text-base">SQL Query</CardTitle>
             <div className="flex gap-2">

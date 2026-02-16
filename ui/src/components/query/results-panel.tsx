@@ -491,6 +491,7 @@ export function ResultsPanel({
             {/* Table */}
             <div className={`flex-1 overflow-auto ${paginationLoading ? "opacity-60 pointer-events-none" : ""}`}>
               <table className="min-w-full text-sm">
+                <TooltipProvider>
                 <thead>
                   <tr className="border-b">
                     {activeResult.schema.map((col) => (
@@ -500,16 +501,14 @@ export function ResultsPanel({
                         onClick={() => handleSort(col.name)}
                       >
                         <div className="flex items-center gap-1">
-                          <TooltipProvider>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <span>{col.name}</span>
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom">
-                                <span className="font-mono text-xs">{col.type}</span>
-                              </TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span>{col.name}</span>
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom">
+                              <span className="font-mono text-xs">{col.type}</span>
+                            </TooltipContent>
+                          </Tooltip>
                           {currentSql && (
                             <ColumnStatsPopover
                               columnName={col.name}
@@ -531,6 +530,7 @@ export function ResultsPanel({
                     ))}
                   </tr>
                 </thead>
+                </TooltipProvider>
                 <tbody>
                   {activeResult.schema[0] &&
                     displayData[activeResult.schema[0].name]?.map((_, rowIdx) => (

@@ -323,7 +323,7 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
             className="flex-1 flex flex-col min-h-0"
           >
             <TabsContent value="sql" className="flex-1 mt-0 min-h-0 flex flex-col">
-              <div className="flex-1 min-h-0">
+              <div className="flex-1 min-h-0 flex flex-col">
                 <SqlEditor
                   key={activeTab.id}
                   ref={sqlEditorRef}
