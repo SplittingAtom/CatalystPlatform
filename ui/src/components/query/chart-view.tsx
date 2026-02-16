@@ -136,6 +136,8 @@ export function ChartView({
         onSmoothChange={config.setSmooth}
         stacked={config.stacked}
         onStackedChange={config.setStacked}
+        valueField={config.valueField}
+        onValueFieldChange={config.setValueField}
         numericColumns={config.numericColumns}
         dateColumns={config.dateColumns}
         categoricalColumns={config.categoricalColumns}

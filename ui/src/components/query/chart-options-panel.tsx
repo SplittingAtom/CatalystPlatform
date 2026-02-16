@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, LineChart, PieChart, X, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpAZ, ArrowDownAZ } from "lucide-react";
+import { BarChart3, LineChart, PieChart, Grid3x3, X, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpAZ, ArrowDownAZ } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -51,6 +51,8 @@ interface ChartOptionsPanelProps {
   onSmoothChange: (v: boolean) => void;
   stacked: boolean;
   onStackedChange: (v: boolean) => void;
+  valueField: string | null;
+  onValueFieldChange: (field: string | null) => void;
   numericColumns: ClassifiedColumn[];
   dateColumns: ClassifiedColumn[];
   categoricalColumns: ClassifiedColumn[];
@@ -60,6 +62,7 @@ const CHART_TYPES: Array<{ type: InlineChartType; icon: typeof BarChart3; label:
   { type: "bar", icon: BarChart3, label: "Bar" },
   { type: "line", icon: LineChart, label: "Line" },
   { type: "pie", icon: PieChart, label: "Pie" },
+  { type: "heatmap", icon: Grid3x3, label: "Heat" },
 ];
 
 const PRESET_COLORS = [
@@ -143,12 +146,15 @@ export function ChartOptionsPanel({
   onSmoothChange,
   stacked,
   onStackedChange,
+  valueField,
+  onValueFieldChange,
   numericColumns,
   dateColumns,
   categoricalColumns,
 }: ChartOptionsPanelProps) {
   const isPie = chartType === "pie";
   const isLine = chartType === "line";
+  const isHeatmap = chartType === "heatmap";
   const isBarOrLine = chartType === "bar" || chartType === "line";
 
   // All columns not yet selected for Y axis, grouped by type
@@ -260,7 +266,7 @@ export function ChartOptionsPanel({
           {/* Y-Axis / Value */}
           <div className="space-y-1">
             <Label className="text-xs">{isPie ? "Value" : "Y-Axis"}</Label>
-            {isPie ? (
+            {isPie || isHeatmap ? (
               <Select
                 value={yAxis[0] ?? ""}
                 onValueChange={(v) => {
@@ -269,14 +275,39 @@ export function ChartOptionsPanel({
                 }}
               >
                 <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="Select numeric column" />
+                  <SelectValue placeholder={isHeatmap ? "Select category column" : "Select numeric column"} />
                 </SelectTrigger>
                 <SelectContent>
-                  {numericColumns.map((col) => (
-                    <SelectItem key={col.name} value={col.name} className="text-xs">
-                      {col.name}
-                    </SelectItem>
-                  ))}
+                  {isHeatmap ? (
+                    <>
+                      {categoricalColumns.filter((c) => c.name !== xAxis).length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel className="text-xs">Categorical</SelectLabel>
+                          {categoricalColumns.filter((c) => c.name !== xAxis).map((col) => (
+                            <SelectItem key={col.name} value={col.name} className="text-xs">
+                              {col.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                      {dateColumns.filter((c) => c.name !== xAxis).length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel className="text-xs">Date</SelectLabel>
+                          {dateColumns.filter((c) => c.name !== xAxis).map((col) => (
+                            <SelectItem key={col.name} value={col.name} className="text-xs">
+                              {col.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                    </>
+                  ) : (
+                    numericColumns.map((col) => (
+                      <SelectItem key={col.name} value={col.name} className="text-xs">
+                        {col.name}
+                      </SelectItem>
+                    ))
+                  )}
                 </SelectContent>
               </Select>
             ) : (
@@ -361,6 +392,28 @@ export function ChartOptionsPanel({
               </div>
             )}
           </div>
+
+          {/* Heat Value (heatmap only) */}
+          {isHeatmap && (
+            <div className="space-y-1">
+              <Label className="text-xs">Value</Label>
+              <Select
+                value={valueField ?? undefined}
+                onValueChange={(v) => onValueFieldChange(v || null)}
+              >
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="Select numeric column" />
+                </SelectTrigger>
+                <SelectContent>
+                  {numericColumns.map((col) => (
+                    <SelectItem key={col.name} value={col.name} className="text-xs">
+                      {col.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
         </div>
 
         {/* Appearance */}

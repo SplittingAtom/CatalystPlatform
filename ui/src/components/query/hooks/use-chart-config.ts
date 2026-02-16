@@ -18,16 +18,22 @@ interface UseChartConfigOptions {
 const NUMERIC_TYPES = new Set([
   "long", "int", "integer", "float", "double", "decimal", "bigint",
   "smallint", "tinyint", "number", "numeric", "real",
+  "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+  "float16", "float32", "float64",
 ]);
 
 const DATE_TYPES = new Set([
   "date", "timestamp", "timestamptz", "timestamp_ntz", "datetime",
 ]);
 
+const NUMERIC_PREFIXES = ["decimal", "numeric"];
+
 function classifyColumn(col: { name: string; type: string }): ColumnCategory {
   const lower = col.type.toLowerCase();
   if (NUMERIC_TYPES.has(lower)) return "numeric";
   if (DATE_TYPES.has(lower)) return "date";
+  // Handle parameterized types like "decimal128(38, 0)"
+  if (NUMERIC_PREFIXES.some((p) => lower.startsWith(p))) return "numeric";
   return "categorical";
 }
 
@@ -35,6 +41,7 @@ function suggestConfig(columns: ClassifiedColumn[]): InlineChartConfig {
   const numeric = columns.filter((c) => c.category === "numeric");
   const date = columns.filter((c) => c.category === "date");
   const categorical = columns.filter((c) => c.category === "categorical");
+  const nonNumeric = columns.filter((c) => c.category === "categorical" || c.category === "date");
 
   // date + numeric -> Line chart
   if (date.length > 0 && numeric.length > 0) {
@@ -54,6 +61,19 @@ function suggestConfig(columns: ClassifiedColumn[]): InlineChartConfig {
       chartType: "bar",
       xAxis: categorical[0].name,
       yAxis: [numeric[0].name],
+      showLegend: true,
+      smooth: false,
+      stacked: false,
+    };
+  }
+
+  // Exactly 2 non-numeric + 1 numeric (pivot-table shape) -> Heatmap
+  if (nonNumeric.length === 2 && numeric.length === 1 && columns.length === 3) {
+    return {
+      chartType: "heatmap",
+      xAxis: nonNumeric[0].name,
+      yAxis: [nonNumeric[1].name],
+      valueField: numeric[0].name,
       showLegend: true,
       smooth: false,
       stacked: false,
@@ -121,6 +141,22 @@ export function useChartConfig({ schema, initialConfig }: UseChartConfigOptions)
   const [stacked, setStacked] = useState(
     initialConfig?.stacked ?? suggested.stacked
   );
+  const [valueField, setValueField] = useState<string | null>(
+    initialConfig?.valueField ?? suggested.valueField ?? null
+  );
+
+  /** Wrap setChartType to auto-populate heatmap fields when switching */
+  const handleChartTypeChange = useCallback((newType: InlineChartType) => {
+    setChartType(newType);
+    if (newType === "heatmap") {
+      // Auto-set valueField to first numeric column if not already set
+      setValueField((prev) => {
+        if (prev) return prev;
+        const firstNumeric = classifiedColumns.find((c) => c.category === "numeric");
+        return firstNumeric?.name ?? null;
+      });
+    }
+  }, [classifiedColumns]);
 
   const addYAxis = useCallback((field: string) => {
     setYAxis((prev) => (prev.includes(field) ? prev : [...prev, field]));
@@ -171,6 +207,13 @@ export function useChartConfig({ schema, initialConfig }: UseChartConfigOptions)
       stacked,
     };
 
+    if (chartType === "heatmap") {
+      if (xAxis) config.x_category_field = xAxis;
+      if (yAxis.length > 0) config.y_category_field = yAxis[0];
+      if (valueField) config.heat_value_field = valueField;
+      return config;
+    }
+
     if (xAxis) {
       config.x_axis = { field: xAxis };
     }
@@ -192,7 +235,7 @@ export function useChartConfig({ schema, initialConfig }: UseChartConfigOptions)
     }
 
     return config;
-  }, [xAxis, yAxis, showLegend, smooth, stacked, seriesColors]);
+  }, [chartType, xAxis, yAxis, valueField, showLegend, smooth, stacked, seriesColors]);
 
   /** Serialize current state back to InlineChartConfig for persistence */
   const toInlineConfig = useCallback((): InlineChartConfig => {
@@ -210,12 +253,15 @@ export function useChartConfig({ schema, initialConfig }: UseChartConfigOptions)
     if (Object.keys(seriesColors).length > 0) {
       cfg.seriesColors = seriesColors;
     }
+    if (valueField) {
+      cfg.valueField = valueField;
+    }
     return cfg;
-  }, [chartType, xAxis, xAxisSort, yAxis, seriesColors, showLegend, smooth, stacked]);
+  }, [chartType, xAxis, xAxisSort, yAxis, seriesColors, valueField, showLegend, smooth, stacked]);
 
   return {
     chartType,
-    setChartType,
+    setChartType: handleChartTypeChange,
     xAxis,
     setXAxis,
     xAxisSort,
@@ -234,6 +280,8 @@ export function useChartConfig({ schema, initialConfig }: UseChartConfigOptions)
     setSmooth,
     stacked,
     setStacked,
+    valueField,
+    setValueField,
     classifiedColumns,
     numericColumns,
     dateColumns,

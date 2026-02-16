@@ -5,7 +5,7 @@ function generateId(): string {
 }
 
 export type ResultViewMode = "table" | "chart";
-export type InlineChartType = "bar" | "line" | "pie";
+export type InlineChartType = "bar" | "line" | "pie" | "heatmap";
 
 export type XAxisSort = "none" | "asc" | "desc";
 
@@ -15,6 +15,7 @@ export interface InlineChartConfig {
   xAxisSort?: XAxisSort;
   yAxis: string[];
   seriesColors?: Record<string, string>;
+  valueField?: string | null;
   showLegend: boolean;
   smooth: boolean;
   stacked: boolean;
