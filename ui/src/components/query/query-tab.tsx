@@ -19,7 +19,9 @@ interface QueryTabProps {
   onInitialSqlConsumed?: () => void;
 }
 
-const QUERY_MODE_KEY = "catalyst-query-mode";
+import { STORAGE_KEYS } from "@/lib/constants";
+
+const QUERY_MODE_KEY = STORAGE_KEYS.QUERY_MODE;
 
 function loadPersistedMode(): QueryMode {
   if (typeof window === "undefined") return "sql";

@@ -28,8 +28,9 @@ import { AlertCircle, GripHorizontal } from "lucide-react";
 import { LassoIcon } from "@/components/icons/lasso-icon";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { getCatalogTree, saveToTable } from "@/lib/api";
-import { listViews } from "@/lib/views-api";
+import { saveToTable } from "@/lib/api";
+import { VISUAL_PIPELINE } from "@/lib/constants";
+import { useCatalogData } from "@/hooks/use-catalog-data";
 
 import { PipelineProvider, usePipeline } from "./context/pipeline-context";
 import { EngineToggle } from "./engine-toggle";
@@ -64,12 +65,11 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       getOperationsForApi,
     } = usePipeline();
 
-    const [catalogTree, setCatalogTree] = useState<Record<string, { namespaces: Record<string, { tables: string[]; views: string[]; quality?: string }> }> | null>(null);
+    const { tree: catalogTree, loading: loadingTables } = useCatalogData();
     const [selectedTable, setSelectedTable] = useState("");
-    const [loadingTables, setLoadingTables] = useState(false);
     const [saving, setSaving] = useState(false);
     const [draggedOperation, setDraggedOperation] = useState<OperationType | null>(null);
-    const [propertiesPanelHeight, setPropertiesPanelHeight] = useState(280);
+    const [propertiesPanelHeight, setPropertiesPanelHeight] = useState<number>(VISUAL_PIPELINE.PROPERTIES_DEFAULT_HEIGHT);
     const [isResizing, setIsResizing] = useState(false);
     const rightPanelRef = useRef<HTMLDivElement>(null);
 
@@ -82,51 +82,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       })
     );
 
-    // Load tables and views on mount
-    const loadTables = useCallback(async () => {
-      setLoadingTables(true);
-      try {
-        const [treeResult, viewsResult] = await Promise.all([
-          getCatalogTree(),
-          listViews({ limit: 1000 }),
-        ]);
-
-        if (treeResult.data) {
-          const merged: Record<string, { namespaces: Record<string, { tables: string[]; views: string[]; quality?: string }> }> = {};
-          for (const [catalog, data] of Object.entries(treeResult.data.tree)) {
-            merged[catalog] = { namespaces: {} };
-            for (const [namespace, nsData] of Object.entries(data.namespaces)) {
-              merged[catalog].namespaces[namespace] = {
-                ...nsData,
-                views: [],
-              };
-            }
-          }
-
-          if (viewsResult.data?.views) {
-            for (const view of viewsResult.data.views) {
-              if (!merged[view.catalog]) {
-                merged[view.catalog] = { namespaces: {} };
-              }
-              if (!merged[view.catalog].namespaces[view.namespace]) {
-                merged[view.catalog].namespaces[view.namespace] = {
-                  tables: [],
-                  views: [],
-                };
-              }
-              const ns = merged[view.catalog].namespaces[view.namespace];
-              if (!ns.views.includes(view.name)) {
-                ns.views.push(view.name);
-              }
-            }
-          }
-
-          setCatalogTree(merged);
-        }
-      } finally {
-        setLoadingTables(false);
-      }
-    }, []);
+    // Catalog data is provided by useCatalogData()
 
     // Handle table selection
     const handleTableSelect = useCallback(async (table: string) => {
@@ -221,7 +177,7 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
 
       const handleMouseMove = (moveEvent: MouseEvent) => {
         const deltaY = moveEvent.clientY - startY;
-        const newHeight = Math.max(150, Math.min(500, startHeight + deltaY));
+        const newHeight = Math.max(VISUAL_PIPELINE.PROPERTIES_MIN_HEIGHT, Math.min(VISUAL_PIPELINE.PROPERTIES_MAX_HEIGHT, startHeight + deltaY));
         setPropertiesPanelHeight(newHeight);
       };
 
@@ -243,11 +199,6 @@ const VisualPipelineInner = forwardRef<VisualPipelineRef, VisualPipelineInnerPro
       clear: clearSource,
       getSessionId: () => state.sessionId,
     }), [getOperationsForApi, handleTableSelect, executePreview, clearSource, state.sessionId]);
-
-    // Load tables on mount
-    useEffect(() => {
-      loadTables();
-    }, [loadTables]);
 
     return (
       <DndContext

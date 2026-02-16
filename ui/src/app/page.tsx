@@ -88,7 +88,9 @@ const SchedulerTab = dynamic(
   { loading: () => <TabSkeleton type="cards" /> }
 );
 
-const STORAGE_KEY = "catalyst-active-tab";
+import { STORAGE_KEYS, INTERVALS, LIMITS } from "@/lib/constants";
+
+const STORAGE_KEY = STORAGE_KEYS.ACTIVE_TAB;
 const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "logs", "scheduler"];
 
 // Map of tab names to required modules (home is always accessible)
@@ -120,8 +122,8 @@ export default function Home() {
   const schedulerActive = useSchedulerActivity(canRead("scheduler"));
 
   const openGistsWindow = () => {
-    const width = 1200;
-    const height = 800;
+    const width = LIMITS.GISTS_WINDOW_WIDTH;
+    const height = LIMITS.GISTS_WINDOW_HEIGHT;
     const left = (window.screen.width - width) / 2;
     const top = (window.screen.height - height) / 2;
     window.open(
@@ -187,7 +189,7 @@ export default function Home() {
       setApiStatus(result.data?.status === "healthy" ? "online" : "offline");
     };
     checkHealth();
-    const interval = setInterval(checkHealth, 30000);
+    const interval = setInterval(checkHealth, INTERVALS.HEALTH_CHECK);
     return () => clearInterval(interval);
   }, []);
 
@@ -207,7 +209,7 @@ export default function Home() {
       }
     };
     fetchStorage();
-    const interval = setInterval(fetchStorage, 60000); // Update every minute
+    const interval = setInterval(fetchStorage, INTERVALS.STORAGE_REFRESH);
     return () => clearInterval(interval);
   }, [isLoading]);
 

@@ -26,7 +26,9 @@ interface TerminalContextType {
 
 const TerminalContext = createContext<TerminalContextType | null>(null);
 
-const STORAGE_KEY_HEIGHT = "catalyst-terminal-height";
+import { STORAGE_KEYS } from "@/lib/constants";
+
+const STORAGE_KEY_HEIGHT = STORAGE_KEYS.TERMINAL_HEIGHT;
 const DEFAULT_HEIGHT = 300;
 
 export function TerminalProvider({ children }: { children: ReactNode }) {

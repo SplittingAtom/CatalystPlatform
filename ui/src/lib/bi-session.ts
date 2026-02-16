@@ -5,7 +5,9 @@
  * Sessions are stored in localStorage and persist across browser sessions.
  */
 
-const SESSION_KEY = "catalyst-bi-session-id";
+import { STORAGE_KEYS } from "@/lib/constants";
+
+const SESSION_KEY = STORAGE_KEYS.BI_SESSION_ID;
 
 /**
  * Generate a UUID v4

@@ -6,9 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "sonner";
-import { executeSql, executeSqlViaRust, executeSqlPaginated, QueryResult, PaginatedQueryResult, logWorkload, getCatalogTree, getFullTableInfo } from "@/lib/api";
-import { listViews } from "@/lib/views-api";
+import { executeSql, executeSqlViaRust, executeSqlPaginated, QueryResult, PaginatedQueryResult, logWorkload, getFullTableInfo } from "@/lib/api";
+import { SQL_EDITOR } from "@/lib/constants";
 import { useAuth } from "@/components/auth/auth-provider";
+import { useCatalogData } from "@/hooks/use-catalog-data";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
 import { CreateViewDialog } from "./create-view-dialog";
@@ -158,6 +159,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   ref
 ) {
   const { user, isLoading: authLoading } = useAuth();
+  const { allNames: tableNames } = useCatalogData();
   const [sqlValue, setSqlValue] = useState(initialSql);
   const [result, setResult] = useState<PaginatedQueryResult | QueryResult | null>(null);
   const [currentSql, setCurrentSql] = useState<string>("");
@@ -165,7 +167,6 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   const [error, setError] = useState<string | null>(null);
   const [queryTime, setQueryTime] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
-  const [tableNames, setTableNames] = useState<string[]>([]);
   const [tableSchemas, setTableSchemas] = useState<Map<string, Array<{ name: string; type: string }>>>(new Map());
   const [loadingSchemas, setLoadingSchemas] = useState<Set<string>>(new Set());
   const [elapsedTime, setElapsedTime] = useState<number>(0);
@@ -183,7 +184,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   const selectionRef = useRef<{ head: number; from: number; to: number }>({ head: 0, from: 0, to: 0 });
 
   // Resizable editor height
-  const [editorHeight, setEditorHeight] = useState(200);
+  const [editorHeight, setEditorHeight] = useState<number>(SQL_EDITOR.DEFAULT_HEIGHT);
   const resizeDrag = useRef<{ startY: number; startH: number } | null>(null);
 
   // Elapsed timer during query execution
@@ -217,7 +218,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     function onMouseMove(e: MouseEvent) {
       if (!resizeDrag.current) return;
       const delta = e.clientY - resizeDrag.current.startY;
-      setEditorHeight(Math.max(100, Math.min(600, resizeDrag.current.startH + delta)));
+      setEditorHeight(Math.max(SQL_EDITOR.MIN_HEIGHT, Math.min(SQL_EDITOR.MAX_HEIGHT, resizeDrag.current.startH + delta)));
     }
     function onMouseUp() {
       if (!resizeDrag.current) return;
@@ -240,43 +241,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     e.preventDefault();
   }
 
-  // Load table and view names for autocomplete - reload when auth state changes
-  useEffect(() => {
-    if (authLoading) return;
-
-    async function loadTablesAndViews() {
-      // Load tables and views in parallel
-      const [treeResult, viewsResult] = await Promise.all([
-        getCatalogTree(),
-        listViews({ limit: 1000 })
-      ]);
-
-      const names: string[] = [];
-
-      // Add tables
-      if (treeResult.data) {
-        for (const [catalog, catalogData] of Object.entries(treeResult.data.tree)) {
-          for (const [namespace, nsData] of Object.entries(catalogData.namespaces)) {
-            for (const table of nsData.tables) {
-              // Use standard Iceberg format: catalog.namespace.table
-              names.push(`${catalog}.${namespace}.${table}`);
-            }
-          }
-        }
-      }
-
-      // Add views
-      if (viewsResult.data?.views) {
-        for (const view of viewsResult.data.views) {
-          // Use same format: catalog.namespace.view_name
-          names.push(`${view.catalog}.${view.namespace}.${view.name}`);
-        }
-      }
-
-      setTableNames(names);
-    }
-    loadTablesAndViews();
-  }, [user?.id, authLoading]);
+  // Table/view names for autocomplete are provided by useCatalogData()
 
   // Fetch table schema for column completion
   const fetchTableSchema = async (tableName: string) => {

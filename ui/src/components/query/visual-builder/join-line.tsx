@@ -1,6 +1,7 @@
 "use client";
 
 import { JoinConfig, CanvasTable, JoinType } from "../types";
+import { Z_INDEX } from "@/lib/constants";
 
 interface JoinLineProps {
   join: JoinConfig;
@@ -226,7 +227,7 @@ export function JoinLines({ joins, tables, selectedJoinId, onJoinClick, onJoinTy
       {/* Lines layer - behind table cards (z-index: 10) */}
       <svg
         className="absolute inset-0 pointer-events-none"
-        style={{ ...svgStyle, zIndex: 10 }}
+        style={{ ...svgStyle, zIndex: Z_INDEX.JOIN_LINES }}
       >
         <g transform={`translate(${-minX + padding}, ${-minY + padding})`}>
           {joins.map((join) => (
@@ -244,7 +245,7 @@ export function JoinLines({ joins, tables, selectedJoinId, onJoinClick, onJoinTy
       {/* Boxes layer - in front of table cards (z-index: 30) */}
       <svg
         className="absolute inset-0 pointer-events-none"
-        style={{ ...svgStyle, zIndex: 30 }}
+        style={{ ...svgStyle, zIndex: Z_INDEX.JOIN_BOXES }}
       >
         <g
           transform={`translate(${-minX + padding}, ${-minY + padding})`}

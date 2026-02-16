@@ -6,8 +6,10 @@ import { createGist } from "@/lib/gists-api";
 import type { GistCreate } from "@/types/gists";
 import { FOLDER_TAG_PREFIX } from "@/types/gists";
 
-const SAVED_QUERIES_KEY = "catalyst-saved-queries";
-const MIGRATION_COMPLETE_KEY = "catalyst-queries-migrated";
+import { STORAGE_KEYS } from "@/lib/constants";
+
+const SAVED_QUERIES_KEY = STORAGE_KEYS.SAVED_QUERIES;
+const MIGRATION_COMPLETE_KEY = STORAGE_KEYS.QUERIES_MIGRATED;
 
 /**
  * Legacy saved query structure from localStorage.

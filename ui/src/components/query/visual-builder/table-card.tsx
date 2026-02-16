@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
+import { Z_INDEX } from "@/lib/constants";
 import { CanvasTable, SelectedColumn, DRAG_TYPES, DragColumnData } from "../types";
 
 interface TableCardProps {
@@ -124,7 +125,7 @@ export function TableCard({
         position: "absolute",
         left: table.position.x,
         top: table.position.y,
-        zIndex: 20,
+        zIndex: Z_INDEX.TABLE_CARDS,
       }}
     >
       <CardHeader

@@ -14,8 +14,10 @@ import {
 import { bulkImportHistory } from "@/lib/query-history-api";
 import type { QueryHistoryCreateRequest } from "@/types/query-history";
 
-const HISTORY_STORAGE_KEY = "catalyst-query-history";
-const MIGRATED_FLAG = "catalyst-history-migrated";
+import { STORAGE_KEYS } from "@/lib/constants";
+
+const HISTORY_STORAGE_KEY = STORAGE_KEYS.QUERY_HISTORY;
+const MIGRATED_FLAG = STORAGE_KEYS.HISTORY_MIGRATED;
 
 interface LocalHistoryItem {
   id: string;
