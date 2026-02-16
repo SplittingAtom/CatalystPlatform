@@ -106,9 +106,9 @@ class TestMaskHash:
         expected = hashlib.sha256((salt + "42").encode("utf-8")).hexdigest()[:16]
         assert _mask_hash([42], {})[0] == expected
 
-    def test_hash_length_zero(self):
+    def test_hash_length_zero_clamped_to_one(self):
         result = _mask_hash(["val"], {"hash_length": 0})
-        assert result[0] == ""
+        assert len(result[0]) == 1
 
     def test_hash_length_full_64(self):
         salt = os.environ.get("MASKING_HASH_SALT", "catalyst-default-salt")
