@@ -1,30 +1,27 @@
 /**
  * API client for Catalyst Data Platform
+ *
+ * Auth token management is centralized in ./api/client.ts.
+ * This file re-exports it for backward compatibility.
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import {
+  API_BASE,
+  RUST_API_BASE,
+  setAuthToken,
+  getAuthToken,
+  setTokenRefreshFn,
+  fetchApi as sharedFetchApi,
+} from "./api/client";
+import type { ApiResponse } from "./api/client";
 
-// Global auth token - set by AuthProvider when session changes
-let globalAuthToken: string | null = null;
+export { setAuthToken, getAuthToken, setTokenRefreshFn, API_BASE };
+export type { ApiResponse };
 
-/**
- * Set the global auth token for API requests.
- * Called by AuthProvider when the session changes.
- */
-export function setAuthToken(token: string | null) {
-  globalAuthToken = token;
-}
-
-/**
- * Get the current auth token.
- */
-export function getAuthToken(): string | null {
-  return globalAuthToken;
-}
-
-export interface ApiResponse<T> {
-  data?: T;
-  error?: string;
+// Local alias so the rest of this file can reference getToken()
+// (used by FormData upload functions that can't use fetchApi).
+function getToken(): string | null {
+  return getAuthToken();
 }
 
 // ============================================================================
@@ -59,35 +56,7 @@ async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
 ): Promise<ApiResponse<T>> {
-  try {
-    // Build headers with auth token if available
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-
-    // Add auth token if set and not already provided
-    if (globalAuthToken && !options?.headers?.hasOwnProperty("Authorization")) {
-      headers["Authorization"] = `Bearer ${globalAuthToken}`;
-    }
-
-    const response = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers: {
-        ...headers,
-        ...options?.headers,
-      },
-    });
-
-    if (!response.ok) {
-      const error = await response.text();
-      return { error: error || `HTTP ${response.status}` };
-    }
-
-    const data = await response.json();
-    return { data };
-  } catch (error) {
-    return { error: String(error) };
-  }
+  return sharedFetchApi<T>(endpoint, options);
 }
 
 // Health & Info
@@ -350,7 +319,6 @@ export async function getColumnStats(
 }
 
 // Rust Flight HTTP API (high-performance data plane)
-const RUST_API_BASE = process.env.NEXT_PUBLIC_RUST_API_URL || "http://localhost:8817";
 
 /**
  * Execute SQL via Rust Flight HTTP endpoint.
@@ -363,8 +331,8 @@ export async function executeSqlViaRust(sql: string): Promise<ApiResponse<QueryR
     };
 
     // Add auth token if available
-    if (globalAuthToken) {
-      headers["Authorization"] = `Bearer ${globalAuthToken}`;
+    if (getToken()) {
+      headers["Authorization"] = `Bearer ${getToken()}`;
     }
 
     const response = await fetch(`${RUST_API_BASE}/query`, {
@@ -420,8 +388,8 @@ export async function explainSqlViaRust(sql: string, analyze = false): Promise<A
       "Content-Type": "application/json",
     };
 
-    if (globalAuthToken) {
-      headers["Authorization"] = `Bearer ${globalAuthToken}`;
+    if (getToken()) {
+      headers["Authorization"] = `Bearer ${getToken()}`;
     }
 
     const response = await fetch(`${RUST_API_BASE}/explain`, {
@@ -651,8 +619,8 @@ export async function previewFile(file: File, fileType: string, limit: number = 
   formData.append("file", file);
 
   const headers: Record<string, string> = {};
-  if (globalAuthToken) {
-    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  if (getToken()) {
+    headers["Authorization"] = `Bearer ${getToken()}`;
   }
 
   const response = await fetch(
@@ -681,8 +649,8 @@ export async function ingestFile(
   formData.append("file", file);
 
   const headers: Record<string, string> = {};
-  if (globalAuthToken) {
-    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  if (getToken()) {
+    headers["Authorization"] = `Bearer ${getToken()}`;
   }
 
   const response = await fetch(
@@ -723,8 +691,8 @@ export async function bulkPreview(files: File[]) {
   files.forEach((file) => formData.append("files", file));
 
   const headers: Record<string, string> = {};
-  if (globalAuthToken) {
-    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  if (getToken()) {
+    headers["Authorization"] = `Bearer ${getToken()}`;
   }
 
   const response = await fetch(`${API_BASE}/ingest/bulk/preview`, {
@@ -749,8 +717,8 @@ export async function bulkIngest(
   files.forEach((file) => formData.append("files", file));
 
   const headers: Record<string, string> = {};
-  if (globalAuthToken) {
-    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  if (getToken()) {
+    headers["Authorization"] = `Bearer ${getToken()}`;
   }
 
   const response = await fetch(
@@ -803,8 +771,8 @@ export async function bulkMergeIngest(
   files.forEach((file) => formData.append("files", file));
 
   const headers: Record<string, string> = {};
-  if (globalAuthToken) {
-    headers["Authorization"] = `Bearer ${globalAuthToken}`;
+  if (getToken()) {
+    headers["Authorization"] = `Bearer ${getToken()}`;
   }
 
   const params = new URLSearchParams({
@@ -1420,7 +1388,7 @@ export async function updateStorageBucket(bucketId: string, update: StorageBucke
 export async function deleteStorageBucket(bucketId: string) {
   const response = await fetch(`${API_BASE}/storage/buckets/${bucketId}`, {
     method: "DELETE",
-    headers: globalAuthToken ? { Authorization: `Bearer ${globalAuthToken}` } : {},
+    headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
   });
 
   if (!response.ok) {
@@ -1466,7 +1434,7 @@ export async function createNamespaceOverride(override: NamespaceBucketOverrideC
 export async function deleteNamespaceOverride(overrideId: number) {
   const response = await fetch(`${API_BASE}/storage/overrides/${overrideId}`, {
     method: "DELETE",
-    headers: globalAuthToken ? { Authorization: `Bearer ${globalAuthToken}` } : {},
+    headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
   });
 
   if (!response.ok) {

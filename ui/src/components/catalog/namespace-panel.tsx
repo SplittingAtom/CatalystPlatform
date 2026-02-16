@@ -4,15 +4,28 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Eye } from "lucide-react";
 import type { NamespaceInfo } from "@/lib/api";
+import type { DataPolicy } from "@/types/data-policies";
 import type { ViewSummary } from "@/types/views";
 import { formatTimestamp } from "./utils";
+import { NodePoliciesSection } from "./node-policies-section";
 
 interface NamespacePanelProps {
   info: NamespaceInfo;
   views: ViewSummary[];
+  catalogName?: string;
+  policies?: DataPolicy[];
+  canReadPolicies?: boolean;
+  canWritePolicies?: boolean;
 }
 
-export function NamespacePanel({ info, views }: NamespacePanelProps) {
+export function NamespacePanel({
+  info,
+  views,
+  catalogName,
+  policies = [],
+  canReadPolicies = false,
+  canWritePolicies = false,
+}: NamespacePanelProps) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-4 gap-4">
@@ -135,6 +148,15 @@ export function NamespacePanel({ info, views }: NamespacePanelProps) {
             </table>
           </div>
         </div>
+      )}
+
+      {canReadPolicies && catalogName && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={catalogName}
+          namespaceName={info.namespace}
+          canCreatePolicy={canWritePolicies}
+        />
       )}
     </div>
   );

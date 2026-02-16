@@ -26,10 +26,13 @@ import {
   NamespaceInfo,
   FullTableInfo,
 } from "@/lib/api";
+import { listPolicies } from "@/lib/data-policies-api";
+import type { DataPolicy } from "@/types/data-policies";
 import type { ViewSummary } from "@/types/views";
 import { useCatalogData, type CatalogTree, type ViewCache } from "@/hooks/use-catalog-data";
 import type { ColumnDefinition, SnapshotInfo, PartitionSpec } from "@/types/tables";
 import { useAuth } from "@/components/auth/auth-provider";
+import { NodePoliciesSection } from "./node-policies-section";
 import {
   AddColumnDialog,
   EditColumnDialog,
@@ -89,8 +92,26 @@ function formatBytes(bytes: string | undefined): string {
 }
 
 export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: string) => void } = {}) {
-  const { user, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading, canRead: userCanRead, canWrite: userCanWrite } = useAuth();
   const { tree, viewCache, loading, refresh: refreshCatalog } = useCatalogData();
+
+  // Data policies state
+  const [policies, setPolicies] = useState<DataPolicy[]>([]);
+  const canReadPolicies = userCanRead("shield");
+  const canWritePolicies = userCanWrite("shield");
+
+  useEffect(() => {
+    if (authLoading || !canReadPolicies) return;
+    listPolicies()
+      .then((result) => {
+        if (result.data) {
+          setPolicies(result.data.policies);
+        }
+      })
+      .catch(() => {
+        // Non-critical: policies section will show empty state
+      });
+  }, [authLoading, canReadPolicies]);
   const [expandedCatalogs, setExpandedCatalogs] = useState<Set<string>>(new Set());
   const [expandedNamespaces, setExpandedNamespaces] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
@@ -475,11 +496,23 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
               Select a catalog, namespace, or table from the Neutron tree to view its metadata.
             </div>
           ) : selection.type === "catalog" && catalogInfo ? (
-            <CatalogPanel info={catalogInfo} tree={tree} storage={catalogStorage} storageLoading={storageLoading} />
+            <CatalogPanel
+              info={catalogInfo}
+              tree={tree}
+              storage={catalogStorage}
+              storageLoading={storageLoading}
+              policies={policies}
+              canReadPolicies={canReadPolicies}
+              canWritePolicies={canWritePolicies}
+            />
           ) : selection.type === "namespace" && namespaceInfo ? (
             <NamespacePanel
               info={namespaceInfo}
               views={getNamespaceViews(selection.catalog!, selection.namespace!)}
+              catalogName={selection.catalog!}
+              policies={policies}
+              canReadPolicies={canReadPolicies}
+              canWritePolicies={canWritePolicies}
             />
           ) : selection.type === "table" && tableInfo ? (
             <TablePanel
@@ -490,9 +523,18 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
               onQueryTable={onNavigateToQuery ? (tablePath: string) => {
                 onNavigateToQuery(`SELECT *\nFROM ${tablePath}\nLIMIT 1000`);
               } : undefined}
+              policies={policies}
+              canReadPolicies={canReadPolicies}
+              canWritePolicies={canWritePolicies}
             />
           ) : selection.type === "view" && selectedView ? (
-            <ViewPanel view={selectedView} viewPath={`${selection.catalog}.${selection.namespace}.${selection.view}`} />
+            <ViewPanel
+              view={selectedView}
+              viewPath={`${selection.catalog}.${selection.namespace}.${selection.view}`}
+              policies={policies}
+              canReadPolicies={canReadPolicies}
+              canWritePolicies={canWritePolicies}
+            />
           ) : (
             <div className="text-center py-12 text-muted-foreground">
               Failed to load metadata.
@@ -509,11 +551,17 @@ function CatalogPanel({
   tree,
   storage,
   storageLoading,
+  policies,
+  canReadPolicies,
+  canWritePolicies,
 }: {
   info: CatalogInfo;
   tree: CatalogTree;
   storage: CatalogStorageInfo | null;
   storageLoading: boolean;
+  policies: DataPolicy[];
+  canReadPolicies: boolean;
+  canWritePolicies: boolean;
 }) {
   // Count total views across all namespaces in this catalog
   const viewCount = Object.values(tree[info.catalog]?.namespaces ?? {})
@@ -592,11 +640,33 @@ function CatalogPanel({
           </table>
         </div>
       </div>
+
+      {canReadPolicies && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={info.catalog}
+          canCreatePolicy={canWritePolicies}
+        />
+      )}
     </div>
   );
 }
 
-function NamespacePanel({ info, views }: { info: NamespaceInfo; views: ViewSummary[] }) {
+function NamespacePanel({
+  info,
+  views,
+  catalogName,
+  policies,
+  canReadPolicies,
+  canWritePolicies,
+}: {
+  info: NamespaceInfo;
+  views: ViewSummary[];
+  catalogName: string;
+  policies: DataPolicy[];
+  canReadPolicies: boolean;
+  canWritePolicies: boolean;
+}) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-4 gap-4">
@@ -720,6 +790,15 @@ function NamespacePanel({ info, views }: { info: NamespaceInfo; views: ViewSumma
           </div>
         </div>
       )}
+
+      {canReadPolicies && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={catalogName}
+          namespaceName={info.namespace}
+          canCreatePolicy={canWritePolicies}
+        />
+      )}
     </div>
   );
 }
@@ -730,9 +809,12 @@ interface TablePanelProps {
   partitionSpec: PartitionSpec | null;
   onRefresh?: () => void;
   onQueryTable?: (tablePath: string) => void;
+  policies: DataPolicy[];
+  canReadPolicies: boolean;
+  canWritePolicies: boolean;
 }
 
-function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable }: TablePanelProps) {
+function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable, policies, canReadPolicies, canWritePolicies }: TablePanelProps) {
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState("schema");
 
@@ -1249,11 +1331,35 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable }:
       currentSnapshotId={info.current_snapshot_id}
       snapshots={info.snapshots as SnapshotInfo[]}
     />
+
+    {canReadPolicies && (
+      <div className="mt-6">
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={catalogName}
+          namespaceName={namespaceName}
+          tableName={tableName}
+          canCreatePolicy={canWritePolicies}
+        />
+      </div>
+    )}
   </>
   );
 }
 
-function ViewPanel({ view, viewPath }: { view: ViewSummary; viewPath: string }) {
+function ViewPanel({
+  view,
+  viewPath,
+  policies,
+  canReadPolicies,
+  canWritePolicies,
+}: {
+  view: ViewSummary;
+  viewPath: string;
+  policies: DataPolicy[];
+  canReadPolicies: boolean;
+  canWritePolicies: boolean;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopyPath = useCallback(() => {
@@ -1275,6 +1381,15 @@ function ViewPanel({ view, viewPath }: { view: ViewSummary; viewPath: string }) 
     } catch {
       // Silent fail for clipboard - button state already provides feedback
     }
+  }, [viewPath]);
+
+  const viewPathParts = useMemo(() => {
+    const parts = viewPath.split(".");
+    return {
+      catalogName: parts[0],
+      namespaceName: parts.slice(1, -1).join("."),
+      viewName: parts[parts.length - 1],
+    };
   }, [viewPath]);
 
   return (
@@ -1368,6 +1483,16 @@ function ViewPanel({ view, viewPath }: { view: ViewSummary; viewPath: string }) 
           </div>
         </div>
       </div>
+
+      {canReadPolicies && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={viewPathParts.catalogName}
+          namespaceName={viewPathParts.namespaceName}
+          tableName={viewPathParts.viewName}
+          canCreatePolicy={canWritePolicies}
+        />
+      )}
     </div>
   );
 }

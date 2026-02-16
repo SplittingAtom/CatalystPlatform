@@ -4,13 +4,18 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { HardDrive } from "lucide-react";
 import type { CatalogInfo, CatalogStorageInfo } from "@/lib/api";
+import type { DataPolicy } from "@/types/data-policies";
 import type { CatalogTree } from "./types";
+import { NodePoliciesSection } from "./node-policies-section";
 
 interface CatalogPanelProps {
   info: CatalogInfo;
   tree: CatalogTree;
   storage: CatalogStorageInfo | null;
   storageLoading: boolean;
+  policies?: DataPolicy[];
+  canReadPolicies?: boolean;
+  canWritePolicies?: boolean;
 }
 
 export function CatalogPanel({
@@ -18,6 +23,9 @@ export function CatalogPanel({
   tree,
   storage,
   storageLoading,
+  policies = [],
+  canReadPolicies = false,
+  canWritePolicies = false,
 }: CatalogPanelProps) {
   // Count total views across all namespaces in this catalog
   const viewCount = Object.values(tree[info.catalog]?.namespaces ?? {})
@@ -96,6 +104,14 @@ export function CatalogPanel({
           </table>
         </div>
       </div>
+
+      {canReadPolicies && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={info.catalog}
+          canCreatePolicy={canWritePolicies}
+        />
+      )}
     </div>
   );
 }

@@ -13,6 +13,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { FullTableInfo } from "@/lib/api";
+import type { DataPolicy } from "@/types/data-policies";
 import type { ColumnDefinition, SnapshotInfo, PartitionSpec } from "@/types/tables";
 import {
   AddColumnDialog,
@@ -25,15 +26,27 @@ import {
   TimeTravelViewer,
 } from "@/components/tables";
 import { formatTimestamp, formatBytes } from "./utils";
+import { NodePoliciesSection } from "./node-policies-section";
 
 interface TablePanelProps {
   info: FullTableInfo;
   tablePath: string;
   partitionSpec: PartitionSpec | null;
   onRefresh?: () => void;
+  policies?: DataPolicy[];
+  canReadPolicies?: boolean;
+  canWritePolicies?: boolean;
 }
 
-export function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TablePanelProps) {
+export function TablePanel({
+  info,
+  tablePath,
+  partitionSpec,
+  onRefresh,
+  policies = [],
+  canReadPolicies = false,
+  canWritePolicies = false,
+}: TablePanelProps) {
   const [copied, setCopied] = useState(false);
 
   // Schema evolution dialog states
@@ -522,6 +535,18 @@ export function TablePanel({ info, tablePath, partitionSpec, onRefresh }: TableP
       currentSnapshotId={info.current_snapshot_id}
       snapshots={info.snapshots as SnapshotInfo[]}
     />
+
+    {canReadPolicies && (
+      <div className="mt-6">
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={catalogName}
+          namespaceName={namespaceName}
+          tableName={tableName}
+          canCreatePolicy={canWritePolicies}
+        />
+      </div>
+    )}
   </>
   );
 }

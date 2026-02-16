@@ -1,17 +1,28 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { Copy, Check } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import type { DataPolicy } from "@/types/data-policies";
 import type { ViewSummary } from "@/types/views";
+import { NodePoliciesSection } from "./node-policies-section";
 
 interface ViewPanelProps {
   view: ViewSummary;
   viewPath: string;
+  policies?: DataPolicy[];
+  canReadPolicies?: boolean;
+  canWritePolicies?: boolean;
 }
 
-export function ViewPanel({ view, viewPath }: ViewPanelProps) {
+export function ViewPanel({
+  view,
+  viewPath,
+  policies = [],
+  canReadPolicies = false,
+  canWritePolicies = false,
+}: ViewPanelProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopyPath = useCallback(() => {
@@ -33,6 +44,15 @@ export function ViewPanel({ view, viewPath }: ViewPanelProps) {
     } catch {
       // Silent fail for clipboard - button state already provides feedback
     }
+  }, [viewPath]);
+
+  const viewPathParts = useMemo(() => {
+    const parts = viewPath.split(".");
+    return {
+      catalogName: parts[0],
+      namespaceName: parts.slice(1, -1).join("."),
+      viewName: parts[parts.length - 1],
+    };
   }, [viewPath]);
 
   return (
@@ -126,6 +146,16 @@ export function ViewPanel({ view, viewPath }: ViewPanelProps) {
           </div>
         </div>
       </div>
+
+      {canReadPolicies && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={viewPathParts.catalogName}
+          namespaceName={viewPathParts.namespaceName}
+          tableName={viewPathParts.viewName}
+          canCreatePolicy={canWritePolicies}
+        />
+      )}
     </div>
   );
 }

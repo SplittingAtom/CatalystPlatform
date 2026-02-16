@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   EyeOff,
@@ -93,7 +94,17 @@ const EMPTY_POLICY: PolicyCreate = {
 };
 
 export default function DataPoliciesPage() {
+  return (
+    <Suspense fallback={<div className="h-screen flex items-center justify-center text-muted-foreground">Loading...</div>}>
+      <DataPoliciesContent />
+    </Suspense>
+  );
+}
+
+function DataPoliciesContent() {
   const { isLoading: authLoading, canRead: userCanRead, canWrite: userCanWrite } = useAuth();
+  const searchParams = useSearchParams();
+  const prefillApplied = useRef(false);
   const [policies, setPolicies] = useState<DataPolicy[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
@@ -152,6 +163,26 @@ export default function DataPoliciesPage() {
     loadAudit();
     loadGroups();
   }, [authLoading, loadPolicies, loadAudit, loadGroups]);
+
+  // Auto-open create dialog when ?create=true is present with pre-filled patterns
+  useEffect(() => {
+    if (authLoading || prefillApplied.current) return;
+    if (searchParams.get("create") !== "true") return;
+    prefillApplied.current = true;
+
+    const catalog = searchParams.get("catalog") || "*";
+    const namespace = searchParams.get("namespace") || "*";
+    const table = searchParams.get("table") || "*";
+
+    setEditingPolicy(null);
+    setFormData({
+      ...EMPTY_POLICY,
+      catalog_pattern: catalog,
+      namespace_pattern: namespace,
+      table_pattern: table,
+    });
+    setDialogOpen(true);
+  }, [authLoading, searchParams]);
 
   const handleCreate = () => {
     setEditingPolicy(null);
