@@ -1,6 +1,7 @@
 """Authentication routes for Catalyst Data Platform."""
 
 import logging
+import time
 from typing import Optional
 from uuid import UUID
 
@@ -15,6 +16,315 @@ from core.supabase_client import get_supabase_client
 from models.auth import AuthStatus, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Login rate limiting and account lockout
+# ---------------------------------------------------------------------------
+
+# Progressive lockout thresholds: (consecutive_failures, lockout_seconds)
+_LOCKOUT_THRESHOLDS = [
+    (5, 60),       # 5 failures  → 1 min
+    (10, 300),     # 10 failures → 5 min
+    (20, 3600),    # 20 failures → 1 hr
+]
+
+
+def _get_client_ip(request: Request) -> str:
+    """Extract client IP from X-Forwarded-For or request.client."""
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _lockout_duration(failures: int) -> int:
+    """Return lockout duration in seconds for a given failure count, or 0."""
+    duration = 0
+    for threshold, secs in _LOCKOUT_THRESHOLDS:
+        if failures >= threshold:
+            duration = secs
+    return duration
+
+
+class InMemoryLockoutTracker:
+    """Track consecutive login failures per email in-memory."""
+
+    _MAX_ENTRIES = 10_000
+    _CLEANUP_INTERVAL = 100
+
+    def __init__(self) -> None:
+        # {email_lower: (failure_count, locked_until_timestamp)}
+        self._state: dict[str, tuple[int, float]] = {}
+        self._op_count = 0
+
+    def _maybe_cleanup(self) -> None:
+        """Evict expired/stale entries to bound memory."""
+        self._op_count += 1
+        if self._op_count < self._CLEANUP_INTERVAL:
+            return
+        self._op_count = 0
+        now = time.time()
+        # Remove entries whose lock expired more than 1hr ago and have no lock
+        expired = [
+            k for k, (failures, locked_until) in self._state.items()
+            if locked_until > 0 and locked_until < now - 3600
+        ]
+        for k in expired:
+            del self._state[k]
+        # If still over limit, evict oldest unlocked entries
+        if len(self._state) > self._MAX_ENTRIES:
+            unlocked = [
+                k for k, (_, locked_until) in self._state.items()
+                if locked_until <= 0 or locked_until < now
+            ]
+            for k in unlocked[:len(self._state) - self._MAX_ENTRIES]:
+                del self._state[k]
+
+    def check_lockout(self, email: str) -> Optional[int]:
+        """Return Retry-After seconds if locked, else None."""
+        key = email.lower()
+        entry = self._state.get(key)
+        if entry is None:
+            return None
+        failures, locked_until = entry
+        if locked_until > 0:
+            remaining = int(locked_until - time.time())
+            if remaining > 0:
+                return remaining
+            # Lock expired — keep failure count but clear lock timestamp
+            self._state[key] = (failures, 0)
+        return None
+
+    def record_failure(self, email: str) -> None:
+        """Increment failure counter and apply lockout if threshold hit."""
+        key = email.lower()
+        entry = self._state.get(key)
+        failures = (entry[0] if entry else 0) + 1
+        duration = _lockout_duration(failures)
+        locked_until = time.time() + duration if duration > 0 else 0
+        self._state[key] = (failures, locked_until)
+        self._maybe_cleanup()
+
+    def reset(self, email: str) -> None:
+        """Clear failure counter on successful login."""
+        key = email.lower()
+        self._state.pop(key, None)
+
+
+class ValkeyLockoutTracker:
+    """Distributed lockout tracker using Valkey with in-memory fallback."""
+
+    _FAILURES_PREFIX = "login_lockout:failures:"
+    _LOCK_PREFIX = "login_lockout:lock:"
+
+    def __init__(self) -> None:
+        self._fallback = InMemoryLockoutTracker()
+
+    def _get_client(self):
+        from core.valkey_client import get_valkey_client
+        client = get_valkey_client()
+        return client if client.is_available() else None
+
+    def check_lockout(self, email: str) -> Optional[int]:
+        """Return Retry-After seconds if locked, else None."""
+        client = self._get_client()
+        if client is None:
+            return self._fallback.check_lockout(email)
+        try:
+            lock_key = f"{self._LOCK_PREFIX}{email.lower()}"
+            ttl = client.client.ttl(lock_key)
+            if ttl and ttl > 0:
+                return ttl
+            return None
+        except Exception:
+            return self._fallback.check_lockout(email)
+
+    # Lua script for atomic failure recording with lockout
+    _RECORD_FAILURE_SCRIPT = """
+    local failures_key = KEYS[1]
+    local lock_key = KEYS[2]
+    local failures_ttl = tonumber(ARGV[1])
+
+    local count = redis.call('INCR', failures_key)
+    redis.call('EXPIRE', failures_key, failures_ttl)
+
+    -- Check lockout thresholds: 5->60s, 10->300s, 20->3600s
+    local lock_duration = 0
+    if count >= 20 then
+        lock_duration = 3600
+    elseif count >= 10 then
+        lock_duration = 300
+    elseif count >= 5 then
+        lock_duration = 60
+    end
+
+    if lock_duration > 0 then
+        redis.call('SET', lock_key, '1', 'EX', lock_duration)
+    end
+
+    return {count, lock_duration}
+    """
+
+    def record_failure(self, email: str) -> None:
+        """Increment failure counter and apply lockout if threshold hit."""
+        client = self._get_client()
+        if client is None:
+            return self._fallback.record_failure(email)
+        try:
+            key_lower = email.lower()
+            failures_key = f"{self._FAILURES_PREFIX}{key_lower}"
+            lock_key = f"{self._LOCK_PREFIX}{key_lower}"
+            client.client.eval(
+                self._RECORD_FAILURE_SCRIPT,
+                2,  # numkeys
+                failures_key,
+                lock_key,
+                3600,  # failures_ttl
+            )
+        except Exception:
+            self._fallback.record_failure(email)
+
+    def reset(self, email: str) -> None:
+        """Clear failure counter on successful login."""
+        client = self._get_client()
+        if client is None:
+            return self._fallback.reset(email)
+        try:
+            key_lower = email.lower()
+            client.delete(
+                f"{self._FAILURES_PREFIX}{key_lower}",
+                f"{self._LOCK_PREFIX}{key_lower}",
+            )
+        except Exception:
+            self._fallback.reset(email)
+
+
+# Lazy-initialised singletons
+_login_rate_limiter = None
+_lockout_tracker = None
+
+
+def _get_login_rate_limiter():
+    """Lazy-init a rate limiter with 5/min, 60/hr limits for login."""
+    global _login_rate_limiter
+    if _login_rate_limiter is not None:
+        return _login_rate_limiter
+
+    from api.middleware.rate_limit import SlidingWindowRateLimiter
+    try:
+        from config.settings import get_valkey_config
+        from api.middleware.rate_limit import ValkeyRateLimiter
+        valkey_config = get_valkey_config()
+        if valkey_config.enabled and valkey_config.rate_limit_enabled:
+            from core.valkey_client import get_valkey_client
+            client = get_valkey_client()
+            if client.is_available():
+                _login_rate_limiter = ValkeyRateLimiter(
+                    requests_per_minute=5, requests_per_hour=60,
+                )
+            else:
+                _login_rate_limiter = SlidingWindowRateLimiter(
+                    requests_per_minute=5, requests_per_hour=60,
+                )
+        else:
+            _login_rate_limiter = SlidingWindowRateLimiter(
+                requests_per_minute=5, requests_per_hour=60,
+            )
+    except Exception:
+        _login_rate_limiter = SlidingWindowRateLimiter(
+            requests_per_minute=5, requests_per_hour=60,
+        )
+    return _login_rate_limiter
+
+
+def _get_lockout_tracker():
+    """Lazy-init the lockout tracker (Valkey or in-memory)."""
+    global _lockout_tracker
+    if _lockout_tracker is not None:
+        return _lockout_tracker
+
+    try:
+        from config.settings import get_valkey_config
+        valkey_config = get_valkey_config()
+        if valkey_config.enabled:
+            _lockout_tracker = ValkeyLockoutTracker()
+        else:
+            _lockout_tracker = InMemoryLockoutTracker()
+    except Exception:
+        _lockout_tracker = InMemoryLockoutTracker()
+    return _lockout_tracker
+
+
+def _check_login_rate_limit(email: str, ip: str) -> None:
+    """Enforce per-email and per-IP rate limits on login. Raises 429."""
+    limiter = _get_login_rate_limiter()
+
+    # Per-email limit
+    allowed, retry_after = limiter.is_allowed(f"login:email:{email.lower()}")
+    if not allowed:
+        logger.warning("Login rate limit hit for email=%s", email)
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts for this account. Please wait.",
+            headers={"Retry-After": str(retry_after or 60)},
+        )
+
+    # Per-IP limit
+    allowed, retry_after = limiter.is_allowed(f"login:ip:{ip}")
+    if not allowed:
+        logger.warning("Login rate limit hit for ip=%s", ip)
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts from this IP. Please wait.",
+            headers={"Retry-After": str(retry_after or 60)},
+        )
+
+
+def _check_lockout(email: str) -> None:
+    """Raise 429 if account is locked out due to repeated failures."""
+    tracker = _get_lockout_tracker()
+    retry_after = tracker.check_lockout(email)
+    if retry_after is not None and retry_after > 0:
+        logger.warning("Login lockout active for email=%s, retry_after=%d", email, retry_after)
+        raise HTTPException(
+            status_code=429,
+            detail="Account temporarily locked due to repeated failed attempts.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def _log_login_audit(
+    success: bool,
+    email: str,
+    request: Request,
+    user_id: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> None:
+    """Fire-and-forget audit logging for login attempts."""
+    try:
+        conn_string = get_app_db_uri()
+        if not conn_string:
+            return
+        from core.auth_repository import AuthRepository
+        auth_repo = AuthRepository(conn_string)
+        ip_address = _get_client_ip(request)
+        user_agent = request.headers.get("User-Agent")
+        if success and user_id:
+            auth_repo.log_login_success(
+                user_id=UUID(user_id),
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
+        elif not success:
+            auth_repo.log_login_failure(
+                email=email,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                reason=reason,
+            )
+    except Exception as e:
+        logger.warning("Failed to log login audit event: %s", e)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -69,25 +379,36 @@ async def get_auth_status():
 
 
 @router.post("/login")
-async def login(request: LoginRequest):
+async def login(request: LoginRequest, http_request: Request):
     """
     Proxy login request to Supabase GoTrue.
 
     This endpoint handles the authentication with GoTrue server-side,
     avoiding CORS issues when GoTrue is accessed directly from the browser.
+
+    Rate-limited to 5 attempts/min per email and per IP.
+    Progressive lockout after repeated failures (1min / 5min / 1hr).
     """
     if not is_auth_enabled():
         raise HTTPException(status_code=400, detail="Authentication is not enabled")
 
+    email = request.email
+    ip = _get_client_ip(http_request)
+
+    # Check lockout before rate limit (locked accounts get fast rejection)
+    _check_lockout(email)
+    _check_login_rate_limit(email, ip)
+
     settings = get_settings()
     gotrue_url = settings.auth.supabase_url
+    tracker = _get_lockout_tracker()
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
                 f"{gotrue_url}/token?grant_type=password",
                 json={
-                    "email": request.email,
+                    "email": email,
                     "password": request.password,
                 },
                 headers={
@@ -98,18 +419,36 @@ async def login(request: LoginRequest):
 
             response_data = response.json()
 
-            # Publish auth event on successful login
             if response.status_code == 200:
+                # Success: reset lockout and log
+                tracker.reset(email)
+                user_id = response_data.get("user", {}).get("id", "unknown")
+                _log_login_audit(
+                    success=True,
+                    email=email,
+                    request=http_request,
+                    user_id=str(user_id),
+                )
+                # Publish auth event
                 try:
                     from core.event_publishers import publish_auth_event
-                    user_id = response_data.get("user", {}).get("id", "unknown")
                     publish_auth_event(
                         "user.login",
                         user_id=str(user_id),
-                        user_email=request.email,
+                        user_email=email,
                     )
                 except Exception as e:
                     logger.warning("Failed to publish login event: %s", e)
+            else:
+                # Failure: record and log
+                tracker.record_failure(email)
+                reason = response_data.get("error_description", "invalid_credentials")
+                _log_login_audit(
+                    success=False,
+                    email=email,
+                    request=http_request,
+                    reason=reason,
+                )
 
             return JSONResponse(
                 status_code=response.status_code,

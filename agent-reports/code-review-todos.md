@@ -11,10 +11,10 @@
 | Severity | Count | Pending | Fixed |
 |----------|-------|---------|-------|
 | CRITICAL | 3 | 0 | 3 |
-| HIGH | 6 | 6 | 0 |
+| HIGH | 6 | 5 | 1 |
 | MEDIUM | 9 | 2 | 7 |
 | LOW | 7 | 7 | 0 |
-| **Total** | **25** | **15** | **10** |
+| **Total** | **25** | **14** | **11** |
 
 ---
 
@@ -61,8 +61,8 @@
 ### CR-006: No Login Rate Limiting or Account Lockout
 - **File:** `api/routes/auth.py:71-109`
 - **Issue:** Login endpoint vulnerable to brute force attacks
-- **Fix:** Implement rate limiting (5 attempts/min), account lockout, exponential backoff
-- **Status:** [ ] Pending
+- **Fix:** Added per-email and per-IP rate limiting (5/min, 60/hr) via SlidingWindowRateLimiter/ValkeyRateLimiter; progressive account lockout (5→1min, 10→5min, 20→1hr) via InMemoryLockoutTracker/ValkeyLockoutTracker; wired existing `log_login_success()`/`log_login_failure()` audit methods
+- **Status:** [x] Fixed (2026-02-15)
 
 ### CR-007: API Key Timing Attack Vulnerability
 - **File:** `core/auth_repository.py:1088-1112`
@@ -198,7 +198,7 @@
 - [x] CR-001: SQL Injection Fix (**Fixed**)
 - [x] CR-002: JWT Secret Validation (**Fixed**)
 - [x] CR-003: Query Rate Limiting (**Fixed**)
-- [ ] CR-006: Login Rate Limiting
+- [x] CR-006: Login Rate Limiting (**Fixed**)
 
 ### Sprint 2: Security High (Week 2)
 - [ ] CR-004: Token Revocation
