@@ -15,7 +15,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
-  getCatalogTree,
   getCatalogInfo,
   getCatalogStorage,
   getNamespaceInfo,
@@ -27,8 +26,8 @@ import {
   NamespaceInfo,
   FullTableInfo,
 } from "@/lib/api";
-import { listViews } from "@/lib/views-api";
 import type { ViewSummary } from "@/types/views";
+import { useCatalogData, type CatalogTree, type ViewCache } from "@/hooks/use-catalog-data";
 import type { ColumnDefinition, SnapshotInfo, PartitionSpec } from "@/types/tables";
 import { useAuth } from "@/components/auth/auth-provider";
 import {
@@ -44,25 +43,7 @@ import {
 import { TreeSkeleton, DetailPanelSkeleton } from "@/components/ui/loading-skeletons";
 import { DataPreviewTab } from "./data-preview-tab";
 
-interface CatalogTree {
-  [catalog: string]: {
-    namespaces: {
-      [namespace: string]: {
-        tables: string[];
-        views: string[];
-        quality?: string;
-      };
-    };
-  };
-}
-
-// View data cache keyed by "catalog.namespace.viewName"
-interface ViewCache {
-  [key: string]: ViewSummary;
-}
-
-// Maximum views to load in tree - covers most use cases while keeping initial load fast
-const MAX_VIEWS_IN_TREE = 1000;
+// CatalogTree and ViewCache types imported from use-catalog-data hook
 
 // Quality tier colors: bronze (orange/amber), silver (gray), gold (yellow)
 // These classes must be listed explicitly for Tailwind to include them:
@@ -109,11 +90,9 @@ function formatBytes(bytes: string | undefined): string {
 
 export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: string) => void } = {}) {
   const { user, isLoading: authLoading } = useAuth();
-  const [tree, setTree] = useState<CatalogTree>({});
-  const [loading, setLoading] = useState(true);
+  const { tree, viewCache, loading, refresh: refreshCatalog } = useCatalogData();
   const [expandedCatalogs, setExpandedCatalogs] = useState<Set<string>>(new Set());
   const [expandedNamespaces, setExpandedNamespaces] = useState<Set<string>>(new Set());
-  const [viewCache, setViewCache] = useState<ViewCache>({});
   const [searchQuery, setSearchQuery] = useState("");
 
   // Selection state
@@ -127,67 +106,7 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
   const [selectedView, setSelectedView] = useState<ViewSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  // Reload catalog when auth state changes (user logs in/out)
-  useEffect(() => {
-    if (!authLoading) {
-      loadCatalog();
-    }
-  }, [user?.id, authLoading]);
-
-  async function loadCatalog() {
-    setLoading(true);
-
-    // Load catalog tree and views in parallel
-    const [treeResult, viewsResult] = await Promise.all([
-      getCatalogTree(),
-      listViews({ limit: MAX_VIEWS_IN_TREE })
-    ]);
-
-    if (treeResult.data) {
-      // Initialize tree with empty views arrays
-      const treeWithViews: CatalogTree = {};
-      for (const [catalog, data] of Object.entries(treeResult.data.tree)) {
-        treeWithViews[catalog] = {
-          namespaces: {}
-        };
-        for (const [namespace, nsData] of Object.entries(data.namespaces)) {
-          treeWithViews[catalog].namespaces[namespace] = {
-            ...nsData,
-            views: []
-          };
-        }
-      }
-
-      // Build view cache and add views to tree
-      if (viewsResult.data?.views) {
-        const cache: ViewCache = {};
-        for (const view of viewsResult.data.views) {
-          const key = `${view.catalog}.${view.namespace}.${view.name}`;
-          cache[key] = view;
-
-          // Ensure catalog exists in tree
-          if (!treeWithViews[view.catalog]) {
-            treeWithViews[view.catalog] = { namespaces: {} };
-          }
-          // Ensure namespace exists in tree
-          if (!treeWithViews[view.catalog].namespaces[view.namespace]) {
-            treeWithViews[view.catalog].namespaces[view.namespace] = {
-              tables: [],
-              views: []
-            };
-          }
-          // Add view to namespace
-          if (!treeWithViews[view.catalog].namespaces[view.namespace].views.includes(view.name)) {
-            treeWithViews[view.catalog].namespaces[view.namespace].views.push(view.name);
-          }
-        }
-        setViewCache(cache);
-      }
-
-      setTree(treeWithViews);
-    }
-    setLoading(false);
-  }
+  // Catalog data is loaded by useCatalogData() hook (auto-reloads on auth change)
 
   async function selectCatalog(catalogName: string) {
     setSelection({ type: "catalog", catalog: catalogName });
