@@ -351,6 +351,26 @@ The `auth_enabled` feature flag is stored in the database. These variables confi
 | `SCHEDULER_DEFAULT_TIMEOUT` | No | `3600` | Default job timeout (seconds, 1 hour) |
 | `SCHEDULER_MAX_RETRIES` | No | `3` | Max retry attempts for failed jobs |
 
+### Shield (Data Policies)
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `SHIELD_URL` | No | `http://localhost:8818` | Shield service URL (Go microservice for policy evaluation) |
+| `SHIELD_TIMEOUT` | No | `5` | Shield request timeout in seconds |
+| `SHIELD_ENABLED` | No | `false` | Enable Shield for the Rust Flight server (env-based toggle) |
+
+The `data_policies` feature flag controls whether policy checks are active in the Python API. Toggle via `POST /config/v2/flags/data_policies/toggle`.
+
+### Event Hub
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `EVENT_HUB_VALKEY_DB` | No | `1` | Valkey database number for Event Hub streams (separate from cache DB 0) |
+| `EVENT_HUB_MAX_CONNECTIONS` | No | `10` | Maximum connections in the Event Hub connection pool |
+| `EVENT_HUB_TRIM_INTERVAL_SECONDS` | No | `300` | Seconds between stream trim operations (5 minutes) |
+
+The Event Hub uses Valkey Streams for real-time event publishing. Enable via feature flag: `POST /config/v2/flags/event_hub/toggle`.
+
 ### UI Environment Variables (`ui/.env.local`)
 
 | Variable | Required | Default | Description |
