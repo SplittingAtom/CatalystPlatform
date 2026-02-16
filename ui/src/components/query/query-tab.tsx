@@ -2,9 +2,10 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { History, Bookmark } from "lucide-react";
+import { toast } from "sonner";
 import { DndContext, DragEndEvent, DragOverlay, DragStartEvent, useSensor, useSensors, PointerSensor } from "@dnd-kit/core";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { TableTree } from "./table-tree";
+import { TableTree } from "./table-tree/index";
 import { SqlEditor, createSqlWithTable } from "./sql-editor";
 import type { SqlEditorHandle } from "./sql-editor";
 import { VisualBuilder, VisualBuilderRef } from "./visual-builder";
@@ -192,6 +193,14 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
     }
   }
 
+  // Handle file import completion from table tree drop zone
+  function handleImportComplete(tableIdentifier: string, rowCount: number) {
+    const sanitized = tableIdentifier.replace(/[^a-zA-Z0-9_.]/g, "");
+    setSql(`SELECT *\nFROM ${sanitized}\nLIMIT 1000`);
+    if (mode !== "sql") setMode("sql");
+    toast.success(`Imported ${rowCount.toLocaleString()} rows into ${sanitized}`);
+  }
+
   // Handle mode change with bidirectional SQL sync
   function handleModeChange(newMode: QueryMode) {
     if (mode === "visual" && newMode === "sql") {
@@ -285,6 +294,7 @@ export function QueryTab({ initialSql, onInitialSqlConsumed }: QueryTabProps = {
           onFieldClick={handleFieldClick}
           mode={mode}
           onModeChange={handleModeChange}
+          onImportComplete={handleImportComplete}
         />
 
         {/* Query Interface */}

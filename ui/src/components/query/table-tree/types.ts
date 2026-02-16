@@ -7,6 +7,7 @@ export interface TableTreeProps {
   onFieldClick?: (domain: string, database: string, table: string, fieldName: string) => void;
   mode?: QueryMode;
   onModeChange?: (mode: QueryMode) => void;
+  onImportComplete?: (tableIdentifier: string, rowCount: number) => void;
 }
 
 export interface TableMetaCache {

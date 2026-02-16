@@ -614,7 +614,7 @@ export async function generateCode(
 }
 
 // Ingestion
-export async function previewFile(file: File, fileType: string, limit: number = 100) {
+export async function previewFile(file: File, fileType: string, limit: number = 100, delimiter: string = ",") {
   const formData = new FormData();
   formData.append("file", file);
 
@@ -624,7 +624,7 @@ export async function previewFile(file: File, fileType: string, limit: number = 
   }
 
   const response = await fetch(
-    `${API_BASE}/ingest/preview?file_type=${fileType}&limit=${limit}`,
+    `${API_BASE}/ingest/preview?file_type=${fileType}&limit=${limit}&delimiter=${encodeURIComponent(delimiter)}`,
     {
       method: "POST",
       headers,

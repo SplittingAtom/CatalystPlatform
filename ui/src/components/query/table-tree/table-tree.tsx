@@ -26,8 +26,10 @@ import { TierIcon } from "@/components/shared/tier-icon";
 import { FieldTypeIcon } from "./field-type-icon";
 import { DraggableTableItem } from "./draggable-table-item";
 import { DraggableViewItem } from "./draggable-view-item";
+import { FileDropZone } from "../file-drop-zone";
+import { FileImportDialog } from "../file-import-dialog";
 
-export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, onFieldClick, mode, onModeChange }: TableTreeProps) {
+export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, onFieldClick, mode, onModeChange, onImportComplete }: TableTreeProps) {
   const { user, isLoading: authLoading } = useAuth();
   const [tree, setTree] = useState<CatalogTree>({});
   const [loading, setLoading] = useState(true);
@@ -43,6 +45,10 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
     identifier: string;
     columns: Array<{ name: string; type: string }>;
   } | null>(null);
+
+  // File import state
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
 
   // Reload catalog when auth state changes (user logs in/out)
   useEffect(() => {
@@ -156,6 +162,19 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
     setSelectFieldsTarget({ identifier, columns });
     setSelectFieldsOpen(true);
   }, []);
+
+  // File import handlers
+  const handleFileSelected = useCallback((file: File) => {
+    setImportFile(file);
+    setImportDialogOpen(true);
+  }, []);
+
+  const handleImportComplete = useCallback((tableIdentifier: string, rowCount: number) => {
+    setImportDialogOpen(false);
+    setImportFile(null);
+    loadCatalog();
+    onImportComplete?.(tableIdentifier, rowCount);
+  }, [onImportComplete]);
 
   function toggleDomain(domain: string, e: React.MouseEvent) {
     e.stopPropagation();
@@ -454,8 +473,19 @@ export function TableTree({ onTableClick, onTableDoubleClick, onGenerateQuery, o
               </div>
             )}
           </ScrollArea>
+
+          {/* File drop zone */}
+          <FileDropZone onFileSelected={handleFileSelected} />
         </CardContent>
       </Card>
+
+      {/* File Import Dialog */}
+      <FileImportDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        file={importFile}
+        onImportComplete={handleImportComplete}
+      />
 
       {/* Select Fields Dialog */}
       {selectFieldsTarget && (

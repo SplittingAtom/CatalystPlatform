@@ -262,7 +262,7 @@ def _flatten_nested_values(records: list) -> list:
 @router.post("/preview")
 async def preview_file(
     file: UploadFile = File(...),
-    file_type: str = Query(..., description="csv, json, or parquet"),
+    file_type: str = Query(..., description="csv, json, parquet, or arrow"),
     delimiter: str = ",",
     limit: int = 100,
 ):
@@ -278,6 +278,8 @@ async def preview_file(
         df = pjson.read_json(io.BytesIO(content))
     elif file_type == "parquet":
         df = pq.read_table(io.BytesIO(content))
+    elif file_type in ("arrow", "feather"):
+        df = pa.ipc.open_file(io.BytesIO(content)).read_all()
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {file_type}")
 
@@ -463,6 +465,8 @@ async def bulk_import(
                 df = pjson.read_json(io.BytesIO(content))
             elif ext == "parquet":
                 df = pq.read_table(io.BytesIO(content))
+            elif ext in ("arrow", "feather"):
+                df = pa.ipc.open_file(io.BytesIO(content)).read_all()
             else:
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
@@ -597,6 +601,8 @@ async def bulk_merge_import(
                 df = pjson.read_json(io.BytesIO(content))
             elif ext == "parquet":
                 df = pq.read_table(io.BytesIO(content))
+            elif ext in ("arrow", "feather"):
+                df = pa.ipc.open_file(io.BytesIO(content)).read_all()
             else:
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
@@ -710,6 +716,8 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
                 df = pjson.read_json(io.BytesIO(content))
             elif ext == "parquet":
                 df = pq.read_table(io.BytesIO(content))
+            elif ext in ("arrow", "feather"):
+                df = pa.ipc.open_file(io.BytesIO(content)).read_all()
             else:
                 previews.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
