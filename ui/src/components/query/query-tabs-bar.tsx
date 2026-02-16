@@ -214,7 +214,7 @@ export function QueryTabsBar({
   const atLimit = tabs.length >= MAX_TABS;
 
   return (
-    <div className="flex items-center gap-0.5 px-2 py-1 border-b bg-background overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+    <div className="flex items-center gap-0.5 px-2 py-1 bg-background overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
