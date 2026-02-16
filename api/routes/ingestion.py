@@ -285,7 +285,7 @@ async def preview_file(
         df = df.slice(0, limit)
 
     schema = [{"name": f.name, "type": str(f.type)} for f in df.schema]
-    data = sanitize_for_json(df.to_dict(as_series=False))
+    data = sanitize_for_json(df.to_pydict())
 
     return {
         "schema": schema,
@@ -730,7 +730,7 @@ async def preview_api_endpoint(request: APIIngestPreviewRequest):
         df = df.slice(0, request.limit)
 
     schema = [{"name": f.name, "type": str(f.type)} for f in df.schema]
-    data_dict = sanitize_for_json(df.to_dict(as_series=False))
+    data_dict = sanitize_for_json(df.to_pydict())
 
     return {
         "schema": schema,
