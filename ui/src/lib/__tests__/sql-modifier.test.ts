@@ -6,6 +6,8 @@ import {
   addToWhere,
   addToOrderBy,
   extractTableRef,
+  extractAllTableRefs,
+  buildColumnTableMap,
 } from "../sql-modifier";
 
 // ---------------------------------------------------------------------------
@@ -297,7 +299,7 @@ LIMIT 10`;
 });
 
 // ---------------------------------------------------------------------------
-// extractTableRef
+// extractTableRef (backward compat - returns first table only)
 // ---------------------------------------------------------------------------
 describe("extractTableRef", () => {
   it("extracts a simple table name", () => {
@@ -320,7 +322,7 @@ describe("extractTableRef", () => {
     expect(extractTableRef("SELECT 1")).toBeNull();
   });
 
-  it("ignores JOIN tables, returns only first table", () => {
+  it("returns first table ref when JOINs present", () => {
     expect(extractTableRef("SELECT * FROM t1 JOIN t2 ON t1.id = t2.id")).toBe("t1");
   });
 
@@ -329,6 +331,107 @@ describe("extractTableRef", () => {
 FROM baseball.mlb.batting
 WHERE a > 0`;
     expect(extractTableRef(sql)).toBe("baseball.mlb.batting");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// extractAllTableRefs
+// ---------------------------------------------------------------------------
+describe("extractAllTableRefs", () => {
+  it("returns single table", () => {
+    const refs = extractAllTableRefs("SELECT * FROM baseball.mlb.batting");
+    expect(refs).toHaveLength(1);
+    expect(refs[0]).toEqual({ path: "baseball.mlb.batting", alias: null, ref: "baseball.mlb.batting" });
+  });
+
+  it("returns both tables from a simple JOIN", () => {
+    const refs = extractAllTableRefs("SELECT * FROM t1 JOIN t2 ON t1.id = t2.id");
+    expect(refs).toHaveLength(2);
+    expect(refs[0].ref).toBe("t1");
+    expect(refs[1].ref).toBe("t2");
+  });
+
+  it("returns tables from LEFT JOIN with aliases", () => {
+    const refs = extractAllTableRefs(
+      "SELECT * FROM baseball.mlb.batting b LEFT JOIN baseball.mlb.teams t ON b.team_id = t.team_id"
+    );
+    expect(refs).toHaveLength(2);
+    expect(refs[0]).toEqual({ path: "baseball.mlb.batting", alias: "b", ref: "b" });
+    expect(refs[1]).toEqual({ path: "baseball.mlb.teams", alias: "t", ref: "t" });
+  });
+
+  it("handles INNER JOIN, RIGHT JOIN, FULL OUTER JOIN", () => {
+    const refs = extractAllTableRefs(
+      "SELECT * FROM t1 INNER JOIN t2 ON t1.a = t2.a RIGHT JOIN t3 ON t2.b = t3.b FULL OUTER JOIN t4 ON t3.c = t4.c"
+    );
+    expect(refs).toHaveLength(4);
+    expect(refs.map((r) => r.ref)).toEqual(["t1", "t2", "t3", "t4"]);
+  });
+
+  it("handles AS aliases on JOINed tables", () => {
+    const refs = extractAllTableRefs(
+      "SELECT * FROM t1 AS a JOIN t2 AS b ON a.id = b.id"
+    );
+    expect(refs).toHaveLength(2);
+    expect(refs[0]).toEqual({ path: "t1", alias: "a", ref: "a" });
+    expect(refs[1]).toEqual({ path: "t2", alias: "b", ref: "b" });
+  });
+
+  it("returns empty array when no FROM clause", () => {
+    expect(extractAllTableRefs("SELECT 1")).toEqual([]);
+  });
+
+  it("handles multiline JOIN query", () => {
+    const sql = `SELECT *
+FROM baseball.mlb.batting b
+LEFT JOIN baseball.mlb.teams t
+  ON b.team_id = t.team_id
+WHERE b.year > 2020`;
+    const refs = extractAllTableRefs(sql);
+    expect(refs).toHaveLength(2);
+    expect(refs[0].ref).toBe("b");
+    expect(refs[1].ref).toBe("t");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// buildColumnTableMap
+// ---------------------------------------------------------------------------
+describe("buildColumnTableMap", () => {
+  it("maps columns to their source table ref", () => {
+    const tableRefs = [
+      { path: "baseball.mlb.batting", alias: "b", ref: "b" },
+      { path: "baseball.mlb.teams", alias: "t", ref: "t" },
+    ];
+    const schemas = new Map([
+      ["baseball.mlb.batting", [{ name: "player_id" }, { name: "team_id" }, { name: "hits" }]],
+      ["baseball.mlb.teams", [{ name: "team_id" }, { name: "team_name" }, { name: "city" }]],
+    ]);
+    const map = buildColumnTableMap(tableRefs, schemas);
+
+    expect(map.get("player_id")).toBe("b");
+    expect(map.get("hits")).toBe("b");
+    expect(map.get("team_name")).toBe("t");
+    expect(map.get("city")).toBe("t");
+    // team_id is ambiguous (exists in both) - should not be in map
+    expect(map.has("team_id")).toBe(false);
+  });
+
+  it("returns empty map when no schemas available", () => {
+    const tableRefs = [{ path: "t1", alias: null, ref: "t1" }];
+    const schemas = new Map<string, Array<{ name: string }>>();
+    const map = buildColumnTableMap(tableRefs, schemas);
+    expect(map.size).toBe(0);
+  });
+
+  it("handles single table (all columns map to it)", () => {
+    const tableRefs = [{ path: "baseball.mlb.batting", alias: null, ref: "baseball.mlb.batting" }];
+    const schemas = new Map([
+      ["baseball.mlb.batting", [{ name: "player_id" }, { name: "hits" }]],
+    ]);
+    const map = buildColumnTableMap(tableRefs, schemas);
+    expect(map.get("player_id")).toBe("baseball.mlb.batting");
+    expect(map.get("hits")).toBe("baseball.mlb.batting");
   });
 });
 

@@ -355,38 +355,119 @@ function findInsertPoint(positions: ClausePositions, clause: keyof ClausePositio
   return sqlLength;
 }
 
+export interface TableRef {
+  /** Full dotted table path (e.g., "baseball.mlb.batting") */
+  path: string;
+  /** Alias if present, otherwise null */
+  alias: string | null;
+  /** The reference to use in SQL: alias if present, otherwise the full path */
+  ref: string;
+}
+
+/** SQL keywords that should not be treated as implicit table aliases. */
+const TABLE_ALIAS_KEYWORDS = new Set([
+  "join", "inner", "left", "right", "full", "cross", "outer", "natural",
+  "where", "group", "order", "having", "limit", "offset", "union",
+  "intersect", "except", "on", "using", "set", "into",
+]);
+
 /**
- * Extract the table reference (alias or name) from the FROM clause.
- * Handles: `FROM catalog.ns.table`, `FROM catalog.ns.table t`, `FROM catalog.ns.table AS t`
+ * Parse a single table reference: `dotted.name [AS] alias`
+ * Returns null if the text doesn't start with an identifier.
+ */
+function parseOneTableRef(text: string): TableRef | null {
+  const match = text.match(/^([\w.]+)(?:\s+AS\s+(\w+)|\s+(\w+))?/i);
+  if (!match) return null;
+
+  const path = match[1];
+  const explicitAlias = match[2] ?? null;
+  const implicitAlias = match[3] ?? null;
+
+  let alias: string | null = null;
+  if (explicitAlias) {
+    alias = explicitAlias;
+  } else if (implicitAlias && !TABLE_ALIAS_KEYWORDS.has(implicitAlias.toLowerCase())) {
+    alias = implicitAlias;
+  }
+
+  return { path, alias, ref: alias ?? path };
+}
+
+/**
+ * Extract the first table reference from the FROM clause.
  * Returns the alias if present, otherwise the full table path.
  * Returns null if no FROM clause is found.
  */
 export function extractTableRef(sql: string): string | null {
+  const refs = extractAllTableRefs(sql);
+  return refs.length > 0 ? refs[0].ref : null;
+}
+
+/**
+ * Extract ALL table references from the FROM clause, including JOINed tables.
+ * Handles: `FROM t1 JOIN t2 ON ...`, `FROM t1 LEFT JOIN t2 AS b ON ...`, etc.
+ * Returns an array of TableRef objects.
+ */
+export function extractAllTableRefs(sql: string): TableRef[] {
   const positions = findClausePositions(sql);
-  if (!positions.from) return null;
+  if (!positions.from) return [];
 
   const end = clauseContentEnd(positions, "from", sql.length);
   const fromContent = sql.slice(positions.from.keywordEnd, end).trim();
+  const refs: TableRef[] = [];
 
-  // Take only the first table reference (before any JOIN, comma, or clause keyword)
-  // Match: dotted identifier, optional AS keyword, optional alias
-  const match = fromContent.match(/^([\w.]+)(?:\s+AS\s+(\w+)|\s+(\w+))?/i);
-  if (!match) return null;
+  // Parse the first table
+  const first = parseOneTableRef(fromContent);
+  if (!first) return [];
+  refs.push(first);
 
-  const tablePath = match[1];
-  const explicitAlias = match[2]; // FROM table AS alias
-  const implicitAlias = match[3]; // FROM table alias
+  // Find all JOIN clauses and extract their table references
+  // Pattern: [LEFT|RIGHT|INNER|FULL|CROSS] [OUTER] JOIN <table_ref>
+  const joinRegex = /\b(?:(?:LEFT|RIGHT|INNER|FULL|CROSS)\s+(?:OUTER\s+)?)?JOIN\s+/gi;
+  let joinMatch: RegExpExecArray | null;
 
-  // SQL keywords that should not be treated as implicit aliases
-  const sqlKeywords = new Set([
-    "join", "inner", "left", "right", "full", "cross", "outer", "natural",
-    "where", "group", "order", "having", "limit", "offset", "union",
-    "intersect", "except", "on", "using", "set", "into",
-  ]);
+  while ((joinMatch = joinRegex.exec(fromContent)) !== null) {
+    const afterJoin = fromContent.slice(joinMatch.index + joinMatch[0].length);
+    const ref = parseOneTableRef(afterJoin.trim());
+    if (ref) {
+      refs.push(ref);
+    }
+  }
 
-  if (explicitAlias) return explicitAlias;
-  if (implicitAlias && !sqlKeywords.has(implicitAlias.toLowerCase())) return implicitAlias;
-  return tablePath;
+  return refs;
+}
+
+/**
+ * Build a column-to-table-ref mapping using table schemas.
+ * For each column name, finds the table it belongs to.
+ * If a column exists in multiple tables (ambiguous), it is left unmapped.
+ */
+export function buildColumnTableMap(
+  tableRefs: TableRef[],
+  tableSchemas: ReadonlyMap<string, ReadonlyArray<{ name: string }>>,
+): Map<string, string> {
+  const columnToRef = new Map<string, string>();
+  const ambiguous = new Set<string>();
+
+  for (const tref of tableRefs) {
+    const schema = tableSchemas.get(tref.path);
+    if (!schema) continue;
+
+    for (const col of schema) {
+      const colLower = col.name.toLowerCase();
+      if (ambiguous.has(colLower)) continue;
+
+      if (columnToRef.has(colLower)) {
+        // Column exists in multiple tables - mark as ambiguous
+        ambiguous.add(colLower);
+        columnToRef.delete(colLower);
+      } else {
+        columnToRef.set(colLower, tref.ref);
+      }
+    }
+  }
+
+  return columnToRef;
 }
 
 /**

@@ -25,7 +25,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { tokyoNight } from "./tokyo-night-theme";
 import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
 import { findStatementAtCursor } from "@/lib/sql-split";
-import { removeColumnFromSelect, addToGroupBy, addToWhere, addToOrderBy, extractTableRef, type ColumnAction } from "@/lib/sql-modifier";
+import { removeColumnFromSelect, addToGroupBy, addToWhere, addToOrderBy, extractAllTableRefs, buildColumnTableMap, type ColumnAction } from "@/lib/sql-modifier";
 import { useTheme } from "next-themes";
 import { ApiHintButton } from "@/components/shared/api-hint";
 import type { ResultViewMode, InlineChartConfig } from "./query-tab-types";
@@ -559,13 +559,22 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   function handleColumnAction(action: ColumnAction, columnName: string, columnType: string) {
     if (!currentSql || loading) return;
 
-    // Qualify column names with the table reference from the FROM clause
-    const tableRef = extractTableRef(currentSql);
-    const qualifiedName = tableRef ? `${tableRef}.${columnName}` : columnName;
+    // Extract all table references and build column-to-table mapping
+    const tableRefs = extractAllTableRefs(currentSql);
+    const columnTableMap = tableRefs.length > 0
+      ? buildColumnTableMap(tableRefs, tableSchemas)
+      : new Map<string, string>();
 
-    const allColumns = result?.schema?.map((c) =>
-      tableRef ? `${tableRef}.${c.name}` : c.name
-    ) ?? [];
+    // Qualify a column name with its source table reference
+    const qualify = (col: string): string => {
+      const ref = columnTableMap.get(col.toLowerCase());
+      // Fallback: if only one table, use it; otherwise leave unqualified
+      if (!ref && tableRefs.length === 1) return `${tableRefs[0].ref}.${col}`;
+      return ref ? `${ref}.${col}` : col;
+    };
+
+    const qualifiedName = qualify(columnName);
+    const allColumns = result?.schema?.map((c) => qualify(c.name)) ?? [];
 
     let modified: string | null = null;
 
