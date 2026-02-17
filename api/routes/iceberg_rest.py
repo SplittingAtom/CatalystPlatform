@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import Response
@@ -29,6 +29,8 @@ from core.valkey_client import get_valkey_client
 from models.iceberg_rest import (
     CatalogConfigResponse,
     CreateNamespaceRequest,
+    CreateTableRequest,
+    CreateViewRequest,
     IcebergErrorResponse,
     ListNamespacesResponse,
     ListTablesResponse,
@@ -453,6 +455,64 @@ async def list_tables(
     )
 
 
+@router.post(
+    "/{prefix}/namespaces/{namespace}/tables",
+    status_code=200,
+)
+async def create_table(
+    request: CreateTableRequest,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Create a new table in a namespace.
+
+    Args:
+        prefix: Catalog prefix
+        namespace: Namespace name
+        request: Table creation request with name, schema, partition spec, etc.
+
+    Returns:
+        LoadTableResult format (metadata-location, metadata, config)
+
+    Raises:
+        404: Namespace not found
+        409: Table already exists
+        501: Stage-create not supported
+    """
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    try:
+        response_dict = adapter.create_table(namespace_list, request)
+        json_str = json.dumps(response_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchNamespaceException", msg),
+            )
+        if "already exists" in msg.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=_error_response(409, "AlreadyExistsException", msg),
+            )
+        if "stage-create" in msg.lower():
+            raise HTTPException(
+                status_code=501,
+                detail=_error_response(
+                    501,
+                    "UnsupportedOperationException",
+                    "Stage-create is not yet supported",
+                ),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(400, "BadRequestException", msg),
+        )
+
+
 @router.get(
     "/{prefix}/namespaces/{namespace}/tables/{table}",
     response_model=LoadTableResponse,
@@ -668,5 +728,276 @@ async def commit_table_update(
         status_code=501,
         detail=_error_response(
             501, "UnsupportedOperationException", "Table updates not yet implemented"
+        ),
+    )
+
+
+# ============================================================================
+# View Endpoints (Iceberg REST View Spec)
+# ============================================================================
+
+# System UUID for unauthenticated operations
+_SYSTEM_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+def _get_user_id_from_request(request: Request) -> Optional[str]:
+    """Extract user ID from the request.
+
+    Returns the JWT 'sub' claim when auth is enabled, or a system UUID when disabled.
+    """
+    from uuid import UUID as _UUID
+
+    if not is_auth_enabled():
+        return _SYSTEM_UUID
+
+    auth_header = request.headers.get("Authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return _SYSTEM_UUID
+
+    token = auth_header[7:]
+    try:
+        import jwt
+
+        from config.settings import get_settings
+
+        settings = get_settings()
+        payload = jwt.decode(
+            token, settings.supabase_jwt_secret, algorithms=["HS256"],
+            options={"verify_aud": False},
+        )
+        return payload.get("sub", _SYSTEM_UUID)
+    except Exception as e:
+        logger.warning(f"Failed to extract user ID from JWT: {e}")
+        return _SYSTEM_UUID
+
+
+@router.get("/{prefix}/namespaces/{namespace}/views")
+async def list_views(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    page_token: Optional[str] = Query(None, alias="pageToken"),
+    page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> dict:
+    """List views in a namespace.
+
+    Returns view identifiers in the same format as listTables.
+    """
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    result = adapter.list_views(
+        namespace_list, page_token=page_token, page_size=page_size
+    )
+    response: dict[str, Any] = {"identifiers": result.identifiers}
+    if result.next_page_token:
+        response["next-page-token"] = result.next_page_token
+    return response
+
+
+@router.post("/{prefix}/namespaces/{namespace}/views", status_code=200)
+async def create_view(
+    body: CreateViewRequest,
+    request: Request,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Create a new view in a namespace.
+
+    Raises:
+        404: Namespace not found
+        409: View already exists
+    """
+    from uuid import UUID as _UUID
+
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    user_id = _get_user_id_from_request(request)
+
+    try:
+        response_dict = adapter.create_view(
+            namespace_list, body, _UUID(user_id)
+        )
+        json_str = json.dumps(response_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchNamespaceException", msg),
+            )
+        if "already exists" in msg.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=_error_response(409, "AlreadyExistsException", msg),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(400, "BadRequestException", msg),
+        )
+
+
+@router.get("/{prefix}/namespaces/{namespace}/views/{view}")
+async def load_view(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    view: str = Path(..., description="View name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Load view metadata in Iceberg format.
+
+    Raises:
+        404: View not found
+    """
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    try:
+        response_dict = adapter.load_view(namespace_list, view)
+        json_str = json.dumps(response_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        raise HTTPException(
+            status_code=404,
+            detail=_error_response(404, "NoSuchViewException", str(e)),
+        )
+
+
+@router.post("/{prefix}/namespaces/{namespace}/views/{view}", status_code=200)
+async def replace_view(
+    body: dict,
+    request: Request,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    view: str = Path(..., description="View name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Replace a view (commit a new version).
+
+    Raises:
+        404: View not found
+    """
+    from uuid import UUID as _UUID
+
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    user_id = _get_user_id_from_request(request)
+
+    try:
+        response_dict = adapter.replace_view(
+            namespace_list, view, body, _UUID(user_id)
+        )
+        json_str = json.dumps(response_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        raise HTTPException(
+            status_code=404,
+            detail=_error_response(404, "NoSuchViewException", str(e)),
+        )
+
+
+@router.delete("/{prefix}/namespaces/{namespace}/views/{view}", status_code=204)
+async def drop_view(
+    request: Request,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    view: str = Path(..., description="View name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> None:
+    """Drop a view.
+
+    Raises:
+        404: View not found
+    """
+    from uuid import UUID as _UUID
+
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    user_id = _get_user_id_from_request(request)
+
+    try:
+        adapter.drop_view(namespace_list, view, _UUID(user_id))
+    except ValueError as e:
+        raise HTTPException(
+            status_code=404,
+            detail=_error_response(404, "NoSuchViewException", str(e)),
+        )
+
+
+@router.head("/{prefix}/namespaces/{namespace}/views/{view}", status_code=204)
+async def view_exists(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    view: str = Path(..., description="View name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> None:
+    """Check if a view exists.
+
+    Returns 204 if exists, 404 if not.
+    """
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    if not adapter.view_exists(namespace_list, view):
+        raise HTTPException(
+            status_code=404,
+            detail=_error_response(
+                404,
+                "NoSuchViewException",
+                f"View not found: {'.'.join(namespace_list)}.{view}",
+            ),
+        )
+
+
+@router.post("/{prefix}/views/rename", status_code=204)
+async def rename_view(
+    request: RenameTableRequest,
+    prefix: str = Path(..., description="Catalog prefix"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> None:
+    """Rename a view.
+
+    Uses the same request format as renameTable.
+
+    Raises:
+        404: Source view not found
+        409: Destination view already exists
+    """
+    adapter = get_adapter()
+    try:
+        adapter.rename_view(request)
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchViewException", msg),
+            )
+        if "already exists" in msg.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=_error_response(409, "AlreadyExistsException", msg),
+            )
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
+    "/{prefix}/namespaces/{namespace}/register-view",
+    status_code=501,
+)
+async def register_view(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> dict:
+    """Register a view (not supported).
+
+    Catalyst views are DB-backed, not file-backed. Registration is not applicable.
+    """
+    raise HTTPException(
+        status_code=501,
+        detail=_error_response(
+            501,
+            "UnsupportedOperationException",
+            "View registration is not supported. Catalyst views are database-backed.",
         ),
     )

@@ -728,6 +728,57 @@ class ViewsRepository(BaseRepository):
         result = self.list_views(filters, user_id)
         return result.views
 
+    def rename_view(
+        self,
+        catalog: str,
+        namespace: str,
+        name: str,
+        new_catalog: str,
+        new_namespace: str,
+        new_name: str,
+    ) -> bool:
+        """Rename a view (move to new catalog/namespace/name).
+
+        Args:
+            catalog: Current catalog name
+            namespace: Current namespace name
+            name: Current view name
+            new_catalog: Target catalog name
+            new_namespace: Target namespace name
+            new_name: Target view name
+
+        Returns:
+            True if renamed successfully, False if source not found or target exists
+        """
+        with self._get_cursor() as cursor:
+            # Check source exists
+            cursor.execute(
+                "SELECT id FROM views WHERE catalog = %s AND namespace = %s AND name = %s",
+                (catalog, namespace, name),
+            )
+            source = cursor.fetchone()
+            if not source:
+                return False
+
+            # Check target doesn't exist
+            cursor.execute(
+                "SELECT id FROM views WHERE catalog = %s AND namespace = %s AND name = %s",
+                (new_catalog, new_namespace, new_name),
+            )
+            if cursor.fetchone():
+                return False
+
+            # Rename
+            cursor.execute(
+                """
+                UPDATE views
+                SET catalog = %s, namespace = %s, name = %s
+                WHERE id = %s
+                """,
+                (new_catalog, new_namespace, new_name, str(source["id"])),
+            )
+            return True
+
     # =========================================================================
     # Version History
     # =========================================================================
