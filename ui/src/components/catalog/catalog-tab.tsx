@@ -33,6 +33,7 @@ import { useCatalogData, type CatalogTree, type ViewCache } from "@/hooks/use-ca
 import type { ColumnDefinition, SnapshotInfo, PartitionSpec } from "@/types/tables";
 import { useAuth } from "@/components/auth/auth-provider";
 import { NodePoliciesSection } from "./node-policies-section";
+import { ErdSection } from "./erd/erd-section";
 import {
   AddColumnDialog,
   EditColumnDialog,
@@ -713,7 +714,9 @@ function NamespacePanel({
         <div>
           <h4 className="font-medium mb-3">Namespace Properties</h4>
           <div className="space-y-2 text-sm">
-            {Object.entries(info.properties).map(([key, value]) => (
+            {Object.entries(info.properties)
+              .filter(([key]) => !key.startsWith("er_diagram"))
+              .map(([key, value]) => (
               <div key={key} className="flex gap-2">
                 <span className="text-muted-foreground w-32">{key}:</span>
                 <span className="font-mono">{value || "(empty)"}</span>
@@ -801,6 +804,14 @@ function NamespacePanel({
           </div>
         </div>
       )}
+
+      <ErdSection
+        catalogName={catalogName}
+        namespaceName={info.namespace}
+        tables={info.tables.map((t) => t.name)}
+        views={views.map((v) => v.name)}
+        properties={info.properties}
+      />
 
       {canReadPolicies && (
         <NodePoliciesSection

@@ -333,6 +333,14 @@ class IcebergRestAdapter:
         for key in request.updates:
             updated.append(key)
 
+        # Actually persist the changes via PyIceberg
+        self.catalog.catalog.update_namespace_properties(
+            namespace_name,
+            removals=removed,
+            updates=request.updates,
+        )
+        self.catalog._cache_invalidate()
+
         return UpdateNamespacePropertiesResponse(
             updated=updated, removed=removed, missing=missing
         )

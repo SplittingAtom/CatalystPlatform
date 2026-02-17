@@ -66,4 +66,8 @@ export const Z_INDEX = {
   JOIN_LINES: 10,
   TABLE_CARDS: 20,
   JOIN_BOXES: 30,
+  // ERD Builder layers
+  ERD_RELATIONSHIP_LINES: 10,
+  ERD_NODES: 20,
+  ERD_RELATIONSHIP_LABELS: 30,
 } as const;

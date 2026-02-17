@@ -252,6 +252,22 @@ export async function getTableRowCount(domain: string, database: string, table: 
   );
 }
 
+// Namespace Properties (Iceberg REST Catalog)
+export async function updateNamespaceProperties(
+  catalogName: string,
+  namespaceName: string,
+  updates: Record<string, string>,
+  removals: string[] = []
+) {
+  return fetchApi<{ updated: string[]; removed: string[]; missing: string[] }>(
+    `/v1/${catalogName}/namespaces/${namespaceName}/properties`,
+    {
+      method: "POST",
+      body: JSON.stringify({ updates, removals }),
+    }
+  );
+}
+
 // Query
 export interface QueryResult {
   schema: Array<{ name: string; type: string }>;

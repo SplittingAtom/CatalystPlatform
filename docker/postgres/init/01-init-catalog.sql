@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS iceberg_namespace_properties (
     catalog_name VARCHAR(255) NOT NULL,
     namespace VARCHAR(255) NOT NULL,
     property_key VARCHAR(255) NOT NULL,
-    property_value VARCHAR(255),
+    property_value TEXT,
     PRIMARY KEY (catalog_name, namespace, property_key)
 );
 

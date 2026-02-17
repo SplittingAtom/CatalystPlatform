@@ -8,6 +8,7 @@ import type { DataPolicy } from "@/types/data-policies";
 import type { ViewSummary } from "@/types/views";
 import { formatTimestamp } from "./utils";
 import { NodePoliciesSection } from "./node-policies-section";
+import { ErdSection } from "./erd/erd-section";
 
 interface NamespacePanelProps {
   info: NamespaceInfo;
@@ -16,6 +17,7 @@ interface NamespacePanelProps {
   policies?: DataPolicy[];
   canReadPolicies?: boolean;
   canWritePolicies?: boolean;
+  onRefresh?: () => void;
 }
 
 export function NamespacePanel({
@@ -25,6 +27,7 @@ export function NamespacePanel({
   policies = [],
   canReadPolicies = false,
   canWritePolicies = false,
+  onRefresh,
 }: NamespacePanelProps) {
   return (
     <div className="space-y-6">
@@ -61,7 +64,9 @@ export function NamespacePanel({
         <div>
           <h4 className="font-medium mb-3">Namespace Properties</h4>
           <div className="space-y-2 text-sm">
-            {Object.entries(info.properties).map(([key, value]) => (
+            {Object.entries(info.properties)
+              .filter(([key]) => !key.startsWith("er_diagram"))
+              .map(([key, value]) => (
               <div key={key} className="flex gap-2">
                 <span className="text-muted-foreground w-32">{key}:</span>
                 <span className="font-mono">{value || "(empty)"}</span>
@@ -148,6 +153,17 @@ export function NamespacePanel({
             </table>
           </div>
         </div>
+      )}
+
+      {catalogName && (
+        <ErdSection
+          catalogName={catalogName}
+          namespaceName={info.namespace}
+          tables={info.tables.map((t) => t.name)}
+          views={views.map((v) => v.name)}
+          properties={info.properties}
+          onRefresh={onRefresh}
+        />
       )}
 
       {canReadPolicies && catalogName && (
