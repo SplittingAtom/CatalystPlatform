@@ -155,6 +155,15 @@ export function NamespacePanel({
         </div>
       )}
 
+      {canReadPolicies && catalogName && (
+        <NodePoliciesSection
+          policies={policies}
+          catalogName={catalogName}
+          namespaceName={info.namespace}
+          canCreatePolicy={canWritePolicies}
+        />
+      )}
+
       {catalogName && (
         <ErdSection
           catalogName={catalogName}
@@ -163,15 +172,6 @@ export function NamespacePanel({
           views={views.map((v) => v.name)}
           properties={info.properties}
           onRefresh={onRefresh}
-        />
-      )}
-
-      {canReadPolicies && catalogName && (
-        <NodePoliciesSection
-          policies={policies}
-          catalogName={catalogName}
-          namespaceName={info.namespace}
-          canCreatePolicy={canWritePolicies}
         />
       )}
     </div>

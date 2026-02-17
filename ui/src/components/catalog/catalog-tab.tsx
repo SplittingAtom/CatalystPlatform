@@ -805,14 +805,6 @@ function NamespacePanel({
         </div>
       )}
 
-      <ErdSection
-        catalogName={catalogName}
-        namespaceName={info.namespace}
-        tables={info.tables.map((t) => t.name)}
-        views={views.map((v) => v.name)}
-        properties={info.properties}
-      />
-
       {canReadPolicies && (
         <NodePoliciesSection
           policies={policies}
@@ -821,6 +813,14 @@ function NamespacePanel({
           canCreatePolicy={canWritePolicies}
         />
       )}
+
+      <ErdSection
+        catalogName={catalogName}
+        namespaceName={info.namespace}
+        tables={info.tables.map((t) => t.name)}
+        views={views.map((v) => v.name)}
+        properties={info.properties}
+      />
     </div>
   );
 }
