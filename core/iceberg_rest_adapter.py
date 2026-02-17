@@ -16,6 +16,10 @@ import re
 from typing import Any, Optional
 from uuid import UUID
 
+from pydantic import TypeAdapter, ValidationError as PydanticValidationError
+from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
+from pyiceberg.table import TableRequirement, TableUpdate
+
 from config.settings import get_app_db_uri, get_settings
 from core.catalog import Catalog
 from models.iceberg_rest import (
@@ -1027,6 +1031,78 @@ class IcebergRestAdapter:
             logger.info(f"Renamed table {source_id} -> {dest_id}")
         except Exception as e:
             raise ValueError(f"Failed to rename table: {e}") from e
+
+    def commit_table(
+        self, namespace: list[str], table_name: str, request_body: dict
+    ) -> dict:
+        """Commit updates to a table (schema evolution, snapshot commits, etc).
+
+        Delegates to PyIceberg's SqlCatalog.commit_table() which handles:
+        - Requirement validation (optimistic concurrency)
+        - Metadata update calculation
+        - Writing new metadata file to S3
+        - Updating catalog DB with optimistic concurrency
+
+        Args:
+            namespace: Namespace as list of strings
+            table_name: Table name
+            request_body: Raw request dict with 'requirements' and 'updates'
+
+        Returns:
+            Dict matching LoadTableResult format (metadata-location, metadata, config)
+
+        Raises:
+            ValueError: If table not found, commit conflicts, or invalid request
+        """
+        namespace_name = ".".join(namespace)
+        table_identifier = f"{namespace_name}.{table_name}"
+
+        # Load the table via tier-aware catalog
+        try:
+            iceberg_table = self.catalog.get_table(table_identifier)
+        except NoSuchTableError as e:
+            raise ValueError(f"Table not found: {table_identifier}") from e
+        except Exception as e:
+            logger.error(f"Failed to load table {table_identifier}: {e}")
+            raise ValueError(f"Failed to load table {table_identifier}: {e}") from e
+
+        # Parse requirements and updates into PyIceberg native types
+        req_adapter = TypeAdapter(tuple[TableRequirement, ...])
+        upd_adapter = TypeAdapter(tuple[TableUpdate, ...])
+
+        try:
+            requirements = req_adapter.validate_python(
+                request_body.get("requirements", [])
+            )
+        except PydanticValidationError as e:
+            raise ValueError(f"Invalid requirements: {e}") from e
+
+        try:
+            updates = upd_adapter.validate_python(
+                request_body.get("updates", [])
+            )
+        except PydanticValidationError as e:
+            raise ValueError(f"Invalid updates: {e}") from e
+
+        if not updates:
+            raise ValueError("No updates provided in commit request")
+
+        # Commit via PyIceberg (handles optimistic concurrency, S3 write, DB update)
+        try:
+            iceberg_table.catalog.commit_table(iceberg_table, requirements, updates)
+        except CommitFailedException as e:
+            raise ValueError(f"Commit conflict: {e}") from e
+        except Exception as e:
+            logger.error(f"Commit failed for {table_identifier}: {e}")
+            raise ValueError(f"Commit failed: {e}") from e
+
+        # Invalidate catalog listing cache
+        self.catalog._cache_invalidate()
+
+        logger.info(f"Committed updates to table {table_identifier}")
+
+        # Return updated table metadata with S3 credentials
+        return self.load_table_as_dict(namespace, table_name)
 
     # =========================================================================
     # View Operations (Iceberg REST View Spec)

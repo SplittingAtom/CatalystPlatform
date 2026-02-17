@@ -39,6 +39,7 @@ from models.iceberg_rest import (
     RenameTableRequest,
     UpdateNamespacePropertiesRequest,
     UpdateNamespacePropertiesResponse,
+    UpdateTableRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -705,31 +706,64 @@ async def rename_table(
     status_code=200,
 )
 async def commit_table_update(
-    request: dict,  # Generic dict for now - full implementation would use UpdateTableRequest
+    request: UpdateTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     _auth: None = Depends(verify_iceberg_auth),
-) -> dict:
+) -> Response:
     """Commit updates to a table (schema evolution, snapshot commit, etc).
 
-    This is a complex endpoint that handles:
-    - Schema updates
-    - Partition spec changes
-    - Snapshot commits
-    - Property updates
+    This endpoint handles:
+    - Schema evolution (add-schema, set-current-schema)
+    - Partition spec changes (add-partition-spec, set-default-spec)
+    - Snapshot commits (add-snapshot, set-snapshot-ref)
+    - Property management (set-properties, remove-properties)
+    - Sort order changes (add-sort-order, set-default-sort-order)
 
-    For now, returns a stub response. Full implementation would handle
-    atomic table updates.
+    Requirements (preconditions) are validated before applying updates.
+    Uses optimistic concurrency via PyIceberg's commit_table.
+
+    Args:
+        prefix: Catalog prefix
+        namespace: Namespace name
+        table: Table name
+        request: UpdateTableRequest with requirements and updates
+
+    Returns:
+        LoadTableResult format (metadata-location, metadata, config)
+
+    Raises:
+        400: Invalid request (bad update action, malformed body)
+        404: Table not found
+        409: Commit conflict (requirement not met)
     """
-    # TODO: Implement full table update logic
-    logger.warning(f"Table update not fully implemented: {namespace}.{table}")
-    raise HTTPException(
-        status_code=501,
-        detail=_error_response(
-            501, "UnsupportedOperationException", "Table updates not yet implemented"
-        ),
-    )
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    namespace_str = ".".join(namespace_list)
+    try:
+        response_dict = adapter.commit_table(
+            namespace_list, table, request.model_dump(by_alias=True)
+        )
+        _invalidate_table_cache(namespace_str, table)
+        json_str = json.dumps(response_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchTableException", msg),
+            )
+        if "conflict" in msg.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=_error_response(409, "CommitFailedException", msg),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(400, "BadRequestException", msg),
+        )
 
 
 # ============================================================================
