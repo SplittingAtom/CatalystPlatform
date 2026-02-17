@@ -185,6 +185,7 @@ class IcebergRestAdapter:
                 "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
                 "POST /v1/{prefix}/tables/rename",
                 "GET /v1/{prefix}/namespaces/{namespace}/views",
                 "POST /v1/{prefix}/namespaces/{namespace}/views",

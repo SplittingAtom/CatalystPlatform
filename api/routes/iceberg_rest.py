@@ -767,6 +767,29 @@ async def commit_table_update(
 
 
 # ============================================================================
+# Table Metrics Endpoint
+# ============================================================================
+
+
+@router.post(
+    "/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
+    status_code=204,
+)
+async def report_metrics(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    table: str = Path(..., description="Table name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> None:
+    """Accept a metrics report from a client (no-op).
+
+    Engines like Spark send scan and commit metrics after every operation.
+    This endpoint accepts the report and discards it to avoid client-side
+    warnings about missing endpoints.
+    """
+
+
+# ============================================================================
 # View Endpoints (Iceberg REST View Spec)
 # ============================================================================
 
