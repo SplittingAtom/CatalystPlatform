@@ -397,6 +397,21 @@ The SQL Editor includes a **backend toggle** in the toolbar that allows switchin
 | **DuckDB** | Cpu | DuckDB | 8000 | Complex SQL, aggregations, CTAS, Views |
 | **DataFusion** | Zap | DataFusion | 8817 | Large datasets, streaming results (tables only) |
 
+### Backend Comparison
+
+| Feature | DuckDB | DataFusion |
+|---------|--------|------------|
+| **Engine** | DuckDB (embedded) | Apache DataFusion (Rust) |
+| **Port** | 8000 (Python API) | 8817 (Rust HTTP) / 8816 (gRPC) |
+| **Data access** | PyIceberg → Arrow → DuckDB | REST Catalog → S3 Parquet → DataFusion |
+| **SELECT queries** | Yes | Yes |
+| **Views** | Yes (auto-expanded to CTEs) | No |
+| **CTAS** | Yes | No |
+| **DDL/DML** | Yes | No |
+| **Data policies** | No (Shield not integrated) | Yes (Shield column masking + row filters) |
+| **Max query size** | No hard limit | 100KB |
+| **Best for** | Complex SQL, full feature support | Large datasets, streaming, policy enforcement |
+
 ### Backend Selection
 
 The toggle appears in the SQL Editor card header:
@@ -422,8 +437,28 @@ The toggle appears in the SQL Editor card header:
 - Simple SELECT queries on **tables only**
 - Performance-critical queries
 - Streaming query results
+- Queries that require data policy enforcement (Shield masking/row filters)
 
 > **Note:** DataFusion does not support Views. If you query a View with DataFusion, you will get an error. Use DuckDB for any queries involving Views.
+
+### DataFusion Query Path
+
+When using the DataFusion backend, queries follow this execution path:
+
+```
+1. SQL received via HTTP (:8817) or gRPC Flight (:8816)
+2. Parse SQL to extract catalog.namespace.table references
+3. [If Shield enabled] Evaluate data policies (access, masking, row filters)
+4. [If row filters] Inject WHERE subqueries into SQL
+5. Transform dot-notation to DataFusion-compatible names
+6. Fetch table metadata + S3 credentials from Iceberg REST Catalog
+7. Register Parquet data sources from S3
+8. Execute query via DataFusion
+9. [If masking directives] Apply column masking to result batches
+10. Stream results back to client
+```
+
+See [Architecture - Rust Flight Data Plane](architecture.md#rust-flight-data-plane) for implementation details.
 
 ### DataFusion Limitations
 
@@ -617,6 +652,46 @@ GET /query/{namespace}/{table_name}/count
 | `explain-dialog.tsx` | `ui/components/query/` | Execution plan viewer |
 | `migration-dialog.tsx` | `ui/components/query/` | localStorage to Gists migration prompt |
 | `migration-utils.ts` | `ui/components/query/` | Migration detection and execution utilities |
+
+## Query History
+
+Query history is tracked in two layers: server-side (persistent) and client-side (legacy).
+
+### Server-Side History
+
+When authenticated, all executed queries are automatically recorded to the server-side query history stored in PostgreSQL. This provides persistent, cross-device query history with rich filtering and analytics.
+
+**API Endpoints:**
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET /query-history` | List history with filters and pagination |
+| `GET /query-history/analytics` | Analytics summary (top tables, avg duration) |
+| `GET /query-history/export` | Export as CSV or JSON |
+| `GET /query-history/{id}` | Get single entry |
+| `DELETE /query-history/{id}` | Delete single entry |
+| `DELETE /query-history?confirm=true` | Clear all history |
+| `POST /query-history/bulk` | Bulk import (for localStorage migration) |
+
+**Filter Parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `search` | string | Search in SQL text |
+| `status` | string | Filter by status: `success`, `error` |
+| `dateFrom` / `dateTo` | ISO date | Date range |
+| `minDurationMs` / `maxDurationMs` | int | Duration range |
+| `tableFilter` | string | Filter by referenced table |
+| `backend` | string | Filter by backend: `duckdb`, `datafusion` |
+| `sortBy` | string | Sort field (default: `executed_at`) |
+| `sortOrder` | string | `asc` or `desc` (default: `desc`) |
+| `page` / `limit` | int | Pagination (default: page 1, limit 50, max 200) |
+
+**Privacy:** Users can only see their own query history. There is no admin view of other users' queries.
+
+### Browser localStorage (Legacy)
+
+The UI also stores the 100 most recent queries in browser localStorage for offline access. When server-side history is available, a migration prompt offers to bulk-import localStorage entries to the server. After migration, server-side history is used as the primary source.
 
 ## Notes
 

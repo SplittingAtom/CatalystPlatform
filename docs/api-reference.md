@@ -454,6 +454,58 @@ Enable/disable user (admin only).
 }
 ```
 
+## Rate Limiting
+
+All API endpoints (except exclusions below) are subject to rate limiting. Limits are applied per user (when authenticated) or per IP address (when anonymous).
+
+**Default Limits:**
+
+| Window | Limit | Header |
+|--------|-------|--------|
+| Per minute | 300 requests | `X-RateLimit-Limit-Minute` |
+| Per hour | 3,000 requests | `X-RateLimit-Limit-Hour` |
+
+**Response Headers:**
+
+Every response includes rate limit headers:
+
+| Header | Description |
+|--------|-------------|
+| `X-RateLimit-Limit-Minute` | Maximum requests per minute |
+| `X-RateLimit-Remaining-Minute` | Remaining requests this minute |
+| `X-RateLimit-Limit-Hour` | Maximum requests per hour |
+| `X-RateLimit-Remaining-Hour` | Remaining requests this hour |
+
+**429 Too Many Requests:**
+
+When a limit is exceeded, the API returns:
+
+```json
+{
+  "detail": "Rate limit exceeded. Try again in 12 seconds.",
+  "retry_after": 12
+}
+```
+
+The `Retry-After` header is included with the number of seconds to wait.
+
+**Excluded Endpoints:**
+
+| Endpoint | Reason |
+|----------|--------|
+| `GET /health` | Monitoring probes |
+| `GET /metrics` | Prometheus scraping |
+| `GET /auth/status` | Pre-login check |
+| `GET /docs`, `/redoc`, `/openapi.json` | API documentation |
+
+**Infrastructure Control Rate Limits:**
+
+Container control operations (`/infrastructure/containers/*/start|stop|restart`) have stricter limits: 10 requests/minute, 60 requests/hour per user.
+
+See [Authentication Guide](./authentication.md#rate-limiting) for details.
+
+---
+
 ## Endpoint Security
 
 Per-module authentication policies. Requires super-admin access. See [Authentication Guide](./authentication.md#endpoint-security-per-module-authentication) for details.
@@ -2428,4 +2480,1095 @@ List all streams with current length and retention policy.
 **Notes:**
 - Returns 404 when `event_hub_enabled` feature flag is disabled
 - `current_length` is 0 when Valkey is unavailable
+
+### POST /event-hub/publish
+Publish an event to a stream. Requires contributor access to the stream's module.
+
+**Request:**
+```json
+{
+  "stream": "events:catalog",
+  "event_type": "table.created",
+  "source": "api",
+  "subject_type": "table",
+  "subject_identifier": "baseball.mlb.batting",
+  "subject_catalog": "baseball",
+  "subject_namespace": "mlb",
+  "data": {"rows_added": 1000}
+}
+```
+
+**Response:**
+```json
+{
+  "entry_id": "1706000000000-0",
+  "stream": "events:catalog"
+}
+```
+
+**Errors:**
+- `403` - Insufficient permissions for the stream
+- `503` - Event Hub unavailable (Valkey down)
+
+### GET /event-hub/streams/{stream_name}/events
+Read events from a stream with cursor-based pagination.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| cursor | string | "0" | Last entry ID (for pagination) |
+| limit | int | 100 | Events per page (1-1000) |
+| event_type | string | null | Filter by event type |
+
+**Response:**
+```json
+{
+  "events": [
+    {
+      "entry_id": "1706000000000-0",
+      "event_type": "table.created",
+      "source": "api",
+      "timestamp": "2026-01-23T10:00:00Z",
+      "correlation_id": "uuid",
+      "actor": {"type": "user", "id": "uuid", "name": "user@example.com"},
+      "subject": {"type": "table", "identifier": "baseball.mlb.batting"},
+      "data": {"rows_added": 1000},
+      "metadata": {"version": "1.0"}
+    }
+  ],
+  "stream": "events:catalog",
+  "cursor": "1706000000000-0",
+  "has_more": false
+}
+```
+
+**Errors:**
+- `403` - Insufficient permissions for the stream
+- `503` - Event Hub unavailable
+
+### POST /event-hub/subscriptions
+Create a webhook or consumer group subscription.
+
+**Request:**
+```json
+{
+  "delivery": "webhook",
+  "streams": ["events:catalog", "events:schema"],
+  "event_types": ["table.created", "table.dropped"],
+  "filters": {},
+  "webhook_url": "https://example.com/webhook",
+  "webhook_secret": "optional-secret"
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| delivery | string | Yes | `webhook` or `consumer_group` |
+| streams | array | Yes | Stream names to subscribe to |
+| event_types | array | No | Filter to specific event types |
+| filters | object | No | Additional filter criteria |
+| webhook_url | string | Conditional | Required for webhook delivery |
+| webhook_secret | string | No | Secret for webhook signature verification |
+| consumer_group | string | Conditional | Group name for consumer_group delivery |
+
+**Response:** Full subscription object (includes `id`, `user_id`, `created_at`)
+
+### GET /event-hub/subscriptions
+List current user's subscriptions.
+
+**Response:**
+```json
+{
+  "subscriptions": [
+    {
+      "id": "uuid",
+      "delivery": "webhook",
+      "streams": ["events:catalog"],
+      "event_types": ["table.created"],
+      "webhook_url": "https://example.com/webhook",
+      "created_at": "2026-01-23T10:00:00Z"
+    }
+  ],
+  "total": 1
+}
+```
+
+### DELETE /event-hub/subscriptions/{subscription_id}
+Delete a subscription (owner only).
+
+**Response:**
+```json
+{"status": "deleted"}
+```
+
+### GET /event-hub/sse
+Server-Sent Events endpoint for real-time streaming. Since `EventSource` doesn't support custom headers, auth is passed via the `token` query parameter.
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| streams | string | Yes | Comma-separated stream names |
+| event_types | string | No | Comma-separated event type filter |
+| token | string | No | JWT token for authentication |
+
+**Example:**
+```
+GET /event-hub/sse?streams=events:catalog,events:schema&token=<jwt>
+```
+
+**SSE Format:**
+```
+event: table.created
+data: {"event_type":"table.created","source":"api","timestamp":"...","data":{...}}
+
+: keepalive
+```
+
+**Notes:**
+- Keepalive comments sent every ~15 seconds
+- Connection closes when client disconnects
+- Requires read access to the requested streams
+
+See [Event Hub Guide](./event-hub.md) for architecture and stream details.
+
+---
+
+## Terminal
+
+Browser-based shell access via WebSocket proxy to a ttyd container. Requires `terminal_enabled` feature flag and super_admin access for config/rebuild endpoints.
+
+### GET /terminal/status
+Check terminal container health and feature flag.
+
+**Response:**
+```json
+{
+  "enabled": true,
+  "status": "online"
+}
+```
+
+**Status Values:**
+| Value | Description |
+|-------|-------------|
+| `disabled` | Feature flag is off |
+| `online` | ttyd container responding |
+| `offline` | ttyd container unreachable |
+
+### GET /terminal/config/files
+Read the terminal container's editable config files (Dockerfile, entrypoint.sh, .bashrc). Requires super_admin.
+
+**Response:**
+```json
+{
+  "dockerfile": "FROM debian:bookworm-slim\n...",
+  "entrypoint": "#!/bin/bash\n...",
+  "bashrc": "# .bashrc\n..."
+}
+```
+
+### PUT /terminal/config/files
+Save a modified terminal config file (atomic write). Requires super_admin.
+
+**Request:**
+```json
+{
+  "file": "entrypoint",
+  "content": "#!/bin/bash\nset -e\n..."
+}
+```
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| file | string | Yes | File to update: `dockerfile`, `entrypoint`, or `bashrc` |
+| content | string | Yes | File content (max 100KB) |
+
+**Response:**
+```json
+{"success": true, "file": "entrypoint", "size": 1234}
+```
+
+### POST /terminal/rebuild
+Trigger docker compose rebuild of the terminal container. Requires super_admin. Only one build allowed at a time.
+
+**Response:**
+```json
+{"build_id": "uuid", "status": "building"}
+```
+
+**Errors:**
+- `409` - A build is already in progress
+
+### GET /terminal/rebuild/{build_id}
+Poll build status and logs. Requires super_admin.
+
+**Response:**
+```json
+{
+  "build_id": "uuid",
+  "status": "success",
+  "logs": "Step 1/5 : FROM debian...\n...",
+  "started_at": 1706000000.0,
+  "completed_at": 1706000045.0,
+  "duration_seconds": 45.0
+}
+```
+
+**Status Values:** `building`, `success`, `failed`
+
+### WebSocket /terminal/ws
+WebSocket proxy to the terminal container. Auth is via the first message frame.
+
+**Auth Handshake:**
+1. Client connects to `ws://.../terminal/ws`
+2. Client sends: `{"token": "<jwt>"}`
+3. Server validates token (must be super_admin)
+4. Bidirectional relay to ttyd begins
+
+**Close Codes:**
+| Code | Reason |
+|------|--------|
+| 4401 | Authentication failed |
+| 4403 | Terminal module disabled |
+| 4502 | Terminal container unavailable |
+
+See [Terminal Guide](./terminal-spec.md) for usage details.
+
+---
+
+## Infrastructure
+
+Docker container monitoring and control. Requires `infrastructure_enabled` feature flag and super_admin access. See also the [Architecture Guide](./architecture.md) for system overview.
+
+### GET /infrastructure/status
+Get infrastructure module status (public, no auth required).
+
+**Response:**
+```json
+{
+  "enabled": true,
+  "docker_available": true,
+  "docker_version": "27.0.3"
+}
+```
+
+### GET /infrastructure/stacks
+List Docker Compose stacks. Requires super_admin.
+
+**Response:**
+```json
+{
+  "stacks": [
+    {
+      "name": "catalyst",
+      "services_count": 8,
+      "running_count": 8,
+      "status": "running"
+    }
+  ],
+  "count": 1
+}
+```
+
+**Status Values:** `running` (all up), `partial` (some stopped), `stopped` (all down)
+
+### GET /infrastructure/containers
+List all Docker containers. Requires super_admin.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| stack | string | null | Filter by stack name |
+| status | string | null | Filter by status (running, exited, etc.) |
+| all | bool | true | Include stopped containers |
+
+**Response:**
+```json
+{
+  "containers": [
+    {
+      "id": "abc123",
+      "name": "catalyst-api-1",
+      "image": "catalyst-api:latest",
+      "status": "running",
+      "state": "running",
+      "created_at": "2026-01-20T10:00:00Z",
+      "started_at": "2026-01-20T10:00:05Z",
+      "stack": "catalyst",
+      "service": "api",
+      "ports": ["0.0.0.0:8000->8000/tcp"],
+      "health": "healthy"
+    }
+  ],
+  "count": 8
+}
+```
+
+### GET /infrastructure/containers/{container_id}
+Get detailed container information including networks, volumes, sanitized environment variables, and live stats. Requires super_admin.
+
+**Response:** Container summary fields plus:
+```json
+{
+  "networks": ["catalyst_default"],
+  "volumes": ["/data:/data:rw"],
+  "environment": ["NODE_ENV=production", "API_KEY=***"],
+  "stats": {
+    "cpu_percent": 2.5,
+    "memory_usage_mb": 256.0,
+    "memory_limit_mb": 1024.0,
+    "memory_percent": 25.0
+  }
+}
+```
+
+**Notes:** Environment variables containing secrets are sanitized (values replaced with `***`).
+
+### GET /infrastructure/containers/{container_id}/stats
+Get live CPU and memory statistics for a running container. Requires super_admin.
+
+**Response:**
+```json
+{
+  "cpu_percent": 2.5,
+  "memory_usage_mb": 256.0,
+  "memory_limit_mb": 1024.0,
+  "memory_percent": 25.0
+}
+```
+
+### GET /infrastructure/containers/{container_id}/logs
+Get container logs (last N lines). Logs are sanitized to hide secrets. Requires super_admin.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| tail | int | 100 | Lines from the end (1-10000) |
+| timestamps | bool | true | Include timestamps |
+
+**Response:**
+```json
+{
+  "container_id": "abc123",
+  "container_name": "catalyst-api-1",
+  "logs": "2026-01-25 10:00:00 INFO: Server started...\n...",
+  "lines": 100
+}
+```
+
+### GET /infrastructure/protected-containers
+List containers that cannot be controlled via the API. Requires super_admin.
+
+**Response:**
+```json
+{
+  "containers": ["supabase-db", "supabase-auth"],
+  "count": 2
+}
+```
+
+### POST /infrastructure/containers/{container_id}/start
+Start a stopped container. Requires super_admin. Rate limited: 10/min, 60/hour. Protected containers cannot be started.
+
+**Response:**
+```json
+{
+  "success": true,
+  "container_id": "abc123",
+  "container_name": "catalyst-terminal-1",
+  "action": "started",
+  "message": "Container started successfully",
+  "previous_state": "exited",
+  "current_state": "running"
+}
+```
+
+### POST /infrastructure/containers/{container_id}/stop
+Stop a running container. Requires super_admin. Rate limited.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| timeout | int | 10 | Seconds for graceful shutdown (1-120) |
+
+**Response:** Same format as start.
+
+### POST /infrastructure/containers/{container_id}/restart
+Restart a container. Requires super_admin. Rate limited.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| timeout | int | 10 | Seconds for graceful shutdown (1-120) |
+
+**Response:** Same format as start.
+
+### POST /infrastructure/stacks/{stack_name}/restart
+Restart all containers in a stack sequentially. Requires super_admin. Rate limited. Protected containers are skipped.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| timeout | int | 30 | Seconds per container (1-300) |
+
+**Response:**
+```json
+{
+  "success": true,
+  "stack_name": "catalyst",
+  "action": "restarted",
+  "results": [
+    {
+      "container_id": "abc123",
+      "container_name": "catalyst-api-1",
+      "success": true,
+      "action": "restarted",
+      "message": "Container restarted",
+      "previous_state": "running",
+      "current_state": "running"
+    }
+  ],
+  "message": "Restarted 6 of 8 containers (2 protected, skipped)"
+}
+```
+
+---
+
+## Query History
+
+Server-side query execution history with search, analytics, and export. Each user sees only their own history.
+
+### GET /query-history/health
+Check Query History module health.
+
+**Response:**
+```json
+{
+  "status": "healthy",
+  "database": "connected"
+}
+```
+
+### GET /query-history/analytics
+Get analytics summary for the current user's query history.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| days | int | 30 | Analysis window (1-365) |
+
+**Response:**
+```json
+{
+  "total_queries": 150,
+  "successful_queries": 142,
+  "failed_queries": 8,
+  "avg_duration_ms": 245,
+  "total_rows_returned": 50000,
+  "most_queried_tables": [
+    {"table": "baseball.mlb.batting", "count": 45}
+  ],
+  "queries_by_day": [
+    {"date": "2026-01-25", "count": 12}
+  ]
+}
+```
+
+### GET /query-history/export
+Export query history as CSV or JSON file download.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| format | string | "csv" | Export format: `csv` or `json` |
+| search | string | null | Search in SQL text |
+| status | string | null | Filter: `success`, `error` |
+| dateFrom | string | null | ISO date (inclusive) |
+| dateTo | string | null | ISO date (inclusive) |
+| minDurationMs | int | null | Minimum duration |
+| maxDurationMs | int | null | Maximum duration |
+| tableFilter | string | null | Filter by table name |
+| backend | string | null | Filter: `duckdb` or `datafusion` |
+| sortOrder | string | "desc" | `asc` or `desc` |
+
+**Response:** File download with `Content-Disposition` header.
+
+### POST /query-history
+Record a single query execution.
+
+**Request:**
+```json
+{
+  "sql": "SELECT * FROM baseball.mlb.batting LIMIT 10",
+  "status": "success",
+  "row_count": 10,
+  "duration_ms": 42,
+  "backend": "duckdb",
+  "tables_referenced": ["baseball.mlb.batting"]
+}
+```
+
+**Response (201):** Full query history entry with `id` and timestamps.
+
+### POST /query-history/bulk
+Bulk import query history entries (for migration from browser localStorage).
+
+**Request:**
+```json
+{
+  "items": [
+    {
+      "sql": "SELECT ...",
+      "status": "success",
+      "row_count": 5,
+      "duration_ms": 100,
+      "executed_at": "2026-01-20T10:00:00Z"
+    }
+  ]
+}
+```
+
+**Response:**
+```json
+{"success": true, "imported": 25}
+```
+
+### GET /query-history
+List query history with filters and pagination.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| search | string | null | Search in SQL text |
+| status | string | null | Filter: `success`, `error` |
+| dateFrom | string | null | ISO date |
+| dateTo | string | null | ISO date |
+| minDurationMs | int | null | Minimum duration |
+| maxDurationMs | int | null | Maximum duration |
+| tableFilter | string | null | Filter by table name |
+| backend | string | null | `duckdb` or `datafusion` |
+| page | int | 1 | Page number |
+| limit | int | 50 | Results per page (1-200) |
+| sortBy | string | "executed_at" | Sort field |
+| sortOrder | string | "desc" | `asc` or `desc` |
+
+**Response:**
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "sql": "SELECT * FROM baseball.mlb.batting LIMIT 10",
+      "status": "success",
+      "row_count": 10,
+      "duration_ms": 42,
+      "error_message": null,
+      "backend": "duckdb",
+      "tables_referenced": ["baseball.mlb.batting"],
+      "executed_at": "2026-01-25T10:00:00Z",
+      "created_at": "2026-01-25T10:00:00Z"
+    }
+  ],
+  "total": 150,
+  "page": 1,
+  "limit": 50,
+  "has_more": true
+}
+```
+
+### GET /query-history/{entry_id}
+Get a single query history entry.
+
+### DELETE /query-history/{entry_id}
+Delete a single query history entry.
+
+**Response:**
+```json
+{"success": true, "message": "Entry uuid deleted"}
+```
+
+### DELETE /query-history
+Clear all query history for the current user.
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| confirm | bool | Yes | Must be `true` to clear |
+
+**Response:**
+```json
+{"success": true, "deleted": 150}
+```
+
+---
+
+## Data Policies (Shield)
+
+Manage data access policies via the Shield microservice. Requires `data_policies` feature flag. Read endpoints need `shield:reader` access; write endpoints need `shield:contributor`.
+
+See [Architecture Guide](./architecture.md#shield-data-policy-engine) for Shield details.
+
+### GET /data-policies
+List all data policies.
+
+**Response:**
+```json
+{
+  "policies": [
+    {
+      "id": "uuid",
+      "name": "Mask PII Columns",
+      "policy_type": "masking",
+      "table_identifier": "hr.employees.records",
+      "column_name": "ssn",
+      "masking_function": "redact",
+      "enabled": true,
+      "created_at": "2026-01-20T10:00:00Z"
+    }
+  ],
+  "total": 5
+}
+```
+
+### POST /data-policies
+Create a new data policy.
+
+**Request:**
+```json
+{
+  "name": "Mask SSN",
+  "policy_type": "masking",
+  "table_identifier": "hr.employees.records",
+  "column_name": "ssn",
+  "masking_function": "redact",
+  "enabled": true
+}
+```
+
+**Policy Types:**
+| Type | Description |
+|------|-------------|
+| `access` | Control who can access a table |
+| `masking` | Apply column masking (redact, hash, nullify, partial) |
+| `row_filter` | Filter rows based on user attributes |
+
+**Response (201):** Full policy object.
+
+### GET /data-policies/{policy_id}
+Get a policy by ID.
+
+### PUT /data-policies/{policy_id}
+Update an existing data policy. Requires `shield:contributor`.
+
+### DELETE /data-policies/{policy_id}
+Delete a data policy. Returns 204 No Content. Requires `shield:contributor`.
+
+### GET /data-policies/audit
+Query the policy audit log.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| user_id | string | null | Filter by user |
+| table | string | null | Filter by table identifier |
+| limit | int | 100 | Max entries (1-1000) |
+| offset | int | 0 | Pagination offset |
+
+**Response:**
+```json
+{
+  "entries": [
+    {
+      "timestamp": "2026-01-25T14:30:00Z",
+      "user_id": "uuid",
+      "action": "policy_created",
+      "policy_id": "uuid",
+      "table_identifier": "hr.employees.records",
+      "details": {}
+    }
+  ],
+  "total": 10
+}
+```
+
+### POST /data-policies/cache/invalidate
+Clear the Shield policy evaluation cache. Returns 204 No Content. Requires `shield:contributor`.
+
+---
+
+## Fusion Tables
+
+Fusion Tables buffer recent writes in a DuckDB hot tier and periodically compact them into Iceberg/Parquet files on S3. Requires `fusion_enabled` feature flag.
+
+### GET /api/fusion/health
+Check Fusion Tables module health.
+
+**Response:**
+```json
+{
+  "status": "healthy",
+  "database": "connected",
+  "feature_enabled": true
+}
+```
+
+### POST /api/fusion/tables
+Create a Fusion Table backed by an existing Iceberg table.
+
+**Request:**
+```json
+{
+  "catalog": "baseball",
+  "namespace": "mlb",
+  "table_name": "batting",
+  "compaction_threshold_rows": 10000,
+  "compaction_threshold_bytes": 104857600
+}
+```
+
+**Response (201):** Full Fusion table object with `id`, `hot_tier_path`, `hot_row_count`, `hot_size_bytes`.
+
+**Errors:**
+- `404` - Iceberg table not found
+- `409` - Fusion table already exists for this Iceberg table
+
+### GET /api/fusion/tables
+List Fusion Tables with optional filters.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| catalog | string | null | Filter by catalog |
+| namespace | string | null | Filter by namespace |
+| page | int | 1 | Page number |
+| limit | int | 20 | Results per page (1-100) |
+
+**Response:**
+```json
+{
+  "tables": [
+    {
+      "id": "uuid",
+      "catalog": "baseball",
+      "namespace": "mlb",
+      "table_name": "batting",
+      "hot_row_count": 500,
+      "hot_size_bytes": 51200,
+      "compaction_threshold_rows": 10000,
+      "created_at": "2026-01-20T10:00:00Z"
+    }
+  ],
+  "total": 3,
+  "page": 1,
+  "limit": 20
+}
+```
+
+### GET /api/fusion/tables/{fusion_id}
+Get a Fusion Table by ID.
+
+### PATCH /api/fusion/tables/{fusion_id}
+Update compaction settings for a Fusion Table.
+
+**Request:**
+```json
+{
+  "compaction_threshold_rows": 50000,
+  "compaction_threshold_bytes": 209715200
+}
+```
+
+### DELETE /api/fusion/tables/{fusion_id}
+Delete a Fusion Table (removes DB record and DuckDB hot tier files).
+
+**Response:**
+```json
+{"success": true, "message": "Fusion table uuid deleted"}
+```
+
+### POST /api/fusion/tables/{fusion_id}/ingest
+Insert rows into the hot tier.
+
+**Request:**
+```json
+{
+  "rows": [
+    {"player_id": "abc123", "year": 2026, "hits": 150},
+    {"player_id": "def456", "year": 2026, "hits": 200}
+  ]
+}
+```
+
+**Response:**
+```json
+{
+  "rows_ingested": 2,
+  "hot_row_count": 502,
+  "hot_size_bytes": 52400
+}
+```
+
+### POST /api/fusion/tables/{fusion_id}/compact
+Trigger manual compaction of the hot tier into Iceberg.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| force | bool | false | Force compaction regardless of thresholds |
+
+**Response:**
+```json
+{
+  "success": true,
+  "rows_compacted": 500,
+  "files_written": 1,
+  "duration_ms": 1200
+}
+```
+
+### GET /api/fusion/tables/{fusion_id}/compactions
+Get compaction history for a Fusion Table.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| limit | int | 20 | Max entries (1-100) |
+
+**Response:** Array of compaction history items with `rows_compacted`, `duration_ms`, `status`, `created_at`.
+
+### POST /api/fusion/compaction/setup
+Create (or return existing) the global auto-compaction scheduled job. Idempotent.
+
+**Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| cron_expression | string | "*/5 * * * *" | Cron schedule for auto-compaction |
+
+**Response:**
+```json
+{
+  "created": true,
+  "job": {"id": "uuid", "name": "Fusion Auto-Compaction", "...": "..."},
+  "message": "Auto-compaction job created"
+}
+```
+
+### GET /api/fusion/tables/{catalog}/{namespace}/{table}/hot-data
+Return hot tier data as Arrow IPC stream bytes. Used by the Rust Flight server.
+
+**Response Headers:**
+| Header | Description |
+|--------|-------------|
+| `Content-Type` | `application/vnd.apache.arrow.stream` |
+| `X-Arrow-Row-Count` | Number of rows in the response |
+
+**Status Codes:**
+- `200` - Arrow IPC stream body
+- `204` - Hot tier is empty
+- `404` - Not a Fusion table
+
+---
+
+## Scheduler
+
+Job scheduling with cron expressions, worker pools, and execution tracking.
+
+### GET /scheduler/health
+Check Scheduler module health.
+
+**Response:**
+```json
+{
+  "status": "healthy",
+  "database": "connected",
+  "scheduler_state": "running",
+  "active_jobs": 5,
+  "pending_executions": 2
+}
+```
+
+### GET /scheduler/state
+Get scheduler running state.
+
+### POST /scheduler/pause
+Pause the scheduler (no new jobs will be triggered).
+
+### POST /scheduler/resume
+Resume the scheduler.
+
+### Jobs
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/scheduler/jobs` | List jobs with filters (type, status, tags, search) |
+| `POST` | `/scheduler/jobs` | Create a new job |
+| `GET` | `/scheduler/jobs/{job_id}` | Get job details |
+| `PUT` | `/scheduler/jobs/{job_id}` | Update job configuration |
+| `DELETE` | `/scheduler/jobs/{job_id}` | Delete a job |
+| `POST` | `/scheduler/jobs/{job_id}/enable` | Enable a job |
+| `POST` | `/scheduler/jobs/{job_id}/pause` | Pause a job |
+| `POST` | `/scheduler/jobs/{job_id}/disable` | Disable a job |
+| `POST` | `/scheduler/jobs/{job_id}/trigger` | Manually trigger a job execution |
+| `GET` | `/scheduler/jobs/{job_id}/executions` | Get execution history for a job |
+
+### Executions
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/scheduler/executions` | List all executions with filters |
+| `GET` | `/scheduler/executions/{execution_id}` | Get execution details |
+| `POST` | `/scheduler/executions/{execution_id}/cancel` | Cancel a running execution |
+
+### Worker Pools
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/scheduler/pools` | List worker pools |
+| `POST` | `/scheduler/pools` | Create a worker pool |
+| `GET` | `/scheduler/pools/{pool_id}` | Get pool details |
+| `PUT` | `/scheduler/pools/{pool_id}` | Update pool configuration |
+| `DELETE` | `/scheduler/pools/{pool_id}` | Delete a pool |
+| `GET` | `/scheduler/pools/{pool_id}/workers` | List workers in a pool |
+
+### Workers
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/scheduler/workers` | List active workers (connected to scheduler) |
+| `GET` | `/scheduler/workers/all` | List all workers across all pools |
+| `GET` | `/scheduler/workers/{worker_id}` | Get worker details |
+| `POST` | `/scheduler/workers/cleanup` | Clean up stale worker records |
+
+### Cron Utilities
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/scheduler/cron/validate` | Validate a cron expression |
+| `GET` | `/scheduler/cron/describe` | Get human-readable description of a cron expression |
+| `GET` | `/scheduler/cron/next` | Preview next N run times for a cron expression |
+
+### Ingestion Job Helpers
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `POST` | `/scheduler/jobs/ingestion/validate` | Validate ingestion job configuration |
+| `POST` | `/scheduler/jobs/ingestion/test` | Test an ingestion job (dry run) |
+
+---
+
+## Iceberg REST Catalog
+
+Apache Iceberg REST Catalog API at `/v1/{prefix}`. Used by the Rust Flight server and external tools (Trino, Spark) to interact with the catalog. See the [Iceberg REST Catalog Spec](https://iceberg.apache.org/spec/#rest-catalog).
+
+**Authentication:** All endpoints except `GET /v1/config` require a Bearer token when auth is enabled.
+
+### GET /v1/config
+Get catalog configuration. First endpoint clients call to discover capabilities.
+
+**Response:**
+```json
+{
+  "defaults": {},
+  "overrides": {}
+}
+```
+
+### Namespace Endpoints
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/v1/{prefix}/namespaces` | List namespaces (supports `parent`, `pageToken`, `pageSize` params) |
+| `POST` | `/v1/{prefix}/namespaces` | Create a namespace |
+| `GET` | `/v1/{prefix}/namespaces/{ns}` | Get namespace properties |
+| `HEAD` | `/v1/{prefix}/namespaces/{ns}` | Check if namespace exists (204/404) |
+| `DELETE` | `/v1/{prefix}/namespaces/{ns}` | Drop namespace (must be empty) |
+| `POST` | `/v1/{prefix}/namespaces/{ns}/properties` | Update namespace properties |
+
+**Namespace Format:** Components separated by `.` (dot notation) or `%1F` (Iceberg spec unit separator). Example: `baseball.mlb` or `baseball%1Fmlb`.
+
+### Table Endpoints
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/v1/{prefix}/namespaces/{ns}/tables` | List tables in namespace |
+| `GET` | `/v1/{prefix}/namespaces/{ns}/tables/{table}` | Load table metadata + S3 credentials |
+| `HEAD` | `/v1/{prefix}/namespaces/{ns}/tables/{table}` | Check if table exists (204/404) |
+| `DELETE` | `/v1/{prefix}/namespaces/{ns}/tables/{table}` | Drop table (supports `purgeRequested` param) |
+| `POST` | `/v1/{prefix}/namespaces/{ns}/tables/{table}` | Commit table update (501 - not yet implemented) |
+| `POST` | `/v1/{prefix}/tables/rename` | Rename a table |
+
+### Load Table Response
+
+The `GET .../tables/{table}` endpoint is critical for Rust Flight integration. It returns S3 credentials in the `config` field:
+
+```json
+{
+  "metadata-location": "s3://bucket/warehouse/ns/table/metadata/v2.metadata.json",
+  "metadata": {
+    "format-version": 2,
+    "table-uuid": "uuid",
+    "location": "s3://bucket/warehouse/ns/table",
+    "schemas": [{"schema-id": 0, "fields": [...]}],
+    "current-schema-id": 0,
+    "snapshots": [...]
+  },
+  "config": {
+    "s3.endpoint": "http://minio:9000",
+    "s3.region": "us-east-1",
+    "s3.access-key-id": "resolved-from-storage_buckets",
+    "s3.secret-access-key": "decrypted-credential"
+  }
+}
+```
+
+**Query Parameters:**
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| snapshots | string | "all" | Snapshot mode: `all` (full history) or `refs` (branches/tags only) |
+
+**Caching:** Table metadata (without credentials) is cached in Valkey for 30 seconds. S3 credentials are resolved fresh on every request.
+
+---
+
+## Configuration (V2)
+
+Database-backed configuration with version history and feature flags. See [Configuration Guide](./configuration.md) for full details.
+
+### Configuration CRUD
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/config/v2` | List all configurations |
+| `POST` | `/config/v2` | Create a configuration |
+| `GET` | `/config/v2/{key}` | Get configuration value |
+| `PUT` | `/config/v2/{key}` | Update configuration |
+| `DELETE` | `/config/v2/{key}` | Delete configuration |
+
+### Status & Debugging
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/config/v2/status` | System status (DB health, cache stats) |
+| `GET` | `/config/v2/status/sources` | Show where each config value came from (database/environment/default) |
+| `POST` | `/config/v2/reload` | Invalidate configuration cache |
+
+### History & Rollback
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/config/v2/{key}/history` | Get version history for a config key |
+| `POST` | `/config/v2/{key}/rollback` | Rollback config to a previous version |
+
+### Feature Flags
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/config/v2/flags` | List all feature flags |
+| `POST` | `/config/v2/flags` | Create a feature flag |
+| `GET` | `/config/v2/flags/{key}` | Get flag details |
+| `PUT` | `/config/v2/flags/{key}` | Update flag |
+| `POST` | `/config/v2/flags/{key}/toggle` | Toggle flag on/off |
+| `DELETE` | `/config/v2/flags/{key}` | Delete flag |
 

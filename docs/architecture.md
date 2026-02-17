@@ -47,6 +47,8 @@
 | **Grafana** | catalyst-grafana | 3001 | Metrics visualization |
 | **Node Exporter** | catalyst-node-exporter | 9100 | Host metrics exporter |
 | **Terminal** | catalyst-terminal | 7681 (internal) | Browser-based shell with Claude CLI |
+| **Shield** | catalyst-shield | 8818 | Data policy engine (Go microservice) |
+| **Rust Flight** | catalyst-flight-rust | 8816 (gRPC), 8817 (HTTP) | High-performance Arrow Flight + DataFusion |
 | **MinIO** | - | 9000/9001 | S3-compatible storage (optional, external S3 supported) |
 
 ## Database Architecture
@@ -85,6 +87,7 @@ Stores **ALL platform and application data**:
 | **BI/Insights** | `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions` |
 | **Gists** | `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars` |
 | **Scheduler** | `scheduled_jobs`, `job_executions`, `worker_pools` |
+| **Data Policies** | `data_policies`, `policy_principals`, `policy_audit_log` |
 | **Reactors** | `reactors`, `workloads` |
 
 ```bash
@@ -153,12 +156,214 @@ APP_DB_PASSWORD=supabase_secret
 | Claude CLI | AI-assisted shell for data operations |
 | Debian bookworm-slim | Container base image with bash, curl, jq, python3, git, ripgrep |
 
+### Rust Data Plane
+| Technology | Version | Purpose |
+|------------|---------|---------|
+| Arrow Flight | - | gRPC-based data transport protocol |
+| DataFusion | - | SQL query engine for Parquet files |
+| iceberg-rust | - | REST Catalog client |
+| tokio | - | Async runtime |
+| tonic | - | gRPC framework |
+| object_store | - | S3 Parquet file access |
+
+### Shield (Data Policy Engine)
+| Technology | Version | Purpose |
+|------------|---------|---------|
+| Go | 1.24 | Shield microservice language |
+| chi | v5 | HTTP router |
+| pgx | v5 | PostgreSQL driver |
+| golang-jwt | v5 | JWT validation |
+
 ### Monitoring
 | Technology | Purpose |
 |------------|---------|
 | Prometheus | Metrics collection |
 | Grafana | Metrics visualization |
 | Node Exporter | Hardware/OS metrics |
+
+## Shield Microservice
+
+Shield is a standalone Go microservice that enforces data access policies, column masking, and row-level filtering. It runs on port 8818 and is called by the Rust Flight server during query execution.
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    Rust Flight Server (:8816)                     │
+│                                                                   │
+│  SQL Query → Extract Tables → POST /evaluate → Apply Policies    │
+└──────────────────────────────┬────────────────────────────────────┘
+                               │ HTTP (port 8818)
+                               ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     Shield (:8818)                                │
+│                                                                   │
+│  ┌──────────────┐  ┌──────────────┐  ┌───────────────────────┐  │
+│  │   Policy     │  │   Masking    │  │   Row Filter          │  │
+│  │   Evaluator  │  │   Engine     │  │   Engine              │  │
+│  │              │  │              │  │                       │  │
+│  │  - access    │  │  - redact    │  │  - WHERE injection   │  │
+│  │  - deny      │  │  - hash     │  │  - variable subst.   │  │
+│  │  - priority  │  │  - nullify  │  │  - ${user.id}        │  │
+│  │              │  │  - partial  │  │  - ${user.groups}    │  │
+│  └──────────────┘  └──────────────┘  └───────────────────────┘  │
+│                                                                   │
+│  ┌──────────────┐  ┌──────────────┐  ┌───────────────────────┐  │
+│  │  LRU Cache   │  │  Audit Log   │  │   JWT Middleware      │  │
+│  │  (3 caches)  │  │  (buffered)  │  │   (HMAC)              │  │
+│  └──────────────┘  └──────────────┘  └───────────────────────┘  │
+└──────────────────────────────┬────────────────────────────────────┘
+                               │ psycopg/pgx
+                               ▼
+┌─────────────────────────────────────────────────────────────────┐
+│              Supabase PostgreSQL (:5433)                          │
+│     data_policies, policy_principals, policy_audit_log           │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Policy Types
+
+| Type | Purpose | Effect |
+|------|---------|--------|
+| **Access** | Allow or deny table access | `allow` / `deny` (deny-overrides) |
+| **Masking** | Obscure column values post-query | `redact`, `hash`, `nullify`, `partial` |
+| **Row Filter** | Restrict visible rows per user | WHERE clause injection with variable substitution |
+
+### Masking Functions
+
+| Function | Output | Description |
+|----------|--------|-------------|
+| `redact` | `"***"` | Replaces all non-null values |
+| `hash` | `"a1b2c3..."` | SHA-256 with configurable length (1-64) and salt |
+| `nullify` | `NULL` | Replaces all values, preserves original data type |
+| `partial` | `"****5678"` | Shows last N characters, masks rest |
+
+### Fail-Open Architecture
+
+Shield itself returns errors to callers on failure. The **Rust Flight ShieldClient** implements fail-open: if Shield is unreachable or returns an error, queries proceed with no masking or row filters applied. This prevents Shield outages from blocking all queries.
+
+### Caching
+
+Three independent in-memory LRU caches with configurable TTL (default: 300 seconds):
+- **Access cache** - evaluation results per user+groups+table
+- **Masking cache** - masking directives per user+groups+table
+- **Row filter cache** - row filter directives per user+groups+table
+
+Each cache holds up to 10,000 entries. All three are invalidated on any policy create/update/delete.
+
+### Audit Logging
+
+Policy evaluations are logged asynchronously to the `policy_audit_log` table in the Supabase database. Entries are batched (default: 50) and flushed every 5 seconds.
+
+## Rust Flight Data Plane
+
+The Rust-based Arrow Flight server provides high-performance query execution using DataFusion. It communicates with the Python API's Iceberg REST Catalog to discover tables and obtain S3 credentials.
+
+### Query Flow with Shield Integration
+
+```
+1. Parse SQL → extract catalog.namespace.table references
+2. If Shield enabled + user JWT present:
+   a. Extract user_id, user_groups, is_super_admin from JWT
+   b. POST to Shield /evaluate with table list
+   c. Denied tables → return error
+   d. Collect masking + row filter directives
+3. Apply row filters PRE-query (inject WHERE subqueries)
+4. Transform SQL (dot notation → underscores for DataFusion)
+5. Register tables via REST Catalog → S3 credentials → Parquet
+6. Execute query via DataFusion
+7. Apply column masking POST-query to result batches
+8. Stream results back to client
+```
+
+### Shield Client Configuration
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SHIELD_URL` | `http://localhost:8818` | Shield service URL |
+| `SHIELD_ENABLED` | `false` | Enable policy evaluation |
+
+## Valkey (Distributed State)
+
+Valkey is a Redis-compatible in-memory data store (Linux Foundation fork) used for distributed state management across API workers.
+
+### Feature Areas
+
+| Feature | Valkey DB | Toggle | Description |
+|---------|-----------|--------|-------------|
+| Rate Limiting | 0 | `VALKEY_RATE_LIMIT_ENABLED` | Sliding window rate limits shared across workers |
+| Circuit Breakers | 0 | `VALKEY_CIRCUIT_BREAKER_ENABLED` | Distributed circuit breaker state |
+| Event Hub | 1 | `event_hub_enabled` (feature flag) | Valkey Streams for real-time event publishing |
+| Sessions | 0 | `VALKEY_SESSION_ENABLED` | Distributed sessions (future) |
+| Cache | 0 | `VALKEY_CACHE_ENABLED` | Query result caching (future) |
+
+### Event Hub Streams
+
+The Event Hub uses Valkey Streams (DB 1) for real-time event publishing. There are 10 platform event streams:
+
+| Stream | Events |
+|--------|--------|
+| `events:catalog` | Namespace/table create, drop, update |
+| `events:schema` | Column add, drop, rename, type changes |
+| `events:ingestion` | File/API ingestion start, complete, error |
+| `events:query` | Query execute, CTAS operations |
+| `events:auth` | Login, logout, permission changes |
+| `events:config` | Config/flag create, update, delete, toggle |
+| `events:storage` | Bucket create, update, delete |
+| `events:wrangling` | Session start, operation execute, save |
+| `events:scheduler` | Job create, execute, complete, error |
+| `events:system` | Health changes, service start/stop |
+
+See [Event Hub Guide](event-hub.md) for consumer development patterns.
+
+### Circuit Breaker State Machine
+
+```
+CLOSED ──[failures >= threshold within window]──► OPEN
+                                                    │
+OPEN ────[elapsed >= recovery_timeout]───────► HALF_OPEN
+                                                    │
+HALF_OPEN ──[successes >= threshold]─────────► CLOSED
+HALF_OPEN ──[any failure]────────────────────► OPEN
+```
+
+Default configuration: 5 failures within 60s opens the circuit, 30s recovery timeout, 3 consecutive successes to close. All state is coordinated via Valkey hash keys (`circuit:<name>`).
+
+### Graceful Degradation
+
+When Valkey is unavailable, all features fall back to in-memory implementations:
+- Rate limits become per-worker (not shared across uvicorn workers)
+- Circuit breakers use local process state
+- Event Hub events are silently dropped
+- Health endpoint reports Valkey as degraded (not unhealthy)
+
+## Terminal Service
+
+The Terminal provides a browser-based shell with Claude CLI integration, accessible from the UI.
+
+### Architecture
+
+```
+┌──────────────┐     ┌────────────────────┐     ┌────────────────────┐
+│   Browser    │     │   Python API       │     │  Terminal          │
+│   xterm.js   │────►│   WebSocket Proxy  │────►│  ttyd (7681)      │
+│              │     │   (:8000)          │     │  + Claude CLI      │
+└──────────────┘     └────────────────────┘     └────────────────────┘
+```
+
+- **ttyd 1.7.7**: WebSocket-based terminal server with `--once` flag (each connection gets a fresh bash process)
+- **Claude CLI**: `@anthropic-ai/claude-code` installed globally for AI-assisted data operations
+- **Auth**: JWT validated by API proxy (not by ttyd). Terminal access requires `super_admin` role when auth is enabled.
+- **Secrets**: `ANTHROPIC_API_KEY` mounted as Docker secret file (not environment variable) to prevent exposure via `env` command
+
+### Container Security
+
+| Setting | Value |
+|---------|-------|
+| `security_opt` | `no-new-privileges:true` |
+| `cap_drop` | ALL |
+| `cap_add` | CHOWN, SETUID, SETGID |
+| Memory limit | 1GB (256MB reserved) |
+| CPU limit | 1.0 (0.25 reserved) |
+| User | Non-root `catalyst` (uid 1000) |
 
 ## S3 Storage Configuration
 
@@ -311,6 +516,21 @@ SUPABASE_JWT_SECRET=your-secret-here
 │   ├── src/components/      # React components
 │   ├── src/lib/             # API clients
 │   └── src/types/           # TypeScript types
+├── shield/                  # Go microservice for data policies (port 8818)
+│   ├── main.go              # Entry point, HTTP server
+│   ├── config/              # Environment configuration
+│   ├── api/                 # Route handlers and JWT middleware
+│   ├── engine/              # Policy evaluator, masking, row filters, caches
+│   ├── models/              # Data models
+│   └── store/               # PostgreSQL persistence and audit log
+├── rust-flight/             # Rust Flight server (port 8816/8817)
+│   ├── src/main.rs          # Entry point
+│   ├── src/config.rs        # Environment configuration
+│   ├── src/catalog/         # REST Catalog client
+│   ├── src/flight/          # Flight server + JWT auth
+│   ├── src/policy/          # Shield client and models
+│   ├── src/query/           # DataFusion query executor
+│   └── src/storage/         # S3 object store config
 ├── terminal/                # Terminal working directory (mounted in container)
 │   ├── CLAUDE.md            # Claude CLI context (API docs, examples)
 │   ├── scripts/             # Pre-built helper scripts
@@ -349,7 +569,7 @@ SUPABASE_JWT_SECRET=your-secret-here
 - Feature toggles: `VALKEY_RATE_LIMIT_ENABLED`, `VALKEY_CIRCUIT_BREAKER_ENABLED`
 
 **Rate Limiting:**
-- Sliding window algorithm (60 requests/minute, 1000 requests/hour per IP/user)
+- Sliding window algorithm (300 requests/minute, 3000 requests/hour per IP/user)
 - Atomic operations via Lua scripts in Valkey
 - Headers: `X-RateLimit-Limit-Minute`, `X-RateLimit-Remaining-Minute`, etc.
 

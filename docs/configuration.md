@@ -896,7 +896,226 @@ psql -h localhost -p 5433 -U supabase -d supabase -c "\dt"
 
 ---
 
-## 10. File Reference (Configuration)
+## 10. Valkey Configuration
+
+Valkey is a Redis-compatible in-memory data store used for distributed state management. It is configured via the `ValkeyConfig` dataclass in `config/settings.py`.
+
+### 10.1 Connection Settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `VALKEY_HOST` | `localhost` | Server hostname |
+| `VALKEY_PORT` | `6379` | Server port |
+| `VALKEY_DB` | `0` | Database number (0-15) |
+| `VALKEY_PASSWORD` | *(empty)* | Authentication password (optional) |
+| `VALKEY_MAX_CONNECTIONS` | `20` | Connection pool max size |
+
+Additional hardcoded connection parameters:
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| `socket_timeout` | 5.0s | Timeout for socket operations |
+| `socket_connect_timeout` | 5.0s | Timeout for initial connection |
+| `retry_on_timeout` | `true` | Auto-retry on timeout errors |
+| `decode_responses` | `true` | Return strings instead of bytes |
+
+### 10.2 Feature Toggles
+
+Feature toggles allow gradual rollout of Valkey-backed features. When a feature toggle is disabled, the corresponding feature falls back to an in-memory implementation.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `VALKEY_ENABLED` | `true` | Master switch for all Valkey features |
+| `VALKEY_RATE_LIMIT_ENABLED` | `true` | Distributed rate limiting |
+| `VALKEY_CIRCUIT_BREAKER_ENABLED` | `true` | Distributed circuit breaker state |
+| `VALKEY_SESSION_ENABLED` | `false` | Distributed sessions (future) |
+| `VALKEY_CACHE_ENABLED` | `false` | Query result caching (future) |
+
+### 10.3 TTL Settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `VALKEY_SESSION_TTL` | `1800` (30 min) | Session storage TTL in seconds |
+| `VALKEY_CACHE_TTL` | `300` (5 min) | Cache TTL in seconds |
+| `VALKEY_RATE_LIMIT_WINDOW` | `60` (1 min) | Rate limit window in seconds |
+
+### 10.4 Key Patterns
+
+Valkey keys follow these patterns across features:
+
+| Use Case | Key Pattern | Example |
+|----------|-------------|---------|
+| Rate limit (minute) | `ratelimit:minute:<key>` | `ratelimit:minute:user:abc123` |
+| Rate limit (hour) | `ratelimit:hour:<key>` | `ratelimit:hour:ip:192.168.1.1` |
+| Circuit breaker | `circuit:<name>` | `circuit:database` |
+| Login failures | `login_lockout:failures:<email>` | `login_lockout:failures:user@example.com` |
+| Login lock | `login_lockout:lock:<email>` | `login_lockout:lock:user@example.com` |
+| Event Hub streams | `events:<stream>` | `events:catalog` (DB 1) |
+
+**Source:** `core/valkey_client.py`
+
+---
+
+## 11. Rate Limiting Configuration
+
+The API rate limiting middleware enforces per-user/IP request limits using a sliding window algorithm. When Valkey is available, limits are shared across all API workers. Otherwise, in-memory per-worker limits are used.
+
+### 11.1 Default Limits
+
+| Limit | Value | Scope |
+|-------|-------|-------|
+| Requests per minute | 300 | Per user ID (authenticated) or IP (unauthenticated) |
+| Requests per hour | 3000 | Per user ID (authenticated) or IP (unauthenticated) |
+
+### 11.2 Sliding Window Algorithm
+
+**Valkey-backed (distributed):** Uses sorted sets with an atomic Lua script that:
+1. Removes entries outside the time window (`ZREMRANGEBYSCORE`)
+2. Counts current entries (`ZCARD`)
+3. If under limit: adds entry with timestamp (`ZADD`) and sets TTL (`EXPIRE`)
+4. If at limit: computes `retry_after` from the oldest entry
+
+**In-memory fallback:** Stores request timestamps in Python lists per key. Limits are per-worker only (not shared across uvicorn workers). Cleanup runs every 1000 requests.
+
+### 11.3 Response Headers
+
+Every allowed response includes rate limit headers:
+
+| Header | Description |
+|--------|-------------|
+| `X-RateLimit-Limit-Minute` | Configured limit per minute |
+| `X-RateLimit-Limit-Hour` | Configured limit per hour |
+| `X-RateLimit-Remaining-Minute` | Remaining requests this minute |
+| `X-RateLimit-Remaining-Hour` | Remaining requests this hour |
+
+Rejection responses (HTTP 429) also include:
+
+| Header | Description |
+|--------|-------------|
+| `Retry-After` | Seconds until the rate limit resets |
+| `X-RateLimit-Reset` | Unix timestamp when the limit resets |
+
+### 11.4 Excluded Endpoints
+
+These endpoints bypass rate limiting entirely:
+
+| Endpoint | Method |
+|----------|--------|
+| `/health` | All |
+| `/metrics` | All |
+| `/docs` | All |
+| `/openapi.json` | All |
+| `/redoc` | All |
+| `/auth/status` | All |
+| `/auth/sync` | All |
+| `/auth/me` | All |
+| `/infrastructure/status` | GET only |
+| `/infrastructure/stacks` | GET only |
+| `/infrastructure/containers` | GET only |
+| `/config/v2/flags` | GET only |
+
+OPTIONS (preflight) requests are also excluded.
+
+**Source:** `api/middleware/rate_limit.py`
+
+See also: [Authentication - Rate Limiting](authentication.md#rate-limiting)
+
+---
+
+## 12. Circuit Breaker Configuration
+
+Circuit breakers prevent cascade failures to downstream services (e.g., databases). Configuration is via environment variables read at instantiation time.
+
+### 12.1 Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CIRCUIT_FAILURE_THRESHOLD` | `5` | Failures within window before circuit opens |
+| `CIRCUIT_RECOVERY_TIMEOUT` | `30` | Seconds in OPEN state before transitioning to HALF_OPEN |
+| `CIRCUIT_SUCCESS_THRESHOLD` | `3` | Consecutive successes in HALF_OPEN before closing |
+| `CIRCUIT_FAILURE_WINDOW` | `60` | Time window (seconds) for counting failures |
+
+### 12.2 State Transitions
+
+```
+CLOSED ──[failures >= failure_threshold within failure_window]──► OPEN
+OPEN ────[elapsed >= recovery_timeout]──────────────────────────► HALF_OPEN
+HALF_OPEN ──[successes >= success_threshold]────────────────────► CLOSED
+HALF_OPEN ──[any failure]───────────────────────────────────────► OPEN
+```
+
+**Behavior details:**
+- **CLOSED → OPEN**: Failure count resets if time since last failure exceeds `failure_window`
+- **OPEN → HALF_OPEN**: Checked on every `allow_request()` call
+- **HALF_OPEN → CLOSED**: After `success_threshold` consecutive successes
+- **CLOSED on success**: Resets `failure_count` to 0
+
+### 12.3 Distributed State (Valkey)
+
+When `VALKEY_CIRCUIT_BREAKER_ENABLED=true` and Valkey is reachable, circuit breaker state is stored in Valkey hash keys:
+
+| Hash Key | Fields | TTL |
+|----------|--------|-----|
+| `circuit:<name>` | `state`, `failures`, `successes`, `opened_at` | `recovery_timeout * 2` |
+
+When Valkey is unavailable, the distributed breaker returns `CLOSED` (fail-open, allows requests to proceed) and falls back to in-memory state.
+
+### 12.4 Status Response
+
+```json
+{
+  "name": "database",
+  "state": "closed",
+  "failure_count": 0,
+  "success_count": 0,
+  "retry_after": null,
+  "distributed": true,
+  "config": {
+    "failure_threshold": 5,
+    "recovery_timeout": 30,
+    "success_threshold": 3
+  }
+}
+```
+
+**Source:** `core/circuit_breaker.py`
+
+See also: [Architecture - Circuit Breaker State Machine](architecture.md#circuit-breaker-state-machine)
+
+---
+
+## 13. Shield Configuration
+
+Shield is the Go-based data policy engine. See [Architecture - Shield Microservice](architecture.md#shield-microservice) for details.
+
+### 13.1 Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DATABASE_URL` | `postgres://postgres:postgres@localhost:5433/postgres` | PostgreSQL connection (Supabase App DB) |
+| `PORT` | `8818` | Shield HTTP service port |
+| `CACHE_TTL` | `300` | Policy cache TTL in seconds (5 minutes) |
+| `SUPABASE_JWT_SECRET` | *(required)* | JWT secret for management API auth |
+| `AUDIT_BATCH_SIZE` | `50` | Audit log entries to batch before flushing |
+| `AUDIT_FLUSH_SECONDS` | `5` | Maximum seconds between audit batch flushes |
+| `MASKING_HASH_SALT` | `catalyst-default-salt` | Salt for hash masking function |
+
+### 13.2 Rust Flight Shield Client
+
+The Rust Flight server connects to Shield via HTTP. Configuration:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SHIELD_URL` | `http://localhost:8818` | Shield service URL |
+| `SHIELD_ENABLED` | `false` | Enable policy evaluation in query path |
+
+When `SHIELD_ENABLED=false`, the Rust Flight server executes queries without policy evaluation.
+
+**Source:** `shield/config/config.go`, `rust-flight/src/config.rs`
+
+---
+
+## 14. File Reference
 
 ### Backend Files
 

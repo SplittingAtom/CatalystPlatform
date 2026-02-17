@@ -658,7 +658,7 @@ Personal API keys allow users to create their own keys for automation and script
 - Rate limited: 60 req/min, 1000 req/hour
 - Audit logged: create, rotate, revoke, expire events
 
-See [Personal API Keys Guide](./personal-api-keys.md) for usage details.
+For full details on creating, rotating, and managing personal API keys, see [Personal API Keys Guide](./personal-api-keys.md).
 
 ### Using API Keys
 
@@ -675,3 +675,140 @@ Or for service accounts:
 curl http://192.168.1.18:8000/tables \
   -H "X-API-Key: sk_live_xxxxxxxxxxxx"
 ```
+
+---
+
+## Rate Limiting
+
+All API endpoints are rate limited using a sliding window algorithm. Rate limits are enforced per authenticated user (by user ID) or per IP address (for unauthenticated requests).
+
+### Default Limits
+
+| Limit | Value |
+|-------|-------|
+| Requests per minute | 300 |
+| Requests per hour | 3000 |
+
+### Response Headers
+
+Every response includes rate limit information:
+
+| Header | Description |
+|--------|-------------|
+| `X-RateLimit-Limit-Minute` | Configured limit per minute |
+| `X-RateLimit-Limit-Hour` | Configured limit per hour |
+| `X-RateLimit-Remaining-Minute` | Remaining requests this minute |
+| `X-RateLimit-Remaining-Hour` | Remaining requests this hour |
+
+### Rate Limit Exceeded (HTTP 429)
+
+When rate limits are exceeded, the API returns:
+
+```json
+{
+  "detail": "Rate limit exceeded. Please slow down.",
+  "retry_after": 45
+}
+```
+
+With headers:
+- `Retry-After: 45` (seconds until reset)
+- `X-RateLimit-Reset: 1706184000` (Unix timestamp)
+
+### Excluded Endpoints
+
+The following endpoints are never rate limited:
+
+- `GET /health`, `GET /metrics`, `GET /docs`, `GET /openapi.json`, `GET /redoc`
+- `GET /auth/status`, `GET /auth/sync`, `GET /auth/me`
+- `GET /infrastructure/status`, `GET /infrastructure/stacks`, `GET /infrastructure/containers`
+- `GET /config/v2/flags`
+- All `OPTIONS` (CORS preflight) requests
+
+### Implementation
+
+Rate limits use Valkey (when available) for distributed enforcement across all API workers. When Valkey is unavailable, in-memory per-worker limits are used as a fallback.
+
+See [Configuration - Rate Limiting](configuration.md#11-rate-limiting-configuration) for detailed configuration options.
+
+---
+
+## Progressive Account Lockout
+
+Catalyst implements progressive account lockout to protect against brute-force login attacks. Failed login attempts are tracked per email address, and accounts are temporarily locked after repeated failures.
+
+### Lockout Thresholds
+
+| Consecutive Failures | Lockout Duration |
+|---------------------|------------------|
+| 5 | 1 minute |
+| 10 | 5 minutes |
+| 20 | 1 hour |
+
+The highest matching threshold applies. For example, 12 consecutive failures triggers a 5-minute lockout.
+
+### Login Rate Limits
+
+In addition to global API rate limiting, login endpoints have their own stricter limits:
+
+| Scope | Limit |
+|-------|-------|
+| Per email address | 5 requests/minute |
+| Per IP address | 5 requests/minute |
+
+### How It Works
+
+1. **Failed login**: Failure count is incremented for the email address
+2. **Threshold check**: If failures reach a threshold, a lock is set with the corresponding duration
+3. **Subsequent attempts**: Return HTTP 429 with `Retry-After` header showing seconds remaining
+4. **Successful login**: Resets failure count and clears any active lock
+
+### Response on Lockout
+
+```
+HTTP/1.1 429 Too Many Requests
+Retry-After: 300
+
+{
+  "detail": "Account temporarily locked due to repeated failed attempts."
+}
+```
+
+### Distributed Tracking
+
+Lockout state is tracked in Valkey when available (using atomic Lua scripts for consistency). When Valkey is unavailable, in-memory tracking is used per worker, with a cap of 10,000 entries and cleanup every 100 operations.
+
+**Valkey keys:**
+- `login_lockout:failures:<email>` - integer failure count (TTL: 1 hour)
+- `login_lockout:lock:<email>` - presence indicates lock (TTL: lockout duration)
+
+**Source:** `api/routes/auth.py`
+
+---
+
+## Data Policies (Shield)
+
+When the Shield microservice is enabled, column masking and row filtering policies are enforced on queries executed via the Rust Flight data plane. This provides an additional layer of data security beyond GBAC module permissions.
+
+### Column Masking
+
+Policies can mask specific columns using one of four functions:
+- **Redact**: Replace values with `"***"`
+- **Hash**: SHA-256 hash with configurable length and salt
+- **Nullify**: Replace values with NULL
+- **Partial**: Show last N characters only
+
+### Row-Level Filtering
+
+Policies can restrict visible rows per user using SQL expressions with variable substitution:
+- `${user.id}` - Current user's ID
+- `${user.email}` - Current user's email
+- `${user.groups}` - User's group IDs (as SQL IN list)
+
+### Scope
+
+Data policies are only enforced on queries routed through the **Rust Flight** backend (DataFusion). Queries via the DuckDB backend do not pass through Shield.
+
+Super admins bypass all policy evaluation.
+
+See [Architecture - Shield Microservice](architecture.md#shield-microservice) for implementation details and configuration.
