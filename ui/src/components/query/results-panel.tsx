@@ -22,6 +22,10 @@ import {
   Eye,
   BarChart3,
   Table2,
+  X,
+  Group,
+  Filter,
+  ArrowDownUp,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -46,10 +50,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { type PaginatedQueryResult, type QueryResult, executeSqlPaginated } from "@/lib/api";
 import { ColumnStatsPopover } from "./column-stats-popover";
 import { ChartView } from "./chart-view";
 import type { ResultViewMode, InlineChartConfig } from "./query-tab-types";
+import type { ColumnAction } from "@/lib/sql-modifier";
 
 interface ResultsPanelProps {
   result: PaginatedQueryResult | QueryResult | null;
@@ -64,6 +75,7 @@ interface ResultsPanelProps {
   chartConfig?: InlineChartConfig;
   onViewModeChange?: (mode: ResultViewMode) => void;
   onChartConfigChange?: (config: InlineChartConfig) => void;
+  onColumnAction?: (action: ColumnAction, columnName: string, columnType: string) => void;
 }
 
 interface SortState {
@@ -90,6 +102,7 @@ export function ResultsPanel({
   chartConfig,
   onViewModeChange,
   onChartConfigChange,
+  onColumnAction,
 }: ResultsPanelProps) {
   const [sort, setSort] = useState<SortState>({ column: null, direction: "asc" });
   const [page, setPage] = useState(0);
@@ -494,40 +507,72 @@ export function ResultsPanel({
                 <TooltipProvider>
                 <thead>
                   <tr className="border-b">
-                    {activeResult.schema.map((col) => (
-                      <th
-                        key={col.name}
-                        className="px-3 py-1.5 text-left font-medium whitespace-nowrap sticky top-0 bg-card cursor-pointer hover:bg-muted/50 select-none"
-                        onClick={() => handleSort(col.name)}
-                      >
-                        <div className="flex items-center gap-1">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span>{col.name}</span>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom">
-                              <span className="font-mono text-xs">{col.type}</span>
-                            </TooltipContent>
-                          </Tooltip>
-                          {currentSql && (
-                            <ColumnStatsPopover
-                              columnName={col.name}
-                              columnType={col.type}
-                              sql={currentSql}
-                            />
-                          )}
-                          {sort.column === col.name ? (
-                            sort.direction === "asc" ? (
-                              <ChevronUp className="h-3 w-3 text-primary" />
+                    {activeResult.schema.map((col) => {
+                      const headerContent = (
+                        <th
+                          key={col.name}
+                          className="px-3 py-1.5 text-left font-medium whitespace-nowrap sticky top-0 bg-card cursor-pointer hover:bg-muted/50 select-none"
+                          onClick={() => handleSort(col.name)}
+                        >
+                          <div className="flex items-center gap-1">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span>{col.name}</span>
+                              </TooltipTrigger>
+                              <TooltipContent side="bottom">
+                                <span className="font-mono text-xs">{col.type}</span>
+                              </TooltipContent>
+                            </Tooltip>
+                            {currentSql && (
+                              <ColumnStatsPopover
+                                columnName={col.name}
+                                columnType={col.type}
+                                sql={currentSql}
+                              />
+                            )}
+                            {sort.column === col.name ? (
+                              sort.direction === "asc" ? (
+                                <ChevronUp className="h-3 w-3 text-primary" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3 text-primary" />
+                              )
                             ) : (
-                              <ChevronDown className="h-3 w-3 text-primary" />
-                            )
-                          ) : (
-                            <ChevronsUpDown className="h-3 w-3 text-muted-foreground/50" />
-                          )}
-                        </div>
-                      </th>
-                    ))}
+                              <ChevronsUpDown className="h-3 w-3 text-muted-foreground/50" />
+                            )}
+                          </div>
+                        </th>
+                      );
+
+                      if (!onColumnAction || !currentSql) {
+                        return headerContent;
+                      }
+
+                      return (
+                        <ContextMenu key={col.name}>
+                          <ContextMenuTrigger asChild>
+                            {headerContent}
+                          </ContextMenuTrigger>
+                          <ContextMenuContent>
+                            <ContextMenuItem onClick={() => onColumnAction("remove", col.name, col.type)}>
+                              <X className="h-3.5 w-3.5 mr-2" />
+                              Remove column
+                            </ContextMenuItem>
+                            <ContextMenuItem onClick={() => onColumnAction("groupBy", col.name, col.type)}>
+                              <Group className="h-3.5 w-3.5 mr-2" />
+                              Add to GROUP BY
+                            </ContextMenuItem>
+                            <ContextMenuItem onClick={() => onColumnAction("where", col.name, col.type)}>
+                              <Filter className="h-3.5 w-3.5 mr-2" />
+                              Add to WHERE
+                            </ContextMenuItem>
+                            <ContextMenuItem onClick={() => onColumnAction("orderBy", col.name, col.type)}>
+                              <ArrowDownUp className="h-3.5 w-3.5 mr-2" />
+                              Add to ORDER BY
+                            </ContextMenuItem>
+                          </ContextMenuContent>
+                        </ContextMenu>
+                      );
+                    })}
                   </tr>
                 </thead>
                 </TooltipProvider>

@@ -25,6 +25,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { tokyoNight } from "./tokyo-night-theme";
 import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
 import { findStatementAtCursor } from "@/lib/sql-split";
+import { removeColumnFromSelect, addToGroupBy, addToWhere, addToOrderBy, extractTableRef, type ColumnAction } from "@/lib/sql-modifier";
 import { useTheme } from "next-themes";
 import { ApiHintButton } from "@/components/shared/api-hint";
 import type { ResultViewMode, InlineChartConfig } from "./query-tab-types";
@@ -493,9 +494,9 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     return stmt?.text ?? doc.trim();
   }
 
-  async function handleExecute() {
+  async function handleExecute(explicitSql?: string) {
     if (loading) return;
-    const sqlToExecute = getExecutableSql();
+    const sqlToExecute = explicitSql ?? getExecutableSql();
     if (!sqlToExecute) return;
 
     setLoading(true);
@@ -553,6 +554,55 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     }
 
     setLoading(false);
+  }
+
+  function handleColumnAction(action: ColumnAction, columnName: string, columnType: string) {
+    if (!currentSql || loading) return;
+
+    // Qualify column names with the table reference from the FROM clause
+    const tableRef = extractTableRef(currentSql);
+    const qualifiedName = tableRef ? `${tableRef}.${columnName}` : columnName;
+
+    const allColumns = result?.schema?.map((c) =>
+      tableRef ? `${tableRef}.${c.name}` : c.name
+    ) ?? [];
+
+    let modified: string | null = null;
+
+    switch (action) {
+      case "remove":
+        modified = removeColumnFromSelect(currentSql, columnName, allColumns);
+        if (modified === null) {
+          toast.error("Cannot remove the last column from SELECT");
+          return;
+        }
+        break;
+      case "groupBy":
+        modified = addToGroupBy(currentSql, qualifiedName);
+        break;
+      case "where":
+        modified = addToWhere(currentSql, qualifiedName, columnType);
+        break;
+      case "orderBy":
+        modified = addToOrderBy(currentSql, qualifiedName);
+        break;
+    }
+
+    if (!modified || modified === currentSql) return;
+
+    // Update the editor content
+    setSqlValue(modified);
+    onSqlChange?.(modified);
+
+    if (editorRef.current) {
+      const view = editorRef.current;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: modified },
+      });
+    }
+
+    // Re-execute with modified SQL
+    handleExecute(modified);
   }
 
   // Format SQL query
@@ -938,7 +988,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
                 })}
               />
               <Button
-                onClick={handleExecute}
+                onClick={() => handleExecute()}
                 disabled={!sqlValue.trim() || loading}
                 size="sm"
               >
@@ -1023,6 +1073,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         chartConfig={chartConfig}
         onViewModeChange={setViewMode}
         onChartConfigChange={setChartConfig}
+        onColumnAction={result ? handleColumnAction : undefined}
       />
       </div>
 
