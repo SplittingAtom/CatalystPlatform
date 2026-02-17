@@ -193,6 +193,7 @@ def extract_token(request: Request) -> Optional[str]:
     Checks:
     1. Authorization header (Bearer token)
     2. Cookie (sb-access-token)
+    3. Query parameter (token) - used by EventSource/SSE
 
     Args:
         request: Starlette request object
@@ -207,6 +208,11 @@ def extract_token(request: Request) -> Optional[str]:
 
     # Try cookie
     token = request.cookies.get("sb-access-token")
+    if token:
+        return token
+
+    # Try query parameter (used by EventSource/SSE which cannot send headers)
+    token = request.query_params.get("token")
     if token:
         return token
 

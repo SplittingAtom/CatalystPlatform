@@ -288,18 +288,8 @@ async def event_hub_sse(
     from core.event_hub import get_event_hub
     from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
 
-    # Resolve user from token query param or request state
+    # Resolve user from request state (middleware handles token query param auth)
     user = _get_user(request)
-    if token:
-        try:
-            from api.middleware.auth import _decode_jwt_token, _resolve_user_from_payload
-            payload = _decode_jwt_token(token)
-            if payload:
-                resolved = await _resolve_user_from_payload(payload)
-                if resolved:
-                    user = resolved
-        except Exception:
-            pass
 
     stream_list = [s.strip() for s in streams.split(",") if s.strip()]
     type_filter = set(event_types.split(",")) if event_types else None
