@@ -23,7 +23,7 @@ export const STORAGE_KEYS = {
 // ============================================================================
 
 export const SQL_EDITOR = {
-  DEFAULT_HEIGHT: 200,
+  DEFAULT_HEIGHT: 150,
   MIN_HEIGHT: 100,
   MAX_HEIGHT: 600,
 } as const;

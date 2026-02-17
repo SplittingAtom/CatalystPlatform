@@ -985,11 +985,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
               }}
             />
           </div>
-          <p className="text-xs text-muted-foreground mt-2">
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Enter</kbd> execute selected text or query at cursor (separated by <code className="text-[10px]">;</code>),{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+F</kbd> format,{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Space</kbd> autocomplete,{" "}
-            <kbd className="px-1 py-0.5 bg-muted rounded text-[10px]">Ctrl+Shift+.</kbd> column picker
+          <p className="text-[10px] text-muted-foreground/60 mt-1 leading-tight">
+            <kbd className="px-0.5 bg-muted rounded">Ctrl+Enter</kbd> run, <kbd className="px-0.5 bg-muted rounded">Ctrl+Shift+F</kbd> format, <kbd className="px-0.5 bg-muted rounded">Ctrl+Space</kbd> autocomplete, <kbd className="px-0.5 bg-muted rounded">Ctrl+Shift+.</kbd> columns
           </p>
         </CardContent>
       </Card>

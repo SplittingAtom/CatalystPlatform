@@ -497,7 +497,7 @@ export function ResultsPanel({
                     {activeResult.schema.map((col) => (
                       <th
                         key={col.name}
-                        className="px-3 py-2 text-left font-medium whitespace-nowrap sticky top-0 bg-card cursor-pointer hover:bg-muted/50 select-none"
+                        className="px-3 py-1.5 text-left font-medium whitespace-nowrap sticky top-0 bg-card cursor-pointer hover:bg-muted/50 select-none"
                         onClick={() => handleSort(col.name)}
                       >
                         <div className="flex items-center gap-1">
@@ -541,7 +541,7 @@ export function ResultsPanel({
                           return (
                             <td
                               key={col.name}
-                              className={`px-3 py-2 font-mono text-xs whitespace-nowrap ${
+                              className={`px-3 py-1 font-mono text-xs whitespace-nowrap ${
                                 isNull ? "text-muted-foreground italic" : ""
                               }`}
                             >
