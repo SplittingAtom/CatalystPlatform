@@ -12,13 +12,17 @@ Key responsibilities:
 
 import base64
 import logging
+import re
 from typing import Any, Optional
+from uuid import UUID
 
 from config.settings import get_app_db_uri, get_settings
 from core.catalog import Catalog
 from models.iceberg_rest import (
     CatalogConfigResponse,
     CreateNamespaceRequest,
+    CreateTableRequest,
+    CreateViewRequest,
     IcebergNestedField,
     IcebergPartitionField,
     IcebergPartitionSpec,
@@ -73,6 +77,7 @@ class IcebergRestAdapter:
         """
         self._catalog = catalog
         self._storage_repo = None
+        self._views_repo = None
 
     @property
     def catalog(self) -> Catalog:
@@ -171,11 +176,19 @@ class IcebergRestAdapter:
                 "DELETE /v1/{prefix}/namespaces/{namespace}",
                 "POST /v1/{prefix}/namespaces/{namespace}/properties",
                 "GET /v1/{prefix}/namespaces/{namespace}/tables",
+                "POST /v1/{prefix}/namespaces/{namespace}/tables",
                 "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "POST /v1/{prefix}/tables/rename",
+                "GET /v1/{prefix}/namespaces/{namespace}/views",
+                "POST /v1/{prefix}/namespaces/{namespace}/views",
+                "GET /v1/{prefix}/namespaces/{namespace}/views/{view}",
+                "POST /v1/{prefix}/namespaces/{namespace}/views/{view}",
+                "DELETE /v1/{prefix}/namespaces/{namespace}/views/{view}",
+                "HEAD /v1/{prefix}/namespaces/{namespace}/views/{view}",
+                "POST /v1/{prefix}/views/rename",
             ],
         )
 
@@ -398,6 +411,180 @@ class IcebergRestAdapter:
         namespace_name = ".".join(namespace)
         table_identifier = f"{namespace_name}.{table}"
         return self.catalog.table_exists(table_identifier)
+
+    def create_table(
+        self, namespace: list[str], request: CreateTableRequest
+    ) -> dict:
+        """Create a new table via the Iceberg REST Catalog protocol.
+
+        Args:
+            namespace: Namespace as list of strings
+            request: CreateTableRequest with name, schema, partition spec, etc.
+
+        Returns:
+            Dict matching LoadTableResult format (metadata-location, metadata, config)
+
+        Raises:
+            ValueError: If validation fails, namespace missing, table exists, or stage-create
+        """
+        namespace_name = ".".join(namespace)
+        table_name = request.name
+
+        # Validate table name
+        if not re.match(r"^[a-z][a-z0-9_]*$", table_name):
+            raise ValueError(
+                f"Invalid table name '{table_name}': must be lowercase, "
+                "start with a letter, and contain only letters, numbers, underscores"
+            )
+
+        # Check namespace exists
+        if not self.namespace_exists(namespace):
+            raise ValueError(f"Namespace not found: {namespace_name}")
+
+        # Check table doesn't already exist
+        table_identifier = f"{namespace_name}.{table_name}"
+        if self.catalog.table_exists(table_identifier):
+            raise ValueError(f"Table already exists: {table_identifier}")
+
+        # Stage-create not yet supported
+        if request.stage_create:
+            raise ValueError("stage-create")
+
+        # Convert Iceberg REST schema to PyIceberg Schema
+        schema = self._parse_iceberg_schema_to_pyiceberg(request.schema_)
+
+        # Parse partition spec if provided
+        partition_spec = None
+        if request.partition_spec and request.partition_spec.fields:
+            partition_spec = self._parse_partition_spec(
+                request.partition_spec, schema
+            )
+
+        # Determine tier from namespace properties
+        props = self.catalog.get_namespace_properties(namespace_name)
+        tier_name = props.get("quality", "bronze").lower()
+        try:
+            tier = StorageTier(tier_name)
+        except ValueError:
+            tier = StorageTier.BRONZE
+
+        target_catalog = self.catalog.get_catalog_for_tier(tier, namespace_name)
+
+        # Build table properties
+        properties = dict(request.properties) if request.properties else {}
+
+        # Create the table
+        create_kwargs: dict[str, Any] = {
+            "identifier": table_identifier,
+            "schema": schema,
+            "properties": properties,
+        }
+        if partition_spec:
+            create_kwargs["partition_spec"] = partition_spec
+
+        try:
+            target_catalog.create_table(**create_kwargs)
+            self.catalog._cache_invalidate()
+        except Exception as e:
+            raise ValueError(f"Failed to create table: {e}") from e
+
+        logger.info(f"Created table {table_identifier}")
+
+        # Return the full table metadata (same format as loadTable)
+        return self.load_table_as_dict(namespace, table_name)
+
+    def _parse_iceberg_schema_to_pyiceberg(self, iceberg_schema: IcebergSchema):
+        """Convert an Iceberg REST Schema to a PyIceberg Schema.
+
+        Args:
+            iceberg_schema: IcebergSchema from the REST request
+
+        Returns:
+            PyIceberg Schema instance
+        """
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import NestedField
+        from core.catalog import TYPE_MAP
+
+        fields = []
+        for field in iceberg_schema.fields:
+            type_str = field.type if isinstance(field.type, str) else field.type.type
+            iceberg_type = TYPE_MAP.get(type_str.lower())
+            if iceberg_type is None:
+                raise ValueError(f"Unsupported field type: {type_str}")
+            fields.append(
+                NestedField(
+                    field_id=field.id,
+                    name=field.name,
+                    field_type=iceberg_type,
+                    required=field.required,
+                )
+            )
+        return Schema(*fields)
+
+    def _parse_partition_spec(self, spec, schema):
+        """Convert Iceberg REST partition spec to PyIceberg PartitionSpec.
+
+        Args:
+            spec: IcebergPartitionSpec from the REST request
+            schema: PyIceberg Schema (for field ID validation)
+
+        Returns:
+            PyIceberg PartitionSpec
+        """
+        from pyiceberg.partitioning import PartitionField as PyPartitionField, PartitionSpec
+        from pyiceberg.transforms import (
+            BucketTransform,
+            DayTransform,
+            HourTransform,
+            IdentityTransform,
+            MonthTransform,
+            TruncateTransform,
+            VoidTransform,
+            YearTransform,
+        )
+
+        partition_fields = []
+        for pf in spec.fields:
+            transform_str = pf.transform.lower()
+
+            if transform_str == "identity":
+                transform = IdentityTransform()
+            elif transform_str == "year":
+                transform = YearTransform()
+            elif transform_str == "month":
+                transform = MonthTransform()
+            elif transform_str == "day":
+                transform = DayTransform()
+            elif transform_str == "hour":
+                transform = HourTransform()
+            elif transform_str == "void":
+                transform = VoidTransform()
+            elif transform_str.startswith("bucket["):
+                try:
+                    n = int(transform_str.split("[")[1].rstrip("]"))
+                except ValueError:
+                    raise ValueError(f"Invalid bucket count in transform: {pf.transform}")
+                transform = BucketTransform(n)
+            elif transform_str.startswith("truncate["):
+                try:
+                    w = int(transform_str.split("[")[1].rstrip("]"))
+                except ValueError:
+                    raise ValueError(f"Invalid truncate width in transform: {pf.transform}")
+                transform = TruncateTransform(w)
+            else:
+                raise ValueError(f"Unsupported partition transform: {pf.transform}")
+
+            partition_fields.append(
+                PyPartitionField(
+                    source_id=pf.source_id,
+                    field_id=pf.field_id,
+                    transform=transform,
+                    name=pf.name,
+                )
+            )
+
+        return PartitionSpec(*partition_fields)
 
     def load_table(self, namespace: list[str], table: str) -> LoadTableResponse:
         """Load table metadata including S3 credentials.
@@ -840,3 +1027,459 @@ class IcebergRestAdapter:
             logger.info(f"Renamed table {source_id} -> {dest_id}")
         except Exception as e:
             raise ValueError(f"Failed to rename table: {e}") from e
+
+    # =========================================================================
+    # View Operations (Iceberg REST View Spec)
+    # =========================================================================
+
+    def _get_views_repository(self):
+        """Lazy-load the views repository."""
+        if self._views_repo is None:
+            from config.settings import get_catalog_db_uri
+
+            db_uri = get_catalog_db_uri()
+            if db_uri:
+                from core.views_repository import ViewsRepository
+
+                self._views_repo = ViewsRepository(db_uri)
+        return self._views_repo
+
+    def _view_to_iceberg_dict(self, view, version_history=None) -> dict:
+        """Convert a Catalyst View to Iceberg ViewMetadata dict.
+
+        Args:
+            view: Catalyst View model instance
+            version_history: Optional ViewVersionHistory for full version list
+
+        Returns:
+            Dict matching IcebergViewMetadata JSON structure
+        """
+        # Build schemas from view schema
+        schemas = []
+        if view.schema_:
+            fields = [
+                {
+                    "id": f.id,
+                    "name": f.name,
+                    "required": f.required,
+                    "type": f.type,
+                    **({"doc": f.doc} if f.doc else {}),
+                }
+                for f in view.schema_
+            ]
+            schemas.append({
+                "type": "struct",
+                "schema-id": 0,
+                "fields": fields,
+            })
+        else:
+            schemas.append({
+                "type": "struct",
+                "schema-id": 0,
+                "fields": [],
+            })
+
+        # Build versions list
+        versions = []
+        version_log = []
+
+        if version_history and version_history.versions:
+            for v in version_history.versions:
+                ts_ms = int(v.created_at.timestamp() * 1000)
+                versions.append({
+                    "version-id": v.version_id,
+                    "timestamp-ms": ts_ms,
+                    "schema-id": 0,  # Single schema entry at index 0
+                    "summary": {"operation": v.change_type.value},
+                    "representations": [
+                        {"type": "sql", "sql": v.sql, "dialect": "duckdb"}
+                    ],
+                    "default-catalog": view.catalog,
+                    "default-namespace": [view.catalog, view.namespace],
+                })
+                version_log.append({
+                    "version-id": v.version_id,
+                    "timestamp-ms": ts_ms,
+                })
+        else:
+            # Single version from view itself
+            ts_ms = int(view.created_at.timestamp() * 1000)
+            versions.append({
+                "version-id": view.version,
+                "timestamp-ms": ts_ms,
+                "schema-id": 0,
+                "summary": {"operation": "create"},
+                "representations": [
+                    {"type": "sql", "sql": view.sql, "dialect": "duckdb"}
+                ],
+                "default-catalog": view.catalog,
+                "default-namespace": [view.catalog, view.namespace],
+            })
+            version_log.append({
+                "version-id": view.version,
+                "timestamp-ms": ts_ms,
+            })
+
+        # Build properties
+        properties = {}
+        if view.description:
+            properties["comment"] = view.description
+        if view.tags:
+            properties["tags"] = ",".join(t.name for t in view.tags)
+
+        return {
+            "view-uuid": str(view.view_uuid),
+            "format-version": 1,
+            "location": f"catalyst://views/{view.view_uuid}",
+            "current-version-id": view.version,
+            "versions": versions,
+            "version-log": version_log,
+            "schemas": schemas,
+            "properties": properties,
+        }
+
+    def list_views(
+        self,
+        namespace: list[str],
+        page_token: Optional[str] = None,
+        page_size: Optional[int] = None,
+    ) -> ListTablesResponse:
+        """List views in a namespace.
+
+        Args:
+            namespace: Namespace as list of strings (e.g., ["baseball", "mlb"])
+            page_token: Base64-encoded offset for pagination
+            page_size: Maximum number of results to return
+
+        Returns:
+            ListTablesResponse with view identifiers
+        """
+        # Namespace format: [catalog, ns] -> catalog="baseball", ns="mlb"
+        if len(namespace) < 2:
+            return ListTablesResponse(identifiers=[], next_page_token=None)
+
+        catalog_name = namespace[0]
+        ns_name = ".".join(namespace[1:])
+
+        # System UUID for unauthenticated requests
+        system_uuid = UUID("00000000-0000-0000-0000-000000000000")
+
+        repo = self._get_views_repository()
+        if not repo:
+            return ListTablesResponse(identifiers=[], next_page_token=None)
+
+        views = repo.list_views_in_namespace(catalog_name, ns_name, system_uuid)
+
+        identifiers = [
+            {"namespace": namespace, "name": v.name} for v in views
+        ]
+
+        # Apply pagination
+        next_token = None
+        if page_size is not None:
+            offset = _decode_page_token(page_token)
+            end = offset + page_size
+            if end < len(identifiers):
+                next_token = _encode_page_token(end)
+            identifiers = identifiers[offset:end]
+
+        return ListTablesResponse(
+            identifiers=identifiers, next_page_token=next_token
+        )
+
+    def create_view(
+        self,
+        namespace: list[str],
+        request: CreateViewRequest,
+        owner_id: UUID,
+    ) -> dict:
+        """Create a new view via the Iceberg REST protocol.
+
+        Args:
+            namespace: Namespace as list of strings
+            request: CreateViewRequest with name, schema, view-version
+            owner_id: UUID of the creating user
+
+        Returns:
+            Dict matching LoadViewResponse format
+
+        Raises:
+            ValueError: If namespace invalid, view exists, or creation fails
+        """
+        if len(namespace) < 2:
+            raise ValueError("Namespace must have at least catalog and namespace components")
+
+        catalog_name = namespace[0]
+        ns_name = ".".join(namespace[1:])
+        view_name = request.name
+
+        # Validate view name
+        if not re.match(r"^[a-z][a-z0-9_]*$", view_name):
+            raise ValueError(
+                f"Invalid view name '{view_name}': must be lowercase, "
+                "start with a letter, and contain only letters, numbers, underscores"
+            )
+
+        repo = self._get_views_repository()
+        if not repo:
+            raise ValueError("Views repository not available")
+
+        # Check if view already exists
+        existing = repo.get_view_by_identifier(catalog_name, ns_name, view_name)
+        if existing:
+            raise ValueError(f"View already exists: {catalog_name}.{ns_name}.{view_name}")
+
+        # Extract SQL from view-version representations
+        sql = ""
+        if request.view_version and request.view_version.representations:
+            for rep in request.view_version.representations:
+                if rep.type == "sql":
+                    sql = rep.sql
+                    break
+
+        if not sql:
+            raise ValueError("View must have at least one SQL representation")
+
+        # Build ViewCreate
+        from models.views import ViewCreate, ViewVisibility
+
+        view_create = ViewCreate(
+            name=view_name,
+            catalog=catalog_name,
+            namespace=ns_name,
+            sql=sql,
+            description=request.properties.get("comment"),
+            visibility=ViewVisibility.PUBLIC,
+        )
+
+        # Infer schema fields from request schema
+        from models.views import ViewField
+
+        schema_fields = None
+        if request.schema_ and request.schema_.fields:
+            schema_fields = [
+                ViewField(
+                    id=f.id,
+                    name=f.name,
+                    type=f.type if isinstance(f.type, str) else f.type.type,
+                    required=f.required,
+                )
+                for f in request.schema_.fields
+            ]
+
+        view = repo.create_view(view_create, owner_id, schema=schema_fields)
+
+        # Convert to Iceberg format
+        metadata = self._view_to_iceberg_dict(view)
+
+        return {
+            "metadata-location": f"catalyst://views/{view.view_uuid}",
+            "metadata": metadata,
+            "config": {},
+        }
+
+    def load_view(self, namespace: list[str], view_name: str) -> dict:
+        """Load view metadata in Iceberg format.
+
+        Args:
+            namespace: Namespace as list of strings
+            view_name: View name
+
+        Returns:
+            Dict matching LoadViewResponse format
+
+        Raises:
+            ValueError: If view not found
+        """
+        if len(namespace) < 2:
+            raise ValueError("Namespace must have at least catalog and namespace components")
+
+        catalog_name = namespace[0]
+        ns_name = ".".join(namespace[1:])
+
+        repo = self._get_views_repository()
+        if not repo:
+            raise ValueError(f"View not found: {catalog_name}.{ns_name}.{view_name}")
+
+        view = repo.get_view_by_identifier(catalog_name, ns_name, view_name)
+        if not view:
+            raise ValueError(f"View not found: {catalog_name}.{ns_name}.{view_name}")
+
+        # Get version history for full metadata
+        version_history = repo.get_version_history(view.id)
+
+        metadata = self._view_to_iceberg_dict(view, version_history)
+
+        return {
+            "metadata-location": f"catalyst://views/{view.view_uuid}",
+            "metadata": metadata,
+            "config": {},
+        }
+
+    def replace_view(
+        self,
+        namespace: list[str],
+        view_name: str,
+        request: dict,
+        user_id: UUID,
+    ) -> dict:
+        """Replace a view (commit a new version).
+
+        Args:
+            namespace: Namespace as list of strings
+            view_name: View name
+            request: Raw request dict with updates
+            user_id: UUID of the updating user
+
+        Returns:
+            Dict matching LoadViewResponse format
+
+        Raises:
+            ValueError: If view not found
+        """
+        if len(namespace) < 2:
+            raise ValueError("Namespace must have at least catalog and namespace components")
+
+        catalog_name = namespace[0]
+        ns_name = ".".join(namespace[1:])
+
+        repo = self._get_views_repository()
+        if not repo:
+            raise ValueError(f"View not found: {catalog_name}.{ns_name}.{view_name}")
+
+        view = repo.get_view_by_identifier(catalog_name, ns_name, view_name)
+        if not view:
+            raise ValueError(f"View not found: {catalog_name}.{ns_name}.{view_name}")
+
+        # Extract SQL from updates (look for add-view-version)
+        new_sql = None
+        updates = request.get("updates", [])
+        for update in updates:
+            if update.get("action") == "add-view-version":
+                version_data = update.get("view-version", {})
+                for rep in version_data.get("representations", []):
+                    if rep.get("type") == "sql":
+                        new_sql = rep.get("sql")
+                        break
+
+        if not new_sql:
+            raise ValueError("No SQL representation found in update")
+
+        from models.views import ViewUpdate
+
+        view_update = ViewUpdate(sql=new_sql)
+        updated = repo.update_view(view.id, view_update, user_id)
+        if not updated:
+            raise ValueError(f"Failed to update view: {catalog_name}.{ns_name}.{view_name}")
+
+        version_history = repo.get_version_history(updated.id)
+        metadata = self._view_to_iceberg_dict(updated, version_history)
+
+        return {
+            "metadata-location": f"catalyst://views/{updated.view_uuid}",
+            "metadata": metadata,
+            "config": {},
+        }
+
+    def drop_view(
+        self, namespace: list[str], view_name: str, user_id: UUID
+    ) -> None:
+        """Drop a view.
+
+        Args:
+            namespace: Namespace as list of strings
+            view_name: View name
+            user_id: UUID of the requesting user
+
+        Raises:
+            ValueError: If view not found
+        """
+        if len(namespace) < 2:
+            raise ValueError("Namespace must have at least catalog and namespace components")
+
+        catalog_name = namespace[0]
+        ns_name = ".".join(namespace[1:])
+
+        repo = self._get_views_repository()
+        if not repo:
+            raise ValueError(f"View not found: {catalog_name}.{ns_name}.{view_name}")
+
+        view = repo.get_view_by_identifier(catalog_name, ns_name, view_name)
+        if not view:
+            raise ValueError(f"View not found: {catalog_name}.{ns_name}.{view_name}")
+
+        deleted = repo.delete_view(view.id, user_id)
+        if not deleted:
+            raise ValueError(f"Failed to delete view: {catalog_name}.{ns_name}.{view_name}")
+
+        logger.info(f"Dropped view {catalog_name}.{ns_name}.{view_name}")
+
+    def view_exists(self, namespace: list[str], view_name: str) -> bool:
+        """Check if a view exists.
+
+        Args:
+            namespace: Namespace as list of strings
+            view_name: View name
+
+        Returns:
+            True if view exists
+        """
+        if len(namespace) < 2:
+            return False
+
+        catalog_name = namespace[0]
+        ns_name = ".".join(namespace[1:])
+
+        repo = self._get_views_repository()
+        if not repo:
+            return False
+
+        view = repo.get_view_by_identifier(catalog_name, ns_name, view_name)
+        return view is not None
+
+    def rename_view(self, request: RenameTableRequest) -> None:
+        """Rename a view.
+
+        Args:
+            request: Source and destination identifiers (same format as RenameTableRequest)
+
+        Raises:
+            ValueError: If source not found or destination exists
+        """
+        source_ns = request.source["namespace"]
+        source_name = request.source["name"]
+        dest_ns = request.destination["namespace"]
+        dest_name = request.destination["name"]
+
+        # Validate destination name
+        if not re.match(r"^[a-z][a-z0-9_]*$", dest_name):
+            raise ValueError(
+                f"Invalid view name '{dest_name}': must be lowercase, "
+                "start with a letter, and contain only letters, numbers, underscores"
+            )
+
+        if len(source_ns) < 2 or len(dest_ns) < 2:
+            raise ValueError("Namespace must have at least catalog and namespace components")
+
+        repo = self._get_views_repository()
+        if not repo:
+            raise ValueError("Views repository not available")
+
+        source_catalog = source_ns[0]
+        source_namespace = ".".join(source_ns[1:])
+        dest_catalog = dest_ns[0]
+        dest_namespace = ".".join(dest_ns[1:])
+
+        success = repo.rename_view(
+            source_catalog, source_namespace, source_name,
+            dest_catalog, dest_namespace, dest_name,
+        )
+        if not success:
+            raise ValueError(
+                f"Failed to rename view: {source_catalog}.{source_namespace}.{source_name}"
+            )
+
+        logger.info(
+            f"Renamed view {source_catalog}.{source_namespace}.{source_name} -> "
+            f"{dest_catalog}.{dest_namespace}.{dest_name}"
+        )

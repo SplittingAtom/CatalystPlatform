@@ -429,5 +429,87 @@ class ReportMetricsRequest(BaseModel):
         populate_by_name = True
 
 
+# ============================================================================
+# Iceberg REST View Models (Iceberg View Spec)
+# ============================================================================
+
+
+class SQLViewRepresentation(BaseModel):
+    """SQL view representation per Iceberg View spec."""
+
+    type: str = "sql"
+    sql: str
+    dialect: str = "duckdb"
+
+
+class IcebergViewVersion(BaseModel):
+    """Iceberg view version."""
+
+    version_id: int = Field(alias="version-id")
+    timestamp_ms: int = Field(alias="timestamp-ms")
+    schema_id: int = Field(alias="schema-id")
+    summary: dict[str, str] = Field(default_factory=dict)
+    representations: list[SQLViewRepresentation]
+    default_catalog: Optional[str] = Field(default=None, alias="default-catalog")
+    default_namespace: Optional[list[str]] = Field(
+        default=None, alias="default-namespace"
+    )
+
+    class Config:
+        populate_by_name = True
+
+
+class ViewVersionLogEntry(BaseModel):
+    """Version log entry for a view."""
+
+    version_id: int = Field(alias="version-id")
+    timestamp_ms: int = Field(alias="timestamp-ms")
+
+    class Config:
+        populate_by_name = True
+
+
+class IcebergViewMetadata(BaseModel):
+    """Full Iceberg view metadata per View spec."""
+
+    view_uuid: str = Field(alias="view-uuid")
+    format_version: int = Field(default=1, alias="format-version")
+    location: str
+    current_version_id: int = Field(alias="current-version-id")
+    versions: list[IcebergViewVersion]
+    version_log: list[ViewVersionLogEntry] = Field(
+        default_factory=list, alias="version-log"
+    )
+    schemas: list[IcebergSchema]
+    properties: dict[str, str] = Field(default_factory=dict)
+
+    class Config:
+        populate_by_name = True
+
+
+class LoadViewResponse(BaseModel):
+    """Response for GET /v1/{prefix}/namespaces/{namespace}/views/{view}."""
+
+    metadata_location: str = Field(alias="metadata-location")
+    metadata: IcebergViewMetadata
+    config: dict[str, str] = Field(default_factory=dict)
+
+    class Config:
+        populate_by_name = True
+
+
+class CreateViewRequest(BaseModel):
+    """Request for POST /v1/{prefix}/namespaces/{namespace}/views."""
+
+    name: str
+    location: Optional[str] = None
+    schema_: IcebergSchema = Field(alias="schema")
+    view_version: IcebergViewVersion = Field(alias="view-version")
+    properties: dict[str, str] = Field(default_factory=dict)
+
+    class Config:
+        populate_by_name = True
+
+
 # Rebuild models to handle forward references
 IcebergFieldType.model_rebuild()

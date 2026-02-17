@@ -1,0 +1,491 @@
+"""Unit tests for Iceberg REST Catalog createTable endpoint.
+
+Tests cover:
+- Table name validation
+- Namespace not found → 404
+- Table already exists → 409
+- Stage-create → 501
+- Successful creation returns LoadTableResult format
+- Schema conversion (primitive types)
+- Partition spec parsing
+- Endpoint registered in GET /v1/config
+"""
+
+import json
+import re
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from core.iceberg_rest_adapter import IcebergRestAdapter
+from models.iceberg_rest import (
+    CreateTableRequest,
+    IcebergNestedField,
+    IcebergPartitionField,
+    IcebergPartitionSpec,
+    IcebergSchema,
+)
+
+
+# =============================================================================
+# Fixtures
+# =============================================================================
+
+
+class FakeField:
+    def __init__(self, field_id, name, required, field_type, doc=None):
+        self.field_id = field_id
+        self.name = name
+        self.required = required
+        self.field_type = field_type
+        self.doc = doc
+
+
+class FakeSchema:
+    def __init__(self, schema_id, fields, identifier_field_ids=None):
+        self.schema_id = schema_id
+        self.fields = fields
+        self.identifier_field_ids = identifier_field_ids or []
+
+
+class FakeTransform:
+    pass
+
+
+class FakePartitionSpec:
+    def __init__(self, spec_id, fields):
+        self.spec_id = spec_id
+        self.fields = fields
+
+
+class FakeSortOrder:
+    def __init__(self, order_id):
+        self.order_id = order_id
+
+
+class FakeSnapshotRefType:
+    def __init__(self, value):
+        self.value = value
+
+
+class FakeSnapshotRef:
+    def __init__(self, snapshot_id, ref_type="branch"):
+        self.snapshot_id = snapshot_id
+        self.snapshot_ref_type = FakeSnapshotRefType(ref_type)
+
+
+class FakeSnapshotSummary:
+    def __init__(self, operation="append"):
+        self.operation = operation
+
+
+class FakeSnapshot:
+    def __init__(self, snapshot_id, timestamp_ms, **kwargs):
+        self.snapshot_id = snapshot_id
+        self.timestamp_ms = timestamp_ms
+        self.parent_snapshot_id = kwargs.get("parent_snapshot_id")
+        self.sequence_number = kwargs.get("sequence_number")
+        self.manifest_list = kwargs.get("manifest_list")
+        self.summary = kwargs.get("summary", FakeSnapshotSummary())
+        self.schema_id = kwargs.get("schema_id")
+
+
+class FakeMetadata:
+    def __init__(self):
+        self.format_version = 2
+        self.table_uuid = "12345678-1234-1234-1234-123456789abc"
+        self.location = "s3://catalyst/warehouse/ns/test_table"
+        self.last_sequence_number = 1
+        self.last_updated_ms = 1700000000000
+        self.last_column_id = 3
+        self.current_schema_id = 0
+        self.default_spec_id = 0
+        self.last_partition_id = 999
+        self.default_sort_order_id = 0
+        self.properties = {}
+        self.current_snapshot_id = None
+        self.sort_orders = [FakeSortOrder(0)]
+        self._schemas = [
+            FakeSchema(0, [
+                FakeField(1, "id", True, "long"),
+                FakeField(2, "name", False, "string"),
+            ])
+        ]
+        self._specs = {0: FakePartitionSpec(0, [])}
+        self._snapshots = []
+        self.refs = None
+
+    @property
+    def schemas(self):
+        return self._schemas
+
+    def specs(self):
+        return self._specs
+
+
+class FakeIcebergTable:
+    def __init__(self, metadata=None):
+        self.metadata = metadata or FakeMetadata()
+        self.metadata_location = "s3://catalyst/warehouse/ns/test_table/metadata/v1.metadata.json"
+
+    def location(self):
+        return self.metadata.location
+
+    def snapshots(self):
+        return self.metadata._snapshots
+
+
+@pytest.fixture
+def adapter():
+    """Create an IcebergRestAdapter with mocked catalog and storage repo."""
+    mock_catalog = MagicMock()
+    a = IcebergRestAdapter(catalog=mock_catalog)
+
+    # Mock storage resolution
+    mock_storage_repo = MagicMock()
+    mock_storage_repo.resolve_bucket.return_value = None
+    a._storage_repo = mock_storage_repo
+    return a
+
+
+def _make_create_request(
+    name="test_table",
+    fields=None,
+    partition_spec=None,
+    stage_create=False,
+    properties=None,
+):
+    """Helper to build a CreateTableRequest."""
+    if fields is None:
+        fields = [
+            IcebergNestedField(id=1, name="id", required=True, type="long"),
+            IcebergNestedField(id=2, name="name", required=False, type="string"),
+        ]
+    schema = IcebergSchema(
+        schema_id=0,
+        fields=fields,
+    )
+    return CreateTableRequest(
+        name=name,
+        schema_=schema,
+        partition_spec=partition_spec,
+        stage_create=stage_create,
+        properties=properties or {},
+    )
+
+
+# =============================================================================
+# Name Validation Tests
+# =============================================================================
+
+
+class TestCreateTableNameValidation:
+    """Tests for table name validation in createTable."""
+
+    def test_reject_uppercase(self, adapter):
+        request = _make_create_request(name="MyTable")
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+
+        with pytest.raises(ValueError, match="Invalid table name"):
+            adapter.create_table(["baseball", "mlb"], request)
+
+    def test_reject_spaces(self, adapter):
+        request = _make_create_request(name="my table")
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+
+        with pytest.raises(ValueError, match="Invalid table name"):
+            adapter.create_table(["baseball", "mlb"], request)
+
+    def test_reject_number_at_start(self, adapter):
+        request = _make_create_request(name="1table")
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+
+        with pytest.raises(ValueError, match="Invalid table name"):
+            adapter.create_table(["baseball", "mlb"], request)
+
+    def test_accept_valid_name(self, adapter):
+        request = _make_create_request(name="valid_table_1")
+        # Make namespace exist but table not exist
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+        adapter.catalog.get_namespace_properties.return_value = {"quality": "bronze"}
+
+        fake_table = FakeIcebergTable()
+        mock_target = MagicMock()
+        adapter.catalog.get_catalog_for_tier.return_value = mock_target
+        adapter.catalog.get_table.return_value = fake_table
+
+        result = adapter.create_table(["baseball", "mlb"], request)
+        assert "metadata-location" in result
+        assert "metadata" in result
+
+
+# =============================================================================
+# Error Condition Tests
+# =============================================================================
+
+
+class TestCreateTableErrors:
+    """Tests for createTable error conditions."""
+
+    def test_namespace_not_found(self, adapter):
+        request = _make_create_request()
+        adapter.catalog.list_namespaces.return_value = []
+
+        with pytest.raises(ValueError, match="Namespace not found"):
+            adapter.create_table(["baseball", "mlb"], request)
+
+    def test_table_already_exists(self, adapter):
+        request = _make_create_request()
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = True
+
+        with pytest.raises(ValueError, match="already exists"):
+            adapter.create_table(["baseball", "mlb"], request)
+
+    def test_stage_create_returns_error(self, adapter):
+        request = _make_create_request(stage_create=True)
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+
+        with pytest.raises(ValueError, match="stage-create"):
+            adapter.create_table(["baseball", "mlb"], request)
+
+
+# =============================================================================
+# Schema Conversion Tests
+# =============================================================================
+
+
+class TestSchemaConversion:
+    """Tests for _parse_iceberg_schema_to_pyiceberg."""
+
+    def test_primitive_types(self, adapter):
+        fields = [
+            IcebergNestedField(id=1, name="str_col", required=True, type="string"),
+            IcebergNestedField(id=2, name="long_col", required=False, type="long"),
+            IcebergNestedField(id=3, name="int_col", required=True, type="int"),
+            IcebergNestedField(id=4, name="double_col", required=False, type="double"),
+            IcebergNestedField(id=5, name="float_col", required=False, type="float"),
+            IcebergNestedField(id=6, name="bool_col", required=True, type="boolean"),
+            IcebergNestedField(id=7, name="ts_col", required=False, type="timestamp"),
+            IcebergNestedField(id=8, name="date_col", required=False, type="date"),
+        ]
+        schema = IcebergSchema(schema_id=0, fields=fields)
+
+        result = adapter._parse_iceberg_schema_to_pyiceberg(schema)
+
+        assert len(result.fields) == 8
+        assert result.fields[0].name == "str_col"
+        assert result.fields[0].required is True
+        assert result.fields[1].name == "long_col"
+        assert result.fields[1].required is False
+
+    def test_unsupported_type_raises(self, adapter):
+        fields = [
+            IcebergNestedField(id=1, name="bad", required=True, type="unsupported_type"),
+        ]
+        schema = IcebergSchema(schema_id=0, fields=fields)
+
+        with pytest.raises(ValueError, match="Unsupported field type"):
+            adapter._parse_iceberg_schema_to_pyiceberg(schema)
+
+
+# =============================================================================
+# Partition Spec Tests
+# =============================================================================
+
+
+class TestPartitionSpecParsing:
+    """Tests for _parse_partition_spec."""
+
+    def _make_schema(self, adapter):
+        fields = [
+            IcebergNestedField(id=1, name="id", required=True, type="long"),
+            IcebergNestedField(id=2, name="date", required=True, type="date"),
+            IcebergNestedField(id=3, name="category", required=False, type="string"),
+        ]
+        schema = IcebergSchema(schema_id=0, fields=fields)
+        return adapter._parse_iceberg_schema_to_pyiceberg(schema)
+
+    def test_identity_transform(self, adapter):
+        pyschema = self._make_schema(adapter)
+        spec = IcebergPartitionSpec(
+            spec_id=0,
+            fields=[
+                IcebergPartitionField(
+                    field_id=1000, source_id=3, name="category", transform="identity"
+                ),
+            ],
+        )
+
+        result = adapter._parse_partition_spec(spec, pyschema)
+        assert len(result.fields) == 1
+        assert result.fields[0].name == "category"
+
+    def test_bucket_transform(self, adapter):
+        pyschema = self._make_schema(adapter)
+        spec = IcebergPartitionSpec(
+            spec_id=0,
+            fields=[
+                IcebergPartitionField(
+                    field_id=1000, source_id=1, name="id_bucket", transform="bucket[16]"
+                ),
+            ],
+        )
+
+        result = adapter._parse_partition_spec(spec, pyschema)
+        assert len(result.fields) == 1
+
+    def test_year_transform(self, adapter):
+        pyschema = self._make_schema(adapter)
+        spec = IcebergPartitionSpec(
+            spec_id=0,
+            fields=[
+                IcebergPartitionField(
+                    field_id=1000, source_id=2, name="date_year", transform="year"
+                ),
+            ],
+        )
+
+        result = adapter._parse_partition_spec(spec, pyschema)
+        assert len(result.fields) == 1
+
+    def test_truncate_transform(self, adapter):
+        pyschema = self._make_schema(adapter)
+        spec = IcebergPartitionSpec(
+            spec_id=0,
+            fields=[
+                IcebergPartitionField(
+                    field_id=1000, source_id=3, name="cat_trunc", transform="truncate[4]"
+                ),
+            ],
+        )
+
+        result = adapter._parse_partition_spec(spec, pyschema)
+        assert len(result.fields) == 1
+
+    def test_unsupported_transform_raises(self, adapter):
+        pyschema = self._make_schema(adapter)
+        spec = IcebergPartitionSpec(
+            spec_id=0,
+            fields=[
+                IcebergPartitionField(
+                    field_id=1000, source_id=1, name="bad", transform="custom_transform"
+                ),
+            ],
+        )
+
+        with pytest.raises(ValueError, match="Unsupported partition transform"):
+            adapter._parse_partition_spec(spec, pyschema)
+
+    def test_multiple_transforms(self, adapter):
+        pyschema = self._make_schema(adapter)
+        spec = IcebergPartitionSpec(
+            spec_id=0,
+            fields=[
+                IcebergPartitionField(
+                    field_id=1000, source_id=2, name="date_year", transform="year"
+                ),
+                IcebergPartitionField(
+                    field_id=1001, source_id=3, name="category", transform="identity"
+                ),
+            ],
+        )
+
+        result = adapter._parse_partition_spec(spec, pyschema)
+        assert len(result.fields) == 2
+
+
+# =============================================================================
+# Successful Creation Tests
+# =============================================================================
+
+
+class TestCreateTableSuccess:
+    """Tests for successful table creation."""
+
+    def test_returns_load_table_format(self, adapter):
+        request = _make_create_request()
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+        adapter.catalog.get_namespace_properties.return_value = {"quality": "gold"}
+
+        mock_target = MagicMock()
+        adapter.catalog.get_catalog_for_tier.return_value = mock_target
+
+        fake_table = FakeIcebergTable()
+        adapter.catalog.get_table.return_value = fake_table
+
+        result = adapter.create_table(["baseball", "mlb"], request)
+
+        assert "metadata-location" in result
+        assert "metadata" in result
+        assert "config" in result
+
+    def test_response_is_json_serializable(self, adapter):
+        request = _make_create_request()
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+        adapter.catalog.get_namespace_properties.return_value = {"quality": "bronze"}
+
+        mock_target = MagicMock()
+        adapter.catalog.get_catalog_for_tier.return_value = mock_target
+
+        fake_table = FakeIcebergTable()
+        adapter.catalog.get_table.return_value = fake_table
+
+        result = adapter.create_table(["baseball", "mlb"], request)
+        json_str = json.dumps(result)
+        parsed = json.loads(json_str)
+        assert "metadata-location" in parsed
+
+    def test_calls_catalog_create_table(self, adapter):
+        request = _make_create_request()
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+        adapter.catalog.get_namespace_properties.return_value = {"quality": "gold"}
+
+        mock_target = MagicMock()
+        adapter.catalog.get_catalog_for_tier.return_value = mock_target
+
+        fake_table = FakeIcebergTable()
+        adapter.catalog.get_table.return_value = fake_table
+
+        adapter.create_table(["baseball", "mlb"], request)
+
+        mock_target.create_table.assert_called_once()
+        call_kwargs = mock_target.create_table.call_args
+        assert call_kwargs.kwargs["identifier"] == "baseball.mlb.test_table"
+
+    def test_properties_passed_through(self, adapter):
+        request = _make_create_request(properties={"owner": "test", "custom": "val"})
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+        adapter.catalog.get_namespace_properties.return_value = {"quality": "bronze"}
+
+        mock_target = MagicMock()
+        adapter.catalog.get_catalog_for_tier.return_value = mock_target
+
+        fake_table = FakeIcebergTable()
+        adapter.catalog.get_table.return_value = fake_table
+
+        adapter.create_table(["baseball", "mlb"], request)
+
+        call_kwargs = mock_target.create_table.call_args.kwargs
+        assert call_kwargs["properties"]["owner"] == "test"
+        assert call_kwargs["properties"]["custom"] == "val"
+
+
+# =============================================================================
+# Config Endpoint Tests
+# =============================================================================
+
+
+class TestCreateTableInConfig:
+    """Test that createTable endpoint appears in /v1/config."""
+
+    def test_endpoint_in_config(self, adapter):
+        config = adapter.get_config()
+        endpoints = config.endpoints
+        assert "POST /v1/{prefix}/namespaces/{namespace}/tables" in endpoints
