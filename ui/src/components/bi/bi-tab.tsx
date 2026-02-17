@@ -5,7 +5,7 @@ import { Plus, LayoutDashboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DashboardList } from "./dashboard-list";
 import { DashboardEditorView } from "./editor";
-import { CreateDashboardDialog } from "./create-dashboard-dialog";
+import { InlineCreateDashboardCard } from "./inline-create-dashboard-card";
 import { DashboardSearch } from "./dashboard-search";
 import { listDashboards, deleteDashboard, duplicateDashboard, updateDashboard } from "@/lib/bi-api";
 import type { DashboardSummary } from "@/types/bi";
@@ -20,7 +20,7 @@ export function BiTab() {
   const [selectedDashboardId, setSelectedDashboardId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [isInlineCreating, setIsInlineCreating] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
   // Load dashboards
@@ -62,7 +62,7 @@ export function BiTab() {
 
   // Handle dashboard creation
   const handleDashboardCreated = (dashboardId: string) => {
-    setIsCreateDialogOpen(false);
+    setIsInlineCreating(false);
     loadDashboards();
     // Open the newly created dashboard
     setSelectedDashboardId(dashboardId);
@@ -135,7 +135,7 @@ export function BiTab() {
             placeholder="Search dashboards..."
           />
         </div>
-        <Button onClick={() => setIsCreateDialogOpen(true)}>
+        <Button onClick={() => setIsInlineCreating(true)} disabled={isInlineCreating}>
           <Plus className="h-4 w-4 mr-2" />
           New Dashboard
         </Button>
@@ -151,7 +151,7 @@ export function BiTab() {
           <div className="flex items-center justify-center h-64">
             <div className="text-destructive">{error}</div>
           </div>
-        ) : filteredDashboards.length === 0 ? (
+        ) : filteredDashboards.length === 0 && !isInlineCreating ? (
           <div className="flex flex-col items-center justify-center h-64 gap-4">
             <LayoutDashboard className="h-16 w-16 text-muted-foreground" />
             {searchQuery ? (
@@ -164,7 +164,7 @@ export function BiTab() {
             ) : (
               <>
                 <p className="text-muted-foreground">No dashboards yet</p>
-                <Button onClick={() => setIsCreateDialogOpen(true)}>
+                <Button onClick={() => setIsInlineCreating(true)}>
                   <Plus className="h-4 w-4 mr-2" />
                   Create Your First Dashboard
                 </Button>
@@ -178,16 +178,18 @@ export function BiTab() {
             onDelete={handleDeleteDashboard}
             onDuplicate={handleDuplicateDashboard}
             onToggleVisibility={handleToggleVisibility}
+            createCard={
+              isInlineCreating ? (
+                <InlineCreateDashboardCard
+                  onCreated={handleDashboardCreated}
+                  onCancel={() => setIsInlineCreating(false)}
+                />
+              ) : undefined
+            }
           />
         )}
       </div>
 
-      {/* Create Dialog */}
-      <CreateDashboardDialog
-        open={isCreateDialogOpen}
-        onOpenChange={setIsCreateDialogOpen}
-        onCreated={handleDashboardCreated}
-      />
     </div>
   );
 }

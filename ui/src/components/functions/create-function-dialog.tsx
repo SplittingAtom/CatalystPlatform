@@ -1,3 +1,8 @@
+/**
+ * @deprecated Use InlineCreateFunctionForm instead (inline-create-function-form.tsx).
+ * This modal dialog has been replaced by an inline form card in the function list.
+ * Kept for reference only.
+ */
 "use client";
 
 import { useState, useEffect } from "react";

@@ -157,7 +157,7 @@ export function ErdEditorDialog({
         const result = await getFullTableInfo(catalogName, namespaceName, name);
         if (!isMounted.current) return;
 
-        const schema = result.data
+        const schema = result.data?.schema
           ? result.data.schema.map((s) => ({
               field_id: s.field_id,
               name: s.name,
@@ -171,82 +171,87 @@ export function ErdEditorDialog({
             n.id === name ? { ...n, schema } : n
           );
 
-          // Auto-detect relationships
-          const newNode = updatedNodes.find((n) => n.id === name);
-          if (!newNode || schema.length === 0) return { ...prev, nodes: updatedNodes };
-
-          const detectionTable: JoinDetectionTable = {
-            id: name,
-            columns: schema,
-            tableName: name,
-          };
-
-          const existingDetectionTables: JoinDetectionTable[] = updatedNodes
-            .filter((n) => n.id !== name && n.schema.length > 0)
-            .map((n) => ({
-              id: n.id,
-              columns: n.schema,
-              tableName: n.id,
-            }));
-
-          const suggestions = detectAllJoinSuggestions(detectionTable, existingDetectionTables);
-          const newRels: ErdRelationship[] = [];
-
-          for (const suggestion of suggestions) {
-            if (suggestion.confidence === "high") {
-              // Check no duplicate relationship exists
-              const exists = prev.relationships.some(
-                (r) =>
-                  (r.source === suggestion.leftTableId &&
-                    r.sourceField === suggestion.leftColumn &&
-                    r.target === suggestion.rightTableId &&
-                    r.targetField === suggestion.rightColumn) ||
-                  (r.source === suggestion.rightTableId &&
-                    r.sourceField === suggestion.rightColumn &&
-                    r.target === suggestion.leftTableId &&
-                    r.targetField === suggestion.leftColumn)
-              );
-              if (!exists) {
-                newRels.push({
-                  id: `rel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                  source: suggestion.leftTableId,
-                  sourceField: suggestion.leftColumn,
-                  target: suggestion.rightTableId,
-                  targetField: suggestion.rightColumn,
-                  cardinality: "many-to-one",
-                });
-              }
-            } else if (suggestion.confidence === "medium") {
-              toast.info(`Suggested: ${suggestion.leftTableId}.${suggestion.leftColumn} → ${suggestion.rightTableId}.${suggestion.rightColumn}`, {
-                action: {
-                  label: "Add",
-                  onClick: () => {
-                    setState((s) => ({
-                      ...s,
-                      relationships: [
-                        ...s.relationships,
-                        {
-                          id: `rel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                          source: suggestion.leftTableId,
-                          sourceField: suggestion.leftColumn,
-                          target: suggestion.rightTableId,
-                          targetField: suggestion.rightColumn,
-                          cardinality: "many-to-one" as Cardinality,
-                        },
-                      ],
-                    }));
-                  },
-                },
-                duration: 8000,
-              });
-            }
+          if (schema.length === 0) {
+            return { ...prev, nodes: updatedNodes };
           }
 
-          return {
-            ...prev,
-            nodes: updatedNodes,
-            relationships: [...prev.relationships, ...newRels],
-          };
+          // Auto-detect relationships (errors here won't block schema update)
+          try {
+            const detectionTable: JoinDetectionTable = {
+              id: name,
+              columns: schema,
+              tableName: name,
+            };
+
+            const existingDetectionTables: JoinDetectionTable[] = updatedNodes
+              .filter((n) => n.id !== name && n.schema.length > 0)
+              .map((n) => ({
+                id: n.id,
+                columns: n.schema,
+                tableName: n.id,
+              }));
+
+            const suggestions = detectAllJoinSuggestions(detectionTable, existingDetectionTables);
+            const newRels: ErdRelationship[] = [];
+
+            for (const suggestion of suggestions) {
+              if (suggestion.confidence === "high") {
+                const exists = prev.relationships.some(
+                  (r) =>
+                    (r.source === suggestion.leftTableId &&
+                      r.sourceField === suggestion.leftColumn &&
+                      r.target === suggestion.rightTableId &&
+                      r.targetField === suggestion.rightColumn) ||
+                    (r.source === suggestion.rightTableId &&
+                      r.sourceField === suggestion.rightColumn &&
+                      r.target === suggestion.leftTableId &&
+                      r.targetField === suggestion.leftColumn)
+                );
+                if (!exists) {
+                  newRels.push({
+                    id: `rel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    source: suggestion.leftTableId,
+                    sourceField: suggestion.leftColumn,
+                    target: suggestion.rightTableId,
+                    targetField: suggestion.rightColumn,
+                    cardinality: "many-to-one",
+                  });
+                }
+              } else if (suggestion.confidence === "medium") {
+                toast.info(`Suggested: ${suggestion.leftTableId}.${suggestion.leftColumn} → ${suggestion.rightTableId}.${suggestion.rightColumn}`, {
+                  action: {
+                    label: "Add",
+                    onClick: () => {
+                      setState((s) => ({
+                        ...s,
+                        relationships: [
+                          ...s.relationships,
+                          {
+                            id: `rel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                            source: suggestion.leftTableId,
+                            sourceField: suggestion.leftColumn,
+                            target: suggestion.rightTableId,
+                            targetField: suggestion.rightColumn,
+                            cardinality: "many-to-one" as Cardinality,
+                          },
+                        ],
+                      }));
+                    },
+                  },
+                  duration: 8000,
+                });
+              }
+            }
+
+            return {
+              ...prev,
+              nodes: updatedNodes,
+              relationships: [...prev.relationships, ...newRels],
+            };
+          } catch {
+            // Join detection failed — still apply the schema update
+            return { ...prev, nodes: updatedNodes };
+          }
         });
       } catch {
         if (!isMounted.current) return;
@@ -274,12 +279,12 @@ export function ErdEditorDialog({
   // DnD handler
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
-    if (!over || over.id !== "erd-canvas") return;
+    if (!over) return;
 
     const data = active.data.current;
     if (!data) return;
 
-    // Sidebar item dropped on canvas
+    // Sidebar item dropped on canvas (accept canvas itself or any droppable within it)
     if (
       data.type === ERD_DRAG_TYPES.SIDEBAR_TABLE ||
       data.type === ERD_DRAG_TYPES.SIDEBAR_VIEW

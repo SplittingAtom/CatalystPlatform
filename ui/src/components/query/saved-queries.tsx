@@ -59,7 +59,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { SaveQueryDialog } from "./save-query-dialog";
+import { SaveQuerySheet } from "./save-query-sheet";
 import {
   listSqlGists,
   createGist,
@@ -544,8 +544,8 @@ export function SavedQueries({ onLoadQuery, currentSql }: SavedQueriesProps) {
         )}
       </ScrollArea>
 
-      {/* Save Query Dialog */}
-      <SaveQueryDialog
+      {/* Save Query Sheet */}
+      <SaveQuerySheet
         open={saveDialogOpen}
         onOpenChange={setSaveDialogOpen}
         onSave={handleSaveQuery}

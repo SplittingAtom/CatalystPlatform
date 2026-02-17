@@ -7,7 +7,6 @@ import { FunctionEditor } from "./function-editor";
 import { FunctionTester } from "./function-tester";
 import { FunctionResultDialog } from "./function-result-dialog";
 import { GistsPalette } from "./gists-palette";
-import { CreateFunctionDialog } from "./create-function-dialog";
 import { Code2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,15 +51,15 @@ export function FunctionsTab() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Inline creation trigger (from empty state button)
+  const [triggerCreate, setTriggerCreate] = useState(false);
+
   // Test/result state
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<FunctionInvokeResponse | null>(
     null
   );
   const [resultDialogOpen, setResultDialogOpen] = useState(false);
-
-  // Create dialog state
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
   // Fetch functions list
   const fetchFunctions = useCallback(async () => {
@@ -257,7 +256,12 @@ export function FunctionsTab() {
             onSelect={handleSelectFunction}
             onToggleStatus={handleToggleStatus}
             onDelete={handleDelete}
-            onCreateNew={() => setCreateDialogOpen(true)}
+            onCreated={(func) => {
+              setTriggerCreate(false);
+              handleFunctionCreated(func);
+            }}
+            startCreating={triggerCreate}
+            onCancelCreate={() => setTriggerCreate(false)}
             totalCount={totalCount}
             page={page}
             hasMore={hasMore}
@@ -308,7 +312,7 @@ export function FunctionsTab() {
                     or create a new function to get started.
                   </p>
                 </div>
-                <Button onClick={() => setCreateDialogOpen(true)}>
+                <Button onClick={() => setTriggerCreate(true)}>
                   <Plus className="h-4 w-4 mr-2" />
                   New Function
                 </Button>
@@ -334,12 +338,6 @@ export function FunctionsTab() {
           functionName={selectedFunction?.name}
         />
 
-        {/* Create Function Dialog */}
-        <CreateFunctionDialog
-          open={createDialogOpen}
-          onOpenChange={setCreateDialogOpen}
-          onCreated={handleFunctionCreated}
-        />
       </div>
     </DndContext>
   );

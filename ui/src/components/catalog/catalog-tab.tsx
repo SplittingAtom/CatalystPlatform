@@ -816,7 +816,7 @@ function NamespacePanel({
 
       <ErdSection
         catalogName={catalogName}
-        namespaceName={info.namespace}
+        namespaceName={info.namespace_name}
         tables={info.tables.map((t) => t.name)}
         views={views.map((v) => v.name)}
         properties={info.properties}

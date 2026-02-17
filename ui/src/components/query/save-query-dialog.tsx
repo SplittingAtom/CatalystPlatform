@@ -1,3 +1,8 @@
+/**
+ * @deprecated Use SaveQuerySheet instead (save-query-sheet.tsx).
+ * This modal dialog has been replaced by a Sheet slide-over panel.
+ * Kept for reference only.
+ */
 "use client";
 
 import { useState, useEffect } from "react";

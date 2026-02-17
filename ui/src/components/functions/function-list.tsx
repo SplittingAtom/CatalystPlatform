@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, useEffect } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -23,8 +24,9 @@ import {
   Code,
   AlertCircle,
 } from "lucide-react";
-import type { FunctionSummary, FunctionStatus } from "@/types/functions";
+import type { Function, FunctionSummary, FunctionStatus } from "@/types/functions";
 import { cn } from "@/lib/utils";
+import { InlineCreateFunctionForm } from "./inline-create-function-form";
 
 // Simple relative time formatter
 function formatRelativeTime(date: Date): string {
@@ -51,7 +53,9 @@ interface FunctionListProps {
   onSelect: (func: FunctionSummary) => void;
   onToggleStatus: (func: FunctionSummary, status: FunctionStatus) => void;
   onDelete: (func: FunctionSummary) => void;
-  onCreateNew: () => void;
+  onCreated: (func: Function) => void;
+  startCreating?: boolean;
+  onCancelCreate?: () => void;
   totalCount: number;
   page: number;
   hasMore: boolean;
@@ -81,12 +85,23 @@ export function FunctionList({
   onSelect,
   onToggleStatus,
   onDelete,
-  onCreateNew,
+  onCreated,
+  startCreating: startCreatingProp,
+  onCancelCreate,
   totalCount,
   page,
   hasMore,
   onPageChange,
 }: FunctionListProps) {
+  const [isCreating, setIsCreating] = useState(false);
+
+  // Allow parent to trigger inline creation
+  useEffect(() => {
+    if (startCreatingProp) {
+      setIsCreating(true);
+    }
+  }, [startCreatingProp]);
+
   return (
     <div className="flex flex-col h-full border-r">
       {/* Header */}
@@ -101,7 +116,7 @@ export function FunctionList({
             className="pl-8 h-8"
           />
         </div>
-        <Button size="sm" onClick={onCreateNew}>
+        <Button size="sm" onClick={() => setIsCreating(true)} disabled={isCreating} aria-label="Create new function">
           <Plus className="h-4 w-4" />
         </Button>
       </div>
@@ -109,6 +124,20 @@ export function FunctionList({
       {/* List */}
       <ScrollArea className="flex-1">
         <div className="p-2 space-y-1">
+          {/* Inline create form */}
+          {isCreating && (
+            <InlineCreateFunctionForm
+              onCreated={(func) => {
+                setIsCreating(false);
+                onCreated(func);
+              }}
+              onCancel={() => {
+                setIsCreating(false);
+                onCancelCreate?.();
+              }}
+            />
+          )}
+
           {isLoading && (
             <>
               {[...Array(5)].map((_, i) => (

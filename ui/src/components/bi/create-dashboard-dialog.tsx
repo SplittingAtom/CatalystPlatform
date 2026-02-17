@@ -1,3 +1,8 @@
+/**
+ * @deprecated Use InlineCreateDashboardCard instead (inline-create-dashboard-card.tsx).
+ * This modal dialog has been replaced by an inline form card in the dashboard grid.
+ * Kept for reference only.
+ */
 "use client";
 
 import { useState, useEffect } from "react";

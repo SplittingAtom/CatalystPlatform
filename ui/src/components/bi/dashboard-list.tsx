@@ -9,6 +9,7 @@ interface DashboardListProps {
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
   onToggleVisibility?: (id: string, isPublic: boolean) => void;
+  createCard?: React.ReactNode;
 }
 
 export function DashboardList({
@@ -17,9 +18,11 @@ export function DashboardList({
   onDelete,
   onDuplicate,
   onToggleVisibility,
+  createCard,
 }: DashboardListProps) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+      {createCard}
       {dashboards.map((dashboard) => (
         <DashboardCard
           key={dashboard.id}
