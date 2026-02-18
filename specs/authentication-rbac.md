@@ -2,7 +2,7 @@
 
 ## Overview
 
-Implement user authentication and flexible role-based authorization for the Catalyst Data Platform using self-hosted Supabase. The system supports users, groups, service accounts, and configurable personas with granular module-level permissions.
+Implement user authentication and flexible role-based authorization for the Catalyst AI Datalake using self-hosted Supabase. The system supports users, groups, service accounts, and configurable personas with granular module-level permissions.
 
 ## Goals
 
@@ -931,8 +931,8 @@ Response (200):
 ```json
 POST /groups
 {
-  "name": "Data Platform Team",
-  "description": "Full data platform access with partial admin",
+  "name": "AI Datalake Team",
+  "description": "Full AI datalake access with partial admin",
   "permissions": [
     {"module": "catalog", "access_level": "contributor"},
     {"module": "ingestion", "access_level": "contributor"},
@@ -948,8 +948,8 @@ POST /groups
 Response (201):
 {
   "id": "uuid",
-  "name": "Data Platform Team",
-  "description": "Full data platform access with partial admin",
+  "name": "AI Datalake Team",
+  "description": "Full AI datalake access with partial admin",
   "permissions": [...],
   "member_count": 0,
   "created_at": "2024-01-15T10:00:00Z",
@@ -1911,7 +1911,7 @@ def verify_api_key(api_key: str, stored_hash: str) -> bool:
 │                                                                             │
 │                           ┌─────────────────────┐                           │
 │                           │      ⚛ Catalyst     │                           │
-│                           │    Data Platform    │                           │
+│                           │    AI Datalake      │                           │
 │                           └─────────────────────┘                           │
 │                                                                             │
 │                    ┌─────────────────────────────────┐                      │
@@ -1978,7 +1978,7 @@ def verify_api_key(api_key: str, stored_hash: str) -> bool:
 │  │ Platform Admins   │ Full administrative access         │ 2       │ Full  │ │
 │  │ User Support      │ User management only               │ 3       │ Users │ │
 │  │ DevOps            │ System configurations only         │ 4       │ Config│ │
-│  │ Data Platform Team│ Full data access, partial admin    │ 8       │ -     │ │
+│  │ AI Datalake Team  │ Full data access, partial admin    │ 8       │ -     │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
 │                                                                             │
 │  Admin column shows: Full (both), Users (user_management), Config, or -     │

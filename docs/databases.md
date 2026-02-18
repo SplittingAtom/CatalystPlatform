@@ -1,12 +1,12 @@
 # Database Architecture
 
-Catalyst uses **two separate PostgreSQL databases** with distinct purposes. This separation ensures clean boundaries between Apache Iceberg metadata and platform application data.
+Catalyst uses **two separate PostgreSQL databases** with distinct purposes. This separation ensures clean boundaries between Apache Iceberg metadata and AI datalake application data.
 
 ## Overview
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                            Catalyst Platform                                 │
+│                         Catalyst AI Datalake                                 │
 │                                                                             │
 │  ┌───────────────────────────────┐    ┌───────────────────────────────────┐│
 │  │     Iceberg Catalog DB        │    │      Application DB (Supabase)    ││
@@ -33,7 +33,7 @@ Catalyst uses **two separate PostgreSQL databases** with distinct purposes. This
 | Database | Port | Purpose | Docker Container | Required |
 |----------|------|---------|------------------|----------|
 | **Iceberg Catalog DB** | 5432 | Apache Iceberg metadata ONLY | `catalyst-postgres` | Yes (or external) |
-| **Application DB** | 5433 | ALL platform and application data | `catalyst-supabase-db` | Yes |
+| **Application DB** | 5433 | ALL datalake and application data | `catalyst-supabase-db` | Yes |
 | **Supabase Auth** | 9999 | JWT authentication (GoTrue) | `catalyst-supabase-auth` | Yes |
 
 ---
@@ -90,7 +90,7 @@ You may want to use an external Iceberg catalog if:
 
 ### Purpose
 
-This is the **Supabase PostgreSQL** database that stores ALL platform and application data. It's the primary database for Catalyst's own functionality.
+This is the **Supabase PostgreSQL** database that stores ALL datalake and application data. It's the primary database for Catalyst's own functionality.
 
 ### What It Stores
 
@@ -138,7 +138,7 @@ docker/supabase/init/
 
 ### Typical Table Counts
 
-A healthy Application database typically has **40-50 tables** covering all platform functionality.
+A healthy Application database typically has **40-50 tables** covering all datalake functionality.
 
 ---
 
@@ -186,7 +186,7 @@ GET /databases/status
     {
       "id": "app_db",
       "name": "Application DB",
-      "role": "Platform and application data",
+      "role": "Datalake and application data",
       "host": "localhost",
       "port": 5433,
       "database": "supabase",

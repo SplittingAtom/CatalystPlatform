@@ -81,7 +81,7 @@ You can download the SP metadata XML from:
 1. Sign in to the [Microsoft Entra admin center](https://entra.microsoft.com)
 2. Navigate to **Identity** > **Applications** > **Enterprise applications**
 3. Click **New application** > **Create your own application**
-4. Enter name: **Catalyst Data Platform**
+4. Enter name: **Catalyst AI Datalake**
 5. Select **Integrate any other application you don't find in the gallery (Non-gallery)**
 6. Click **Create**
 
@@ -158,7 +158,7 @@ curl -X POST http://192.168.1.18:8000/auth/sso/providers \
 1. Sign in to the [Okta Admin Console](https://admin.okta.com)
 2. Navigate to **Applications** > **Applications** > **Create App Integration**
 3. Select **SAML 2.0**, click **Next**
-4. Enter app name: **Catalyst Data Platform**, click **Next**
+4. Enter app name: **Catalyst AI Datalake**, click **Next**
 
 ### 4.2 Configure SAML Settings
 
@@ -236,7 +236,7 @@ curl -X POST http://192.168.1.18:8000/auth/sso/providers \
 
 1. Sign in to the [Google Admin Console](https://admin.google.com)
 2. Navigate to **Apps** > **Web and mobile apps** > **Add app** > **Add custom SAML app**
-3. Enter app name: **Catalyst Data Platform**, click **Continue**
+3. Enter app name: **Catalyst AI Datalake**, click **Continue**
 
 ### 5.2 Download Google IdP Metadata
 

@@ -1,8 +1,8 @@
-# Catalyst Data Platform - Deployment Guide
+# Catalyst AI Datalake - Deployment Guide
 
 **Version:** 1.0
 **Last Updated:** 2026-01-20
-**Maintainer:** Platform Team
+**Maintainer:** Datalake Team
 
 ---
 
@@ -540,7 +540,7 @@ echo $! > /tmp/api.pid
 ```bash
 sudo tee /etc/systemd/system/catalyst-api.service > /dev/null << 'EOF'
 [Unit]
-Description=Catalyst Data Platform API
+Description=Catalyst AI Datalake API
 After=network.target docker.service
 
 [Service]

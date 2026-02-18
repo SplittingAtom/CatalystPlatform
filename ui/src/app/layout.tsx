@@ -17,7 +17,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Catalyst Data Lake",
-  description: "Self-service data platform for Apache Iceberg tables",
+  description: "Self-service AI datalake for Apache Iceberg tables",
   icons: {
     icon: "/favicon.svg",
   },

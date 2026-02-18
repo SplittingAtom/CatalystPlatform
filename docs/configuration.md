@@ -1,6 +1,6 @@
 # Configuration Management System Architecture
 
-## Catalyst Data Platform - Technical Reference
+## Catalyst AI Datalake - Technical Reference
 
 **Version:** 2.2
 **Last Updated:** 2026-01-26
@@ -12,7 +12,7 @@
 
 ### 1.1 Purpose
 
-The Configuration Management System provides a centralized, database-backed solution for managing application configuration across Catalyst Data Platform. It replaces the traditional environment-variable-only approach with a hybrid system that offers:
+The Configuration Management System provides a centralized, database-backed solution for managing application configuration across the Catalyst AI Datalake. It replaces the traditional environment-variable-only approach with a hybrid system that offers:
 
 - **Database-first configuration** with environment variable fallback
 - **Version control** for all configuration changes
@@ -560,7 +560,7 @@ await toggleFeatureFlag("maintenance_mode");
 | `maintenance_mode` | `false` | Put application in maintenance mode |
 | `api_rate_limiting` | `true` | Enable API rate limiting |
 
-**Important**: The `auth_enabled` flag controls platform-wide authentication. When disabled (default), all endpoints are accessible anonymously with full permissions. When enabled, users must authenticate via Supabase and permissions are enforced based on their role and group memberships.
+**Important**: The `auth_enabled` flag controls datalake-wide authentication. When disabled (default), all endpoints are accessible anonymously with full permissions. When enabled, users must authenticate via Supabase and permissions are enforced based on their role and group memberships.
 
 **Per-Module Authentication**: When `auth_enabled` is true, administrators can configure individual modules to allow public access (no authentication required) while keeping other modules protected. See [Authentication - Endpoint Security](authentication.md#endpoint-security-per-module-authentication) for details.
 
@@ -739,7 +739,7 @@ python scripts/migrate_config_to_db.py --env-file /path/to/.env
 
 ## 9. Authentication Configuration
 
-Authentication is controlled by the `auth_enabled` feature flag. When enabled, the platform requires Supabase GoTrue configuration.
+Authentication is controlled by the `auth_enabled` feature flag. When enabled, the datalake requires Supabase GoTrue configuration.
 
 ### 9.1 Required Environment Variables
 
@@ -830,7 +830,7 @@ The script will:
 - Manage other users
 - Assign roles and groups
 - Create service accounts
-- Access all platform features
+- Access all datalake features
 
 **To Enable Self-Service Signup (not recommended for production):**
 ```bash
@@ -1224,5 +1224,5 @@ curl "http://localhost:8000/config/v2?environment=production" | jq '.configs[].c
 
 ---
 
-**Document Maintainer:** Catalyst Platform Team
+**Document Maintainer:** Catalyst Datalake Team
 **Review Cycle:** Quarterly

@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-This specification outlines the design for integrating a Feature Store into the Catalyst Data Platform, leveraging Apache Iceberg as the underlying storage layer. The Feature Store will provide a centralized repository for ML features with support for both online (low-latency) and offline (batch) serving, point-in-time correctness, feature versioning, and lineage tracking.
+This specification outlines the design for integrating a Feature Store into the Catalyst AI Datalake, leveraging Apache Iceberg as the underlying storage layer. The Feature Store will provide a centralized repository for ML features with support for both online (low-latency) and offline (batch) serving, point-in-time correctness, feature versioning, and lineage tracking.
 
 ## Problem Statement
 

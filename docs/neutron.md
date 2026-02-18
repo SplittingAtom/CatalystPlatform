@@ -7,7 +7,7 @@
 
 ## What is Neutron?
 
-Catalyst Neutron is the open-source Iceberg catalog at the heart of the Catalyst Data Platform. Like the subatomic particle that triggers a chain reaction, Neutron activates your entire lakehouse — connecting compute engines, storage tiers, and data consumers through a single, intelligent catalog.
+Catalyst Neutron is the open-source Iceberg catalog at the heart of the Catalyst AI Datalake. Like the subatomic particle that triggers a chain reaction, Neutron activates your entire lakehouse — connecting compute engines, storage tiers, and data consumers through a single, intelligent catalog.
 
 Neutron is a full implementation of the Apache Iceberg REST Catalog specification, extended with capabilities no other catalog offers: self-healing health checks, automatic tier-based storage routing, and zero-config credential resolution.
 
@@ -191,10 +191,10 @@ Neutron gives you all the metadata management of Glue with zero vendor lock-in. 
 Hive Metastore is legacy infrastructure designed for Hadoop. Neutron is a modern REST catalog with health monitoring, tier routing, and a React UI — not a Thrift server from 2009.
 
 ### vs. Nessie
-Nessie offers git-like branching for catalog versioning (a feature Neutron has on its roadmap). But Nessie is only a catalog — not an integrated platform. Neutron includes self-healing, tier routing, and a full data platform around it.
+Nessie offers git-like branching for catalog versioning (a feature Neutron has on its roadmap). But Nessie is only a catalog — not an integrated datalake. Neutron includes self-healing, tier routing, and a full AI datalake around it.
 
 ### vs. Apache Polaris (incubating)
-Polaris is Snowflake's open-source catalog donation. Neutron offers self-healing and tier routing that Polaris lacks, plus a complete platform — not just a catalog server.
+Polaris is Snowflake's open-source catalog donation. Neutron offers self-healing and tier routing that Polaris lacks, plus a complete AI datalake — not just a catalog server.
 
 ### vs. Unity Catalog
 Databricks' Unity Catalog is tightly coupled to the Databricks ecosystem. Neutron is vendor-neutral, self-hosted, and works with any Iceberg client.
@@ -224,5 +224,5 @@ Your Neutron catalog is live at `http://localhost:8000/v1/catalyst/`.
 
 ---
 
-*Catalyst Neutron is part of the Catalyst Data Platform by Splitting Atom.*
+*Catalyst Neutron is part of the Catalyst AI Datalake by Splitting Atom.*
 *A neutron triggers the chain reaction. Neutron triggers your lakehouse.*

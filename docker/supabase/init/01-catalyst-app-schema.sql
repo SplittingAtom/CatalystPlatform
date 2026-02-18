@@ -1130,7 +1130,7 @@ ON CONFLICT (flag_key) DO NOTHING;
 
 -- Default roles
 INSERT INTO roles (id, name, description, is_default) VALUES
-    ('a0000001-0000-0000-0000-000000000001'::UUID, 'Data Engineer', 'Full access to all data platform features', FALSE),
+    ('a0000001-0000-0000-0000-000000000001'::UUID, 'Data Engineer', 'Full access to all AI datalake features', FALSE),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'Business Analyst', 'Read access to catalog and query, full access to BI', FALSE),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to wrangling, ingestion, and query; read access to catalog and BI', FALSE),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'Viewer', 'Read-only access to catalog and query results', TRUE)

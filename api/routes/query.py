@@ -464,7 +464,7 @@ def _execute_table_query_sync(
 
 @router.post("/sql")
 async def execute_sql_query(body: SQLQueryRequest, request: Request):
-    """Execute a SQL query against the data platform tables.
+    """Execute a SQL query against the AI datalake tables.
 
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.

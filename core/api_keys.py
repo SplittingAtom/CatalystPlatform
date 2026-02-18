@@ -1,4 +1,4 @@
-"""API key generation and verification utilities for Catalyst Data Platform."""
+"""API key generation and verification utilities for Catalyst AI Datalake."""
 
 import secrets
 from typing import Optional, Tuple

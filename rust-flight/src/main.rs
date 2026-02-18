@@ -1,6 +1,6 @@
 //! Catalyst Flight Server - High-performance Arrow Flight server with DataFusion.
 //!
-//! This server provides a high-performance data plane for the Catalyst Data Platform,
+//! This server provides a high-performance data plane for the Catalyst AI Datalake,
 //! using Arrow Flight for streaming data transfer and DataFusion for query execution.
 //! It exposes two interfaces:
 //! - gRPC Arrow Flight on port 8816 (for ADBC/Flight clients)

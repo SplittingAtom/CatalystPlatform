@@ -1,4 +1,4 @@
-"""Permission resolution and access control for Catalyst Data Platform."""
+"""Permission resolution and access control for Catalyst AI Datalake."""
 
 from typing import Optional
 from uuid import UUID

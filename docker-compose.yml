@@ -1,4 +1,4 @@
-# Catalyst Data Platform - Docker Compose
+# Catalyst AI Datalake - Docker Compose
 #
 # This is the main orchestration file that includes all service groups.
 # You can also run individual groups:

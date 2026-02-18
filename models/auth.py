@@ -1,4 +1,4 @@
-"""Authentication and RBAC models for Catalyst Data Platform."""
+"""Authentication and RBAC models for Catalyst AI Datalake."""
 
 from datetime import datetime
 from enum import Enum

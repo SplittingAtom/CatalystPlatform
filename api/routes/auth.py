@@ -1,4 +1,4 @@
-"""Authentication routes for Catalyst Data Platform."""
+"""Authentication routes for Catalyst AI Datalake."""
 
 import logging
 import time

@@ -107,6 +107,7 @@ class TestExtractToken:
             "type": "http",
             "method": "GET",
             "path": "/test",
+            "query_string": b"",
             "headers": [
                 (k.lower().encode(), v.encode())
                 for k, v in (headers or {}).items()

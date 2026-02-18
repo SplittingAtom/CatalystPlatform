@@ -1,7 +1,7 @@
 [project]
 name = "catalyst"
 version = "0.1.0"
-description = "Self-service data platform for Apache Iceberg tables"
+description = "Self-service AI datalake for Apache Iceberg tables"
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]

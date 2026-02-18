@@ -112,7 +112,7 @@ Catalyst creates these default groups on installation:
 
 | Group | Assigned Role | Description |
 |-------|---------------|-------------|
-| **Platform Administrators** | None (super admin) | Full platform access. Members should have `is_super_admin=true`. |
+| **Platform Administrators** | None (super admin) | Full datalake access. Members should have `is_super_admin=true`. |
 | **Data Engineers** | Data Engineer | Build and maintain data pipelines, manage catalog and ingestion. |
 | **Business Analysts** | Business Analyst | Create dashboards, run queries, and explore data. |
 | **Data Scientists** | Data Scientist | Data exploration, transformation, and analysis. |
@@ -136,7 +136,7 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 
 ### Public (No Auth Required)
 - `GET /health` - Health check
-- `GET /info` - Platform info
+- `GET /info` - Datalake info
 - `GET /auth/status` - Auth configuration
 
 ### Neutron Catalog Module (catalog)

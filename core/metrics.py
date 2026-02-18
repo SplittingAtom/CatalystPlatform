@@ -3,7 +3,7 @@
 from prometheus_client import Counter, Histogram, Gauge, Info
 
 # Application info
-APP_INFO = Info('catalyst_app', 'Catalyst Data Platform information')
+APP_INFO = Info('catalyst_app', 'Catalyst AI Datalake information')
 
 # HTTP request metrics
 HTTP_REQUEST_TOTAL = Counter(

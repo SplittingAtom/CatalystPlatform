@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-Catalyst is an **open-source, self-hosted lakehouse platform** built on Apache Iceberg for on-premises data lake operations. This document provides a comprehensive comparison against major competitors in the on-premises Iceberg lakehouse space.
+Catalyst is an **open-source, self-hosted AI datalake** built on Apache Iceberg for on-premises data lake operations. This document provides a comprehensive comparison against major competitors in the on-premises Iceberg lakehouse space.
 
 **Key Differentiators**:
 1. **Lowest barrier to entry** - Docker Compose deployment vs Kubernetes clusters
@@ -148,7 +148,7 @@ Catalyst is an **open-source, self-hosted lakehouse platform** built on Apache I
 
 ### 1. Multi-Bucket Tier-Based Routing
 
-**Catalyst is the only platform** that automatically routes data to different S3 buckets based on quality tier:
+**Catalyst is the only datalake** that automatically routes data to different S3 buckets based on quality tier:
 
 ```
 bronze namespace → catalystbronze bucket (raw data)
@@ -170,7 +170,7 @@ Catalyst separates concerns with two databases:
 | Database | Purpose | Portability |
 |----------|---------|-------------|
 | **Iceberg Catalog DB** (5432) | Iceberg metadata only | BYO catalog supported |
-| **App DB** (5433) | Platform data (users, configs, dashboards) | Catalyst-specific |
+| **App DB** (5433) | Datalake data (users, configs, dashboards) | Catalyst-specific |
 
 **Benefits**:
 - Bring your own Iceberg catalog
@@ -340,7 +340,7 @@ Built-in Polars-based data preparation with:
 ## Messaging & Positioning
 
 ### Current Positioning
-> "Self-hosted Iceberg catalog with integrated data platform"
+> "Self-hosted Iceberg catalog with integrated AI datalake"
 
 ### Target Positioning
 > "Catalyst Neutron — The self-healing Iceberg catalog with tier-based storage routing. Enterprise power, startup simplicity."
@@ -352,7 +352,7 @@ Built-in Polars-based data preparation with:
 - "Open source with no license fees or vendor negotiations"
 - "Full control over your data—runs anywhere you need it"
 
-**For Data Platform Teams**:
+**For Datalake Teams**:
 - "Multi-bucket routing for cost optimization and governance"
 - "Built-in data wrangling—no separate ETL tool needed"
 - "Modern UI your team will actually want to use"

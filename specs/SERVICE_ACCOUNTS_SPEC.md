@@ -1,4 +1,4 @@
-# Service Accounts Specification for Catalyst Data Platform
+# Service Accounts Specification for Catalyst AI Datalake
 
 **Version:** 1.0
 **Date:** 2026-01-20
@@ -24,7 +24,7 @@
 
 ## Executive Summary
 
-This specification defines a comprehensive service account system for Catalyst Data Platform to support non-human identities. The primary consumers are:
+This specification defines a comprehensive service account system for Catalyst AI Datalake to support non-human identities. The primary consumers are:
 
 - **AI Applications**: LangChain, CrewAI, custom ML pipelines needing data access
 - **CI/CD Pipelines**: GitHub Actions, GitLab CI, Jenkins automating data workflows
@@ -1457,7 +1457,7 @@ client = CatalystClient(api_key=os.environ["CATALYST_API_KEY"])
 
 @tool
 def query_data(sql: str) -> str:
-    """Query the Catalyst data platform using SQL."""
+    """Query the Catalyst AI datalake using SQL."""
     try:
         result = client.query(sql)
         return result.to_json()

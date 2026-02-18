@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Gists module provides a cross-module service for saving, organizing, and sharing code snippets and text-based content within the Catalyst Data Platform. Users can store SQL queries, JSON configurations, YAML files, Python code, and other text fragments with configurable visibility scopes and tagging for organization.
+The Gists module provides a cross-module service for saving, organizing, and sharing code snippets and text-based content within the Catalyst AI Datalake. Users can store SQL queries, JSON configurations, YAML files, Python code, and other text fragments with configurable visibility scopes and tagging for organization.
 
 ### Goals
 
@@ -65,7 +65,7 @@ The Gists module provides a cross-module service for saving, organizing, and sha
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                              Catalyst Platform                               │
+│                            Catalyst AI Datalake                               │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  ┌─────────┐ ┌───────────┐ ┌───────────┐ ┌─────────┐ ┌────────┐ ┌────────┐ │
 │  │ Catalog │ │ Ingestion │ │ Wrangling │ │  Query  │ │   BI   │ │Notebook│ │

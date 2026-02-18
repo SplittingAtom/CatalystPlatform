@@ -1,6 +1,6 @@
 # Datalake Storage Configuration
 
-## Catalyst Data Platform - Technical Reference
+## Catalyst AI Datalake - Technical Reference
 
 **Version:** 1.2
 **Last Updated:** 2026-01-26
@@ -12,7 +12,7 @@
 
 ### 1.1 Purpose
 
-The Datalake Storage system provides multi-bucket S3 storage management for the Catalyst Data Platform. It enables organizations to:
+The Datalake Storage system provides multi-bucket S3 storage management for the Catalyst AI Datalake. It enables organizations to:
 
 - **Route data by quality tier** (sandbox, bronze, silver, gold) to different storage backends
 - **Configure namespace-specific overrides** for custom data placement
@@ -1060,5 +1060,5 @@ curl -X PUT http://localhost:8000/storage/buckets/{bucket_id} \
 
 ---
 
-**Document Maintainer:** Catalyst Platform Team
+**Document Maintainer:** Catalyst Datalake Team
 **Review Cycle:** Quarterly

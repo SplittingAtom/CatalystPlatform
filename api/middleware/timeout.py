@@ -1,4 +1,4 @@
-"""Request timeout middleware for Catalyst Data Platform.
+"""Request timeout middleware for Catalyst AI Datalake.
 
 This middleware enforces request timeouts to prevent slow requests from
 blocking worker threads indefinitely. Different endpoints can have

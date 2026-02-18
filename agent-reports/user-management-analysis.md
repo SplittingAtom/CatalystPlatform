@@ -163,7 +163,7 @@ SCIM (System for Cross-domain Identity Management) is the standard for automated
 ```
 ┌──────────────┐     SCIM 2.0      ┌──────────────┐
 │   Corporate  │ ──────────────►  │   Catalyst   │
-│     IdP      │                  │   Platform   │
+│     IdP      │                  │ AI Datalake  │
 │  (Okta,      │  POST /Users     │              │
 │   Azure AD,  │  PATCH /Users    │  /scim/v2/*  │
 │   etc.)      │  POST /Groups    │              │
@@ -441,7 +441,7 @@ class AuditEventType(Enum):
 │                                                            │
 │  ┌──────────────┐          ┌──────────────┐               │
 │  │   Corporate  │  SCIM/   │   Catalyst   │               │
-│  │     IdP      │  OIDC    │   Platform   │               │
+│  │     IdP      │  OIDC    │ AI Datalake  │               │
 │  │              │ ◄─────── │              │               │
 │  │  (Trusted)   │          │ (Validates)  │               │
 │  └──────────────┘          └──────────────┘               │
@@ -652,8 +652,8 @@ These groups directly map to the existing seed roles and serve as the primary pe
 
 | Group ID | Group Name | Assigned Role | Description | Use Case |
 |----------|------------|---------------|-------------|----------|
-| `b0000001-0000-0000-0000-000000000001` | **Platform Administrators** | *(super_admin flag)* | Full platform access, user management | IT admins, platform owners |
-| `b0000001-0000-0000-0000-000000000002` | **Data Engineers** | Data Engineer | Build and maintain data pipelines | ETL developers, data platform team |
+| `b0000001-0000-0000-0000-000000000001` | **Platform Administrators** | *(super_admin flag)* | Full datalake access, user management | IT admins, datalake owners |
+| `b0000001-0000-0000-0000-000000000002` | **Data Engineers** | Data Engineer | Build and maintain data pipelines | ETL developers, AI datalake team |
 | `b0000001-0000-0000-0000-000000000003` | **Business Analysts** | Business Analyst | Create dashboards and run queries | BI team, report builders |
 | `b0000001-0000-0000-0000-000000000004` | **Data Scientists** | Data Scientist | Data exploration and transformation | ML engineers, analysts |
 | `b0000001-0000-0000-0000-000000000005` | **Viewers** | Viewer | Read-only access to catalog and BI | Stakeholders, executives |
@@ -738,7 +738,7 @@ These groups provide specialized access patterns for common enterprise scenarios
 INSERT INTO groups (id, name, description, role_id, created_at, updated_at) VALUES
 -- Core role-based groups
 ('b0000001-0000-0000-0000-000000000001', 'Platform Administrators',
- 'Full platform access including user management. Members should have is_super_admin=true.',
+ 'Full datalake access including user management. Members should have is_super_admin=true.',
  NULL, NOW(), NOW()),
 
 ('b0000001-0000-0000-0000-000000000002', 'Data Engineers',

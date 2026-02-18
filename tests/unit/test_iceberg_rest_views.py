@@ -242,7 +242,7 @@ class TestListViews:
         assert result.identifiers == []
 
     def test_no_repo_returns_empty(self, adapter):
-        adapter._views_repo = None
+        adapter._get_views_repository = lambda: None
         result = adapter.list_views(["baseball", "mlb"])
         assert result.identifiers == []
 

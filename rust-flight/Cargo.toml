@@ -2,7 +2,7 @@
 name = "catalyst-flight-rust"
 version = "0.1.0"
 edition = "2021"
-description = "High-performance Arrow Flight server for Catalyst Data Platform"
+description = "High-performance Arrow Flight server for Catalyst AI Datalake"
 authors = ["Catalyst Team"]
 license = "Apache-2.0"
 

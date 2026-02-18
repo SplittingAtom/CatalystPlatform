@@ -1,6 +1,6 @@
 # Docker Infrastructure
 
-Containerized infrastructure for the Catalyst Data Platform.
+Containerized infrastructure for the Catalyst AI Datalake.
 
 ## Structure
 
@@ -81,7 +81,7 @@ ANTHROPIC_API_KEY_FILE=/path/to/key # Mount path for API key file secret
 
 ## Database Architecture
 
-The platform uses **two separate PostgreSQL databases** with distinct purposes:
+The datalake uses **two separate PostgreSQL databases** with distinct purposes:
 
 ### 1. Iceberg Catalog Database (port 5432)
 
@@ -105,7 +105,7 @@ CATALOG_DB_BACKEND=postgresql
 
 ### 2. Application Database (port 5433) - REQUIRED
 
-Stores **ALL platform and application data** (Supabase PostgreSQL):
+Stores **ALL datalake and application data** (Supabase PostgreSQL):
 
 | Category | Tables |
 |----------|--------|

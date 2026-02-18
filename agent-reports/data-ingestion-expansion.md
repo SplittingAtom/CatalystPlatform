@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-Catalyst currently supports file-based ingestion (CSV, JSON, Parquet) and REST API ingestion. This report identifies additional ingestion methods that would significantly expand the platform's data integration capabilities and make it more competitive with enterprise data platforms.
+Catalyst currently supports file-based ingestion (CSV, JSON, Parquet) and REST API ingestion. This report identifies additional ingestion methods that would significantly expand the datalake's data integration capabilities and make it more competitive with enterprise data platforms.
 
 ## Current Capabilities
 
@@ -479,7 +479,7 @@ Enhance existing Scheduler tab:
 
 ## Conclusion
 
-Expanding Catalyst's ingestion capabilities will transform it from a file-based data platform to a comprehensive data integration hub. The recommended priority order is:
+Expanding Catalyst's ingestion capabilities will transform it from a file-based AI datalake to a comprehensive data integration hub. The recommended priority order is:
 
 1. **Scheduled Ingestion** - Enables automation
 2. **Database Connectors** - Unlocks enterprise data

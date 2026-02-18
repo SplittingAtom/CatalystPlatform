@@ -2,14 +2,14 @@
 
 A developer guide for building AI agents on the Catalyst Event Hub. Covers the Python SDK, REST API, SSE, webhooks, consumer groups, and common agent patterns.
 
-**Audience:** Developers building autonomous or semi-autonomous agents that react to data platform events.
+**Audience:** Developers building autonomous or semi-autonomous agents that react to AI datalake events.
 **Prerequisites:** Familiarity with Catalyst's data model (`catalog.namespace.table`) and basic Valkey/Redis Streams concepts.
 
 ---
 
 ## 1. Why the Event Hub for Agents
 
-The Event Hub turns Catalyst from a request/response platform into an event-driven one. Instead of polling the catalog API to detect new tables, schema changes, or ingestion completions, agents subscribe to streams and react in real time.
+The Event Hub turns Catalyst from a request/response system into an event-driven one. Instead of polling the catalog API to detect new tables, schema changes, or ingestion completions, agents subscribe to streams and react in real time.
 
 Key properties that make it agent-friendly:
 
@@ -17,7 +17,7 @@ Key properties that make it agent-friendly:
 - **Consumer groups** -- Multiple agent instances share a workload. Each event is delivered to exactly one consumer in the group, enabling horizontal scaling.
 - **Fail-safe design** -- The Event Hub never impacts callers. If Valkey goes down, catalog operations continue normally. Agents can gracefully degrade.
 - **Structured envelope** -- Every event follows the same `EventEnvelope` schema with actor, subject, data, and metadata fields. No per-stream parsing logic needed.
-- **GBAC integration** -- Stream access is controlled by the same group-based permissions used across the platform.
+- **GBAC integration** -- Stream access is controlled by the same group-based permissions used across the datalake.
 
 ---
 

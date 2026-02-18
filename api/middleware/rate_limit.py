@@ -1,4 +1,4 @@
-"""Rate limiting middleware for Catalyst Data Platform.
+"""Rate limiting middleware for Catalyst AI Datalake.
 
 Supports both in-memory and distributed (Valkey-backed) rate limiting.
 When Valkey is available and enabled, rate limits are shared across all

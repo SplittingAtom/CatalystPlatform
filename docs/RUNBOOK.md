@@ -212,7 +212,7 @@ docker exec -i catalyst-postgres psql -U catalyst -d iceberg_catalog < docker/po
 
 ### 3.2 Key Grafana Dashboard
 
-**Catalyst Platform Monitor:** `http://192.168.1.18:3001/d/catalyst-platform`
+**Catalyst Datalake Monitor:** `http://192.168.1.18:3001/d/catalyst-platform`
 
 Sections: System Overview, CPU and Load, Memory, Disk, Network, PostgreSQL Databases, Catalyst API.
 

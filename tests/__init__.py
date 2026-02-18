@@ -1,1 +1,1 @@
-"""Test suite for Catalyst data platform."""
+"""Test suite for Catalyst AI Datalake."""

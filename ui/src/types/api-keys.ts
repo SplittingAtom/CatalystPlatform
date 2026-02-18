@@ -1,5 +1,5 @@
 /**
- * Personal API Keys types for Catalyst Data Platform
+ * Personal API Keys types for Catalyst AI Datalake
  */
 
 // Personal API key without the actual key value

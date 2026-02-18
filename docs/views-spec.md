@@ -1,15 +1,15 @@
 # Catalyst Views Specification
 
-> Implementation specification for Apache Iceberg Views in Catalyst Data Platform
+> Implementation specification for Apache Iceberg Views in Catalyst AI Datalake
 
 ## Overview
 
-This document specifies the implementation of Views in the Catalyst Data Platform, aligned with the [Apache Iceberg View Specification](https://iceberg.apache.org/view-spec/). Views provide a way to save and share SQL queries as named, reusable objects within the catalog hierarchy.
+This document specifies the implementation of Views in the Catalyst AI Datalake, aligned with the [Apache Iceberg View Specification](https://iceberg.apache.org/view-spec/). Views provide a way to save and share SQL queries as named, reusable objects within the catalog hierarchy.
 
 ### Goals
 
 1. **Iceberg Alignment**: Follow Apache Iceberg View spec for metadata structure and semantics
-2. **Platform Integration**: Integrate seamlessly with existing Catalyst patterns (BI, Query, Wrangling)
+2. **Datalake Integration**: Integrate seamlessly with existing Catalyst patterns (BI, Query, Wrangling)
 3. **Collaboration**: Support visibility levels (private/group/public) consistent with Gists and Functions
 4. **Version History**: Track changes with rollback capability
 5. **Multi-Engine Support**: Store SQL with dialect metadata for future engine compatibility
@@ -117,7 +117,7 @@ Following the [Apache Iceberg View Spec](https://github.com/apache/iceberg/blob/
 
 ### Catalyst Extensions
 
-Beyond the Iceberg spec, Catalyst adds platform-specific metadata:
+Beyond the Iceberg spec, Catalyst adds datalake-specific metadata:
 
 | Field | Type | Description |
 |-------|------|-------------|

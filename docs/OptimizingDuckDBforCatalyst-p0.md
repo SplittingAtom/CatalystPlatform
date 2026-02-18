@@ -7,12 +7,12 @@
 
 ## Executive Summary
 
-This document describes the implementation of DuckDB memory and query limits to prevent out-of-memory (OOM) issues in the Catalyst data platform. Prior to this optimization, large analytical queries could consume all available system memory, requiring manual server restarts.
+This document describes the implementation of DuckDB memory and query limits to prevent out-of-memory (OOM) issues in the Catalyst AI datalake. Prior to this optimization, large analytical queries could consume all available system memory, requiring manual server restarts.
 
 **Impact**:
 - Prevents system OOM conditions
 - Enables safe concurrent query execution
-- Improves platform stability and reliability
+- Improves datalake stability and reliability
 - Provides predictable memory usage patterns
 
 ## Problem Statement
@@ -582,7 +582,7 @@ GET /query/stats
 
 - [docs/query.md](query.md) - SQL query execution
 - [docs/configuration.md](configuration.md) - Configuration management
-- [CLAUDE.md](../CLAUDE.md) - Platform overview
+- [CLAUDE.md](../CLAUDE.md) - Datalake overview
 
 ### External Resources
 

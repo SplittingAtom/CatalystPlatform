@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::flight::auth::JwtValidator;
 use crate::query::executor::QueryExecutor;
 
-/// Arrow Flight server for the Catalyst Data Platform.
+/// Arrow Flight server for the Catalyst AI Datalake.
 pub struct FlightServer {
     config: Config,
     catalog_client: Arc<RestCatalogClient>,

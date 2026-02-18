@@ -1,6 +1,6 @@
 # Event Hub
 
-Real-time event publishing and consumption for the Catalyst Data Platform using Valkey Streams.
+Real-time event publishing and consumption for the Catalyst AI Datalake using Valkey Streams.
 
 **Status:** Phase 1 (Foundation)
 **Last Updated:** 2026-02-15
@@ -14,7 +14,7 @@ The Event Hub provides a centralized publish/subscribe system built on Valkey St
 Phase 1 delivers the foundational infrastructure:
 - Valkey Streams wrapper with fail-safe publishing
 - Standardized event envelope format
-- 10 platform streams with configurable retention
+- 10 streams with configurable retention
 - Background stream trimmer daemon
 - Prometheus metrics for observability
 - Catalog event integration (automatic publishing on catalog operations)
@@ -296,7 +296,7 @@ catalyst_events_stream_length
 
 ## 9. Graceful Degradation
 
-The Event Hub is designed to never impact core platform operations.
+The Event Hub is designed to never impact core datalake operations.
 
 | Scenario | Behavior |
 |----------|----------|
@@ -400,7 +400,7 @@ if hub is not None:
 ### Phase 1 -- Foundation (Current)
 - Valkey Streams wrapper with fail-safe publishing
 - Standardized event envelope format
-- 10 platform streams with retention policies
+- 10 streams with retention policies
 - Background stream trimmer
 - Prometheus metrics
 - Catalog event integration

@@ -1,6 +1,6 @@
 -- ============================================================================
 -- VIEWS SCHEMA FOR CATALOG DATABASE
--- Apache Iceberg Views support for Catalyst Data Platform
+-- Apache Iceberg Views support for Catalyst AI Datalake
 --
 -- NOTE: This schema is deployed in the Iceberg Catalog database (port 5432).
 -- Foreign keys to users/groups tables are NOT enforced (stored as plain UUIDs)

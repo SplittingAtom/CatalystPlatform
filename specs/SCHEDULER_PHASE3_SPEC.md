@@ -8,7 +8,7 @@ Implement background job execution for the Catalyst Scheduler using Dramatiq wit
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                              Catalyst Platform                              │
+│                            Catalyst AI Datalake                              │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                             │
 │  ┌───────────────────┐                      ┌───────────────────┐          │

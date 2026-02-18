@@ -1,6 +1,6 @@
 # UI Frontend
 
-Next.js 15 + React 19 frontend for the Catalyst Data Platform.
+Next.js 15 + React 19 frontend for the Catalyst AI Datalake.
 
 ## Structure
 

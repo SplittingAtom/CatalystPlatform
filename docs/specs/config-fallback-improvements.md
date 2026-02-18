@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-The Catalyst platform uses a hybrid configuration system with a three-tier resolution chain: **Database → Environment Variables → Hardcoded Defaults**. While this provides flexibility, the current implementation creates risks of configuration mismatches, silent fallbacks, and debugging difficulties.
+The Catalyst AI Datalake uses a hybrid configuration system with a three-tier resolution chain: **Database → Environment Variables → Hardcoded Defaults**. While this provides flexibility, the current implementation creates risks of configuration mismatches, silent fallbacks, and debugging difficulties.
 
 This document outlines the issues and proposes changes to make the configuration system more predictable, observable, and maintainable.
 

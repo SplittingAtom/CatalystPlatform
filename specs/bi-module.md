@@ -2,7 +2,7 @@
 
 ## Overview
 
-The BI (Business Intelligence) module extends the Catalyst Data Platform with self-service analytics capabilities, enabling users to create, share, and consume interactive dashboards built on top of Iceberg tables.
+The BI (Business Intelligence) module extends the Catalyst AI Datalake with self-service analytics capabilities, enabling users to create, share, and consume interactive dashboards built on top of Iceberg tables.
 
 > **Important**: This module requires basic authentication to be implemented before Phase 5 (Sharing). See [Authentication Strategy](#authentication-strategy) section for the interim approach.
 
@@ -65,7 +65,7 @@ The BI (Business Intelligence) module extends the Catalyst Data Platform with se
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                              Catalyst Platform                               │
+│                            Catalyst AI Datalake                               │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  ┌─────────┐ ┌───────────┐ ┌───────────┐ ┌─────────┐ ┌────────┐ ┌────────┐ │
 │  │ Catalog │ │ Ingestion │ │ Wrangling │ │  Query  │ │   BI   │ │  Logs  │ │

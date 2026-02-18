@@ -82,7 +82,7 @@ COMMENT ON COLUMN users.idp_source IS 'Source IdP name (e.g., "azure_ad", "okta"
 -- Core role-based groups
 INSERT INTO groups (id, name, description, role_id, created_at, updated_at) VALUES
 ('b0000001-0000-0000-0000-000000000001', 'Platform Administrators',
- 'Full platform access including user management. Members should have is_super_admin=true.',
+ 'Full datalake access including user management. Members should have is_super_admin=true.',
  NULL, NOW(), NOW()),
 
 ('b0000001-0000-0000-0000-000000000002', 'Data Engineers',
@@ -271,7 +271,7 @@ class Group(GroupBase):
 **File:** `core/permissions.py`
 
 ```python
-"""Permission resolution and access control for Catalyst Data Platform."""
+"""Permission resolution and access control for Catalyst AI Datalake."""
 
 from uuid import UUID
 

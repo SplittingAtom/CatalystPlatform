@@ -148,7 +148,7 @@ Node Exporter provides system-level metrics:
 
 ## Grafana Dashboard
 
-The Catalyst Platform Monitor dashboard is available at:
+The Catalyst Datalake Monitor dashboard is available at:
 ```
 http://192.168.1.18:3001/d/catalyst-platform
 ```

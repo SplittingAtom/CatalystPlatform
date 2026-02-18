@@ -1,5 +1,5 @@
 /**
- * Authentication and RBAC types for Catalyst Data Platform
+ * Authentication and RBAC types for Catalyst AI Datalake
  */
 
 // Module types that can be protected

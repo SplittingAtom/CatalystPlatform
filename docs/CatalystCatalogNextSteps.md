@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-This document outlines a strategic roadmap to transform Catalyst's SQL Catalog from a basic Iceberg catalog implementation into an **enterprise-grade intelligent data catalog platform**. The enhancements will create a competitive moat against AWS Glue, Nessie, and traditional Hive Metastore while maintaining our self-hosted, vendor-neutral positioning.
+This document outlines a strategic roadmap to transform Catalyst's SQL Catalog from a basic Iceberg catalog implementation into an **enterprise-grade intelligent data catalog**. The enhancements will create a competitive moat against AWS Glue, Nessie, and traditional Hive Metastore while maintaining our self-hosted, vendor-neutral positioning.
 
 **Investment**: ~137 engineering days (~7 months with 1 engineer, or ~2 months with 3 engineers)
 **Expected ROI**: $500K-$2M annually for mid-size organizations
@@ -1498,7 +1498,7 @@ async def get_slow_queries(limit: int = 10):
 
 ### Target Personas
 - **Engineering leaders** tired of AWS bills
-- **Data platform teams** needing multi-tenant isolation
+- **AI datalake teams** needing multi-tenant isolation
 - **Regulated industries** requiring audit trails
 - **Companies** migrating from Snowflake/Databricks to open lakehouse
 

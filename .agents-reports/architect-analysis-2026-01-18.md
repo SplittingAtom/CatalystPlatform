@@ -1,4 +1,4 @@
-# Catalyst Data Platform - Architectural Analysis & Recommendations
+# Catalyst AI Datalake - Architectural Analysis & Recommendations
 
 **Date:** 2026-01-18
 **Agent:** architect
@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-The Catalyst Data Platform is a well-structured self-service data platform for managing Apache Iceberg tables on S3-compatible storage. The codebase demonstrates good separation of concerns and uses modern technology choices. However, there are several areas for improvement across architecture, security, scalability, and developer experience.
+The Catalyst AI Datalake is a well-structured self-service AI datalake for managing Apache Iceberg tables on S3-compatible storage. The codebase demonstrates good separation of concerns and uses modern technology choices. However, there are several areas for improvement across architecture, security, scalability, and developer experience.
 
 ---
 
@@ -18,7 +18,7 @@ The Catalyst Data Platform is a well-structured self-service data platform for m
 
 1. **Clear separation between API routes and core business logic** - The `/api/routes/` and `/core/` directories properly separate HTTP concerns from domain logic.
 
-2. **Domain-driven hierarchy** - The Domain -> Database -> Table -> Field model is clean and intuitive for data platform users.
+2. **Domain-driven hierarchy** - The Domain -> Database -> Table -> Field model is clean and intuitive for AI datalake users.
 
 3. **Immutable-style operations in Polars wrangling** - Each operation returns a new DataFrame rather than mutating in place.
 
@@ -643,7 +643,7 @@ Missing tests for:
 
 ---
 
-## 9. Missing Features for Data Platform
+## 9. Missing Features for AI Datalake
 
 ### HIGH Priority
 
@@ -704,11 +704,11 @@ Missing tests for:
 
 ## Summary
 
-The Catalyst Data Platform has a solid foundation with good technology choices and reasonable code organization. The primary areas requiring immediate attention are:
+The Catalyst AI Datalake has a solid foundation with good technology choices and reasonable code organization. The primary areas requiring immediate attention are:
 
 1. **Security** - Hardcoded credentials and missing authentication
 2. **Performance** - SQL query loading all tables
 3. **Testing** - Near-zero test coverage
 4. **Scalability** - Memory-bound session management
 
-Addressing these issues will transform Catalyst from a capable prototype into a production-ready data platform.
+Addressing these issues will transform Catalyst from a capable prototype into a production-ready AI datalake.

@@ -1,5 +1,5 @@
 /**
- * API client for Catalyst Data Platform
+ * API client for Catalyst AI Datalake
  *
  * Auth token management is centralized in ./api/client.ts.
  * This file re-exports it for backward compatibility.

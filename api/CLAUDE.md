@@ -1,6 +1,6 @@
 # API Backend
 
-FastAPI backend for the Catalyst Data Platform.
+FastAPI backend for the Catalyst AI Datalake.
 
 ## Structure
 

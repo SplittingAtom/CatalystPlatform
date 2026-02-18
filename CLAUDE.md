@@ -1,6 +1,6 @@
-# Catalyst Data Platform
+# Catalyst AI Datalake
 
-A self-service data platform for managing Apache Iceberg tables on S3-compatible storage.
+A self-service AI datalake for managing Apache Iceberg tables on S3-compatible storage.
 
 ## ⛔ Security Policies (MANDATORY)
 
@@ -71,7 +71,7 @@ Catalyst uses a hybrid architecture with two data planes:
 | **UI** | 3000 | Next.js frontend |
 | **Supabase Auth** | 9999 | JWT authentication |
 | **Iceberg Catalog DB** | 5432 | PostgreSQL for Iceberg metadata |
-| **App DB** | 5433 | PostgreSQL for platform data |
+| **App DB** | 5433 | PostgreSQL for datalake data |
 | **Terminal** | 7681 (internal) | Browser-based shell with Claude CLI (proxied via API) |
 
 **Database Architecture (Two Separate Databases):**
@@ -79,7 +79,7 @@ Catalyst uses a hybrid architecture with two data planes:
 | Database | Port | Purpose | Required |
 |----------|------|---------|----------|
 | **Iceberg Catalog DB** | 5432 | Apache Iceberg metadata (table definitions, snapshots, partitions) and Views module tables. | Optional (can use external) |
-| **Supabase App DB** | 5433 | ALL platform and application data (see below). This is where Catalyst stores everything except raw data files. | Required |
+| **Supabase App DB** | 5433 | ALL datalake and application data (see below). This is where Catalyst stores everything except raw data files. | Required |
 | **Supabase Auth** | 9999 | JWT authentication via GoTrue | Required |
 
 **Supabase App DB stores:**
@@ -233,7 +233,7 @@ This account is for AI/automated testing purposes only.
 | **Backend (Rust)** | Arrow Flight, DataFusion, iceberg-rust, tokio, tonic |
 | **Data Storage** | MinIO (S3-compatible) for Parquet files. Bucket configs in `storage_buckets` table. |
 | **Iceberg Catalog** | PostgreSQL (port 5432) - Iceberg metadata only |
-| **App Database** | Supabase PostgreSQL (port 5433) - All platform/app data including S3 bucket configs |
+| **App Database** | Supabase PostgreSQL (port 5433) - All datalake/app data including S3 bucket configs |
 | **Auth** | Supabase GoTrue (port 9999), JWT, API keys |
 | **Terminal** | xterm.js, ttyd 1.7.7, Claude CLI, Debian bookworm-slim container |
 | **Monitoring** | Prometheus, Grafana, Node Exporter |

@@ -16,7 +16,7 @@ Remote Reactors are stateless worker services that process data workloads dispat
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           Catalyst Platform                                 │
+│                         Catalyst AI Datalake                                 │
 │                                                                             │
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
 │  │                         Catalyst API                                 │   │

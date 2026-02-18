@@ -181,7 +181,7 @@ terminal/
 ```markdown
 # Catalyst Terminal Environment
 
-You are running inside the Catalyst Data Platform terminal container.
+You are running inside the Catalyst AI Datalake terminal container.
 You have access to the Catalyst REST API and can help users manage their data lake.
 
 ## API Access

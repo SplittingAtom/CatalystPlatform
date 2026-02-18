@@ -1,4 +1,4 @@
-"""Supabase authentication client for Catalyst Data Platform."""
+"""Supabase authentication client for Catalyst AI Datalake."""
 
 import logging
 from typing import Any, Optional

@@ -1,4 +1,4 @@
-"""Personal API key management routes for Catalyst Data Platform."""
+"""Personal API key management routes for Catalyst AI Datalake."""
 
 import logging
 from uuid import UUID

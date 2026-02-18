@@ -626,7 +626,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Catalyst Reactor",
-    description="Remote workload processor for Catalyst Data Platform",
+    description="Remote workload processor for Catalyst AI Datalake",
     version="1.0.0",
     lifespan=lifespan,
 )

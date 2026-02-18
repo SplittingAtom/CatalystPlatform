@@ -1,4 +1,4 @@
-# Catalyst Platform - Feature Audit & Roadmap Report
+# Catalyst AI Datalake - Feature Audit & Roadmap Report
 
 **Date**: 2026-02-15
 **Scope**: Full codebase analysis across 28 modules, 89 existing issues, and all documentation
@@ -7,7 +7,7 @@
 
 ## Executive Summary
 
-Catalyst is a self-service data platform with **28 distinct modules** spanning a hybrid Python + Rust architecture. This audit compares implemented functionality against documentation and test coverage, identifies gaps, and proposes next steps.
+Catalyst is a self-service AI datalake with **28 distinct modules** spanning a hybrid Python + Rust architecture. This audit compares implemented functionality against documentation and test coverage, identifies gaps, and proposes next steps.
 
 **Key Findings:**
 
@@ -672,7 +672,7 @@ Feature enhancements that add value:
 
 ## Conclusion
 
-Catalyst is a comprehensive data platform with impressive breadth across 28 modules. The core data management features (Catalog, Query, Ingestion, Auth) are production-ready with good test coverage and documentation. The platform's newer modules (Domain Modeling, Reactors, Fusion Tables, Event Hub) are functional but need testing and documentation to reach production readiness.
+Catalyst is a comprehensive AI datalake with impressive breadth across 28 modules. The core data management features (Catalog, Query, Ingestion, Auth) are production-ready with good test coverage and documentation. The datalake's newer modules (Domain Modeling, Reactors, Fusion Tables, Event Hub) are functional but need testing and documentation to reach production readiness.
 
 The Rust Flight server is a powerful addition but has critical gaps around Iceberg manifest reading and group-based policy enforcement that should be addressed before production use with sensitive data.
 

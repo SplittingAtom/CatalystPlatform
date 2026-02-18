@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-This document outlines the architecture for storing and securing user-generated content (UGC) in the Catalyst Data Platform, including saved queries, wrangling pipelines, visual query states, and generated code. The recommended approach uses PostgreSQL JSONB for content under 100KB with S3 for larger files, secured by a defense-in-depth model combining API-level authorization with PostgreSQL Row-Level Security (RLS).
+This document outlines the architecture for storing and securing user-generated content (UGC) in the Catalyst AI Datalake, including saved queries, wrangling pipelines, visual query states, and generated code. The recommended approach uses PostgreSQL JSONB for content under 100KB with S3 for larger files, secured by a defense-in-depth model combining API-level authorization with PostgreSQL Row-Level Security (RLS).
 
 ---
 

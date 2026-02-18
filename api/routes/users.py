@@ -1,4 +1,4 @@
-"""User management routes for Catalyst Data Platform."""
+"""User management routes for Catalyst AI Datalake."""
 
 import logging
 from uuid import UUID

@@ -1,7 +1,7 @@
 # Storage Categories Specification
 
 > Expand the Storage Configuration to support three distinct storage categories,
-> each serving a different purpose within the Catalyst platform.
+> each serving a different purpose within the Catalyst AI Datalake.
 
 ## Status
 
@@ -16,7 +16,7 @@
 ## Motivation
 
 Catalyst currently manages a single class of S3 storage — Iceberg table data — through
-the "Storage Buckets" configuration. As the platform grows, two additional storage
+the "Storage Buckets" configuration. As the datalake grows, two additional storage
 workloads need first-class configuration:
 
 1. **Workload Logs** — structured log output from scheduled jobs, reactor workloads,

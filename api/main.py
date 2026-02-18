@@ -1,4 +1,4 @@
-"""FastAPI application for the Catalyst data platform."""
+"""FastAPI application for the Catalyst AI Datalake."""
 
 from pathlib import Path
 from typing import Optional
@@ -86,8 +86,8 @@ from core.metrics import init_app_info
 from config.settings import get_settings
 
 app = FastAPI(
-    title="Catalyst Data Platform API",
-    description="Self-service data platform for Apache Iceberg tables on S3",
+    title="Catalyst AI Datalake API",
+    description="Self-service AI datalake for Apache Iceberg tables on S3",
     version="0.1.0",
 )
 

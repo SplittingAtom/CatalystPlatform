@@ -2,7 +2,7 @@
 
 ## Overview
 
-Create a unified installer script that automates Catalyst platform setup, including secret generation, database initialization, and service configuration.
+Create a unified installer script that automates Catalyst AI Datalake setup, including secret generation, database initialization, and service configuration.
 
 ## Goals
 
@@ -235,7 +235,7 @@ Master script that orchestrates all phases:
 set -e
 
 echo "╔═══════════════════════════════════════════╗"
-echo "║     Catalyst Data Platform Installer      ║"
+echo "║     Catalyst AI Datalake Installer         ║"
 echo "╚═══════════════════════════════════════════╝"
 
 # Parse arguments

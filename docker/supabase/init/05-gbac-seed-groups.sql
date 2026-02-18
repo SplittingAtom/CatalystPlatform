@@ -19,7 +19,7 @@ INSERT INTO groups (id, name, description, role_id, created_at, updated_at) VALU
 -- Platform Administrators (super_admin flag, no role needed)
 ('b0000001-0000-0000-0000-000000000001',
  'Platform Administrators',
- 'Full platform access including user management. Members should have is_super_admin=true.',
+ 'Full datalake access including user management. Members should have is_super_admin=true.',
  NULL,
  NOW(), NOW()),
 

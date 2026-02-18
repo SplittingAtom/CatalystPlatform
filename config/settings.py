@@ -1,4 +1,4 @@
-"""Platform configuration settings with hybrid DB/env loading."""
+"""Datalake configuration settings with hybrid DB/env loading."""
 
 import logging
 import os
