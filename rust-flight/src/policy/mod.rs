@@ -210,6 +210,63 @@ impl ShieldClient {
         Ok((response.results, response.masking, response.row_filters))
     }
 
+    /// Evaluate data policies with full user context including email and group names.
+    pub async fn evaluate_with_masking_full(
+        &self,
+        user_id: &str,
+        user_groups: &[String],
+        is_super_admin: bool,
+        table_identifiers: &[String],
+        user_email: &str,
+        user_group_names: &[String],
+    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
+        if !self.enabled || table_identifiers.is_empty() {
+            let results: Vec<EvalResult> = table_identifiers
+                .iter()
+                .map(|id| EvalResult {
+                    table: id.clone(),
+                    allowed: true,
+                    matched_policy: None,
+                    denial_reason: None,
+                })
+                .collect();
+            return Ok((results, vec![], vec![]));
+        }
+
+        let tables: Vec<TableRef> = table_identifiers
+            .iter()
+            .filter_map(|id| {
+                let parts: Vec<&str> = id.split('.').collect();
+                if parts.len() == 3 {
+                    Some(TableRef {
+                        catalog: parts[0].to_string(),
+                        namespace: parts[1].to_string(),
+                        table: parts[2].to_string(),
+                    })
+                } else {
+                    warn!("Invalid table identifier for policy check: {}", id);
+                    None
+                }
+            })
+            .collect();
+
+        if tables.is_empty() {
+            return Ok((vec![], vec![], vec![]));
+        }
+
+        let request = EvalRequest {
+            user_id: user_id.to_string(),
+            user_groups: user_groups.to_vec(),
+            is_super_admin,
+            tables,
+            user_email: user_email.to_string(),
+            user_group_names: user_group_names.to_vec(),
+        };
+
+        let response = self.evaluate(&request).await?;
+        Ok((response.results, response.masking, response.row_filters))
+    }
+
     /// Generate an allow-all response (used for fail-open).
     fn allow_all_response(request: &EvalRequest) -> EvalResponse {
         let results = request

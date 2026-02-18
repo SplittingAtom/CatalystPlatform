@@ -26,6 +26,9 @@ pub struct Config {
 
     /// Shield (data policies) configuration
     pub shield: ShieldConfig,
+
+    /// Group resolution configuration
+    pub groups: GroupConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +97,15 @@ pub struct AuthConfig {
     pub jwt_audience: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct GroupConfig {
+    /// Base URL for the Python API (used for group resolution)
+    pub python_api_url: String,
+
+    /// Cache TTL in seconds for resolved groups
+    pub cache_ttl_seconds: u64,
+}
+
 impl Default for FlightConfig {
     fn default() -> Self {
         Self {
@@ -152,6 +164,15 @@ impl Default for ShieldConfig {
     }
 }
 
+impl Default for GroupConfig {
+    fn default() -> Self {
+        Self {
+            python_api_url: "http://localhost:8000".to_string(),
+            cache_ttl_seconds: 300,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -161,6 +182,7 @@ impl Default for Config {
             s3: S3Config::default(),
             shield: ShieldConfig::default(),
             auth: AuthConfig::default(),
+            groups: GroupConfig::default(),
         }
     }
 }
@@ -225,6 +247,14 @@ impl Config {
                 jwt_secret: env::var("SUPABASE_JWT_SECRET").ok(),
                 jwt_audience: env::var("JWT_AUDIENCE")
                     .unwrap_or_else(|_| "authenticated".to_string()),
+            },
+            groups: GroupConfig {
+                python_api_url: env::var("PYTHON_API_URL")
+                    .unwrap_or_else(|_| "http://localhost:8000".to_string()),
+                cache_ttl_seconds: env::var("GROUP_CACHE_TTL_SECONDS")
+                    .unwrap_or_else(|_| "300".to_string())
+                    .parse()
+                    .context("Invalid GROUP_CACHE_TTL_SECONDS")?,
             },
         };
 

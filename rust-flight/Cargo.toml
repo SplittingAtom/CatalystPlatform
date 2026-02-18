@@ -19,8 +19,8 @@ datafusion = "43"
 datafusion-common = "43"
 
 # Iceberg support
-iceberg = "0.3"
-iceberg-datafusion = "0.3"
+iceberg = { version = "0.4", features = ["storage-s3"] }
+iceberg-datafusion = "0.4"
 
 # Object store for S3 access
 object_store = { version = "0.11", features = ["aws"] }
@@ -64,6 +64,9 @@ thiserror = "1"
 
 # Hashing (for column masking)
 sha2 = "0.10"
+
+# SQL parsing (for table reference extraction)
+sqlparser = "0.53"
 
 # Regex (for row-filter SQL rewriting)
 regex = "1"

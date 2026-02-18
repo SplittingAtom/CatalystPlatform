@@ -8,6 +8,10 @@ use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
 use datafusion::execution::context::SessionContext;
 use datafusion::datasource::listing::ListingOptions;
+use iceberg::io::FileIO;
+use iceberg::table::Table as IcebergTable;
+use iceberg::{NamespaceIdent, TableIdent};
+use iceberg_datafusion::IcebergTableProvider;
 use object_store::aws::AmazonS3Builder;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +20,7 @@ use url::Url;
 
 use crate::catalog::{RestCatalogClient, rest::S3Credentials};
 use crate::config::Config;
+use crate::groups::GroupResolver;
 use crate::policy::ShieldClient;
 use crate::policy::models::{MaskingDirective, RowFilterDirective};
 use crate::policy::row_filter::apply_row_filters;
@@ -31,6 +36,9 @@ pub struct QueryExecutor {
 
     /// Shield policy client
     shield_client: Option<Arc<ShieldClient>>,
+
+    /// Group resolver for user group lookups
+    group_resolver: Option<Arc<GroupResolver>>,
 
     /// Registered tables (table_id -> registered)
     registered_tables: HashMap<String, bool>,
@@ -53,6 +61,7 @@ impl QueryExecutor {
             ctx,
             catalog_client,
             shield_client: None,
+            group_resolver: None,
             registered_tables: HashMap::new(),
             config: config.clone(),
         })
@@ -61,6 +70,11 @@ impl QueryExecutor {
     /// Set the Shield client for data policy evaluation.
     pub fn set_shield_client(&mut self, client: Arc<ShieldClient>) {
         self.shield_client = Some(client);
+    }
+
+    /// Set the group resolver for user group lookups.
+    pub fn set_group_resolver(&mut self, resolver: Arc<GroupResolver>) {
+        self.group_resolver = Some(resolver);
     }
 
     /// Execute a SQL query and return results as Arrow RecordBatches.
@@ -75,8 +89,8 @@ impl QueryExecutor {
     pub async fn execute_sql_with_token(&mut self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
         info!("Executing SQL: {}", sql);
 
-        // Extract table references from the SQL
-        let table_refs = self.extract_table_references(sql);
+        // Extract table references from the SQL using AST parser
+        let table_refs = crate::query::sql_parser::extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
 
         // Check data policies via Shield (if enabled) and collect masking/row-filter directives.
@@ -84,17 +98,48 @@ impl QueryExecutor {
         let mut row_filter_directives: Vec<RowFilterDirective> = Vec::new();
         if let Some(ref shield) = self.shield_client {
             if shield.is_enabled() && !table_refs.is_empty() {
-                // Extract user context from JWT token if available
-                let (user_id, user_groups, is_super_admin) =
+                // Extract user context from JWT token
+                let (user_id, mut user_groups, mut is_super_admin) =
                     Self::extract_user_context(token, &self.config);
+
+                // Resolve groups via Python API if we have a user ID and resolver
+                let mut user_email = String::new();
+                let mut user_group_names: Vec<String> = Vec::new();
+                if let (Some(ref uid), Some(ref resolver)) =
+                    (&user_id, &self.group_resolver)
+                {
+                    if let Some(t) = token {
+                        match resolver.resolve_groups(uid, t).await {
+                            Ok(ctx) => {
+                                user_groups = ctx.group_ids;
+                                user_group_names = ctx.group_names;
+                                user_email = ctx.email;
+                                is_super_admin = ctx.is_super_admin;
+                                debug!(
+                                    "Resolved {} groups for user {}",
+                                    user_group_names.len(),
+                                    uid
+                                );
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "Failed to resolve groups for user {}: {} — proceeding with empty groups",
+                                    uid, e
+                                );
+                            }
+                        }
+                    }
+                }
 
                 if let Some(uid) = user_id {
                     let (results, masking, row_filters) = shield
-                        .evaluate_with_masking(
+                        .evaluate_with_masking_full(
                             &uid,
                             &user_groups,
                             is_super_admin,
                             &table_refs,
+                            &user_email,
+                            &user_group_names,
                         )
                         .await?;
 
@@ -171,6 +216,9 @@ impl QueryExecutor {
     }
 
     /// Register a table with explicit authentication token.
+    ///
+    /// Attempts native Iceberg manifest-based registration first for partition
+    /// pruning and snapshot isolation. Falls back to Parquet glob scan on failure.
     async fn register_table_with_token(&mut self, table_id: &str, token: Option<&str>) -> Result<()> {
         debug!("Registering table: {}", table_id);
 
@@ -190,14 +238,33 @@ impl QueryExecutor {
         let creds = RestCatalogClient::extract_s3_credentials(&table_response.config)
             .ok_or_else(|| anyhow::anyhow!("No S3 credentials in table config"))?;
 
-        // Get table location
         let table_location = &table_response.metadata.location;
+        let metadata_location = &table_response.metadata_location;
 
-        // Register the table as a Parquet data source
-        // Note: For full Iceberg support, we would use iceberg-datafusion here.
-        // This simplified implementation reads Parquet files directly.
-        self.register_parquet_table(table_id, table_location, &creds)
-            .await?;
+        // Try native Iceberg registration first (manifest-based reads)
+        match self
+            .register_iceberg_table(
+                table_id,
+                metadata_location,
+                &table_response.config,
+            )
+            .await
+        {
+            Ok(()) => {
+                info!(
+                    "Registered table {} via Iceberg manifests (snapshot isolation, partition pruning enabled)",
+                    table_id
+                );
+            }
+            Err(e) => {
+                warn!(
+                    "Iceberg registration failed for {}: {} — falling back to Parquet glob scan",
+                    table_id, e
+                );
+                self.register_parquet_table(table_id, table_location, &creds)
+                    .await?;
+            }
+        }
 
         self.registered_tables.insert(table_id.to_string(), true);
         info!("Registered table: {}", table_id);
@@ -205,7 +272,85 @@ impl QueryExecutor {
         Ok(())
     }
 
-    /// Register a Parquet table from S3.
+    /// Register a table using native Iceberg manifests via iceberg-datafusion.
+    ///
+    /// This reads the Iceberg metadata file and uses manifest-based file listing,
+    /// enabling partition pruning and snapshot isolation.
+    async fn register_iceberg_table(
+        &self,
+        table_id: &str,
+        metadata_location: &str,
+        catalog_config: &HashMap<String, String>,
+    ) -> Result<()> {
+        debug!(
+            "Attempting Iceberg manifest registration for {} from {}",
+            table_id, metadata_location
+        );
+
+        // Build FileIO with S3 credentials from the REST catalog response.
+        // The catalog config uses standard Iceberg S3 property keys that
+        // iceberg-rust's FileIO understands natively.
+        let file_io = FileIO::from_path(metadata_location)
+            .context("Failed to create FileIO builder from metadata location")?
+            .with_props(catalog_config.clone())
+            .build()
+            .context("Failed to build FileIO with S3 credentials")?;
+
+        // Read metadata JSON from the metadata location
+        let metadata_input = file_io
+            .new_input(metadata_location)
+            .context("Failed to create input for metadata file")?;
+        let metadata_bytes = metadata_input
+            .read()
+            .await
+            .context("Failed to read metadata file from S3")?;
+        let table_metadata: iceberg::spec::TableMetadata =
+            serde_json::from_slice(&metadata_bytes)
+                .context("Failed to parse Iceberg metadata JSON")?;
+
+        // Build table identifier from the dotted name (e.g., "baseball.mlb.batting")
+        let parts: Vec<&str> = table_id.split('.').collect();
+        let (ns_parts, tbl_name) = if parts.len() == 3 {
+            (vec![parts[0], parts[1]], parts[2])
+        } else if parts.len() == 2 {
+            (vec![parts[0]], parts[1])
+        } else {
+            anyhow::bail!("Invalid table identifier for Iceberg: {}", table_id);
+        };
+
+        let namespace = NamespaceIdent::from_strs(ns_parts)
+            .context("Failed to build NamespaceIdent")?;
+        let table_ident = TableIdent::new(namespace, tbl_name.to_string());
+
+        // Build the Iceberg Table object
+        let table = IcebergTable::builder()
+            .file_io(file_io)
+            .metadata(table_metadata)
+            .identifier(table_ident)
+            .metadata_location(metadata_location.to_string())
+            .build()
+            .context("Failed to build Iceberg Table")?;
+
+        // Create the DataFusion table provider from the Iceberg table
+        let provider = IcebergTableProvider::try_new_from_table(table)
+            .await
+            .context("Failed to create IcebergTableProvider")?;
+
+        // Register with DataFusion using safe name (dots -> underscores)
+        let safe_table_id = table_id.replace('.', "_");
+        self.ctx
+            .register_table(&safe_table_id, Arc::new(provider))
+            .context("Failed to register Iceberg table with DataFusion")?;
+
+        debug!(
+            "Registered Iceberg table {} as {} from metadata {}",
+            table_id, safe_table_id, metadata_location
+        );
+
+        Ok(())
+    }
+
+    /// Register a Parquet table from S3 (fallback when Iceberg registration fails).
     async fn register_parquet_table(
         &self,
         table_id: &str,
@@ -268,56 +413,6 @@ impl QueryExecutor {
         Ok(())
     }
 
-    /// Extract table references from SQL.
-    ///
-    /// This is a simplified parser. For production, use sqlparser-rs.
-    fn extract_table_references(&self, sql: &str) -> Vec<String> {
-        let mut tables = Vec::new();
-        let sql_upper = sql.to_uppercase();
-
-        // Look for FROM and JOIN clauses
-        let keywords = ["FROM ", "JOIN "];
-
-        for keyword in keywords {
-            let mut search_from = 0;
-            while let Some(pos) = sql_upper[search_from..].find(keyword) {
-                let abs_pos = search_from + pos + keyword.len();
-                let remaining = &sql[abs_pos..];
-                let remaining_trimmed = remaining.trim_start();
-
-                // Skip if this is a subquery
-                if remaining_trimmed.starts_with('(') {
-                    search_from = abs_pos;
-                    continue;
-                }
-
-                // Extract table name (until whitespace, comma, or special char)
-                let end_pos = remaining_trimmed
-                    .find(|c: char| {
-                        c.is_whitespace() || c == ',' || c == ')' || c == ';' || c == '('
-                    })
-                    .unwrap_or(remaining_trimmed.len());
-
-                if end_pos > 0 {
-                    let table_name = &remaining_trimmed[..end_pos];
-                    // Skip SQL keywords
-                    if !["WHERE", "ON", "AND", "OR", "GROUP", "ORDER", "LIMIT", "HAVING"]
-                        .contains(&table_name.to_uppercase().as_str())
-                    {
-                        tables.push(table_name.to_string());
-                    }
-                }
-
-                search_from = abs_pos;
-            }
-        }
-
-        // Remove duplicates
-        tables.sort();
-        tables.dedup();
-        tables
-    }
-
     /// Extract user context from a JWT token for policy evaluation.
     fn extract_user_context(
         token: Option<&str>,
@@ -359,14 +454,9 @@ impl QueryExecutor {
                     .user_metadata
                     .and_then(|m| m.is_super_admin)
                     .unwrap_or(false);
-                // Groups would need to be resolved from the database;
-                // for now pass empty and let Shield handle it.
-                // NOTE: Group-based masking policies are not enforced
-                // in the Rust Flight server until group resolution is
-                // implemented here or delegated to Shield.
-                if user_id.is_some() {
-                    warn!("User group resolution not implemented in Rust Flight — group-based masking policies will not be enforced via this path");
-                }
+                // Groups are resolved separately via GroupResolver
+                // (calls Python API). Return empty here; the caller
+                // will populate groups from the resolver.
                 (user_id, vec![], is_super_admin)
             }
             Err(e) => {
@@ -384,34 +474,64 @@ impl QueryExecutor {
     /// Clear registered tables (useful for testing).
     pub fn clear_tables(&mut self) {
         self.registered_tables.clear();
-        // Note: DataFusion doesn't have a direct way to unregister tables
-        // In production, we might create a new SessionContext instead
+    }
+
+    /// Reset the session by creating a fresh DataFusion `SessionContext`.
+    ///
+    /// This invalidates all cached table registrations, forcing tables to be
+    /// re-loaded from the REST Catalog on the next query.
+    pub fn reset_session(&mut self) {
+        let session_config = SessionConfig::new()
+            .with_information_schema(true)
+            .with_default_catalog_and_schema("catalyst", "public");
+
+        self.ctx = SessionContext::new_with_config(session_config);
+        self.registered_tables.clear();
+        info!("Session reset: cleared all registered tables and recreated SessionContext");
+    }
+
+    /// Invalidate a specific table from the cache.
+    ///
+    /// Since DataFusion doesn't support unregistering individual tables,
+    /// this recreates the entire SessionContext and clears the cache.
+    pub fn invalidate_table(&mut self, table_id: &str) {
+        if self.registered_tables.remove(table_id).is_some() {
+            let session_config = SessionConfig::new()
+                .with_information_schema(true)
+                .with_default_catalog_and_schema("catalyst", "public");
+            self.ctx = SessionContext::new_with_config(session_config);
+            self.registered_tables.clear();
+            info!("Invalidated table {} and reset session", table_id);
+        } else {
+            debug!("Table {} not in cache, nothing to invalidate", table_id);
+        }
+    }
+
+    /// Get the list of currently registered table IDs.
+    pub fn registered_table_ids(&self) -> Vec<String> {
+        self.registered_tables.keys().cloned().collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::query::sql_parser::extract_table_references;
 
     #[test]
     fn test_extract_table_references() {
-        let config = Config::default();
-        let catalog = Arc::new(RestCatalogClient::new(&config.catalog).unwrap());
-        let executor = QueryExecutor::new(catalog, &config).unwrap();
-
         // Simple SELECT
-        let tables = executor.extract_table_references("SELECT * FROM baseball.mlb.batting");
+        let tables = extract_table_references("SELECT * FROM baseball.mlb.batting");
         assert!(tables.contains(&"baseball.mlb.batting".to_string()));
 
         // With JOIN
-        let tables = executor.extract_table_references(
+        let tables = extract_table_references(
             "SELECT a.* FROM baseball.mlb.batting a JOIN baseball.mlb.players b ON a.id = b.id",
         );
         assert!(tables.contains(&"baseball.mlb.batting".to_string()));
         assert!(tables.contains(&"baseball.mlb.players".to_string()));
 
         // With WHERE clause
-        let tables = executor.extract_table_references(
+        let tables = extract_table_references(
             "SELECT * FROM mydb.myns.mytable WHERE x > 10",
         );
         assert!(tables.contains(&"mydb.myns.mytable".to_string()));
