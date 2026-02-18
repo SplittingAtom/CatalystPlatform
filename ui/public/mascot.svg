@@ -1,249 +1,253 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" width="400" height="500">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 520" width="400" height="520">
   <defs>
-    <!-- Background gradient -->
-    <radialGradient id="bgGlow" cx="50%" cy="45%" r="55%">
-      <stop offset="0%" stop-color="#1a1a3e"/>
-      <stop offset="100%" stop-color="#0a0a1a"/>
-    </radialGradient>
-
-    <!-- Body gradient -->
-    <linearGradient id="bodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2d1b69"/>
-      <stop offset="50%" stop-color="#1e1250"/>
-      <stop offset="100%" stop-color="#150d3a"/>
+    <!-- Background -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1a1b35"/>
+      <stop offset="100%" stop-color="#0f0f24"/>
     </linearGradient>
 
-    <!-- Circuit glow -->
-    <linearGradient id="circuitGlow" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#00d4ff"/>
-      <stop offset="100%" stop-color="#7b2ffc"/>
+    <!-- Cat body - warm purple -->
+    <linearGradient id="fur" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6c5ce7"/>
+      <stop offset="100%" stop-color="#4834d4"/>
     </linearGradient>
 
-    <!-- Eye glow -->
-    <radialGradient id="eyeGlowL" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#00ffcc"/>
-      <stop offset="60%" stop-color="#00d4ff"/>
-      <stop offset="100%" stop-color="#0088cc"/>
-    </radialGradient>
-    <radialGradient id="eyeGlowR" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#bf5fff"/>
-      <stop offset="60%" stop-color="#7b2ffc"/>
-      <stop offset="100%" stop-color="#5515cc"/>
-    </radialGradient>
-
-    <!-- Lake/water gradient -->
-    <linearGradient id="lakeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#00d4ff" stop-opacity="0.3"/>
-      <stop offset="50%" stop-color="#0088cc" stop-opacity="0.2"/>
-      <stop offset="100%" stop-color="#7b2ffc" stop-opacity="0.15"/>
+    <!-- Belly - lighter -->
+    <linearGradient id="belly" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#a29bfe"/>
+      <stop offset="100%" stop-color="#8577e8"/>
     </linearGradient>
 
-    <!-- Iceberg gradient -->
-    <linearGradient id="iceGrad" x1="0%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#e0f7ff"/>
-      <stop offset="40%" stop-color="#a0e0f0"/>
-      <stop offset="100%" stop-color="#60c0dd"/>
+    <!-- Ear inner -->
+    <linearGradient id="earInner" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fd79a8"/>
+      <stop offset="100%" stop-color="#e056a0"/>
     </linearGradient>
 
-    <!-- Chest emblem glow -->
-    <radialGradient id="emblemGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#00ffcc" stop-opacity="0.8"/>
-      <stop offset="100%" stop-color="#00d4ff" stop-opacity="0"/>
-    </radialGradient>
+    <!-- Lake water -->
+    <linearGradient id="lake" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0984e3"/>
+      <stop offset="50%" stop-color="#00cec9"/>
+      <stop offset="100%" stop-color="#6c5ce7"/>
+    </linearGradient>
 
-    <!-- Soft glow filter -->
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="3" result="blur"/>
+    <!-- Iceberg -->
+    <linearGradient id="ice" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#dfe6e9"/>
+      <stop offset="100%" stop-color="#74b9ff"/>
+    </linearGradient>
+
+    <!-- Glow for accents -->
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
-    <filter id="glowStrong" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="6" result="blur"/>
+    <filter id="softGlow">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
-    <filter id="glowSoft" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="10" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
+
+    <!-- Shadow -->
+    <filter id="shadow">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000000" flood-opacity="0.3"/>
     </filter>
   </defs>
 
   <!-- Background -->
-  <rect width="400" height="500" fill="url(#bgGlow)" rx="20"/>
+  <rect width="400" height="520" fill="url(#bg)" rx="24"/>
 
-  <!-- Subtle star dots -->
-  <circle cx="50" cy="40" r="1.2" fill="#ffffff" opacity="0.4"/>
-  <circle cx="340" cy="60" r="1" fill="#ffffff" opacity="0.3"/>
-  <circle cx="80" cy="100" r="0.8" fill="#ffffff" opacity="0.25"/>
-  <circle cx="310" cy="30" r="1.5" fill="#ffffff" opacity="0.35"/>
-  <circle cx="370" cy="120" r="1" fill="#ffffff" opacity="0.2"/>
-  <circle cx="30" cy="150" r="1.2" fill="#ffffff" opacity="0.3"/>
+  <!-- Stars -->
+  <circle cx="55" cy="35" r="2" fill="#ffeaa7" opacity="0.7"/>
+  <circle cx="345" cy="50" r="1.5" fill="#ffeaa7" opacity="0.5"/>
+  <circle cx="90" cy="80" r="1.2" fill="#ffffff" opacity="0.4"/>
+  <circle cx="310" cy="25" r="2.5" fill="#ffeaa7" opacity="0.6"/>
+  <circle cx="370" cy="100" r="1" fill="#ffffff" opacity="0.35"/>
+  <circle cx="30" cy="120" r="1.8" fill="#ffeaa7" opacity="0.5"/>
+  <circle cx="250" cy="55" r="1" fill="#ffffff" opacity="0.3"/>
+  <circle cx="150" cy="42" r="1.5" fill="#ffeaa7" opacity="0.4"/>
 
-  <!-- === DATALAKE WATER at bottom === -->
-  <ellipse cx="200" cy="430" rx="180" ry="40" fill="url(#lakeGrad)" opacity="0.5"/>
-  <!-- Water ripples -->
-  <ellipse cx="200" cy="425" rx="140" ry="8" fill="none" stroke="#00d4ff" stroke-width="0.8" opacity="0.3"/>
-  <ellipse cx="200" cy="435" rx="160" ry="10" fill="none" stroke="#00d4ff" stroke-width="0.6" opacity="0.2"/>
-  <ellipse cx="200" cy="445" rx="120" ry="6" fill="none" stroke="#7b2ffc" stroke-width="0.5" opacity="0.15"/>
+  <!-- === DATALAKE === -->
+  <!-- Water body -->
+  <ellipse cx="200" cy="430" rx="175" ry="45" fill="url(#lake)" opacity="0.35"/>
+  <!-- Ripples -->
+  <ellipse cx="200" cy="422" rx="130" ry="7" fill="none" stroke="#00cec9" stroke-width="1.5" opacity="0.3"/>
+  <ellipse cx="200" cy="435" rx="150" ry="9" fill="none" stroke="#74b9ff" stroke-width="1" opacity="0.25"/>
+  <ellipse cx="200" cy="446" rx="110" ry="5" fill="none" stroke="#00cec9" stroke-width="0.8" opacity="0.15"/>
 
-  <!-- === SMALL ICEBERG floating in lake === -->
-  <g transform="translate(290, 395)" opacity="0.7">
-    <!-- Above water -->
-    <polygon points="0,-25 15,0 -15,0" fill="url(#iceGrad)" opacity="0.9"/>
-    <!-- Below water (faint) -->
-    <polygon points="-12,0 18,0 10,20 -5,18" fill="#60c0dd" opacity="0.2"/>
+  <!-- Icebergs -->
+  <g transform="translate(305, 400)" filter="url(#shadow)">
+    <polygon points="0,-30 18,0 -18,0" fill="url(#ice)" stroke="#b2bec3" stroke-width="1"/>
+    <polygon points="-14,0 20,0 12,22 -6,20" fill="#74b9ff" opacity="0.25"/>
   </g>
-  <g transform="translate(100, 405)" opacity="0.5">
-    <polygon points="0,-15 10,0 -10,0" fill="url(#iceGrad)" opacity="0.8"/>
+  <g transform="translate(85, 410)">
+    <polygon points="0,-18 12,0 -12,0" fill="url(#ice)" stroke="#b2bec3" stroke-width="0.8" opacity="0.7"/>
+  </g>
+  <g transform="translate(350, 415)">
+    <polygon points="0,-12 8,0 -8,0" fill="url(#ice)" opacity="0.5"/>
   </g>
 
   <!-- === CAT BODY === -->
-  <!-- Tail (behind body) -->
-  <path d="M 280,350 Q 330,320 340,270 Q 345,250 335,240"
-        stroke="url(#bodyGrad)" stroke-width="18" fill="none" stroke-linecap="round"/>
-  <path d="M 280,350 Q 330,320 340,270 Q 345,250 335,240"
-        stroke="url(#circuitGlow)" stroke-width="1" fill="none" stroke-linecap="round"
-        opacity="0.4" stroke-dasharray="4,8" filter="url(#glow)"/>
+  <!-- Tail - thick, curvy, cartoon style -->
+  <path d="M 280,355 Q 340,330 350,275 Q 355,245 340,225 Q 330,215 325,225"
+        stroke="#6c5ce7" stroke-width="22" fill="none" stroke-linecap="round" filter="url(#shadow)"/>
+  <path d="M 280,355 Q 340,330 350,275 Q 355,245 340,225 Q 330,215 325,225"
+        stroke="#7c6cf7" stroke-width="16" fill="none" stroke-linecap="round"/>
+  <!-- Tail tip highlight -->
+  <circle cx="325" cy="223" r="10" fill="#a29bfe"/>
 
-  <!-- Body - seated pose -->
-  <ellipse cx="200" cy="360" rx="75" ry="55" fill="url(#bodyGrad)"/>
-  <!-- Body circuit lines -->
-  <path d="M 150,340 L 170,340 L 170,360 L 190,360" stroke="#00d4ff" stroke-width="1" fill="none" opacity="0.3" filter="url(#glow)"/>
-  <path d="M 250,340 L 230,340 L 230,355 L 215,355" stroke="#7b2ffc" stroke-width="1" fill="none" opacity="0.3" filter="url(#glow)"/>
+  <!-- Body - big round seated shape -->
+  <ellipse cx="200" cy="355" rx="85" ry="65" fill="#6c5ce7" filter="url(#shadow)"/>
+  <!-- Body highlight -->
+  <ellipse cx="190" cy="340" rx="60" ry="40" fill="#7c6cf7" opacity="0.4"/>
 
-  <!-- Chest/belly -->
-  <ellipse cx="200" cy="350" rx="40" ry="35" fill="#1a0f45" opacity="0.6"/>
+  <!-- Belly patch - big and round -->
+  <ellipse cx="200" cy="358" rx="48" ry="42" fill="url(#belly)"/>
 
-  <!-- Chest atom/catalyst emblem -->
-  <g transform="translate(200, 340)" filter="url(#glow)">
-    <circle cx="0" cy="0" r="12" fill="url(#emblemGlow)"/>
-    <circle cx="0" cy="0" r="4" fill="#00ffcc" opacity="0.9"/>
-    <!-- Electron orbits -->
-    <ellipse cx="0" cy="0" rx="12" ry="5" fill="none" stroke="#00d4ff" stroke-width="1" opacity="0.7" transform="rotate(-30)"/>
-    <ellipse cx="0" cy="0" rx="12" ry="5" fill="none" stroke="#00d4ff" stroke-width="1" opacity="0.7" transform="rotate(30)"/>
-    <ellipse cx="0" cy="0" rx="12" ry="5" fill="none" stroke="#00d4ff" stroke-width="1" opacity="0.7" transform="rotate(90)"/>
+  <!-- Atom emblem on belly -->
+  <g transform="translate(200, 348)" filter="url(#glow)">
+    <!-- Nucleus -->
+    <circle cx="0" cy="0" r="6" fill="#00cec9"/>
+    <!-- Orbits -->
+    <ellipse cx="0" cy="0" rx="18" ry="7" fill="none" stroke="#00cec9" stroke-width="1.5" opacity="0.6" transform="rotate(-35)"/>
+    <ellipse cx="0" cy="0" rx="18" ry="7" fill="none" stroke="#00cec9" stroke-width="1.5" opacity="0.6" transform="rotate(35)"/>
+    <ellipse cx="0" cy="0" rx="18" ry="7" fill="none" stroke="#00cec9" stroke-width="1.5" opacity="0.6" transform="rotate(90)"/>
     <!-- Electrons -->
-    <circle cx="10" cy="-6" r="2" fill="#00ffcc" opacity="0.9"/>
-    <circle cx="-10" cy="6" r="2" fill="#7b2ffc" opacity="0.9"/>
-    <circle cx="0" cy="-12" r="2" fill="#00d4ff" opacity="0.9"/>
+    <circle cx="14" cy="-10" r="3.5" fill="#ffeaa7"/>
+    <circle cx="-14" cy="10" r="3.5" fill="#fd79a8"/>
+    <circle cx="0" cy="-18" r="3.5" fill="#74b9ff"/>
   </g>
 
-  <!-- Front paws -->
-  <ellipse cx="165" cy="400" rx="20" ry="12" fill="url(#bodyGrad)"/>
-  <ellipse cx="235" cy="400" rx="20" ry="12" fill="url(#bodyGrad)"/>
-  <!-- Paw pads (subtle) -->
-  <ellipse cx="165" cy="403" rx="8" ry="5" fill="#2a1870" opacity="0.5"/>
-  <ellipse cx="235" cy="403" rx="8" ry="5" fill="#2a1870" opacity="0.5"/>
-  <!-- Paw circuit dots -->
-  <circle cx="160" cy="403" r="1.5" fill="#00d4ff" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="170" cy="403" r="1.5" fill="#00d4ff" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="230" cy="403" r="1.5" fill="#7b2ffc" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="240" cy="403" r="1.5" fill="#7b2ffc" opacity="0.5" filter="url(#glow)"/>
+  <!-- Front paws - round bean shapes -->
+  <ellipse cx="155" cy="405" rx="25" ry="15" fill="#6c5ce7" filter="url(#shadow)"/>
+  <ellipse cx="245" cy="405" rx="25" ry="15" fill="#6c5ce7" filter="url(#shadow)"/>
+  <!-- Paw pads -->
+  <ellipse cx="155" cy="408" rx="12" ry="7" fill="#a29bfe"/>
+  <ellipse cx="245" cy="408" rx="12" ry="7" fill="#a29bfe"/>
+  <!-- Toe beans! -->
+  <circle cx="148" cy="404" r="3" fill="#dfe6e9" opacity="0.5"/>
+  <circle cx="155" cy="402" r="3" fill="#dfe6e9" opacity="0.5"/>
+  <circle cx="162" cy="404" r="3" fill="#dfe6e9" opacity="0.5"/>
+  <circle cx="238" cy="404" r="3" fill="#dfe6e9" opacity="0.5"/>
+  <circle cx="245" cy="402" r="3" fill="#dfe6e9" opacity="0.5"/>
+  <circle cx="252" cy="404" r="3" fill="#dfe6e9" opacity="0.5"/>
 
-  <!-- === CAT HEAD === -->
-  <!-- Head shape -->
-  <ellipse cx="200" cy="240" rx="70" ry="60" fill="url(#bodyGrad)"/>
+  <!-- === CAT HEAD - big and round (cartoon proportions) === -->
+  <ellipse cx="200" cy="220" rx="90" ry="80" fill="#6c5ce7" filter="url(#shadow)"/>
+  <!-- Head highlight -->
+  <ellipse cx="190" cy="200" rx="65" ry="50" fill="#7c6cf7" opacity="0.3"/>
 
-  <!-- Ears -->
-  <!-- Left ear -->
-  <polygon points="145,200 125,130 170,180" fill="url(#bodyGrad)"/>
-  <polygon points="150,195 133,145 165,183" fill="#1a0f45" opacity="0.7"/>
-  <!-- Left ear circuit -->
-  <line x1="140" y1="170" x2="140" y2="155" stroke="#00d4ff" stroke-width="1" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="140" cy="153" r="2" fill="#00d4ff" opacity="0.6" filter="url(#glow)"/>
+  <!-- Ears - big triangular -->
+  <!-- Left ear outer -->
+  <polygon points="130,195 100,95 175,165" fill="#6c5ce7"/>
+  <!-- Left ear inner -->
+  <polygon points="135,185 112,115 165,165" fill="url(#earInner)" opacity="0.8"/>
 
-  <!-- Right ear -->
-  <polygon points="255,200 275,130 230,180" fill="url(#bodyGrad)"/>
-  <polygon points="250,195 267,145 235,183" fill="#1a0f45" opacity="0.7"/>
-  <!-- Right ear circuit -->
-  <line x1="260" y1="170" x2="260" y2="155" stroke="#7b2ffc" stroke-width="1" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="260" cy="153" r="2" fill="#7b2ffc" opacity="0.6" filter="url(#glow)"/>
+  <!-- Right ear outer -->
+  <polygon points="270,195 300,95 225,165" fill="#6c5ce7"/>
+  <!-- Right ear inner -->
+  <polygon points="265,185 288,115 235,165" fill="url(#earInner)" opacity="0.8"/>
 
-  <!-- Face circuit lines -->
-  <path d="M 145,230 L 155,230 L 155,220 L 165,220" stroke="#00d4ff" stroke-width="1" fill="none" opacity="0.4" filter="url(#glow)"/>
-  <path d="M 255,230 L 245,230 L 245,220 L 235,220" stroke="#7b2ffc" stroke-width="1" fill="none" opacity="0.4" filter="url(#glow)"/>
-  <!-- Forehead circuit -->
-  <path d="M 185,195 L 200,190 L 215,195" stroke="url(#circuitGlow)" stroke-width="1" fill="none" opacity="0.4" filter="url(#glow)"/>
-  <circle cx="200" cy="190" r="2" fill="#00ffcc" opacity="0.6" filter="url(#glow)"/>
+  <!-- === FACE === -->
+  <!-- Cheek blush -->
+  <ellipse cx="135" cy="250" rx="20" ry="12" fill="#fd79a8" opacity="0.25"/>
+  <ellipse cx="265" cy="250" rx="20" ry="12" fill="#fd79a8" opacity="0.25"/>
 
-  <!-- === EYES === -->
-  <!-- Eye sockets -->
-  <ellipse cx="175" cy="235" rx="22" ry="18" fill="#0a0a1a"/>
-  <ellipse cx="225" cy="235" rx="22" ry="18" fill="#0a0a1a"/>
+  <!-- Eyes - BIG cartoon eyes -->
+  <!-- Left eye white -->
+  <ellipse cx="170" cy="225" rx="30" ry="32" fill="#ffffff"/>
+  <!-- Right eye white -->
+  <ellipse cx="230" cy="225" rx="30" ry="32" fill="#ffffff"/>
 
-  <!-- Eye glow backdrop -->
-  <ellipse cx="175" cy="235" rx="18" ry="14" fill="url(#eyeGlowL)" opacity="0.15" filter="url(#glowSoft)"/>
-  <ellipse cx="225" cy="235" rx="18" ry="14" fill="url(#eyeGlowR)" opacity="0.15" filter="url(#glowSoft)"/>
+  <!-- Left iris -->
+  <ellipse cx="174" cy="228" rx="18" ry="22" fill="#00cec9"/>
+  <!-- Left iris inner ring -->
+  <ellipse cx="174" cy="228" rx="13" ry="17" fill="#00b894"/>
+  <!-- Left pupil -->
+  <ellipse cx="174" cy="228" rx="8" ry="14" fill="#2d3436"/>
 
-  <!-- Irises -->
-  <ellipse cx="178" cy="235" rx="12" ry="13" fill="url(#eyeGlowL)" filter="url(#glow)"/>
-  <ellipse cx="222" cy="235" rx="12" ry="13" fill="url(#eyeGlowR)" filter="url(#glow)"/>
+  <!-- Right iris -->
+  <ellipse cx="226" cy="228" rx="18" ry="22" fill="#a29bfe"/>
+  <!-- Right iris inner ring -->
+  <ellipse cx="226" cy="228" rx="13" ry="17" fill="#6c5ce7"/>
+  <!-- Right pupil -->
+  <ellipse cx="226" cy="228" rx="8" ry="14" fill="#2d3436"/>
 
-  <!-- Pupils (vertical cat slits) -->
-  <ellipse cx="178" cy="235" rx="3.5" ry="11" fill="#050510"/>
-  <ellipse cx="222" cy="235" rx="3.5" ry="11" fill="#050510"/>
+  <!-- Eye sparkles - big anime-style highlights -->
+  <circle cx="181" cy="218" r="7" fill="#ffffff" opacity="0.9"/>
+  <circle cx="233" cy="218" r="7" fill="#ffffff" opacity="0.9"/>
+  <circle cx="170" cy="234" r="3.5" fill="#ffffff" opacity="0.5"/>
+  <circle cx="222" cy="234" r="3.5" fill="#ffffff" opacity="0.5"/>
 
-  <!-- Eye highlights -->
-  <circle cx="183" cy="230" r="3" fill="#ffffff" opacity="0.8"/>
-  <circle cx="227" cy="230" r="3" fill="#ffffff" opacity="0.8"/>
-  <circle cx="175" cy="238" r="1.5" fill="#ffffff" opacity="0.4"/>
-  <circle cx="219" cy="238" r="1.5" fill="#ffffff" opacity="0.4"/>
+  <!-- Nose - cute triangle -->
+  <path d="M 193,260 L 200,253 L 207,260 Z" fill="#fd79a8"/>
+  <!-- Nose shine -->
+  <ellipse cx="198" cy="256" rx="3" ry="2" fill="#ffffff" opacity="0.4"/>
 
-  <!-- === NOSE & MOUTH === -->
-  <!-- Nose -->
-  <path d="M 195,258 L 200,254 L 205,258 Z" fill="#4a2d8a" opacity="0.8"/>
-  <path d="M 195,258 L 200,256 L 205,258" fill="none" stroke="#00d4ff" stroke-width="0.5" opacity="0.4"/>
-  <!-- Mouth -->
-  <path d="M 200,258 L 200,265" stroke="#2a1870" stroke-width="1.5" fill="none"/>
-  <path d="M 188,268 Q 200,275 212,268" stroke="#2a1870" stroke-width="1.5" fill="none"/>
+  <!-- Mouth - happy cat :3 shape -->
+  <path d="M 200,260 L 200,267" stroke="#2d3436" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 185,270 Q 193,280 200,272" stroke="#2d3436" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 215,270 Q 207,280 200,272" stroke="#2d3436" stroke-width="2" fill="none" stroke-linecap="round"/>
 
-  <!-- Whiskers -->
-  <!-- Left whiskers -->
-  <line x1="170" y1="255" x2="120" y2="248" stroke="#00d4ff" stroke-width="0.8" opacity="0.4" filter="url(#glow)"/>
-  <line x1="170" y1="260" x2="118" y2="260" stroke="#00d4ff" stroke-width="0.8" opacity="0.35" filter="url(#glow)"/>
-  <line x1="170" y1="265" x2="122" y2="272" stroke="#00d4ff" stroke-width="0.8" opacity="0.3" filter="url(#glow)"/>
-  <!-- Right whiskers -->
-  <line x1="230" y1="255" x2="280" y2="248" stroke="#7b2ffc" stroke-width="0.8" opacity="0.4" filter="url(#glow)"/>
-  <line x1="230" y1="260" x2="282" y2="260" stroke="#7b2ffc" stroke-width="0.8" opacity="0.35" filter="url(#glow)"/>
-  <line x1="230" y1="265" x2="278" y2="272" stroke="#7b2ffc" stroke-width="0.8" opacity="0.3" filter="url(#glow)"/>
+  <!-- Whiskers - bouncy curves -->
+  <!-- Left -->
+  <path d="M 158,255 Q 120,245 80,250" stroke="#dfe6e9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 158,262 Q 115,260 75,265" stroke="#dfe6e9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 158,269 Q 120,275 85,280" stroke="#dfe6e9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Right -->
+  <path d="M 242,255 Q 280,245 320,250" stroke="#dfe6e9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 242,262 Q 285,260 325,265" stroke="#dfe6e9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M 242,269 Q 280,275 315,280" stroke="#dfe6e9" stroke-width="2" fill="none" stroke-linecap="round"/>
 
-  <!-- Whisker dots -->
-  <circle cx="120" cy="248" r="1.5" fill="#00d4ff" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="118" cy="260" r="1.5" fill="#00d4ff" opacity="0.45" filter="url(#glow)"/>
-  <circle cx="122" cy="272" r="1.5" fill="#00d4ff" opacity="0.4" filter="url(#glow)"/>
-  <circle cx="280" cy="248" r="1.5" fill="#7b2ffc" opacity="0.5" filter="url(#glow)"/>
-  <circle cx="282" cy="260" r="1.5" fill="#7b2ffc" opacity="0.45" filter="url(#glow)"/>
-  <circle cx="278" cy="272" r="1.5" fill="#7b2ffc" opacity="0.4" filter="url(#glow)"/>
-
-  <!-- === FLOATING DATA PARTICLES === -->
-  <g filter="url(#glow)" opacity="0.6">
-    <!-- Binary/hex data bits floating around -->
-    <text x="60" y="200" font-family="monospace" font-size="8" fill="#00d4ff" opacity="0.4">01</text>
-    <text x="320" y="180" font-family="monospace" font-size="7" fill="#7b2ffc" opacity="0.35">10</text>
-    <text x="45" y="300" font-family="monospace" font-size="6" fill="#00d4ff" opacity="0.3">11</text>
-    <text x="340" y="310" font-family="monospace" font-size="8" fill="#7b2ffc" opacity="0.35">0x</text>
-    <text x="70" y="350" font-family="monospace" font-size="7" fill="#00ffcc" opacity="0.25">FF</text>
-    <text x="330" y="370" font-family="monospace" font-size="6" fill="#00d4ff" opacity="0.3">01</text>
-  </g>
-
-  <!-- Floating data cubes/diamonds -->
+  <!-- === FLOATING SPARKLES / DATA BITS === -->
+  <!-- Sparkle stars around the cat -->
   <g filter="url(#glow)">
-    <rect x="55" y="250" width="8" height="8" fill="none" stroke="#00d4ff" stroke-width="0.8" opacity="0.4" transform="rotate(45, 59, 254)"/>
-    <rect x="335" y="230" width="6" height="6" fill="none" stroke="#7b2ffc" stroke-width="0.8" opacity="0.35" transform="rotate(45, 338, 233)"/>
-    <rect x="75" y="170" width="5" height="5" fill="#00d4ff" opacity="0.2" transform="rotate(45, 77.5, 172.5)"/>
-    <rect x="310" y="280" width="7" height="7" fill="#7b2ffc" opacity="0.15" transform="rotate(45, 313.5, 283.5)"/>
+    <!-- 4-point stars -->
+    <g transform="translate(60, 180)">
+      <path d="M 0,-6 L 1.5,0 L 0,6 L -1.5,0 Z" fill="#ffeaa7" opacity="0.8"/>
+      <path d="M -6,0 L 0,-1.5 L 6,0 L 0,1.5 Z" fill="#ffeaa7" opacity="0.8"/>
+    </g>
+    <g transform="translate(340, 170)">
+      <path d="M 0,-5 L 1.2,0 L 0,5 L -1.2,0 Z" fill="#74b9ff" opacity="0.7"/>
+      <path d="M -5,0 L 0,-1.2 L 5,0 L 0,1.2 Z" fill="#74b9ff" opacity="0.7"/>
+    </g>
+    <g transform="translate(50, 310)">
+      <path d="M 0,-4 L 1,0 L 0,4 L -1,0 Z" fill="#00cec9" opacity="0.6"/>
+      <path d="M -4,0 L 0,-1 L 4,0 L 0,1 Z" fill="#00cec9" opacity="0.6"/>
+    </g>
+    <g transform="translate(355, 300)">
+      <path d="M 0,-5 L 1.2,0 L 0,5 L -1.2,0 Z" fill="#a29bfe" opacity="0.7"/>
+      <path d="M -5,0 L 0,-1.2 L 5,0 L 0,1.2 Z" fill="#a29bfe" opacity="0.7"/>
+    </g>
+  </g>
+
+  <!-- Small floating data icons -->
+  <g opacity="0.5">
+    <!-- Tiny table icon -->
+    <g transform="translate(55, 250)">
+      <rect x="-6" y="-5" width="12" height="10" rx="1" fill="none" stroke="#74b9ff" stroke-width="1"/>
+      <line x1="-6" y1="-2" x2="6" y2="-2" stroke="#74b9ff" stroke-width="0.8"/>
+      <line x1="0" y1="-2" x2="0" y2="5" stroke="#74b9ff" stroke-width="0.8"/>
+    </g>
+    <!-- Tiny diamond -->
+    <rect x="338" y="248" width="8" height="8" rx="1" fill="#a29bfe" opacity="0.4" transform="rotate(45, 342, 252)"/>
+    <!-- Binary -->
+    <text x="45" y="370" font-family="monospace" font-size="9" fill="#00cec9" opacity="0.4">01</text>
+    <text x="345" y="350" font-family="monospace" font-size="8" fill="#a29bfe" opacity="0.35">10</text>
   </g>
 
   <!-- === TEXT === -->
-  <text x="200" y="478" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
-        font-size="22" font-weight="700" letter-spacing="3" fill="url(#circuitGlow)" filter="url(#glow)">
+  <text x="200" y="495" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+        font-size="26" font-weight="800" letter-spacing="4" fill="#a29bfe" filter="url(#glow)">
     CATALYST
+  </text>
+  <text x="200" y="512" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+        font-size="10" font-weight="400" letter-spacing="6" fill="#636e72" opacity="0.7">
+    AI DATALAKE
   </text>
 </svg>
