@@ -42,6 +42,8 @@ def query_table(
     columns: Optional[list[str]] = None,
     row_filter: Optional[str] = None,
     limit: Optional[int] = None,
+    snapshot_id: Optional[int] = None,
+    as_of_timestamp: Optional[datetime] = None,
 ) -> pa.Table:
     """
     Query an Iceberg table and return results as a PyArrow Table.
@@ -52,17 +54,49 @@ def query_table(
         columns: Optional list of columns to select (all if None)
         row_filter: Optional filter expression string
         limit: Optional limit on number of rows returned
+        snapshot_id: Query at specific snapshot (time travel)
+        as_of_timestamp: Query as of specific time (time travel)
 
     Returns:
         PyArrow Table with query results
+
+    Note:
+        Only one of snapshot_id or as_of_timestamp can be specified.
     """
+    if snapshot_id and as_of_timestamp:
+        raise ValueError("Cannot specify both snapshot_id and as_of_timestamp")
+
     table = catalog.get_table(table_identifier)
+
+    # Resolve timestamp to snapshot_id if provided
+    if as_of_timestamp:
+        resolved_snapshot_id = catalog.get_snapshot_at_timestamp(table_identifier, as_of_timestamp)
+        if resolved_snapshot_id is None:
+            raise ValueError(
+                f"No snapshot found for timestamp {as_of_timestamp}. "
+                "Table may not have existed at that time."
+            )
+        snapshot_id = resolved_snapshot_id
+
     selected = tuple(columns) if columns else ("*",)
     scan_kwargs: dict[str, Any] = {"selected_fields": selected}
+
     if row_filter is not None:
         scan_kwargs["row_filter"] = row_filter
     if limit is not None:
         scan_kwargs["limit"] = limit
+
+    # Add snapshot_id for time travel
+    if snapshot_id is not None:
+        # Validate snapshot exists
+        valid_ids = {s.snapshot_id for s in table.snapshots()}
+        if snapshot_id not in valid_ids:
+            raise ValueError(
+                f"Snapshot {snapshot_id} not found. "
+                f"Valid snapshots: {sorted(valid_ids)}"
+            )
+        scan_kwargs["snapshot_id"] = snapshot_id
+
     scan = table.scan(**scan_kwargs)
     return scan.to_arrow()
 

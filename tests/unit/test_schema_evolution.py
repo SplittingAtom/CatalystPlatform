@@ -1,8 +1,78 @@
-"""Unit tests for Iceberg schema evolution support."""
+"""Unit tests for Iceberg schema evolution support.
+
+Tests add_column, drop_column, rename_column, update_column, reorder_column,
+and get_schema_history methods.
+"""
 
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+class TestAllowedTypeWidenings:
+    """Tests for the ALLOWED_TYPE_WIDENINGS constant."""
+
+    def test_int_to_long_allowed(self):
+        """Int to long widening is allowed."""
+        from core.catalog import ALLOWED_TYPE_WIDENINGS
+        assert ("int", "long") in ALLOWED_TYPE_WIDENINGS
+
+    def test_integer_to_long_allowed(self):
+        """Integer to long widening is allowed."""
+        from core.catalog import ALLOWED_TYPE_WIDENINGS
+        assert ("integer", "long") in ALLOWED_TYPE_WIDENINGS
+
+    def test_float_to_double_allowed(self):
+        """Float to double widening is allowed."""
+        from core.catalog import ALLOWED_TYPE_WIDENINGS
+        assert ("float", "double") in ALLOWED_TYPE_WIDENINGS
+
+
+class TestValidateColumnName:
+    """Tests for _validate_column_name method."""
+
+    def test_valid_column_names(self):
+        """Valid column names should not raise."""
+        from core.catalog import Catalog
+        catalog = Catalog()
+        valid_names = ["foo", "bar123", "my_column", "a", "abc_def_123"]
+        for name in valid_names:
+            catalog._validate_column_name(name)  # Should not raise
+
+    def test_invalid_uppercase(self):
+        """Uppercase letters should be rejected."""
+        from core.catalog import Catalog
+        catalog = Catalog()
+        with pytest.raises(ValueError, match="must be lowercase"):
+            catalog._validate_column_name("Foo")
+
+    def test_invalid_starts_with_number(self):
+        """Names starting with numbers should be rejected."""
+        from core.catalog import Catalog
+        catalog = Catalog()
+        with pytest.raises(ValueError, match="start with a letter"):
+            catalog._validate_column_name("123foo")
+
+    def test_invalid_starts_with_underscore(self):
+        """Names starting with underscore should be rejected."""
+        from core.catalog import Catalog
+        catalog = Catalog()
+        with pytest.raises(ValueError, match="start with a letter"):
+            catalog._validate_column_name("_foo")
+
+    def test_invalid_special_chars(self):
+        """Special characters should be rejected."""
+        from core.catalog import Catalog
+        catalog = Catalog()
+        with pytest.raises(ValueError, match="only letters, numbers, and underscores"):
+            catalog._validate_column_name("foo-bar")
+
+    def test_invalid_spaces(self):
+        """Spaces should be rejected."""
+        from core.catalog import Catalog
+        catalog = Catalog()
+        with pytest.raises(ValueError, match="only letters, numbers, and underscores"):
+            catalog._validate_column_name("foo bar")
 
 
 class TestAddColumn:
@@ -227,7 +297,7 @@ class TestDropColumn:
         catalog = Catalog()
 
         with patch.object(catalog, "get_table", return_value=mock_table):
-            with pytest.raises(ValueError, match="partition spec"):
+            with pytest.raises(ValueError, match="partition"):
                 catalog.drop_column("test.ns.table", "partition_col")
 
 

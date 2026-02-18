@@ -101,6 +101,58 @@ class CreateTableRequest(BaseModel):
     table: TableDefinition
 
 
+# =============================================================================
+# Schema Evolution Request Models (Phase 2)
+# =============================================================================
+
+
+class AddColumnRequest(BaseModel):
+    """Request to add a new column to a table."""
+    name: str
+    data_type: str
+    nullable: bool = True
+    doc: Optional[str] = None
+    after: Optional[str] = None
+
+
+class RenameColumnRequest(BaseModel):
+    """Request to rename a column."""
+    new_name: str
+
+
+class UpdateColumnRequest(BaseModel):
+    """Request to update a column's type, doc, or nullability."""
+    new_type: Optional[str] = None
+    doc: Optional[str] = None
+    make_optional: bool = False
+
+
+class ReorderColumnRequest(BaseModel):
+    """Request to reorder a column's position."""
+    position: str  # "first" or column name to insert after
+
+
+# =============================================================================
+# Row-Level Operation Request Models (Phase 2)
+# =============================================================================
+
+
+class DeleteRowsRequest(BaseModel):
+    """Request to delete rows matching a filter.
+
+    The filter is REQUIRED to prevent accidental deletion of all data.
+    Set confirm=True to acknowledge this is an intentional delete operation.
+    """
+    filter: str  # SQL WHERE clause (required)
+    confirm: bool = False  # Safety flag
+
+
+class OverwriteRowsRequest(BaseModel):
+    """Request to overwrite rows matching a filter with new data."""
+    filter: str
+    data: dict[str, list]  # Columnar format: {"col1": [v1, v2], "col2": [v1, v2]}
+
+
 @router.get("")
 async def list_all_tables():
     """List all tables across all namespaces.
@@ -488,7 +540,14 @@ async def get_table_snapshots(namespace: str, table_name: str):
 async def get_table_partitions(namespace: str, table_name: str):
     """Get table partition specification.
 
-    Returns the partition fields with their transforms. Empty list if table is not partitioned.
+    Returns the partition fields with their transforms, including:
+    - field_id: Partition field identifier
+    - source_column: The source column being partitioned
+    - transform: The partition transform (identity, year, month, day, hour, bucket, truncate)
+    - name: The partition field name
+    - transform_arg: For bucket/truncate, the transform argument
+
+    Empty list if table is not partitioned.
 
     Runs in thread pool to avoid blocking.
     """
@@ -627,6 +686,8 @@ async def rollback_table(namespace: str, table_name: str, request: RollbackReque
 async def add_column(namespace: str, table_name: str, request: AddColumnRequest):
     """Add a new column to a table.
 
+    Supports optional positioning with 'after' parameter.
+
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
@@ -688,6 +749,8 @@ async def rename_column(
     request: RenameColumnRequest = ...,
 ):
     """Rename a column in a table.
+
+    Field IDs are preserved, ensuring time travel works correctly.
 
     Runs in thread pool to avoid blocking.
     """

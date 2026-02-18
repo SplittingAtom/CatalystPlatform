@@ -150,12 +150,22 @@ def explore_data_get(
     """
     Explore table data with filtering, sorting, pagination, and time travel.
 
+    Time Travel:
+    - snapshot_id: Query at a specific snapshot ID
+    - as_of: Query as of a timestamp (e.g., "2024-01-15T12:00:00Z")
+
     Filter syntax: column:operator:value
 
     Operators: eq, ne, gt, gte, lt, lte, contains, startswith, endswith, in, isnull, notnull, between
 
     Time travel: Use snapshot_id OR as_of (not both) to query historical data.
     """
+    if snapshot_id and as_of:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot specify both snapshot_id and as_of"
+        )
+
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
@@ -202,6 +212,8 @@ def explore_data_get(
             arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
         else:
             arrow_table = iceberg_table.scan().to_arrow()
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -297,6 +309,10 @@ def explore_data_post(
     """Explore table data with complex filters via POST body.
 
     Supports time travel via snapshot_id or as_of in request body.
+
+    Time Travel:
+    - snapshot_id: Query at a specific snapshot ID
+    - as_of: Query as of an ISO timestamp (e.g., "2024-01-15T12:00:00Z")
     """
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
@@ -344,6 +360,8 @@ def explore_data_post(
             arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
         else:
             arrow_table = iceberg_table.scan().to_arrow()
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
