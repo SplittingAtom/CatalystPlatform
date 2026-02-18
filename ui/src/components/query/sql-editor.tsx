@@ -25,9 +25,11 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { tokyoNight } from "./tokyo-night-theme";
 import { createSqlLinter, lintGutter } from "@/lib/sql-linter";
 import { findStatementAtCursor } from "@/lib/sql-split";
-import { removeColumnFromSelect, addToGroupBy, addToWhere, addToOrderBy, extractAllTableRefs, buildColumnTableMap, type ColumnAction } from "@/lib/sql-modifier";
+import { removeColumnFromSelect, addToGroupBy, addToWhere, addToWhereWithValue, addToOrderBy, extractAllTableRefs, buildColumnTableMap, type ColumnAction } from "@/lib/sql-modifier";
 import { useTheme } from "next-themes";
 import { ApiHintButton } from "@/components/shared/api-hint";
+import { SQL_FUNCTIONS } from "@/lib/sql-functions";
+import { addRecentTable, getRecentTables } from "@/lib/recent-tables";
 import type { ResultViewMode, InlineChartConfig } from "./query-tab-types";
 
 type RightPanel = "history" | "saved" | null;
@@ -325,19 +327,45 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     }
   };
 
-  // Check if text before cursor matches a known table followed by a dot
-  const findTableBeforeDot = (doc: string, pos: number): string | null => {
-    // Look backwards from cursor position to find table.column pattern
-    // Match patterns like: baseball.bronze.batting. or t.column where t is an alias
+  /**
+   * Map Iceberg column type to CodeMirror completion icon type.
+   */
+  function completionTypeForColumn(icebergType: string): string {
+    const t = icebergType.toLowerCase();
+    if (t.includes("string") || t.includes("varchar") || t.includes("char")) return "text";
+    if (t.includes("bool")) return "keyword";
+    if (t.includes("timestamp") || t.includes("date") || t.includes("time")) return "class";
+    // Numeric types: int, long, float, double, decimal, etc.
+    return "variable";
+  }
+
+  /**
+   * Resolve alias or full table name before dot to a known table path.
+   * Returns the table path for schema lookup, or null if not found.
+   */
+  const resolveTableFromPrefix = (doc: string, pos: number): string | null => {
     const textBefore = doc.slice(0, pos);
 
-    // Match full table identifier followed by dot: catalog.namespace.table.
+    // 1. Full table identifier: catalog.namespace.table.
     const fullTableMatch = textBefore.match(/(\w+\.\w+\.\w+)\.(\w*)$/);
     if (fullTableMatch) {
       const tableName = fullTableMatch[1];
-      if (tableNames.includes(tableName)) {
-        return tableName;
+      if (tableNames.includes(tableName)) return tableName;
+    }
+
+    // 2. Alias resolution: alias. → look up what alias maps to
+    const aliasMatch = textBefore.match(/\b(\w+)\.(\w*)$/);
+    if (aliasMatch) {
+      const alias = aliasMatch[1];
+      // Extract table references from the current SQL
+      const allRefs = extractAllTableRefs(doc);
+      for (const ref of allRefs) {
+        if (ref.alias?.toLowerCase() === alias.toLowerCase()) {
+          return ref.path;
+        }
       }
+      // Check if the alias is itself a table path segment (partial dotted)
+      // Already handled by fullTableMatch above
     }
 
     return null;
@@ -351,8 +379,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
           const doc = context.state.doc.toString();
           const pos = context.pos;
 
-          // Check for column completion (after table.)
-          const tableName = findTableBeforeDot(doc, pos);
+          // ── Column completion after table. or alias. ──
+          const tableName = resolveTableFromPrefix(doc, pos);
           if (tableName) {
             // Trigger schema fetch if not cached
             if (!tableSchemas.has(tableName) && !loadingSchemas.has(tableName)) {
@@ -361,16 +389,14 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 
             const schema = tableSchemas.get(tableName);
             if (schema && schema.length > 0) {
-              // Match the partial column name after the dot
               const columnWord = context.matchBefore(/\w*/);
               const from = columnWord ? columnWord.from : pos;
-              const partialColumn = columnWord ? columnWord.text : "";
 
               const columnOptions = schema.map((col) => ({
                 label: col.name,
-                type: "property" as const,
+                type: completionTypeForColumn(col.type),
                 detail: col.type,
-                boost: col.name.toLowerCase().startsWith(partialColumn.toLowerCase()) ? 3 : 0,
+                boost: 3,
               }));
 
               return {
@@ -380,19 +406,22 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
               };
             }
 
-            // Schema loading or not found - return null to avoid blocking
-            if (loadingSchemas.has(tableName)) {
-              return null;
-            }
+            if (loadingSchemas.has(tableName)) return null;
           }
 
-          // Default: keyword and table completion
-          // Match dotted identifiers (e.g. "baseball.mlb") so that selecting
-          // "baseball.mlb.batting" replaces the entire prefix, not just the last segment.
+          // ── Default: keywords, tables, and functions ──
           const word = context.matchBefore(/[\w.]*/);
           if (!word || (word.from === word.to && !context.explicit)) {
             return null;
           }
+
+          const recentTables = getRecentTables();
+          const recentSet = new Set(recentTables);
+          const wordLower = word.text.toLowerCase();
+
+          // Determine if we're after a dot (in which case don't show functions)
+          const charBeforeWord = word.from > 0 ? doc[word.from - 1] : "";
+          const afterDot = charBeforeWord === ".";
 
           const options = [
             // SQL keywords
@@ -401,13 +430,27 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
               type: "keyword" as const,
               boost: kw.toUpperCase().startsWith(word.text.toUpperCase()) ? 2 : 0,
             })),
-            // Table names
-            ...tableNames.map((name) => ({
-              label: name,
-              type: "class" as const,
-              detail: "table",
-              boost: name.toLowerCase().startsWith(word.text.toLowerCase()) ? 3 : 0,
-            })),
+
+            // Table names with recent-table boosting
+            ...tableNames.map((name) => {
+              const isRecent = recentSet.has(name);
+              const matchBoost = name.toLowerCase().startsWith(wordLower) ? 3 : 0;
+              return {
+                label: name,
+                type: "class" as const,
+                detail: isRecent ? "table (recent)" : "table",
+                boost: matchBoost + (isRecent ? 5 : 0),
+              };
+            }),
+
+            // Function completions (only when not after a dot)
+            ...(!afterDot ? SQL_FUNCTIONS.map((fn) => ({
+              label: fn.name,
+              type: "function" as const,
+              detail: fn.signature,
+              info: fn.description,
+              boost: fn.name.toUpperCase().startsWith(word.text.toUpperCase()) ? 1 : -1,
+            })) : []),
           ];
 
           return {
@@ -535,6 +578,11 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     } else if (response.data) {
       setResult(response.data);
       setQueryTime(durationMs);
+      // Record recently used tables for autocomplete boosting
+      const refs = extractAllTableRefs(sqlToExecute);
+      for (const ref of refs) {
+        addRecentTable(ref.path);
+      }
       logWorkload("query", "query_executed", {
         sql: sqlToExecute.substring(0, 100),
         rows: response.data.row_count,
@@ -611,6 +659,38 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     }
 
     // Re-execute with modified SQL
+    handleExecute(modified);
+  }
+
+  function handleFilterValue(columnName: string, value: string, columnType: string) {
+    if (!currentSql || loading) return;
+
+    // Qualify column name the same way as handleColumnAction
+    const tableRefs = extractAllTableRefs(currentSql);
+    const columnTableMap = tableRefs.length > 0
+      ? buildColumnTableMap(tableRefs, tableSchemas)
+      : new Map<string, string>();
+
+    const ref = columnTableMap.get(columnName.toLowerCase());
+    const qualifiedName = ref
+      ? `${ref}.${columnName}`
+      : tableRefs.length === 1
+        ? `${tableRefs[0].ref}.${columnName}`
+        : columnName;
+
+    const modified = addToWhereWithValue(currentSql, qualifiedName, value, columnType);
+    if (!modified || modified === currentSql) return;
+
+    setSqlValue(modified);
+    onSqlChange?.(modified);
+
+    if (editorRef.current) {
+      const view = editorRef.current;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: modified },
+      });
+    }
+
     handleExecute(modified);
   }
 
@@ -1083,6 +1163,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         onViewModeChange={setViewMode}
         onChartConfigChange={setChartConfig}
         onColumnAction={result ? handleColumnAction : undefined}
+        onFilterValue={result ? handleFilterValue : undefined}
       />
       </div>
 

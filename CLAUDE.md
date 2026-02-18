@@ -321,6 +321,7 @@ All data endpoints return JSON with columnar data:
 
 | Document | Description |
 |----------|-------------|
+| [docs/iceberg.md](docs/iceberg.md) | Apache Iceberg features: partitioning, time travel, schema evolution |
 | [docs/api-reference.md](docs/api-reference.md) | REST API endpoints |
 | [docs/architecture.md](docs/architecture.md) | System architecture overview |
 | [docs/databases.md](docs/databases.md) | PostgreSQL database architecture and monitoring |

@@ -28,6 +28,7 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 mod catalog;
 mod config;
 mod flight;
+mod groups;
 mod http;
 mod policy;
 mod query;
@@ -65,12 +66,22 @@ async fn main() -> Result<()> {
         info!("Shield data policies disabled");
     }
 
+    // Create group resolver for Shield policy evaluation
+    let group_resolver = Arc::new(
+        groups::GroupResolver::new(&config.groups)?,
+    );
+    info!(
+        "Group resolver configured: api={}, cache_ttl={}s",
+        config.groups.python_api_url, config.groups.cache_ttl_seconds
+    );
+
     // Create shared catalog client and query executor (used by both servers)
     let catalog_client = Arc::new(
         RestCatalogClient::new(&config.catalog)?,
     );
     let mut executor = QueryExecutor::new(catalog_client.clone(), &config)?;
     executor.set_shield_client(shield_client);
+    executor.set_group_resolver(group_resolver);
     let query_executor = Arc::new(RwLock::new(executor));
 
     // Create JWT validators if auth is enabled (one per server, since JwtValidator is not Clone)

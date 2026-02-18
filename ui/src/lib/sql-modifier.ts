@@ -471,6 +471,66 @@ export function buildColumnTableMap(
 }
 
 /**
+ * Add a WHERE condition with a specific value (e.g., from clicking a top value in column stats).
+ * Type-aware: strings get quotes, numbers/booleans don't, nulls use IS NULL.
+ */
+export function addToWhereWithValue(
+  sql: string,
+  columnName: string,
+  value: string,
+  columnType: string,
+): string {
+  const condition = buildWhereValueCondition(columnName, value, columnType);
+  const positions = findClausePositions(sql);
+
+  if (positions.where) {
+    const end = clauseContentEnd(positions, "where", sql.length);
+    const existing = sql.slice(positions.where.keywordEnd, end).trimEnd();
+    return sql.slice(0, positions.where.keywordEnd) + existing + " AND " + condition + " " + sql.slice(end).trimStart();
+  }
+
+  const insertPoint = findInsertPoint(positions, "where", sql.length);
+  return sql.slice(0, insertPoint).trimEnd() + "\nWHERE " + condition + "\n" + sql.slice(insertPoint).trimStart();
+}
+
+/**
+ * Build a WHERE condition with a concrete value, respecting column type.
+ */
+function buildWhereValueCondition(columnName: string, value: string, columnType: string): string {
+  // Handle null values (case-insensitive)
+  const valueLower = value.toLowerCase().trim();
+  if (valueLower === "null" || valueLower === "none" || value === "") {
+    return `${columnName} IS NULL`;
+  }
+
+  const t = columnType.toLowerCase();
+
+  // Boolean
+  if (t.includes("bool")) {
+    const boolVal = value.toLowerCase() === "true" || value === "1" ? "true" : "false";
+    return `${columnName} = ${boolVal}`;
+  }
+
+  // Numeric types - don't quote if value is actually numeric
+  if (
+    t.includes("int") || t.includes("long") || t.includes("float") ||
+    t.includes("double") || t.includes("decimal") || t.includes("number") ||
+    t.includes("numeric") || t.includes("bigint") || t.includes("smallint") ||
+    t.includes("tinyint") || t.includes("real") || t.includes("hugeint")
+  ) {
+    // Only leave unquoted if the value matches a numeric literal (including scientific notation).
+    // Non-numeric values safely fall through to the string-escaping branch below.
+    if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+      return `${columnName} = ${value}`;
+    }
+  }
+
+  // Default: string-like - single-quote the value, escaping internal quotes
+  const escaped = value.replace(/'/g, "''");
+  return `${columnName} = '${escaped}'`;
+}
+
+/**
  * Build a WHERE condition template based on column type.
  */
 function buildWhereCondition(columnName: string, columnType: string): string {

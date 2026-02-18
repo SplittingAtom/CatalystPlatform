@@ -163,6 +163,27 @@ impl ShieldClient {
         is_super_admin: bool,
         table_identifiers: &[String],
     ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
+        self.evaluate_with_masking_full(
+            user_id,
+            user_groups,
+            is_super_admin,
+            table_identifiers,
+            "",
+            &[],
+        )
+        .await
+    }
+
+    /// Evaluate data policies with full user context including email and group names.
+    pub async fn evaluate_with_masking_full(
+        &self,
+        user_id: &str,
+        user_groups: &[String],
+        is_super_admin: bool,
+        table_identifiers: &[String],
+        user_email: &str,
+        user_group_names: &[String],
+    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
         if !self.enabled || table_identifiers.is_empty() {
             let results: Vec<EvalResult> = table_identifiers
                 .iter()
@@ -202,8 +223,8 @@ impl ShieldClient {
             user_groups: user_groups.to_vec(),
             is_super_admin,
             tables,
-            user_email: String::new(),
-            user_group_names: vec![],
+            user_email: user_email.to_string(),
+            user_group_names: user_group_names.to_vec(),
         };
 
         let response = self.evaluate(&request).await?;

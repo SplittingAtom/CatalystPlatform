@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.middleware.permissions import require_user_management
+from api.middleware.permissions import require_auth, require_user_management
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -300,3 +300,44 @@ def activate_user(
     auth_repo.update_user(user_id, update, actor_id=current_user.id)
 
     return {"success": True, "message": "User activated"}
+
+
+@router.get("/by-supabase-id/{supabase_id}/groups")
+def get_user_groups_by_supabase_id(
+    supabase_id: UUID,
+    current_user: CurrentUser = Depends(require_auth),
+):
+    """
+    Get a user's groups by their Supabase ID.
+
+    Used internally by the Rust Flight server to resolve group memberships
+    for Shield policy evaluation. Users can only look up their own groups
+    (the Rust server forwards the user's JWT). Super admins can look up
+    any user's groups.
+    """
+    if (
+        str(current_user.supabase_id) != str(supabase_id)
+        and not current_user.is_super_admin
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You can only look up your own groups",
+        )
+
+    auth_repo = _get_auth_repository()
+    user = auth_repo.get_user_by_supabase_id(supabase_id)
+
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    groups = [
+        {"id": str(g.id), "name": g.name}
+        for g in (user.groups or [])
+    ]
+
+    return {
+        "user_id": str(user.id),
+        "groups": groups,
+        "email": user.email,
+        "is_super_admin": user.is_super_admin,
+    }

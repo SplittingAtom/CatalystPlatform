@@ -969,6 +969,109 @@ Drop a table (admin only).
 {"status": "dropped"}
 ```
 
+### GET /tables/{namespace}/{table}/partitions
+Get table partition specification.
+
+**Response:**
+```json
+{
+  "table": "analytics.events.user_events",
+  "partition_spec": [
+    {
+      "field_id": 1000,
+      "source_column": "event_time",
+      "transform": "day",
+      "name": "event_time_day"
+    },
+    {
+      "field_id": 1001,
+      "source_column": "country",
+      "transform": "identity",
+      "name": "country"
+    }
+  ],
+  "is_partitioned": true
+}
+```
+
+### POST /tables/{namespace}/{table}/rollback
+Rollback table to a previous snapshot.
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| snapshot_id | string | Yes | Snapshot ID to rollback to (string to preserve 64-bit precision) |
+
+**Response:**
+```json
+{
+  "table": "baseball.bronze.batting",
+  "previous_snapshot_id": "2345678901234",
+  "current_snapshot_id": "1234567890123",
+  "rolled_back_to": "1234567890123",
+  "success": true
+}
+```
+
+**Warning:** Rollback is destructive. All data written after the target snapshot becomes invisible.
+
+### DELETE /tables/{namespace}/{table}/data
+Delete rows matching a filter expression.
+
+**Request:**
+```json
+{
+  "filter": "year < 1950",
+  "confirm": true
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "operation": "delete_rows",
+  "table": "baseball.bronze.batting",
+  "filter": "year < 1950",
+  "previous_snapshot_id": "1234567890123",
+  "snapshot_id": "2345678901234"
+}
+```
+
+**Notes:**
+- Filter is required (cannot delete all rows without filter)
+- `confirm: true` is required for safety
+- Use time travel to recover if needed
+
+### PUT /tables/{namespace}/{table}/data
+Overwrite rows matching a filter with new data.
+
+**Request:**
+```json
+{
+  "filter": "year = 2024 AND team = 'NYY'",
+  "data": {
+    "player_id": ["p001", "p002"],
+    "year": [2024, 2024],
+    "team": ["NYY", "NYY"],
+    "hits": [150, 120]
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "operation": "overwrite_filtered",
+  "table": "baseball.bronze.batting",
+  "filter": "year = 2024 AND team = 'NYY'",
+  "rows_written": 2,
+  "previous_snapshot_id": "2345678901234",
+  "snapshot_id": "3456789012345"
+}
+```
+
 ## Schema Evolution
 
 Modify table schemas without rewriting data. All operations are metadata-only and create new schema versions.

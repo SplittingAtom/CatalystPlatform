@@ -34,6 +34,7 @@ Welcome to the Catalyst documentation.
 ## Documentation Index
 
 ### Features
+- [Iceberg Tables](iceberg.md) - Partitioning, time travel, schema evolution, row-level operations
 - [Ingestion](ingestion.md) - Upload and import data files
 - [Wrangling](wrangling.md) - Data transformation pipeline
 - [Query](query.md) - SQL query interface and visual builder
@@ -65,6 +66,7 @@ Welcome to the Catalyst documentation.
 
 | Feature | Description |
 |---------|-------------|
+| **Iceberg Tables** | Partitioning, time travel, schema evolution, row-level operations |
 | **Ingestion** | Upload CSV, JSON, Parquet files to Iceberg tables |
 | **Wrangling** | Filter, sort, select, rename, drop columns with Polars |
 | **Query** | Visual query builder and SQL editor with DuckDB |

@@ -2,6 +2,7 @@
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, Optional
 
@@ -55,6 +56,14 @@ TYPE_MAP = {
     "timestamp": TimestampType(),
     "date": DateType(),
     "binary": BinaryType(),
+}
+
+# Allowed type widenings for schema evolution
+# Maps (from_type, to_type) -> resulting Iceberg type
+ALLOWED_TYPE_WIDENINGS = {
+    ("int", "long"): LongType(),
+    ("integer", "long"): LongType(),
+    ("float", "double"): DoubleType(),
 }
 
 # Mapping from Arrow types to Iceberg types

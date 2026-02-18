@@ -16,7 +16,17 @@ class Quality(Enum):
 
 
 class PartitionTransform(str, Enum):
-    """Supported partition transform types for Iceberg tables."""
+    """Supported partition transform types for Iceberg tables.
+
+    Iceberg supports various transforms on source columns for partitioning:
+    - identity: Exact value (no transformation)
+    - year: Extract year from timestamp/date
+    - month: Extract year-month from timestamp/date
+    - day: Extract year-month-day from timestamp/date
+    - hour: Extract year-month-day-hour from timestamp
+    - bucket: Hash into N buckets
+    - truncate: Truncate to width W
+    """
 
     IDENTITY = "identity"  # Exact value partitioning
     YEAR = "year"  # Extract year from timestamp/date
@@ -30,31 +40,9 @@ class PartitionTransform(str, Enum):
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
-def validate_name(name: str, entity_type: str) -> None:
-    """Validate that a name follows naming conventions."""
-    if not NAME_PATTERN.match(name):
-        raise ValueError(
-            f"{entity_type} name '{name}' must be lowercase, start with a letter, "
-            "and contain only letters, numbers, and underscores"
-        )
-
-
-@dataclass
-class Field:
-    """Represents a column/field in a table."""
-
-    name: str
-    data_type: str  # Iceberg type: string, long, double, boolean, timestamp, date, etc.
-    nullable: bool = True
-    description: Optional[str] = None
-
-    def __post_init__(self):
-        validate_name(self.name, "Field")
-
-
 @dataclass
 class PartitionField:
-    """Defines a partition field with transform for Iceberg tables.
+    """Defines a partition field with transform.
 
     Examples:
         PartitionField("country")  # identity partition
@@ -66,15 +54,20 @@ class PartitionField:
     source_column: str
     transform: PartitionTransform = PartitionTransform.IDENTITY
     transform_arg: Optional[int] = None  # For bucket(N) and truncate(W)
-    name: Optional[str] = None  # Partition field name (defaults to source_column)
+    name: Optional[str] = None  # Partition field name (defaults based on transform)
 
     def __post_init__(self):
+        # Convert string transform to enum if needed
+        if isinstance(self.transform, str):
+            self.transform = PartitionTransform(self.transform.lower())
+
         # Validate transform_arg is provided for bucket/truncate
         if self.transform in (PartitionTransform.BUCKET, PartitionTransform.TRUNCATE):
             if self.transform_arg is None or self.transform_arg < 1:
                 raise ValueError(
                     f"{self.transform.value} transform requires a positive integer argument"
                 )
+
         # Set default name if not provided
         if self.name is None:
             if self.transform == PartitionTransform.IDENTITY:
@@ -85,11 +78,8 @@ class PartitionField:
     def to_spec_string(self) -> str:
         """Convert to human-readable spec string for API responses.
 
-        Examples:
-            "country"                    -> identity partition on country
-            "year(created_at)"           -> year transform on created_at
-            "bucket(16, user_id)"        -> bucket into 16 partitions
-            "truncate(5, zip_code)"      -> truncate to 5 characters
+        Returns:
+            String like 'country', 'year(created_at)', 'bucket(16, user_id)'
         """
         if self.transform == PartitionTransform.IDENTITY:
             return self.source_column
@@ -107,6 +97,15 @@ class PartitionField:
             "year(created_at)"           -> year transform
             "bucket(16, user_id)"        -> bucket transform with N=16
             "truncate(5, zip_code)"      -> truncate transform with W=5
+
+        Args:
+            spec: Partition specification string
+
+        Returns:
+            PartitionField instance
+
+        Raises:
+            ValueError: If spec format is invalid
         """
         spec = spec.strip()
 
@@ -144,10 +143,49 @@ class PartitionField:
             # Simple column name -> identity transform
             return cls(source_column=spec, transform=PartitionTransform.IDENTITY)
 
+    def to_dict(self) -> dict:
+        """Convert to dictionary for API responses."""
+        result = {
+            "source_column": self.source_column,
+            "transform": self.transform.value,
+            "name": self.name,
+        }
+        if self.transform_arg is not None:
+            result["transform_arg"] = self.transform_arg
+        return result
+
+
+def validate_name(name: str, entity_type: str) -> None:
+    """Validate that a name follows naming conventions."""
+    if not NAME_PATTERN.match(name):
+        raise ValueError(
+            f"{entity_type} name '{name}' must be lowercase, start with a letter, "
+            "and contain only letters, numbers, and underscores"
+        )
+
+
+@dataclass
+class Field:
+    """Represents a column/field in a table."""
+
+    name: str
+    data_type: str  # Iceberg type: string, long, double, boolean, timestamp, date, etc.
+    nullable: bool = True
+    description: Optional[str] = None
+
+    def __post_init__(self):
+        validate_name(self.name, "Field")
+
 
 @dataclass
 class Table:
-    """Represents an Iceberg table."""
+    """Represents an Iceberg table.
+
+    Partition specification can be provided as:
+    - List of PartitionField objects
+    - List of strings (e.g., ["country", "year(created_at)", "bucket(16, user_id)"])
+    - Mixed list (backwards compatible)
+    """
 
     name: str
     fields: list[Field] = field(default_factory=list)

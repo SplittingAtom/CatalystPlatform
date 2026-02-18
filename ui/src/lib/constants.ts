@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   SAVED_QUERIES: "catalyst-saved-queries",
   QUERIES_MIGRATED: "catalyst-queries-migrated",
   QUERY_TABS: "catalyst-query-tabs",
+  RECENT_TABLES: "catalyst-recent-tables",
 } as const;
 
 // ============================================================================

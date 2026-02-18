@@ -4,5 +4,7 @@
 //! with tables loaded via the Iceberg REST Catalog.
 
 pub mod executor;
+pub mod sql_parser;
 
 pub use executor::QueryExecutor;
+pub use sql_parser::extract_table_references;

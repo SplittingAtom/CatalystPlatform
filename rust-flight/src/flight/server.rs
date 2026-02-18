@@ -22,7 +22,6 @@ use tracing::{debug, error, info, warn};
 use crate::catalog::RestCatalogClient;
 use crate::config::Config;
 use crate::flight::auth::JwtValidator;
-use crate::flight::handlers::QueryHandler;
 use crate::query::executor::QueryExecutor;
 
 /// Arrow Flight server for the Catalyst Data Platform.
@@ -419,15 +418,83 @@ impl FlightService for FlightServiceImpl {
         Ok(Response::new(Box::pin(stream)))
     }
 
-    /// Get schema for a flight.
+    /// Get schema for a flight (table).
+    ///
+    /// Loads table metadata from the REST Catalog and converts the Iceberg
+    /// schema to an Arrow schema, returning it as a `SchemaResult`.
     async fn get_schema(
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        self.validate_auth(&request)?;
+        let token = self.validate_auth_and_get_token(&request)?;
 
-        // For now, return empty schema - full implementation would load table schema
-        Err(Status::unimplemented("GetSchema not yet implemented"))
+        let descriptor = request.into_inner();
+
+        // Extract table identifier from path or command
+        let table_id = if !descriptor.path.is_empty() {
+            descriptor.path.join(".")
+        } else {
+            String::from_utf8(descriptor.cmd.to_vec())
+                .map_err(|_| Status::invalid_argument("Invalid descriptor encoding"))?
+        };
+
+        if table_id.trim().is_empty() {
+            return Err(Status::invalid_argument(
+                "Table identifier required in descriptor path or command",
+            ));
+        }
+
+        debug!("GetSchema for table: {}", table_id);
+
+        // Parse table identifier into namespace + table
+        let (namespace, table_name) =
+            crate::catalog::RestCatalogClient::parse_table_identifier(&table_id)
+                .map_err(|e| Status::invalid_argument(format!("Invalid table identifier: {}", e)))?;
+
+        // Load table metadata from REST catalog
+        let table_response = self
+            .catalog_client
+            .load_table_with_token(&namespace, &table_name, token.as_deref())
+            .await
+            .map_err(|e| Status::not_found(format!("Failed to load table {}: {}", table_id, e)))?;
+
+        // Find current schema
+        let current_schema_id = table_response.metadata.current_schema_id;
+        let schema_def = table_response
+            .metadata
+            .schemas
+            .iter()
+            .find(|s| s.schema_id == current_schema_id)
+            .or_else(|| table_response.metadata.schemas.last())
+            .ok_or_else(|| Status::internal("Table has no schema"))?;
+
+        // Convert Iceberg schema fields to Arrow fields
+        let arrow_fields: Vec<arrow_schema::Field> = schema_def
+            .fields
+            .iter()
+            .map(|f| {
+                let arrow_type = iceberg_type_to_arrow(&f.field_type);
+                arrow_schema::Field::new(&f.name, arrow_type, !f.required)
+            })
+            .collect();
+
+        let arrow_schema = arrow_schema::Schema::new(arrow_fields);
+
+        // Encode schema as IPC bytes
+        let options = arrow_ipc::writer::IpcWriteOptions::default();
+        let schema_as_ipc = arrow_flight::SchemaAsIpc::new(&arrow_schema, &options);
+        let flight_data: FlightData = schema_as_ipc.into();
+        let schema_result = SchemaResult {
+            schema: flight_data.data_header,
+        };
+
+        info!(
+            "GetSchema for {} returned {} fields",
+            table_id,
+            schema_def.fields.len()
+        );
+
+        Ok(Response::new(schema_result))
     }
 
     /// Poll for flight info (for long-running queries).
@@ -436,5 +503,104 @@ impl FlightService for FlightServiceImpl {
         _request: Request<FlightDescriptor>,
     ) -> Result<Response<PollInfo>, Status> {
         Err(Status::unimplemented("PollFlightInfo not supported"))
+    }
+}
+
+/// Convert an Iceberg type (from JSON metadata) to an Arrow DataType.
+fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataType {
+    use arrow_schema::DataType;
+
+    match field_type {
+        serde_json::Value::String(s) => match s.as_str() {
+            "boolean" => DataType::Boolean,
+            "int" | "integer" => DataType::Int32,
+            "long" => DataType::Int64,
+            "float" => DataType::Float32,
+            "double" => DataType::Float64,
+            "date" => DataType::Date32,
+            "time" => DataType::Time64(arrow_schema::TimeUnit::Microsecond),
+            "timestamp" | "timestamptz" => {
+                DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None)
+            }
+            "string" => DataType::Utf8,
+            "uuid" => DataType::Utf8,
+            "binary" | "fixed" => DataType::Binary,
+            other if other.starts_with("decimal(") => {
+                // Parse decimal(precision, scale)
+                let inner = other
+                    .trim_start_matches("decimal(")
+                    .trim_end_matches(')');
+                let parts: Vec<&str> = inner.split(',').collect();
+                if parts.len() == 2 {
+                    let precision = parts[0].trim().parse().unwrap_or(38);
+                    let scale = parts[1].trim().parse().unwrap_or(0);
+                    DataType::Decimal128(precision, scale)
+                } else {
+                    DataType::Decimal128(38, 0)
+                }
+            }
+            other if other.starts_with("fixed[") => DataType::Binary,
+            _ => DataType::Utf8, // Fallback for unknown types
+        },
+        serde_json::Value::Object(obj) => {
+            let type_name = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match type_name {
+                "list" => {
+                    let element_type = obj
+                        .get("element")
+                        .map(iceberg_type_to_arrow)
+                        .unwrap_or(DataType::Utf8);
+                    let element_field =
+                        arrow_schema::Field::new("element", element_type, true);
+                    DataType::List(Arc::new(element_field))
+                }
+                "map" => {
+                    let key_type = obj
+                        .get("key")
+                        .map(iceberg_type_to_arrow)
+                        .unwrap_or(DataType::Utf8);
+                    let value_type = obj
+                        .get("value")
+                        .map(iceberg_type_to_arrow)
+                        .unwrap_or(DataType::Utf8);
+                    let entries = arrow_schema::Field::new(
+                        "entries",
+                        DataType::Struct(
+                            vec![
+                                arrow_schema::Field::new("key", key_type, false),
+                                arrow_schema::Field::new("value", value_type, true),
+                            ]
+                            .into(),
+                        ),
+                        false,
+                    );
+                    DataType::Map(Arc::new(entries), false)
+                }
+                "struct" => {
+                    let fields = obj
+                        .get("fields")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|f| {
+                                    let name = f.get("name")?.as_str()?;
+                                    let ft = f.get("type")?;
+                                    let required =
+                                        f.get("required").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    Some(arrow_schema::Field::new(
+                                        name,
+                                        iceberg_type_to_arrow(ft),
+                                        !required,
+                                    ))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    DataType::Struct(fields.into())
+                }
+                _ => DataType::Utf8,
+            }
+        }
+        _ => arrow_schema::DataType::Utf8,
     }
 }

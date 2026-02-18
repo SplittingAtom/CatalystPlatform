@@ -100,6 +100,8 @@ pub fn create_router(
     Router::new()
         .route("/query", post(execute_sql))
         .route("/explain", post(explain_sql))
+        .route("/cache/invalidate", post(invalidate_cache))
+        .route("/cache/status", axum::routing::get(cache_status))
         .route("/health", axum::routing::get(health_check))
         .layer(cors)
         .with_state(state)
@@ -750,5 +752,88 @@ async fn explain_sql(
             None
         },
         analyze: request.analyze,
+    }))
+}
+
+/// Request body for cache invalidation.
+#[derive(Debug, Deserialize)]
+pub struct InvalidateCacheRequest {
+    /// Optional specific table to invalidate. If omitted, invalidates all.
+    #[serde(default)]
+    table: Option<String>,
+}
+
+/// Cache invalidation response.
+#[derive(Debug, Serialize)]
+pub struct InvalidateCacheResponse {
+    /// Whether the operation succeeded
+    success: bool,
+    /// Human-readable message
+    message: String,
+    /// Tables that were invalidated
+    invalidated: Vec<String>,
+}
+
+/// Cache status response.
+#[derive(Debug, Serialize)]
+pub struct CacheStatusResponse {
+    /// Number of cached tables
+    cached_table_count: usize,
+    /// List of cached table IDs
+    cached_tables: Vec<String>,
+}
+
+/// Invalidate table cache (all or specific table).
+async fn invalidate_cache(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<InvalidateCacheRequest>,
+) -> Result<Json<InvalidateCacheResponse>, (StatusCode, Json<ErrorResponse>)> {
+    // Validate authentication
+    validate_auth(&headers, &state.jwt_validator)?;
+
+    let mut executor = state.executor.write().await;
+
+    if let Some(table_id) = &request.table {
+        let cached = executor.registered_table_ids();
+        let was_cached = cached.contains(table_id);
+        executor.invalidate_table(table_id);
+        info!("Cache invalidation for table: {} (was_cached={})", table_id, was_cached);
+        Ok(Json(InvalidateCacheResponse {
+            success: true,
+            message: if was_cached {
+                format!("Invalidated table {}", table_id)
+            } else {
+                format!("Table {} was not cached", table_id)
+            },
+            invalidated: if was_cached { vec![table_id.clone()] } else { vec![] },
+        }))
+    } else {
+        let cached = executor.registered_table_ids();
+        let count = cached.len();
+        executor.reset_session();
+        info!("Cache invalidation: cleared all {} cached tables", count);
+        Ok(Json(InvalidateCacheResponse {
+            success: true,
+            message: format!("Invalidated all {} cached tables", count),
+            invalidated: cached,
+        }))
+    }
+}
+
+/// Get cache status (list of cached tables).
+async fn cache_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CacheStatusResponse>, (StatusCode, Json<ErrorResponse>)> {
+    // Validate authentication
+    validate_auth(&headers, &state.jwt_validator)?;
+
+    let executor = state.executor.read().await;
+    let cached = executor.registered_table_ids();
+
+    Ok(Json(CacheStatusResponse {
+        cached_table_count: cached.len(),
+        cached_tables: cached,
     }))
 }
