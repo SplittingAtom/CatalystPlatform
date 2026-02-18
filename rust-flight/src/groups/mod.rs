@@ -81,6 +81,14 @@ impl GroupResolver {
         supabase_id: &str,
         token: &str,
     ) -> Result<ResolvedUserContext> {
+        // Validate supabase_id is a valid UUID format (hex digits and dashes)
+        if !supabase_id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '-')
+        {
+            anyhow::bail!("Invalid supabase_id format: {}", supabase_id);
+        }
+
         // Check cache first
         {
             let cache = self.cache.read().await;
@@ -136,9 +144,21 @@ impl GroupResolver {
             is_super_admin: group_response.is_super_admin,
         };
 
-        // Store in cache
+        // Store in cache and periodically evict expired entries
         {
             let mut cache = self.cache.write().await;
+
+            // Evict expired entries every 50 inserts to bound memory growth
+            if cache.len() > 0 && cache.len() % 50 == 0 {
+                let now = Instant::now();
+                let before = cache.len();
+                cache.retain(|_, v| v.expires_at > now);
+                let evicted = before - cache.len();
+                if evicted > 0 {
+                    debug!("Evicted {} expired group cache entries", evicted);
+                }
+            }
+
             cache.insert(
                 supabase_id.to_string(),
                 CachedUserContext {

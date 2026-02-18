@@ -163,51 +163,15 @@ impl ShieldClient {
         is_super_admin: bool,
         table_identifiers: &[String],
     ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
-        if !self.enabled || table_identifiers.is_empty() {
-            let results: Vec<EvalResult> = table_identifiers
-                .iter()
-                .map(|id| EvalResult {
-                    table: id.clone(),
-                    allowed: true,
-                    matched_policy: None,
-                    denial_reason: None,
-                })
-                .collect();
-            return Ok((results, vec![], vec![]));
-        }
-
-        let tables: Vec<TableRef> = table_identifiers
-            .iter()
-            .filter_map(|id| {
-                let parts: Vec<&str> = id.split('.').collect();
-                if parts.len() == 3 {
-                    Some(TableRef {
-                        catalog: parts[0].to_string(),
-                        namespace: parts[1].to_string(),
-                        table: parts[2].to_string(),
-                    })
-                } else {
-                    warn!("Invalid table identifier for policy check: {}", id);
-                    None
-                }
-            })
-            .collect();
-
-        if tables.is_empty() {
-            return Ok((vec![], vec![], vec![]));
-        }
-
-        let request = EvalRequest {
-            user_id: user_id.to_string(),
-            user_groups: user_groups.to_vec(),
+        self.evaluate_with_masking_full(
+            user_id,
+            user_groups,
             is_super_admin,
-            tables,
-            user_email: String::new(),
-            user_group_names: vec![],
-        };
-
-        let response = self.evaluate(&request).await?;
-        Ok((response.results, response.masking, response.row_filters))
+            table_identifiers,
+            "",
+            &[],
+        )
+        .await
     }
 
     /// Evaluate data policies with full user context including email and group names.

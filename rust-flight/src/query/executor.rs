@@ -87,7 +87,7 @@ impl QueryExecutor {
     /// Execute a SQL query with explicit authentication token.
     /// Returns both the result batches and any masking directives from Shield.
     pub async fn execute_sql_with_token(&mut self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
-        info!("Executing SQL: {}", sql);
+        debug!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL using AST parser
         let table_refs = crate::query::sql_parser::extract_table_references(sql);

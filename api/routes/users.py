@@ -311,9 +311,19 @@ def get_user_groups_by_supabase_id(
     Get a user's groups by their Supabase ID.
 
     Used internally by the Rust Flight server to resolve group memberships
-    for Shield policy evaluation. Any authenticated user can look up their
-    own groups (the Rust server forwards the user's JWT).
+    for Shield policy evaluation. Users can only look up their own groups
+    (the Rust server forwards the user's JWT). Super admins can look up
+    any user's groups.
     """
+    if (
+        str(current_user.supabase_id) != str(supabase_id)
+        and not current_user.is_super_admin
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You can only look up your own groups",
+        )
+
     auth_repo = _get_auth_repository()
     user = auth_repo.get_user_by_supabase_id(supabase_id)
 
