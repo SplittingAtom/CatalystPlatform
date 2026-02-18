@@ -36,6 +36,7 @@ from models.iceberg_rest import (
     ListTablesResponse,
     LoadTableResponse,
     NamespaceResponse,
+    PlanTableScanRequest,
     RenameTableRequest,
     UpdateNamespacePropertiesRequest,
     UpdateNamespacePropertiesResponse,
@@ -787,6 +788,87 @@ async def report_metrics(
     This endpoint accepts the report and discards it to avoid client-side
     warnings about missing endpoints.
     """
+
+
+# ============================================================================
+# Scan Planning Endpoints
+# ============================================================================
+
+
+@router.post(
+    "/{prefix}/namespaces/{namespace}/tables/{table}/plan",
+    status_code=200,
+)
+async def plan_table_scan(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    table: str = Path(..., description="Table name"),
+    body: PlanTableScanRequest = PlanTableScanRequest(),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Plan a table scan and return file scan tasks.
+
+    Returns the list of data files that need to be read for a scan,
+    including partition pruning and predicate pushdown information.
+    This enables clients to read only the necessary Parquet files.
+
+    Args:
+        prefix: Catalog prefix
+        namespace: Namespace name
+        table: Table name
+        body: Scan plan request with optional filters, projections, snapshot
+
+    Returns:
+        PlanTableScanResponse with file scan tasks and S3 credentials
+
+    Raises:
+        400: Invalid filter or snapshot parameters
+        404: Table not found
+    """
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+
+    try:
+        result = adapter.plan_table_scan(namespace_list, table, body)
+        json_str = json.dumps(result, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchTableException", msg),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(400, "BadRequestException", msg),
+        )
+
+
+@router.post(
+    "/{prefix}/namespaces/{namespace}/tables/{table}/tasks",
+    status_code=501,
+)
+async def fetch_scan_tasks(
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    table: str = Path(..., description="Table name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Fetch scan tasks for an async plan (not yet supported).
+
+    All scan planning currently returns results inline (synchronous).
+    This endpoint is reserved for future async planning support.
+    """
+    raise HTTPException(
+        status_code=501,
+        detail=_error_response(
+            501,
+            "UnsupportedOperationException",
+            "Async scan planning is not yet supported. "
+            "Use POST .../plan which returns results inline.",
+        ),
+    )
 
 
 # ============================================================================

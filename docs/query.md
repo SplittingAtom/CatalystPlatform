@@ -476,12 +476,44 @@ Only one statement is executed at a time. When the editor contains multiple stat
 
 ### DuckDB Backend
 
-1. All Iceberg tables are loaded and converted to Arrow format
-2. Tables are registered as DuckDB views
-3. **Views are automatically expanded** to CTEs (Common Table Expressions)
-4. Table names are converted: `catalog.namespace.table` → `catalog_namespace_table`
-5. SQL is preprocessed to handle both formats
-6. Results are returned as JSON
+1. Referenced Iceberg tables are identified from the SQL
+2. For each table, **column pruning** selects only the columns the query needs from Parquet files
+3. **Predicate pushdown** passes WHERE filters to PyIceberg so partition-pruned files are skipped
+4. Pruned data is loaded into Arrow format and registered with DuckDB
+5. **Views are automatically expanded** to CTEs (Common Table Expressions)
+6. DuckDB executes the full SQL and returns results as JSON
+
+#### Query Optimizations
+
+The DuckDB backend applies two optimizations when loading Iceberg tables to reduce I/O and memory usage. Both are automatic and require no changes to your SQL.
+
+**Column Pruning** — When a query selects specific columns (not `SELECT *`), only those columns are read from Parquet files on S3. Parquet is a columnar format, so skipping unneeded columns avoids reading their data entirely. For a 50-column table where your query references 3 columns, this reduces I/O by ~94%.
+
+Column pruning activates when:
+- The query uses explicit column names (`SELECT player_id, year ...`)
+- All column references can be confidently identified (SELECT, WHERE, GROUP BY, ORDER BY, JOIN ON)
+
+Column pruning does **not** activate for `SELECT *` or `COUNT(*)` queries — these load all columns as before.
+
+**Predicate Pushdown** — WHERE clause filters are passed down to PyIceberg's scan layer before any data is read. For partitioned tables, this means entire Parquet files are skipped when the partition value doesn't match the predicate. For example, `WHERE year = 2020` on a table partitioned by `year` reads only the 2020 partition files.
+
+Predicate pushdown works best with:
+- Simple comparisons against partition columns (`year = 2020`, `region >= 'US'`)
+- AND/OR combinations of simple predicates
+- Timestamp/date range filters on partition columns
+
+Predicate pushdown falls back to timestamp-only filtering (or no filtering) when:
+- The WHERE clause uses `LIKE`, subqueries, or function calls
+- The query joins multiple tables and the WHERE references columns from different tables
+- PyIceberg's expression parser cannot handle the predicate
+
+Both optimizations degrade gracefully — if extraction is ambiguous, the query runs with no pruning, exactly as before.
+
+#### Scan Planning API
+
+The Iceberg REST Catalog exposes a scan planning endpoint at `POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan` that returns the list of Parquet files a client would need to read for a given scan, without reading any data. This is the same file-pruning logic that powers predicate pushdown, exposed as a REST API for external clients.
+
+The response includes file paths, sizes, record counts, partition values, column statistics (min/max bounds), and S3 credentials. This enables clients like the Rust Flight server to read only the necessary files instead of listing all files in a directory.
 
 ### DataFusion Backend
 

@@ -40,6 +40,7 @@ from models.iceberg_rest import (
     ListTablesResponse,
     LoadTableResponse,
     NamespaceResponse,
+    PlanTableScanRequest,
     RenameTableRequest,
     UpdateNamespacePropertiesRequest,
     UpdateNamespacePropertiesResponse,
@@ -62,6 +63,219 @@ def _decode_page_token(token: Optional[str]) -> int:
         return int(base64.b64decode(token).decode())
     except (ValueError, Exception):
         return 0
+
+
+_SAFE_COLUMN_NAME_RE = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_.]*$')
+
+_MAX_FILTER_DEPTH = 50
+
+
+def _filter_dict_to_expression_string(
+    filter_dict: dict[str, Any], _depth: int = 0,
+) -> str:
+    """Convert an Iceberg REST expression JSON object to a PyIceberg filter string.
+
+    Supports the standard Iceberg expression types:
+    - Comparison: eq, neq, gt, gte, lt, lte
+    - Logical: and, or, not
+    - Unary: is-null, not-null, is-nan, not-nan
+    - Set: in
+
+    Args:
+        filter_dict: Expression JSON per the Iceberg REST spec
+        _depth: Internal recursion depth counter
+
+    Returns:
+        PyIceberg-parseable filter string, or empty string if unparseable
+    """
+    if not filter_dict or not isinstance(filter_dict, dict):
+        return ""
+
+    if _depth > _MAX_FILTER_DEPTH:
+        logger.warning("Filter expression nesting exceeds maximum depth")
+        return ""
+
+    expr_type = filter_dict.get("type", "").lower().replace("-", "_")
+
+    # Logical operators
+    if expr_type == "and":
+        left = _filter_dict_to_expression_string(
+            filter_dict.get("left", {}), _depth + 1
+        )
+        right = _filter_dict_to_expression_string(
+            filter_dict.get("right", {}), _depth + 1
+        )
+        if left and right:
+            return f"({left} AND {right})"
+        return left or right
+
+    if expr_type == "or":
+        left = _filter_dict_to_expression_string(
+            filter_dict.get("left", {}), _depth + 1
+        )
+        right = _filter_dict_to_expression_string(
+            filter_dict.get("right", {}), _depth + 1
+        )
+        if left and right:
+            return f"({left} OR {right})"
+        return left or right
+
+    if expr_type == "not":
+        child = _filter_dict_to_expression_string(
+            filter_dict.get("child", {}), _depth + 1
+        )
+        if child:
+            return f"NOT ({child})"
+        return ""
+
+    # Unary predicates
+    term = filter_dict.get("term", "")
+    if not term and expr_type not in ("true", "false"):
+        return ""
+
+    # Validate column name to prevent injection
+    if term and not _SAFE_COLUMN_NAME_RE.match(term):
+        logger.warning(f"Rejected invalid column name in filter: {term!r}")
+        return ""
+
+    if expr_type == "is_null":
+        return f"{term} IS NULL"
+    if expr_type == "not_null":
+        return f"{term} IS NOT NULL"
+    if expr_type == "is_nan":
+        return f"is_nan({term})"
+    if expr_type == "not_nan":
+        return f"NOT is_nan({term})"
+
+    # Literal value formatting
+    value = filter_dict.get("value")
+
+    def _format_value(v: Any) -> str:
+        if isinstance(v, str):
+            escaped = v.replace("\\", "\\\\").replace("'", "''")
+            return f"'{escaped}'"
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if v is None:
+            return "NULL"
+        return str(v)
+
+    # Comparison operators
+    op_map = {
+        "eq": "=",
+        "neq": "!=",
+        "gt": ">",
+        "gte": ">=",
+        "lt": "<",
+        "lte": "<=",
+    }
+
+    if expr_type in op_map:
+        if value is None and expr_type not in ("eq", "neq"):
+            return ""
+        return f"{term} {op_map[expr_type]} {_format_value(value)}"
+
+    # Set membership
+    if expr_type == "in":
+        values = filter_dict.get("values", [])
+        if not values:
+            return ""
+        formatted = ", ".join(_format_value(v) for v in values)
+        return f"{term} IN ({formatted})"
+
+    # Literal true/false
+    if expr_type == "true":
+        return "TRUE"
+    if expr_type == "false":
+        return "FALSE"
+
+    logger.warning(f"Unsupported filter expression type: {expr_type}")
+    return ""
+
+
+def _serialize_data_file(
+    data_file: Any,
+    field_id_to_name: dict[int, str],
+) -> dict[str, Any]:
+    """Serialize a PyIceberg DataFile to a dict matching the REST spec.
+
+    Args:
+        data_file: PyIceberg DataFile object
+        field_id_to_name: Mapping of field IDs to field names
+
+    Returns:
+        Dict with hyphenated keys matching DataFileInfo schema
+    """
+    result: dict[str, Any] = {
+        "content": (
+            data_file.content.value
+            if hasattr(data_file.content, "value")
+            else str(data_file.content)
+        ),
+        "file-path": data_file.file_path,
+        "file-format": (
+            data_file.file_format.value
+            if hasattr(data_file.file_format, "value")
+            else str(data_file.file_format)
+        ),
+        "spec-id": data_file.spec_id,
+        "record-count": data_file.record_count,
+        "file-size-in-bytes": data_file.file_size_in_bytes,
+    }
+
+    # Partition data
+    if data_file.partition and hasattr(data_file.partition, "__iter__"):
+        try:
+            partition_dict = {}
+            if hasattr(data_file.partition, "__dict__"):
+                for k, v in vars(data_file.partition).items():
+                    if not k.startswith("_"):
+                        partition_dict[k] = v
+            elif hasattr(data_file.partition, "record_fields"):
+                for key in data_file.partition.record_fields():
+                    partition_dict[key] = getattr(data_file.partition, key, None)
+            if partition_dict:
+                result["partition"] = partition_dict
+        except Exception:
+            pass
+
+    # Column sizes: Dict[int, int]
+    if data_file.column_sizes:
+        result["column-sizes"] = {
+            str(k): v for k, v in data_file.column_sizes.items()
+        }
+
+    # Value counts: Dict[int, int]
+    if data_file.value_counts:
+        result["value-counts"] = {
+            str(k): v for k, v in data_file.value_counts.items()
+        }
+
+    # Null value counts: Dict[int, int]
+    if data_file.null_value_counts:
+        result["null-value-counts"] = {
+            str(k): v for k, v in data_file.null_value_counts.items()
+        }
+
+    # Lower bounds: Dict[int, bytes] -> Dict[str, hex_string]
+    if data_file.lower_bounds:
+        result["lower-bounds"] = {
+            str(k): v.hex() if isinstance(v, bytes) else str(v)
+            for k, v in data_file.lower_bounds.items()
+        }
+
+    # Upper bounds: Dict[int, bytes] -> Dict[str, hex_string]
+    if data_file.upper_bounds:
+        result["upper-bounds"] = {
+            str(k): v.hex() if isinstance(v, bytes) else str(v)
+            for k, v in data_file.upper_bounds.items()
+        }
+
+    # Split offsets
+    if data_file.split_offsets:
+        result["split-offsets"] = list(data_file.split_offsets)
+
+    return result
 
 
 class IcebergRestAdapter:
@@ -187,6 +401,7 @@ class IcebergRestAdapter:
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
                 "POST /v1/{prefix}/tables/rename",
+                "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan",
                 "GET /v1/{prefix}/namespaces/{namespace}/views",
                 "POST /v1/{prefix}/namespaces/{namespace}/views",
                 "GET /v1/{prefix}/namespaces/{namespace}/views/{view}",
@@ -1104,6 +1319,135 @@ class IcebergRestAdapter:
 
         # Return updated table metadata with S3 credentials
         return self.load_table_as_dict(namespace, table_name)
+
+    # =========================================================================
+    # Scan Planning
+    # =========================================================================
+
+    def plan_table_scan(
+        self,
+        namespace: list[str],
+        table_name: str,
+        request: PlanTableScanRequest,
+    ) -> dict:
+        """Plan a table scan, returning file scan tasks without reading data.
+
+        Uses PyIceberg's scan.plan_files() to determine which files a client
+        needs to read, enabling partition pruning and predicate pushdown.
+
+        Args:
+            namespace: Namespace as list of strings
+            table_name: Table name
+            request: Scan planning request with optional filters, projections
+
+        Returns:
+            Dict matching PlanTableScanResponse schema
+
+        Raises:
+            ValueError: If table not found or invalid request parameters
+        """
+        namespace_str = ".".join(namespace)
+        table_identifier = f"{namespace_str}.{table_name}"
+
+        try:
+            iceberg_table = self.catalog.get_table(table_identifier)
+        except Exception as e:
+            raise ValueError(f"Table not found: {table_identifier}") from e
+
+        # Validate mutual exclusion: snapshot_id vs incremental range
+        if request.snapshot_id is not None and (
+            request.start_snapshot_id is not None
+            or request.end_snapshot_id is not None
+        ):
+            raise ValueError(
+                "Cannot specify both snapshot-id and start-snapshot-id/end-snapshot-id"
+            )
+
+        # Build scan kwargs
+        scan_kwargs: dict[str, Any] = {}
+
+        if request.snapshot_id is not None:
+            scan_kwargs["snapshot_id"] = request.snapshot_id
+
+        if request.select:
+            scan_kwargs["selected_fields"] = tuple(request.select)
+
+        if request.filter:
+            filter_str = _filter_dict_to_expression_string(request.filter)
+            if filter_str:
+                scan_kwargs["row_filter"] = filter_str
+
+        scan_kwargs["case_sensitive"] = request.case_sensitive
+
+        # Create scan and plan files
+        scan = iceberg_table.scan(**scan_kwargs)
+        file_tasks = list(scan.plan_files())
+
+        # Build field ID to name mapping from current schema
+        schema = iceberg_table.schema()
+        field_id_to_name = {
+            field.field_id: field.name for field in schema.fields
+        }
+
+        # Collect delete files and assign indices
+        delete_file_map: dict[str, int] = {}  # file_path -> index
+        delete_files_list: list[dict] = []
+
+        for task in file_tasks:
+            if hasattr(task, "delete_files") and task.delete_files:
+                for df in task.delete_files:
+                    path = df.file_path
+                    if path not in delete_file_map:
+                        delete_file_map[path] = len(delete_files_list)
+                        delete_files_list.append(
+                            _serialize_data_file(df, field_id_to_name)
+                        )
+
+        # Build file scan task responses
+        scan_tasks = []
+        for task in file_tasks:
+            data_file_dict = _serialize_data_file(
+                task.file, field_id_to_name
+            )
+
+            delete_refs = None
+            if hasattr(task, "delete_files") and task.delete_files:
+                delete_refs = [
+                    delete_file_map[df.file_path]
+                    for df in task.delete_files
+                    if df.file_path in delete_file_map
+                ]
+
+            scan_task: dict[str, Any] = {"data-file": data_file_dict}
+            if delete_refs:
+                scan_task["delete-file-references"] = delete_refs
+
+            scan_tasks.append(scan_task)
+
+        # Resolve S3 credentials
+        s3_config = self.resolve_s3_credentials(
+            namespace_str, iceberg_table.location()
+        )
+
+        result: dict[str, Any] = {
+            "status": "completed",
+            "file-scan-tasks": scan_tasks,
+            "delete-files": delete_files_list,
+            "plan-tasks": [],
+            "storage-credentials": [s3_config],
+            "schema": {
+                "field-id-to-name": {
+                    str(fid): name for fid, name in field_id_to_name.items()
+                }
+            },
+        }
+
+        logger.info(
+            f"Planned scan for {table_identifier}: "
+            f"{len(scan_tasks)} file tasks, {len(delete_files_list)} delete files"
+        )
+
+        return result
 
     # =========================================================================
     # View Operations (Iceberg REST View Spec)

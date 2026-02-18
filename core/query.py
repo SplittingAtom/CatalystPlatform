@@ -180,6 +180,144 @@ def _extract_timestamp_filters(sql: str, column_names: set[str]) -> Optional[Any
     return result
 
 
+def _extract_columns_for_table(
+    sql: str,
+    table_name: str,
+    table_columns: set[str],
+) -> Optional[tuple[str, ...]]:
+    """Extract which columns a SQL query references for a specific table.
+
+    Uses conservative regex extraction. Returns None (meaning all columns)
+    if the extraction is ambiguous or SELECT * is used.
+
+    Args:
+        sql: SQL query string
+        table_name: Fully qualified table name (catalog.namespace.table)
+        table_columns: Set of all column names in the table
+
+    Returns:
+        Tuple of column names to select, or None for all columns
+    """
+    # Normalize SQL: strip comments, collapse whitespace
+    normalized = re.sub(r"'[^']*'", "''", sql)
+    normalized = re.sub(r"--[^\n]*", "", normalized)
+    normalized = re.sub(r"/\*.*?\*/", "", normalized, flags=re.DOTALL)
+    normalized = " ".join(normalized.split())
+
+    # If SELECT * is used anywhere, skip pruning (conservative)
+    if re.search(r'\bSELECT\s+\*', normalized, re.IGNORECASE):
+        return None
+
+    # If COUNT(*) is the only thing selected, we still need at least one column
+    # but we can't prune — let the engine handle it
+    if re.search(r'\bSELECT\s+COUNT\s*\(\s*\*\s*\)', normalized, re.IGNORECASE):
+        return None
+
+    # Lowercase column names for case-insensitive matching
+    lower_columns = {c.lower(): c for c in table_columns}
+
+    # Extract all identifiers that could be column references
+    # Match word boundaries, handling qualified refs like table.column
+    referenced: set[str] = set()
+
+    # Extract identifiers from the full SQL
+    # Match standalone words and the last part of dotted references
+    ident_pattern = r'\b([a-zA-Z_][a-zA-Z0-9_]*)\b'
+    for match in re.finditer(ident_pattern, normalized, re.IGNORECASE):
+        word = match.group(1).lower()
+        if word in lower_columns:
+            referenced.add(lower_columns[word])
+
+    # Also match the last part of dotted references (table.column)
+    dotted_pattern = r'\.([a-zA-Z_][a-zA-Z0-9_]*)\b'
+    for match in re.finditer(dotted_pattern, normalized, re.IGNORECASE):
+        word = match.group(1).lower()
+        if word in lower_columns:
+            referenced.add(lower_columns[word])
+
+    if not referenced:
+        return None  # No columns found — don't prune
+
+    # Remove SQL keywords that might have matched column names
+    sql_keywords = {
+        'select', 'from', 'where', 'and', 'or', 'not', 'in', 'is', 'null',
+        'as', 'on', 'join', 'left', 'right', 'inner', 'outer', 'full',
+        'cross', 'group', 'by', 'order', 'having', 'limit', 'offset',
+        'union', 'all', 'distinct', 'case', 'when', 'then', 'else', 'end',
+        'asc', 'desc', 'like', 'between', 'exists', 'true', 'false',
+        'create', 'table', 'view', 'insert', 'update', 'delete', 'drop',
+        'with', 'count', 'sum', 'avg', 'min', 'max', 'cast', 'coalesce',
+    }
+    referenced = {c for c in referenced if c.lower() not in sql_keywords}
+
+    if not referenced:
+        return None
+
+    return tuple(sorted(referenced))
+
+
+def _extract_where_clause(sql: str) -> Optional[str]:
+    """Extract the WHERE clause from a SQL query.
+
+    Returns the predicate string between WHERE and the next clause keyword.
+
+    Args:
+        sql: SQL query string
+
+    Returns:
+        WHERE clause content or None if not found
+    """
+    # Normalize: remove string literals (replace with placeholders)
+    # to avoid matching keywords inside strings
+    placeholders: list[str] = []
+    def _replace_string(m):
+        placeholders.append(m.group(0))
+        return f"__STR{len(placeholders) - 1}__"
+
+    normalized = re.sub(r"'[^']*'", _replace_string, sql)
+
+    # Find WHERE clause
+    where_match = re.search(
+        r'\bWHERE\b\s+(.+?)(?:\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|\bHAVING\b|\bUNION\b|\bEXCEPT\b|\bINTERSECT\b|\bWINDOW\b|$)',
+        normalized,
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    if not where_match:
+        return None
+
+    clause = where_match.group(1).strip()
+    if not clause:
+        return None
+
+    # Restore string literals
+    for i, placeholder in enumerate(placeholders):
+        clause = clause.replace(f"__STR{i}__", placeholder)
+
+    # Reject dangerous patterns that could indicate injection or unsupported SQL
+    dangerous_patterns = [
+        r'\bSELECT\b',   # Subqueries
+        r'\bLIKE\b',      # LIKE not supported by PyIceberg
+        r'\bDROP\b',      # DDL
+        r'\bDELETE\b',    # DML
+        r'\bUPDATE\b',    # DML
+        r'\bINSERT\b',    # DML
+        r'\bCREATE\b',    # DDL
+        r'\bALTER\b',     # DDL
+        r'\bEXEC\b',      # Execution
+        r'\bEXECUTE\b',   # Execution
+        r';',             # Statement terminator
+        r'--',            # Line comment
+        r'/\*',           # Block comment
+    ]
+    for pattern in dangerous_patterns:
+        if re.search(pattern, clause, re.IGNORECASE):
+            logger.debug(f"Rejected WHERE clause with unsafe pattern: {pattern}")
+            return None
+
+    return clause.strip()
+
+
 def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
     """
     Extract table references from SQL query.
@@ -508,13 +646,64 @@ def _setup_duckdb_with_tables(
 
                 schema = iceberg_table.schema()
                 column_names = {field.name for field in schema.fields}
-                row_filter = _extract_timestamp_filters(sql, column_names)
+
+                # --- Column pruning ---
+                selected_fields = _extract_columns_for_table(
+                    sql, full_table_name, column_names
+                )
+                if selected_fields:
+                    logger.info(
+                        f"Column pruning: {len(selected_fields)}/{len(column_names)} "
+                        f"columns for {full_table_name}"
+                    )
+                else:
+                    selected_fields = ("*",)
+
+                # --- Predicate pushdown ---
+                # Try full WHERE clause first, fall back to timestamp-only.
+                # We validate via expression parsing (not plan_files) to avoid
+                # reading manifests twice — to_arrow() calls plan_files internally.
+                row_filter = None
+                where_clause = _extract_where_clause(sql)
+                if where_clause:
+                    try:
+                        # Validate the expression parses without planning files.
+                        # PyIceberg's scan() parses row_filter at construction time.
+                        test_scan = iceberg_table.scan(
+                            row_filter=where_clause,
+                            selected_fields=selected_fields,
+                        )
+                        # Access the bound filter to force parse validation
+                        _ = test_scan.row_filter
+                        row_filter = where_clause
+                        logger.info(
+                            f"Full predicate pushdown for {full_table_name}: "
+                            f"{where_clause[:80]}"
+                        )
+                    except Exception as e:
+                        logger.debug(
+                            f"Full predicate pushdown failed for "
+                            f"{full_table_name}, falling back: {e}"
+                        )
+
+                if row_filter is None:
+                    # Fall back to timestamp-only filter
+                    ts_filter = _extract_timestamp_filters(sql, column_names)
+                    if ts_filter is not None:
+                        logger.debug(
+                            f"Applying timestamp filter to {full_table_name}"
+                        )
+                        row_filter = ts_filter
 
                 if row_filter is not None:
-                    logger.debug(f"Applying partition filter to {full_table_name}")
-                    scan = iceberg_table.scan(row_filter=row_filter)
+                    scan = iceberg_table.scan(
+                        row_filter=row_filter,
+                        selected_fields=selected_fields,
+                    )
                 else:
-                    scan = iceberg_table.scan()
+                    scan = iceberg_table.scan(
+                        selected_fields=selected_fields,
+                    )
 
                 logger.debug(f"Scanning table {full_table_name} to Arrow...")
                 arrow_table = scan.to_arrow()

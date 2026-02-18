@@ -511,5 +511,107 @@ class CreateViewRequest(BaseModel):
         populate_by_name = True
 
 
+# ============================================================================
+# Scan Planning Models (Iceberg REST Catalog v1.6+)
+# ============================================================================
+
+
+class PlanStatus(str, Enum):
+    """Status of a scan plan."""
+
+    COMPLETED = "completed"
+    SUBMITTED = "submitted"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class PlanTableScanRequest(BaseModel):
+    """Request body for POST /v1/{prefix}/namespaces/{ns}/tables/{table}/plan."""
+
+    snapshot_id: Optional[int] = Field(default=None, alias="snapshot-id")
+    start_snapshot_id: Optional[int] = Field(default=None, alias="start-snapshot-id")
+    end_snapshot_id: Optional[int] = Field(default=None, alias="end-snapshot-id")
+    select: Optional[list[str]] = None
+    filter: Optional[dict[str, Any]] = None
+    case_sensitive: bool = Field(default=True, alias="case-sensitive")
+    use_snapshot_schema: bool = Field(default=False, alias="use-snapshot-schema")
+    stats_fields: Optional[list[str]] = Field(default=None, alias="stats-fields")
+
+    class Config:
+        populate_by_name = True
+
+
+class DataFileInfo(BaseModel):
+    """Serialized DataFile metadata from an Iceberg manifest."""
+
+    content: str = "data"
+    file_path: str = Field(alias="file-path")
+    file_format: str = Field(alias="file-format")
+    spec_id: int = Field(alias="spec-id")
+    record_count: int = Field(alias="record-count")
+    file_size_in_bytes: int = Field(alias="file-size-in-bytes")
+    partition: Optional[dict[str, Any]] = None
+    column_sizes: Optional[dict[str, int]] = Field(default=None, alias="column-sizes")
+    value_counts: Optional[dict[str, int]] = Field(
+        default=None, alias="value-counts"
+    )
+    null_value_counts: Optional[dict[str, int]] = Field(
+        default=None, alias="null-value-counts"
+    )
+    lower_bounds: Optional[dict[str, str]] = Field(
+        default=None, alias="lower-bounds"
+    )
+    upper_bounds: Optional[dict[str, str]] = Field(
+        default=None, alias="upper-bounds"
+    )
+    split_offsets: Optional[list[int]] = Field(
+        default=None, alias="split-offsets"
+    )
+
+    class Config:
+        populate_by_name = True
+
+
+class FileScanTaskResponse(BaseModel):
+    """A single file scan task in a plan response."""
+
+    data_file: DataFileInfo = Field(alias="data-file")
+    delete_file_references: Optional[list[int]] = Field(
+        default=None, alias="delete-file-references"
+    )
+    residual_filter: Optional[dict] = Field(
+        default=None, alias="residual-filter"
+    )
+
+    class Config:
+        populate_by_name = True
+
+
+class PlanTableScanResponse(BaseModel):
+    """Response for POST /v1/{prefix}/namespaces/{ns}/tables/{table}/plan."""
+
+    status: str = "completed"
+    file_scan_tasks: list[FileScanTaskResponse] = Field(alias="file-scan-tasks")
+    delete_files: list[DataFileInfo] = Field(
+        default_factory=list, alias="delete-files"
+    )
+    plan_tasks: list[str] = Field(default_factory=list, alias="plan-tasks")
+    storage_credentials: Optional[list[dict]] = Field(
+        default=None, alias="storage-credentials"
+    )
+
+    class Config:
+        populate_by_name = True
+
+
+class FetchScanTasksRequest(BaseModel):
+    """Request body for POST /v1/{prefix}/namespaces/{ns}/tables/{table}/tasks."""
+
+    plan_task: str = Field(alias="plan-task")
+
+    class Config:
+        populate_by_name = True
+
+
 # Rebuild models to handle forward references
 IcebergFieldType.model_rebuild()
