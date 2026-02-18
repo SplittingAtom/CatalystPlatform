@@ -81,6 +81,15 @@ class TableDefinition(BaseModel):
     partition_by: list[PartitionFieldDefinition] = []
 
 
+def _resolve_table_id(namespace: str, table_name: str) -> str:
+    """Build a full table identifier from path-captured namespace and table name.
+
+    The {namespace:path} route parameter captures slashes (e.g., 'baseball/mlb'),
+    which must be converted to dots for catalog identifiers ('baseball.mlb.batting').
+    """
+    return f"{namespace.replace('/', '.')}.{table_name}"
+
+
 class CatalogDefinition(BaseModel):
     """Catalog definition for API requests."""
     name: str
@@ -480,7 +489,7 @@ async def get_table_schema(namespace: str, table_name: str):
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -501,7 +510,7 @@ async def get_table_metadata(namespace: str, table_name: str):
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -522,7 +531,7 @@ async def get_table_snapshots(namespace: str, table_name: str):
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -552,7 +561,7 @@ async def get_table_partitions(namespace: str, table_name: str):
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -653,7 +662,7 @@ async def rollback_table(namespace: str, table_name: str, request: RollbackReque
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     # Convert string snapshot_id to int (passed as string to preserve 64-bit precision from JS)
@@ -691,7 +700,7 @@ async def add_column(namespace: str, table_name: str, request: AddColumnRequest)
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -726,7 +735,7 @@ async def drop_column(
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -755,7 +764,7 @@ async def rename_column(
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -786,7 +795,7 @@ async def update_column(
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -823,7 +832,7 @@ async def reorder_column(
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -847,7 +856,7 @@ async def get_schema_history(namespace: str, table_name: str):
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -884,7 +893,7 @@ async def delete_rows(namespace: str, table_name: str, request: DeleteRowsReques
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -917,7 +926,7 @@ async def overwrite_rows(namespace: str, table_name: str, request: OverwriteRows
     import pyarrow as pa
 
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:
@@ -946,7 +955,7 @@ async def drop_table(namespace: str, table_name: str):
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
+    table_identifier = _resolve_table_id(namespace, table_name)
     loop = asyncio.get_event_loop()
 
     try:

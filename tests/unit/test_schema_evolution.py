@@ -29,50 +29,45 @@ class TestAllowedTypeWidenings:
 
 
 class TestValidateColumnName:
-    """Tests for _validate_column_name method."""
+    """Tests for column name validation regex (used by API route Pydantic models)."""
 
     def test_valid_column_names(self):
-        """Valid column names should not raise."""
-        from core.catalog import Catalog
-        catalog = Catalog()
+        """Valid column names should match the pattern."""
+        import re
+        from api.routes.tables import COLUMN_NAME_PATTERN
         valid_names = ["foo", "bar123", "my_column", "a", "abc_def_123"]
         for name in valid_names:
-            catalog._validate_column_name(name)  # Should not raise
+            assert re.match(COLUMN_NAME_PATTERN, name), f"{name} should be valid"
 
     def test_invalid_uppercase(self):
         """Uppercase letters should be rejected."""
-        from core.catalog import Catalog
-        catalog = Catalog()
-        with pytest.raises(ValueError, match="must be lowercase"):
-            catalog._validate_column_name("Foo")
+        import re
+        from api.routes.tables import COLUMN_NAME_PATTERN
+        assert not re.match(COLUMN_NAME_PATTERN, "Foo")
 
     def test_invalid_starts_with_number(self):
         """Names starting with numbers should be rejected."""
-        from core.catalog import Catalog
-        catalog = Catalog()
-        with pytest.raises(ValueError, match="start with a letter"):
-            catalog._validate_column_name("123foo")
+        import re
+        from api.routes.tables import COLUMN_NAME_PATTERN
+        assert not re.match(COLUMN_NAME_PATTERN, "123foo")
 
     def test_invalid_starts_with_underscore(self):
         """Names starting with underscore should be rejected."""
-        from core.catalog import Catalog
-        catalog = Catalog()
-        with pytest.raises(ValueError, match="start with a letter"):
-            catalog._validate_column_name("_foo")
+        import re
+        from api.routes.tables import COLUMN_NAME_PATTERN
+        assert not re.match(COLUMN_NAME_PATTERN, "_foo")
 
     def test_invalid_special_chars(self):
         """Special characters should be rejected."""
-        from core.catalog import Catalog
-        catalog = Catalog()
-        with pytest.raises(ValueError, match="only letters, numbers, and underscores"):
-            catalog._validate_column_name("foo-bar")
+        import re
+        from api.routes.tables import COLUMN_NAME_PATTERN
+        assert not re.match(COLUMN_NAME_PATTERN, "foo-bar")
 
     def test_invalid_spaces(self):
         """Spaces should be rejected."""
-        from core.catalog import Catalog
-        catalog = Catalog()
-        with pytest.raises(ValueError, match="only letters, numbers, and underscores"):
-            catalog._validate_column_name("foo bar")
+        import re
+        from api.routes.tables import COLUMN_NAME_PATTERN
+        assert not re.match(COLUMN_NAME_PATTERN, "foo bar")
 
 
 class TestAddColumn:
