@@ -13,6 +13,7 @@ import {
   ScatterChart,
   GaugeChart,
   TreemapChart,
+  TreeChart,
 } from "echarts/charts";
 
 // Chart components - Statistical
@@ -58,6 +59,7 @@ echarts.use([
   ScatterChart,
   GaugeChart,
   TreemapChart,
+  TreeChart,
   // Charts - Statistical
   HeatmapChart,
   FunnelChart,
