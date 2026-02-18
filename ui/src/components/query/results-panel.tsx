@@ -76,6 +76,7 @@ interface ResultsPanelProps {
   onViewModeChange?: (mode: ResultViewMode) => void;
   onChartConfigChange?: (config: InlineChartConfig) => void;
   onColumnAction?: (action: ColumnAction, columnName: string, columnType: string) => void;
+  onFilterValue?: (columnName: string, value: string, columnType: string) => void;
 }
 
 interface SortState {
@@ -103,6 +104,7 @@ export function ResultsPanel({
   onViewModeChange,
   onChartConfigChange,
   onColumnAction,
+  onFilterValue,
 }: ResultsPanelProps) {
   const [sort, setSort] = useState<SortState>({ column: null, direction: "asc" });
   const [page, setPage] = useState(0);
@@ -528,6 +530,7 @@ export function ResultsPanel({
                                 columnName={col.name}
                                 columnType={col.type}
                                 sql={currentSql}
+                                onFilterValue={onFilterValue}
                               />
                             )}
                             {sort.column === col.name ? (

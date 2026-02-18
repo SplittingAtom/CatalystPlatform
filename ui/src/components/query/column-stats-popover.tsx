@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { BarChart3, Copy, Check, Loader2 } from "lucide-react";
+import { BarChart3, Copy, Check, Loader2, Filter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -14,9 +14,10 @@ interface ColumnStatsPopoverProps {
   columnName: string;
   columnType: string;
   sql: string;
+  onFilterValue?: (columnName: string, value: string, columnType: string) => void;
 }
 
-export function ColumnStatsPopover({ columnName, columnType, sql }: ColumnStatsPopoverProps) {
+export function ColumnStatsPopover({ columnName, columnType, sql, onFilterValue }: ColumnStatsPopoverProps) {
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<ColumnStats | null>(null);
   const [loading, setLoading] = useState(false);
@@ -249,8 +250,19 @@ export function ColumnStatsPopover({ columnName, columnType, sql }: ColumnStatsP
                   {stats.top_values.map(([val, cnt]) => {
                     const maxCount = stats.top_values![0][1];
                     const pct = maxCount > 0 ? (cnt / maxCount) * 100 : 0;
+                    const isClickable = !!onFilterValue;
                     return (
-                      <div key={val} className="flex items-center gap-2 text-xs">
+                      <div
+                        key={val}
+                        className={`flex items-center gap-2 text-xs group/row ${
+                          isClickable ? "cursor-pointer rounded px-1 -mx-1 hover:bg-muted/60" : ""
+                        }`}
+                        onClick={isClickable ? () => {
+                          onFilterValue(columnName, val, stats.data_type);
+                          setOpen(false);
+                        } : undefined}
+                        title={isClickable ? `Filter where ${columnName} = ${val}` : undefined}
+                      >
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-1.5">
                             <div
@@ -260,6 +272,9 @@ export function ColumnStatsPopover({ columnName, columnType, sql }: ColumnStatsP
                             <span className="truncate">{val}</span>
                           </div>
                         </div>
+                        {isClickable && (
+                          <Filter className="h-3 w-3 text-muted-foreground/0 group-hover/row:text-muted-foreground shrink-0 transition-colors" />
+                        )}
                         <span className="text-muted-foreground tabular-nums shrink-0">
                           {cnt.toLocaleString()}
                         </span>
