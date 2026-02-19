@@ -145,6 +145,7 @@ def cors_error_response(status_code: int, detail: str, request: Request) -> JSON
 # Endpoints that don't require authentication
 PUBLIC_ENDPOINTS = {
     "/health",
+    "/health/simple",
     "/storage",
     "/storage/breakdown",
     "/docs",
