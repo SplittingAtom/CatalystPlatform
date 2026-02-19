@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive, Archive, Terminal } from "lucide-react";
+import { ArrowLeft, Settings, RefreshCw, Database, Cloud, Shield, Cog, Flag, FileText, Server, HardDrive, Archive, Terminal, HeartPulse } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,6 +18,7 @@ import { DatabasesTab } from "@/components/databases";
 import { EndpointSecurity } from "@/components/security";
 import { TerminalConfigSection } from "@/components/settings/terminal";
 import { CatalogBackupDialog } from "@/components/catalog/catalog-backup-dialog";
+import { HealthMonitorTab } from "@/components/health-monitor";
 import { getAuthToken } from "@/lib/api";
 import { useAuth } from "@/components/auth/auth-provider";
 
@@ -217,6 +218,10 @@ export default function ConfigurationsPage() {
               <TabsTrigger value="terminal" className="flex items-center gap-2">
                 <Terminal className="h-4 w-4" />
                 Terminal
+              </TabsTrigger>
+              <TabsTrigger value="health-monitor" className="flex items-center gap-2">
+                <HeartPulse className="h-4 w-4" />
+                Health Monitor
               </TabsTrigger>
             </TabsList>
 
@@ -541,6 +546,23 @@ export default function ConfigurationsPage() {
                 </CardHeader>
                 <CardContent>
                   <TerminalConfigSection />
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="health-monitor">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <HeartPulse className="h-5 w-5" />
+                    Health Monitor
+                  </CardTitle>
+                  <CardDescription>
+                    System health checks with self-healing and 48-hour uptime history.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <HealthMonitorTab />
                 </CardContent>
               </Card>
             </TabsContent>

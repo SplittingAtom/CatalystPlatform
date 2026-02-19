@@ -53,6 +53,7 @@ from api.routes import (
     endpoint_security,
     event_hub,
     functions,
+    health_monitor,
     fusion,
     gists,
     groups,
@@ -195,6 +196,7 @@ app.include_router(query_history.router)
 app.include_router(data_policies.router)
 app.include_router(fusion.router)
 app.include_router(event_hub.router)
+app.include_router(health_monitor.router)
 app.include_router(iceberg_rest.router)
 
 
@@ -327,6 +329,15 @@ async def startup_event():
     except Exception:
         pass  # Non-critical startup check
 
+    # Start health monitor scheduler if enabled
+    try:
+        if is_feature_enabled("health_monitor_enabled"):
+            from core.health_monitor.scheduler import start_health_monitor_scheduler
+            start_health_monitor_scheduler()
+            logger.info("Health monitor scheduler started")
+    except Exception as e:
+        logger.warning(f"Failed to start health monitor scheduler: {e}")
+
     # Start Event Hub trimmer if enabled
     try:
         if is_feature_enabled("event_hub_enabled"):
@@ -386,6 +397,14 @@ async def shutdown_event():
         stop_health_scheduler()
     except Exception as e:
         logger.warning(f"Error stopping health scheduler: {e}")
+
+    # Stop health monitor scheduler
+    try:
+        from core.health_monitor.scheduler import stop_health_monitor_scheduler
+        logger.info("Stopping health monitor scheduler...")
+        stop_health_monitor_scheduler()
+    except Exception as e:
+        logger.warning(f"Error stopping health monitor scheduler: {e}")
 
     # Stop scheduler cron poller
     try:
