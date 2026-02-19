@@ -337,6 +337,7 @@ All data endpoints return JSON with columnar data:
 | [docs/functions.md](docs/functions.md) | Python functions and playground mode |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
+| [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |
 | [docs/event-hub.md](docs/event-hub.md) | Event Hub real-time event publishing (Valkey Streams) |
 | [docs/event-hub-agent-development.md](docs/event-hub-agent-development.md) | Event Hub AI agent development guide |
 | [docs/terminal-spec.md](docs/terminal-spec.md) | Browser-based terminal with Claude CLI |
