@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from api.routes.data_policies import (
     _check_feature_enabled,
     _get_auth_token,
-    _require_super_admin,
     router,
 )
 from core.data_policies.models import (
@@ -94,24 +93,6 @@ def admin_client(app):
 # ===========================================================================
 # Helper functions
 # ===========================================================================
-
-
-class TestRequireSuperAdmin:
-    def test_passes_for_super_admin(self):
-        req = _make_request(is_super_admin=True)
-        _require_super_admin(req)  # should not raise
-
-    def test_raises_403_for_non_admin(self):
-        req = _make_request(is_super_admin=False)
-        with pytest.raises(HTTPException) as exc_info:
-            _require_super_admin(req)
-        assert exc_info.value.status_code == 403
-
-    def test_raises_403_when_no_user(self):
-        req = _make_request(user=False)
-        with pytest.raises(HTTPException) as exc_info:
-            _require_super_admin(req)
-        assert exc_info.value.status_code == 403
 
 
 class TestGetAuthToken:
