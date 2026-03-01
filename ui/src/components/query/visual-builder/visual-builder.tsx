@@ -44,6 +44,7 @@ import {
   SortConfig,
   AggregationConfig,
   AggregateColumn,
+  LimitConfig,
 } from "../types";
 import { TableCard } from "./table-card";
 import { JoinLines } from "./join-line";
@@ -52,6 +53,7 @@ import { FieldSelection } from "./field-selection";
 import { FilterBuilder } from "./filter-builder";
 import { SortBuilder } from "./sort-builder";
 import { AggregationBuilder } from "./aggregation-builder";
+import { LimitBuilder } from "./limit-builder";
 
 type RightPanel = "history" | "saved" | null;
 
@@ -91,6 +93,10 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
           enabled: false,
           groupByColumns: [],
           aggregates: [],
+        },
+        limit: {
+          enabled: true,
+          value: 1000,
         },
       }
     );
@@ -189,7 +195,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
     }, [loading]);
 
     // Generate SQL from current state
-    const { sql: generatedSql, warnings } = generateSqlWithLimit(state, 1000);
+    const limitValue = state.limit?.enabled ? (state.limit.value || undefined) : undefined;
+    const { sql: generatedSql, warnings } = generateSqlWithLimit(state, limitValue);
     const validationErrors = validateVisualQuery(state);
 
 
@@ -763,6 +770,10 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
       setState((prev) => ({ ...prev, aggregation }));
     }, []);
 
+    const handleLimitChange = useCallback((limit: LimitConfig) => {
+      setState((prev) => ({ ...prev, limit }));
+    }, []);
+
     // Handle join creation
     const handleCreateJoin = useCallback(
       (join: Omit<JoinConfig, "id">) => {
@@ -1036,18 +1047,6 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
             </CardHeader>
             {!canvasCollapsed && (
               <CardContent className="overflow-hidden flex flex-col gap-3 flex-1 min-h-0">
-                {/* Canvas Toolbar */}
-                <CanvasToolbar
-                  zoom={zoom}
-                  onZoomIn={handleZoomIn}
-                  onZoomOut={handleZoomOut}
-                  onFitAll={handleFitAll}
-                  onResetCanvas={handleResetCanvas}
-                  onAutoLayout={handleAutoLayout}
-                  tableCount={state.tables.length}
-                  joinCount={state.joins.length}
-                />
-
                 {/* Warnings */}
                 {warnings.length > 0 && (
                   <Alert variant="default" className="bg-yellow-500/10 border-yellow-500/50">
@@ -1059,7 +1058,7 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                 )}
 
                 {/* Validation errors */}
-                {validationErrors.length > 0 && (
+                {validationErrors.length > 0 && state.tables.length > 0 && (
                   <Alert variant="destructive">
                     <AlertCircle className="h-4 w-4" />
                     <AlertDescription>
@@ -1075,92 +1074,114 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                   </div>
                 )}
 
-                {/* Canvas */}
-                <div
-                  ref={setCanvasRefCombined}
-                  className={`relative min-h-[150px] flex-1 rounded-lg border-2 border-dashed transition-colors overflow-auto ${
-                    isOver ? "border-primary bg-primary/5" : "border-muted-foreground/25"
-                  }`}
-                >
-                  {/* Loading overlay for SQL-to-Visual parsing */}
-                  {parsingFromSql && (
-                    <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/80">
-                      <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                        <Loader2 className="h-6 w-6 animate-spin" />
-                        <p className="text-sm font-medium">Loading from SQL...</p>
-                      </div>
-                    </div>
-                  )}
-                  {state.tables.length === 0 && !parsingFromSql ? (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="text-center text-muted-foreground">
-                        <p className="text-lg font-medium">Drag tables here</p>
-                        <p className="text-sm mt-1">
-                          Drag tables from the left panel or double-click to add
-                        </p>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className="relative min-w-full p-4"
-                      style={{
-                        transform: `scale(${zoom / 100})`,
-                        transformOrigin: "top left",
-                      }}
-                    >
-                      {/* Join lines (rendered behind cards) */}
-                      <JoinLines
-                        joins={state.joins}
-                        tables={state.tables}
-                        selectedJoinId={selectedJoinId}
-                        onJoinClick={handleJoinClick}
-                        onJoinTypeToggle={handleJoinTypeToggle}
-                      />
+                {/* Two-column layout: Canvas (2/3) | Config Panels (1/3) */}
+                <div className="flex gap-3 flex-1 min-h-0">
+                  {/* Left column - Canvas */}
+                  <div className="flex flex-col gap-3 min-h-0" style={{ width: '66.67%' }}>
+                    {/* Canvas Toolbar */}
+                    <CanvasToolbar
+                      zoom={zoom}
+                      onZoomIn={handleZoomIn}
+                      onZoomOut={handleZoomOut}
+                      onFitAll={handleFitAll}
+                      onResetCanvas={handleResetCanvas}
+                      onAutoLayout={handleAutoLayout}
+                      tableCount={state.tables.length}
+                      joinCount={state.joins.length}
+                    />
 
-                      {/* Table cards */}
-                      {state.tables.map((table) => (
-                        <TableCard
-                          key={table.id}
-                          table={table}
-                          selectedColumns={state.selectedColumns}
-                          onRemove={removeTable}
-                          onColumnSelect={handleColumnSelect}
-                          onCreateJoin={handleCreateJoinFromButton}
-                          showLinkButton={state.tables.length > 1}
-                        />
-                      ))}
+                    {/* Canvas */}
+                    <div
+                      ref={setCanvasRefCombined}
+                      className={`relative min-h-[150px] flex-1 rounded-lg border-2 border-dashed transition-colors overflow-auto ${
+                        isOver ? "border-primary bg-primary/5" : "border-muted-foreground/25"
+                      }`}
+                    >
+                      {/* Loading overlay for SQL-to-Visual parsing */}
+                      {parsingFromSql && (
+                        <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/80">
+                          <div className="flex flex-col items-center gap-2 text-muted-foreground">
+                            <Loader2 className="h-6 w-6 animate-spin" />
+                            <p className="text-sm font-medium">Loading from SQL...</p>
+                          </div>
+                        </div>
+                      )}
+                      {state.tables.length === 0 && !parsingFromSql ? (
+                        <div className="absolute inset-0 flex items-center justify-center">
+                          <div className="text-center text-muted-foreground">
+                            <p className="text-lg font-medium">Drag tables here</p>
+                            <p className="text-sm mt-1">
+                              Drag tables from the left panel or double-click to add
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className="relative min-w-full p-4"
+                          style={{
+                            transform: `scale(${zoom / 100})`,
+                            transformOrigin: "top left",
+                          }}
+                        >
+                          {/* Join lines (rendered behind cards) */}
+                          <JoinLines
+                            joins={state.joins}
+                            tables={state.tables}
+                            selectedJoinId={selectedJoinId}
+                            onJoinClick={handleJoinClick}
+                            onJoinTypeToggle={handleJoinTypeToggle}
+                          />
+
+                          {/* Table cards */}
+                          {state.tables.map((table) => (
+                            <TableCard
+                              key={table.id}
+                              table={table}
+                              selectedColumns={state.selectedColumns}
+                              onRemove={removeTable}
+                              onColumnSelect={handleColumnSelect}
+                              onCreateJoin={handleCreateJoinFromButton}
+                              showLinkButton={state.tables.length > 1}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Field Selection Summary */}
+                    <FieldSelection
+                      tables={state.tables}
+                      selectedColumns={state.selectedColumns}
+                      onRemoveColumn={handleRemoveColumn}
+                      onClearAll={handleClearAllColumns}
+                    />
+                  </div>
+
+                  {/* Right column - Query Modifiers (Filter, Sort, Aggregation) */}
+                  {state.tables.length > 0 && (
+                    <div className="flex flex-col gap-3 overflow-y-auto" style={{ width: '33.33%' }}>
+                      <FilterBuilder
+                        tables={state.tables}
+                        filters={state.filters!}
+                        onChange={handleFiltersChange}
+                      />
+                      <SortBuilder
+                        tables={state.tables}
+                        sorts={state.sorts || []}
+                        onChange={handleSortsChange}
+                      />
+                      <AggregationBuilder
+                        tables={state.tables}
+                        aggregation={state.aggregation || { enabled: false, groupByColumns: [], aggregates: [] }}
+                        onChange={handleAggregationChange}
+                      />
+                      <LimitBuilder
+                        limit={state.limit || { enabled: true, value: 1000 }}
+                        onChange={handleLimitChange}
+                      />
                     </div>
                   )}
                 </div>
-
-                {/* Field Selection Summary */}
-                <FieldSelection
-                  tables={state.tables}
-                  selectedColumns={state.selectedColumns}
-                  onRemoveColumn={handleRemoveColumn}
-                  onClearAll={handleClearAllColumns}
-                />
-
-                {/* Query Modifiers (Filter, Sort, Aggregation) - Horizontal layout */}
-                {state.tables.length > 0 && (
-                  <div className="grid grid-cols-3 gap-3">
-                    <FilterBuilder
-                      tables={state.tables}
-                      filters={state.filters!}
-                      onChange={handleFiltersChange}
-                    />
-                    <SortBuilder
-                      tables={state.tables}
-                      sorts={state.sorts || []}
-                      onChange={handleSortsChange}
-                    />
-                    <AggregationBuilder
-                      tables={state.tables}
-                      aggregation={state.aggregation || { enabled: false, groupByColumns: [], aggregates: [] }}
-                      onChange={handleAggregationChange}
-                    />
-                  </div>
-                )}
               </CardContent>
             )}
           </Card>

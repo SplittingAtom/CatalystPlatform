@@ -136,6 +136,12 @@ export interface AggregationConfig {
   aggregates: AggregateColumn[];
 }
 
+// Limit configuration
+export interface LimitConfig {
+  enabled: boolean;
+  value: number;
+}
+
 // Visual query state
 export interface VisualQueryState {
   tables: CanvasTable[];
@@ -144,6 +150,7 @@ export interface VisualQueryState {
   filters?: FilterGroup;
   sorts?: SortConfig[];
   aggregation?: AggregationConfig;
+  limit?: LimitConfig;
 }
 
 // Query execution mode
