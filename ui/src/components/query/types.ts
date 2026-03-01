@@ -54,6 +54,7 @@ export interface CanvasTable {
   id: string;
   schema: TableSchema;
   position: { x: number; y: number };
+  height?: number;
 }
 
 // Join type options

@@ -60,6 +60,20 @@ export const LIMITS = {
 } as const;
 
 // ============================================================================
+// Visual Query Builder Table Card Dimensions
+// ============================================================================
+
+export const TABLE_CARD = {
+  WIDTH: 240,
+  HEADER_HEIGHT: 56,
+  DEFAULT_SCROLL_HEIGHT: 128,
+  MIN_SCROLL_HEIGHT: 64,
+  MAX_SCROLL_HEIGHT: 400,
+  FOOTER_HEIGHT: 32,
+  SELECT_ALL_HEIGHT: 28,
+} as const;
+
+// ============================================================================
 // Visual Query Builder Z-Index Layers
 // ============================================================================
 

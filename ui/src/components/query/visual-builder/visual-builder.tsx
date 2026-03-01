@@ -54,6 +54,7 @@ import { FilterBuilder } from "./filter-builder";
 import { SortBuilder } from "./sort-builder";
 import { AggregationBuilder } from "./aggregation-builder";
 import { LimitBuilder } from "./limit-builder";
+import { TABLE_CARD } from "@/lib/constants";
 
 type RightPanel = "history" | "saved" | null;
 
@@ -225,15 +226,15 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
 
       // Calculate bounding box of all tables
       const padding = 50;
-      const tableWidth = 240; // Approximate table card width
-      const tableHeight = 200; // Approximate table card height
 
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const table of state.tables) {
+        const cardHeight = TABLE_CARD.HEADER_HEIGHT + TABLE_CARD.SELECT_ALL_HEIGHT
+          + (table.height ?? TABLE_CARD.DEFAULT_SCROLL_HEIGHT) + TABLE_CARD.FOOTER_HEIGHT;
         minX = Math.min(minX, table.position.x);
         minY = Math.min(minY, table.position.y);
-        maxX = Math.max(maxX, table.position.x + tableWidth);
-        maxY = Math.max(maxY, table.position.y + tableHeight);
+        maxX = Math.max(maxX, table.position.x + TABLE_CARD.WIDTH);
+        maxY = Math.max(maxY, table.position.y + cardHeight);
       }
 
       const contentWidth = maxX - minX + padding * 2;
@@ -286,6 +287,32 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
         return { ...prev, tables: newTables };
       });
     }, [state.tables.length]);
+
+    // Handle table position change (from header drag)
+    const handleTablePositionChange = useCallback(
+      (tableId: string, position: { x: number; y: number }) => {
+        setState((prev) => ({
+          ...prev,
+          tables: prev.tables.map((t) =>
+            t.id === tableId ? { ...t, position } : t
+          ),
+        }));
+      },
+      []
+    );
+
+    // Handle table height change (from resize handle)
+    const handleTableHeightChange = useCallback(
+      (tableId: string, height: number) => {
+        setState((prev) => ({
+          ...prev,
+          tables: prev.tables.map((t) =>
+            t.id === tableId ? { ...t, height } : t
+          ),
+        }));
+      },
+      []
+    );
 
     // Handle adding a table to the canvas
     const addTableToCanvas = useCallback(
@@ -959,8 +986,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
         <div className="flex flex-col gap-4 h-full overflow-hidden">
           {/* Canvas and Controls */}
           <Card
-            className={`flex flex-col overflow-hidden ${canvasCollapsed ? "flex-none" : (!result && !loading) ? "flex-1" : "flex-shrink-0"}`}
-            style={!canvasCollapsed && (result || loading) ? { height: `${panelHeight}px` } : undefined}
+            className={`flex flex-col overflow-hidden ${canvasCollapsed ? "flex-none" : "flex-shrink-0"}`}
+            style={!canvasCollapsed ? { height: `${panelHeight}px` } : undefined}
           >
             <CardHeader className="pb-2 flex-shrink-0">
               <div className="flex items-center justify-between">
@@ -1142,6 +1169,9 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                               onColumnSelect={handleColumnSelect}
                               onCreateJoin={handleCreateJoinFromButton}
                               showLinkButton={state.tables.length > 1}
+                              onPositionChange={handleTablePositionChange}
+                              onHeightChange={handleTableHeightChange}
+                              zoom={zoom}
                             />
                           ))}
                         </div>
