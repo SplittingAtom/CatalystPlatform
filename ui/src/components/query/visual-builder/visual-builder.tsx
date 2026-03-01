@@ -959,8 +959,8 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
         <div className="flex flex-col gap-4 h-full overflow-hidden">
           {/* Canvas and Controls */}
           <Card
-            className={`flex flex-col overflow-hidden ${canvasCollapsed ? "flex-none" : "flex-shrink-0"}`}
-            style={!canvasCollapsed ? { height: `${panelHeight}px` } : undefined}
+            className={`flex flex-col overflow-hidden ${canvasCollapsed ? "flex-none" : (!result && !loading) ? "flex-1" : "flex-shrink-0"}`}
+            style={!canvasCollapsed && (result || loading) ? { height: `${panelHeight}px` } : undefined}
           >
             <CardHeader className="pb-2 flex-shrink-0">
               <div className="flex items-center justify-between">
@@ -1077,7 +1077,7 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                 {/* Two-column layout: Canvas (2/3) | Config Panels (1/3) */}
                 <div className="flex gap-3 flex-1 min-h-0">
                   {/* Left column - Canvas */}
-                  <div className="flex flex-col gap-3 min-h-0" style={{ width: '66.67%' }}>
+                  <div className="flex flex-col gap-3 min-h-0" style={{ width: state.tables.length > 0 ? '66.67%' : '100%' }}>
                     {/* Canvas Toolbar */}
                     <CanvasToolbar
                       zoom={zoom}
@@ -1148,18 +1148,17 @@ export const VisualBuilder = forwardRef<VisualBuilderRef, VisualBuilderProps>(
                       )}
                     </div>
 
-                    {/* Field Selection Summary */}
-                    <FieldSelection
-                      tables={state.tables}
-                      selectedColumns={state.selectedColumns}
-                      onRemoveColumn={handleRemoveColumn}
-                      onClearAll={handleClearAllColumns}
-                    />
                   </div>
 
-                  {/* Right column - Query Modifiers (Filter, Sort, Aggregation) */}
+                  {/* Right column - Field Selection, Filter, Sort, Aggregation, Limit */}
                   {state.tables.length > 0 && (
                     <div className="flex flex-col gap-3 overflow-y-auto" style={{ width: '33.33%' }}>
+                      <FieldSelection
+                        tables={state.tables}
+                        selectedColumns={state.selectedColumns}
+                        onRemoveColumn={handleRemoveColumn}
+                        onClearAll={handleClearAllColumns}
+                      />
                       <FilterBuilder
                         tables={state.tables}
                         filters={state.filters!}
