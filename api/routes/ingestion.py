@@ -174,7 +174,7 @@ class APIIngestRequest(BaseModel):
 
 class ServerSourcePreviewRequest(BaseModel):
     """Request to preview data from a server-side path."""
-    source_type: Literal["file", "directory", "api"] = "file"
+    source_type: Literal["file", "directory", "api", "application"] = "file"
     # File/directory source
     source_path: Optional[str] = None
     file_pattern: Optional[str] = Field(default="*", description="Glob pattern for directory scanning")
@@ -184,6 +184,12 @@ class ServerSourcePreviewRequest(BaseModel):
     headers: Optional[dict[str, str]] = None
     json_path: Optional[str] = None
     timeout: int = Field(default=30, ge=5, le=300)
+    # Application source
+    app_name: Optional[str] = None
+    app_url: Optional[str] = None
+    app_token: Optional[str] = None
+    app_endpoint: Optional[str] = None
+    entity_filter: Optional[str] = None
     # Preview options
     limit: int = Field(default=100, ge=1, le=1000)
     normalize_columns: bool = True
@@ -191,7 +197,7 @@ class ServerSourcePreviewRequest(BaseModel):
 
 class ServerSourceIngestRequest(BaseModel):
     """Request to ingest data from a server-side source."""
-    source_type: Literal["file", "directory", "api"] = "file"
+    source_type: Literal["file", "directory", "api", "application"] = "file"
     # File/directory source
     source_path: Optional[str] = None
     file_pattern: Optional[str] = Field(default="*", description="Glob pattern for directory scanning")
@@ -943,6 +949,19 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
                 "file_pattern": request.file_pattern,
                 "files_found": files_found,
             }
+        elif request.source_type == "application":
+            if not request.app_url or not request.app_token:
+                raise HTTPException(status_code=400, detail="app_url and app_token required for application source")
+            from core.scheduler.executors import _ingest_from_application
+            df = _ingest_from_application({
+                "app_name": request.app_name or "home_assistant",
+                "app_url": request.app_url,
+                "app_token": request.app_token,
+                "app_endpoint": request.app_endpoint or "states",
+                "entity_filter": request.entity_filter,
+                "timeout": request.timeout,
+            })
+            source_info = {"app_name": request.app_name or "home_assistant", "app_url": request.app_url}
         else:
             raise HTTPException(status_code=400, detail=f"Unknown source_type: {request.source_type}")
 
@@ -1290,7 +1309,7 @@ async def create_scheduled_ingestion(
 
 @router.get("/schedules", response_model=JobListResponse)
 async def list_scheduled_ingestions(
-    source_type: Optional[Literal["api", "file", "directory"]] = Query(
+    source_type: Optional[Literal["api", "file", "directory", "application"]] = Query(
         None, description="Filter by source type (requires fetching full job details)"
     ),
     target_table: Optional[str] = Query(
@@ -1375,7 +1394,7 @@ class QuickScheduleRequest(BaseModel):
     timezone: str = Field(default="UTC", description="Timezone")
     tags: list[str] = Field(default_factory=list, description="Tags")
     # The ServerSourceIngestRequest fields
-    source_type: Literal["file", "directory", "api"] = "file"
+    source_type: Literal["file", "directory", "api", "application"] = "file"
     source_path: Optional[str] = None
     file_pattern: Optional[str] = Field(default="*", description="Glob pattern")
     recursive: bool = False
@@ -1383,6 +1402,12 @@ class QuickScheduleRequest(BaseModel):
     headers: Optional[dict[str, str]] = None
     json_path: Optional[str] = None
     timeout: int = Field(default=30, ge=5, le=300)
+    # Application source fields
+    app_name: Optional[str] = None
+    app_url: Optional[str] = None
+    app_token: Optional[str] = None
+    app_endpoint: Optional[str] = None
+    entity_filter: Optional[str] = None
     # Target
     target_table: str = Field(..., description="Target table (catalog.namespace.table)")
     write_mode: Literal["append", "overwrite"] = "append"
@@ -1417,6 +1442,11 @@ async def schedule_from_config(
         source_path=request.source_path,
         file_pattern=request.file_pattern,
         recursive=request.recursive,
+        app_name=request.app_name,
+        app_url=request.app_url,
+        app_token=request.app_token,
+        app_endpoint=request.app_endpoint,
+        entity_filter=request.entity_filter,
         target_table=request.target_table,
         write_mode=request.write_mode,
         create_table=request.create_table,

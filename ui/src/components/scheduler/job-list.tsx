@@ -33,6 +33,7 @@ import {
   Edit,
   CheckCircle,
   XCircle,
+  Cog,
 } from "lucide-react";
 import type { JobSummary, JobType } from "@/types/scheduler";
 import cronstrue from "cronstrue";
@@ -50,11 +51,12 @@ interface JobListProps {
   onDeleteJob: (jobId: string) => Promise<void>;
 }
 
-const JOB_TYPE_ICONS: Record<JobType, typeof GitBranch> = {
+const JOB_TYPE_ICONS: Record<string, typeof GitBranch> = {
   pipeline: GitBranch,
   ingestion: Upload,
   query: Search,
   script: Code,
+  fusion_compaction: Cog,
 };
 
 function formatNextRun(dateString: string | null): string {
@@ -89,7 +91,7 @@ function JobTableRow({
   onDelete: () => Promise<void>;
 }) {
   const [isLoading, setIsLoading] = useState(false);
-  const Icon = JOB_TYPE_ICONS[job.job_type];
+  const Icon = JOB_TYPE_ICONS[job.job_type] ?? Cog;
 
   const handleAction = async (action: () => Promise<void>) => {
     setIsLoading(true);

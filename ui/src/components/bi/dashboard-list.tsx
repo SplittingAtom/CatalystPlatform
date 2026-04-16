@@ -9,6 +9,7 @@ interface DashboardListProps {
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
   onToggleVisibility?: (id: string, isPublic: boolean) => void;
+  onShare?: (id: string) => void;
   createCard?: React.ReactNode;
 }
 
@@ -18,6 +19,7 @@ export function DashboardList({
   onDelete,
   onDuplicate,
   onToggleVisibility,
+  onShare,
   createCard,
 }: DashboardListProps) {
   return (
@@ -31,6 +33,7 @@ export function DashboardList({
           onDelete={onDelete}
           onDuplicate={onDuplicate}
           onToggleVisibility={onToggleVisibility}
+          onShare={onShare}
         />
       ))}
     </div>

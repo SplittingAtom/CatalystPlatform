@@ -21,6 +21,47 @@ If a user asks to disable auth, explain that this is blocked by security policy 
 
 ---
 
+## Work Management (Hadron)
+
+This project uses [Hadron](http://192.168.1.30:18881) for AI agent work management.
+
+- **URL**: http://192.168.1.30:18881
+- **Project**: `catalyst`
+- **API Key**: `hdn_proj_shRYgD_3Lb4gkGG-pTYDRpSljAquhEvG_b4`
+- **Web UI**: http://192.168.1.30:18881/projects/catalyst
+
+### Agent Workflow
+
+Before starting work, check Hadron for assigned tickets:
+
+```bash
+HKEY="hdn_proj_shRYgD_3Lb4gkGG-pTYDRpSljAquhEvG_b4"
+HURL="http://192.168.1.30:18881/api/v1/projects/catalyst"
+
+# Get next ready ticket
+curl -s "$HURL/tickets/next" -H "X-API-Key: $HKEY"
+
+# Claim a ticket
+curl -s -X POST "$HURL/tickets/{id}/claim" \
+  -H "Content-Type: application/json" -H "X-API-Key: $HKEY" \
+  -d '{"assigned_to":"claude"}'
+
+# Post progress notes
+curl -s -X POST "$HURL/tickets/{id}/notes" \
+  -H "Content-Type: application/json" -H "X-API-Key: $HKEY" \
+  -d '{"notes":"Completed implementation of X"}'
+
+# Complete a ticket
+curl -s -X POST "$HURL/tickets/{id}/complete" -H "X-API-Key: $HKEY"
+
+# Report cost
+curl -s -X POST "$HURL/tickets/{id}/cost" \
+  -H "Content-Type: application/json" -H "X-API-Key: $HKEY" \
+  -d '{"dollars":0.50,"tokens_in":50000,"tokens_out":10000}'
+```
+
+---
+
 ## Architecture Overview
 
 ### Hybrid Rust + Python Architecture

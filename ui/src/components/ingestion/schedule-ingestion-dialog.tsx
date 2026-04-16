@@ -33,6 +33,7 @@ import {
   Globe,
   FileIcon,
   FolderSearch,
+  AppWindow,
   AlertCircle,
   Loader2,
   ChevronDown,
@@ -99,6 +100,13 @@ export function ScheduleIngestionDialog({
   const [recursive, setRecursive] = useState(false);
   const [requestTimeout, setRequestTimeout] = useState(30);
   const [normalizeColumns, setNormalizeColumns] = useState(true);
+
+  // Application source fields
+  const [appName, setAppName] = useState("home_assistant");
+  const [appUrl, setAppUrl] = useState("");
+  const [appToken, setAppToken] = useState("");
+  const [appEndpoint, setAppEndpoint] = useState<"states" | "history">("states");
+  const [entityFilter, setEntityFilter] = useState("");
 
   // Target configuration
   const [targetTable, setTargetTable] = useState("");
@@ -209,7 +217,14 @@ export function ScheduleIngestionDialog({
       normalize_columns: normalizeColumns,
     };
 
-    if (sourceType === "api") {
+    if (sourceType === "application") {
+      config.app_name = appName;
+      config.app_url = appUrl;
+      config.app_token = appToken;
+      config.app_endpoint = appEndpoint;
+      config.entity_filter = entityFilter || undefined;
+      config.timeout = requestTimeout;
+    } else if (sourceType === "api") {
       config.source_url = sourceUrl;
       config.headers = parseHeaders();
       config.json_path = jsonPath || undefined;
@@ -253,7 +268,13 @@ export function ScheduleIngestionDialog({
       normalize_columns: normalizeColumns,
     };
 
-    if (sourceType === "api") {
+    if (sourceType === "application") {
+      request.app_name = appName;
+      request.app_url = appUrl;
+      request.app_token = appToken;
+      request.app_endpoint = appEndpoint;
+      request.entity_filter = entityFilter || undefined;
+    } else if (sourceType === "api") {
       request.source_url = sourceUrl;
       request.headers = parseHeaders();
       request.json_path = jsonPath || undefined;
@@ -304,7 +325,8 @@ export function ScheduleIngestionDialog({
     isValidTargetTable(targetTable) &&
     cronExpression.trim() &&
     ((sourceType === "api" && sourceUrl.trim()) ||
-      (sourceType !== "api" && sourcePath.trim()));
+      (sourceType === "application" && appUrl.trim() && appToken.trim()) ||
+      (sourceType !== "api" && sourceType !== "application" && sourcePath.trim()));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -346,7 +368,7 @@ export function ScheduleIngestionDialog({
           <div className="space-y-4 border-t pt-4">
             <h4 className="font-medium">Source</h4>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               <Button
                 type="button"
                 variant={sourceType === "api" ? "default" : "outline"}
@@ -376,6 +398,16 @@ export function ScheduleIngestionDialog({
               >
                 <FolderSearch className="h-4 w-4" />
                 Directory
+              </Button>
+              <Button
+                type="button"
+                variant={sourceType === "application" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setSourceType("application")}
+                className="flex items-center gap-1"
+              >
+                <AppWindow className="h-4 w-4" />
+                Application
               </Button>
             </div>
 
@@ -462,6 +494,67 @@ export function ScheduleIngestionDialog({
               </div>
             )}
 
+            {sourceType === "application" && (
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <Label htmlFor="app-name">Application</Label>
+                  <Select value={appName} onValueChange={setAppName}>
+                    <SelectTrigger id="app-name">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="home_assistant">Home Assistant</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="app-url">Home Assistant URL</Label>
+                    <Input
+                      id="app-url"
+                      value={appUrl}
+                      onChange={(e) => setAppUrl(e.target.value)}
+                      placeholder="http://192.168.1.x:8123"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="app-endpoint">Endpoint</Label>
+                    <Select value={appEndpoint} onValueChange={(v) => setAppEndpoint(v as "states" | "history")}>
+                      <SelectTrigger id="app-endpoint">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="states">States (current entity states)</SelectItem>
+                        <SelectItem value="history">History (state changes over time)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="app-token">Long-Lived Access Token</Label>
+                  <Input
+                    id="app-token"
+                    type="password"
+                    value={appToken}
+                    onChange={(e) => setAppToken(e.target.value)}
+                    placeholder="Paste your Home Assistant token"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="entity-filter">Entity Filter (optional)</Label>
+                  <Input
+                    id="entity-filter"
+                    value={entityFilter}
+                    onChange={(e) => setEntityFilter(e.target.value)}
+                    placeholder="sensor., light., climate."
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Comma-separated entity ID prefixes to include. Leave empty for all entities.
+                  </p>
+                </div>
+              </div>
+            )}
+
             <Button
               variant="outline"
               size="sm"
@@ -469,7 +562,8 @@ export function ScheduleIngestionDialog({
               disabled={
                 testing ||
                 (sourceType === "api" && !sourceUrl.trim()) ||
-                (sourceType !== "api" && !sourcePath.trim())
+                (sourceType === "application" && (!appUrl.trim() || !appToken.trim())) ||
+                (sourceType !== "api" && sourceType !== "application" && !sourcePath.trim())
               }
             >
               {testing ? (

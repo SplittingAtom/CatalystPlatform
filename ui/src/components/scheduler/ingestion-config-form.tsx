@@ -24,6 +24,7 @@ import {
   FolderOpen,
   Globe,
   FileText,
+  AppWindow,
   AlertCircle,
 } from "lucide-react";
 import type { IngestionJobConfig, IngestionTestResult } from "@/types/scheduler";
@@ -152,6 +153,17 @@ export function IngestionConfigForm({
             <FolderOpen className="h-4 w-4 mr-2" />
             Directory
           </Button>
+          <Button
+            type="button"
+            variant={sourceType === "application" ? "default" : "outline"}
+            size="sm"
+            onClick={() => updateConfig("source_type", "application")}
+            disabled={readOnly}
+            className="flex-1"
+          >
+            <AppWindow className="h-4 w-4 mr-2" />
+            Application
+          </Button>
         </div>
       </div>
 
@@ -271,6 +283,81 @@ export function IngestionConfigForm({
               onCheckedChange={(checked) => updateConfig("recursive", checked)}
               disabled={readOnly}
             />
+          </div>
+        </>
+      )}
+
+      {/* Application Source Fields */}
+      {sourceType === "application" && (
+        <>
+          <div className="space-y-2">
+            <Label htmlFor="app-name">Application</Label>
+            <Select
+              value={config.app_name || "home_assistant"}
+              onValueChange={(value) => updateConfig("app_name", value)}
+              disabled={readOnly}
+            >
+              <SelectTrigger id="app-name">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="home_assistant">Home Assistant</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="app-url">Application URL</Label>
+            <Input
+              id="app-url"
+              value={config.app_url || ""}
+              onChange={(e) => updateConfig("app_url", e.target.value)}
+              placeholder="http://192.168.1.x:8123"
+              disabled={readOnly}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="app-endpoint">Endpoint</Label>
+            <Select
+              value={config.app_endpoint || "states"}
+              onValueChange={(value) => updateConfig("app_endpoint", value)}
+              disabled={readOnly}
+            >
+              <SelectTrigger id="app-endpoint">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="states">States (current entity states)</SelectItem>
+                <SelectItem value="history">History (state changes over time)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="app-token">Access Token</Label>
+            <Input
+              id="app-token"
+              type="password"
+              value={config.app_token || ""}
+              onChange={(e) => updateConfig("app_token", e.target.value)}
+              placeholder="Long-lived access token"
+              disabled={readOnly}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="entity-filter">Entity Filter (optional)</Label>
+            <Input
+              id="entity-filter"
+              value={config.entity_filter || ""}
+              onChange={(e) => updateConfig("entity_filter", e.target.value)}
+              placeholder="sensor., light., climate."
+              disabled={readOnly}
+            />
+            <p className="text-xs text-muted-foreground">
+              Comma-separated entity ID prefixes to include. Leave empty for all entities.
+            </p>
           </div>
         </>
       )}

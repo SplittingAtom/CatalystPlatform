@@ -48,6 +48,7 @@ import {
   Globe,
   FileIcon,
   FolderSearch,
+  AppWindow,
   CheckCircle,
   XCircle,
   ExternalLink,
@@ -82,6 +83,7 @@ const SOURCE_TYPE_ICONS: Record<IngestionSourceType, React.ReactNode> = {
   api: <Globe className="h-4 w-4" />,
   file: <FileIcon className="h-4 w-4" />,
   directory: <FolderSearch className="h-4 w-4" />,
+  application: <AppWindow className="h-4 w-4" />,
 };
 
 export function ScheduledIngestions() {

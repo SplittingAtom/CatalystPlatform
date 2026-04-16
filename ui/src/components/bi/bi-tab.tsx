@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { DashboardList } from "./dashboard-list";
 import { DashboardEditorView } from "./editor";
 import { InlineCreateDashboardCard } from "./inline-create-dashboard-card";
+import { ShareDashboardDialog } from "./share-dashboard-dialog";
 import { DashboardSearch } from "./dashboard-search";
 import { listDashboards, deleteDashboard, duplicateDashboard, updateDashboard } from "@/lib/bi-api";
 import type { DashboardSummary } from "@/types/bi";
@@ -22,6 +23,7 @@ export function BiTab() {
   const [error, setError] = useState<string | null>(null);
   const [isInlineCreating, setIsInlineCreating] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [sharingDashboardId, setSharingDashboardId] = useState<string | null>(null);
 
   // Load dashboards
   const loadDashboards = useCallback(async () => {
@@ -102,6 +104,11 @@ export function BiTab() {
     }
   };
 
+  // Handle share
+  const handleShareDashboard = useCallback((dashboardId: string) => {
+    setSharingDashboardId(dashboardId);
+  }, []);
+
   // Handle back to list
   const handleBackToList = () => {
     setSelectedDashboardId(null);
@@ -178,6 +185,7 @@ export function BiTab() {
             onDelete={handleDeleteDashboard}
             onDuplicate={handleDuplicateDashboard}
             onToggleVisibility={handleToggleVisibility}
+            onShare={handleShareDashboard}
             createCard={
               isInlineCreating ? (
                 <InlineCreateDashboardCard
@@ -190,6 +198,12 @@ export function BiTab() {
         )}
       </div>
 
+      {/* Share Dialog */}
+      <ShareDashboardDialog
+        dashboardId={sharingDashboardId ?? ""}
+        open={sharingDashboardId !== null}
+        onOpenChange={(open) => !open && setSharingDashboardId(null)}
+      />
     </div>
   );
 }

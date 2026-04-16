@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { BarChart3, Clock, Copy, Globe, Lock, MoreVertical, Trash2 } from "lucide-react";
+import { BarChart3, Clock, Copy, Globe, Lock, MoreVertical, Share2, Trash2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +35,7 @@ interface DashboardCardProps {
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
   onToggleVisibility?: (id: string, isPublic: boolean) => void;
+  onShare?: (id: string) => void;
 }
 
 export function DashboardCard({
@@ -43,6 +44,7 @@ export function DashboardCard({
   onDelete,
   onDuplicate,
   onToggleVisibility,
+  onShare,
 }: DashboardCardProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
@@ -128,6 +130,17 @@ export function DashboardCard({
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                   </>
+                )}
+                {onShare && (
+                  <DropdownMenuItem
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onShare(dashboard.id);
+                    }}
+                  >
+                    <Share2 className="h-4 w-4 mr-2" />
+                    Share
+                  </DropdownMenuItem>
                 )}
                 <DropdownMenuItem
                   onClick={(e) => {

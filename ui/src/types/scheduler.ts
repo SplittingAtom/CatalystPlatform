@@ -6,7 +6,7 @@
 // Enums
 // ============================================================================
 
-export type JobType = "pipeline" | "ingestion" | "query" | "script";
+export type JobType = "pipeline" | "ingestion" | "query" | "script" | "fusion_compaction";
 
 export type JobStatus = "enabled" | "paused" | "disabled";
 
@@ -201,7 +201,7 @@ export interface PipelineJobConfig {
 }
 
 export interface IngestionJobConfig {
-  source_type: "api" | "file" | "directory";
+  source_type: "api" | "file" | "directory" | "application";
   // API source fields
   source_url?: string;
   headers?: Record<string, string>;
@@ -211,6 +211,12 @@ export interface IngestionJobConfig {
   source_path?: string;
   file_pattern?: string;
   recursive?: boolean;
+  // Application source fields
+  app_name?: string;
+  app_url?: string;
+  app_token?: string;
+  app_endpoint?: string;
+  entity_filter?: string;
   // Target configuration
   target_table: string;
   write_mode?: "append" | "overwrite";
@@ -291,6 +297,12 @@ export const JOB_TYPE_OPTIONS: JobTypeOption[] = [
     label: "Script",
     description: "Run a custom Python or SQL script",
     icon: "Code",
+  },
+  {
+    value: "fusion_compaction",
+    label: "Compaction",
+    description: "Run table compaction and optimization",
+    icon: "Cog",
   },
 ];
 

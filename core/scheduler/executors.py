@@ -320,6 +320,8 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         result_df = _ingest_from_file(config)
     elif source_type == "directory":
         result_df = _ingest_from_directory(config)
+    elif source_type == "application":
+        result_df = _ingest_from_application(config)
     else:
         raise JobExecutionError(f"Unknown source_type: {source_type}")
 
@@ -621,6 +623,181 @@ def _ingest_from_directory(config: dict[str, Any]):
     logger.info(f"Concatenated {len(dataframes)} files into {len(result)} rows")
 
     return result
+
+
+def _ingest_from_application(config: dict[str, Any]):
+    """Ingest data from a configured application.
+
+    Currently supports:
+        - Home Assistant (states and history endpoints)
+
+    Args:
+        config: Job config with app_name, app_url, app_token, app_endpoint, entity_filter
+
+    Returns:
+        Polars DataFrame with ingested data
+    """
+    import httpx
+    import polars as pl
+
+    app_name = config.get("app_name", "home_assistant")
+    app_url = config.get("app_url")
+    app_token = config.get("app_token")
+    app_endpoint = config.get("app_endpoint", "states")
+    entity_filter = config.get("entity_filter")
+
+    if not app_url:
+        raise JobExecutionError("Application ingestion requires 'app_url' in config")
+    if not app_token:
+        raise JobExecutionError("Application ingestion requires 'app_token' in config")
+
+    # Application sources use user-configured trusted URLs (typically local network),
+    # so we intentionally skip SSRF validation here unlike generic API ingestion.
+    base_url = app_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {app_token}"}
+    timeout = config.get("timeout", 30)
+
+    logger.info(
+        f"Starting {app_name} ingestion from {base_url} "
+        f"(endpoint={app_endpoint})"
+    )
+
+    if app_name == "home_assistant":
+        return _ingest_home_assistant(base_url, headers, timeout, app_endpoint, entity_filter)
+    else:
+        raise JobExecutionError(f"Unsupported application: {app_name}")
+
+
+def _ha_request(url: str, headers: dict[str, str], timeout: int):
+    """Make an HTTP request to Home Assistant with proper error handling."""
+    import httpx
+
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            response = client.get(url, headers=headers)
+    except httpx.TimeoutException as e:
+        raise JobExecutionError(
+            f"Connection timeout to Home Assistant (timeout={timeout}s). "
+            "Check that HA is running and accessible."
+        ) from e
+    except httpx.RequestError as e:
+        raise JobExecutionError(
+            f"Network error connecting to Home Assistant: {e}"
+        ) from e
+
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 401:
+            raise JobExecutionError(
+                "Home Assistant authentication failed. "
+                "Check that the access token is valid and not expired."
+            ) from e
+        raise JobExecutionError(
+            f"Home Assistant API error: {e.response.status_code} {e.response.reason_phrase}"
+        ) from e
+
+    return response
+
+
+def _ingest_home_assistant(
+    base_url: str,
+    headers: dict[str, str],
+    timeout: int,
+    endpoint: str,
+    entity_filter: str | None,
+):
+    """Fetch and flatten data from Home Assistant REST API.
+
+    Args:
+        base_url: HA base URL (e.g., http://192.168.1.x:8123)
+        headers: Auth headers
+        timeout: Request timeout
+        endpoint: 'states' or 'history'
+        entity_filter: Comma-separated entity ID prefixes
+
+    Returns:
+        Polars DataFrame
+    """
+    import httpx
+    import polars as pl
+
+    filter_prefixes = (
+        [p.strip() for p in entity_filter.split(",") if p.strip()]
+        if entity_filter
+        else []
+    )
+
+    if endpoint == "states":
+        url = f"{base_url}/api/states"
+        logger.info(f"Fetching Home Assistant states from {url}")
+
+        response = _ha_request(url, headers, timeout)
+
+        states = response.json()
+        if not isinstance(states, list):
+            raise JobExecutionError("Unexpected response format from Home Assistant states API")
+
+        # Apply entity filter
+        if filter_prefixes:
+            states = [
+                s for s in states
+                if any(s.get("entity_id", "").startswith(p) for p in filter_prefixes)
+            ]
+
+        if not states:
+            raise JobExecutionError("No entities found matching the configured filter")
+
+        # Flatten state objects into tabular rows
+        rows = []
+        for s in states:
+            attrs = s.get("attributes", {})
+            row = {
+                "entity_id": s.get("entity_id"),
+                "state": s.get("state"),
+                "last_changed": s.get("last_changed"),
+                "last_updated": s.get("last_updated"),
+                "friendly_name": attrs.get("friendly_name"),
+                "unit_of_measurement": attrs.get("unit_of_measurement"),
+                "device_class": attrs.get("device_class"),
+            }
+            rows.append(row)
+
+        return pl.DataFrame(rows)
+
+    elif endpoint == "history":
+        url = f"{base_url}/api/history/period"
+        logger.info(f"Fetching Home Assistant history from {url}")
+
+        response = _ha_request(url, headers, timeout)
+
+        history = response.json()
+        if not isinstance(history, list):
+            raise JobExecutionError("Unexpected response format from Home Assistant history API")
+
+        # History returns list of lists: [[entity1_states...], [entity2_states...]]
+        rows = []
+        for entity_history in history:
+            if not isinstance(entity_history, list):
+                continue
+            for state_change in entity_history:
+                entity_id = state_change.get("entity_id", "")
+                if filter_prefixes and not any(entity_id.startswith(p) for p in filter_prefixes):
+                    continue
+                rows.append({
+                    "entity_id": entity_id,
+                    "state": state_change.get("state"),
+                    "last_changed": state_change.get("last_changed"),
+                    "last_updated": state_change.get("last_updated"),
+                })
+
+        if not rows:
+            raise JobExecutionError("No history records found matching the configured filter")
+
+        return pl.DataFrame(rows)
+
+    else:
+        raise JobExecutionError(f"Unsupported Home Assistant endpoint: {endpoint}")
 
 
 def _normalize_dataframe_columns(df):

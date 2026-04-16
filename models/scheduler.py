@@ -491,7 +491,7 @@ class CronNextRuns(BaseModel):
 class IngestionJobConfig(BaseModel):
     """Validated configuration for ingestion jobs."""
 
-    source_type: Literal["api", "file", "directory"] = "api"
+    source_type: Literal["api", "file", "directory", "application"] = "api"
 
     # API source fields
     source_url: Optional[str] = Field(default=None, description="URL for API ingestion")
@@ -503,6 +503,13 @@ class IngestionJobConfig(BaseModel):
     source_path: Optional[str] = Field(default=None, description="File or directory path")
     file_pattern: Optional[str] = Field(default=None, description="Glob pattern for directory (e.g., '*.csv')")
     recursive: bool = Field(default=False, description="Recursively scan subdirectories")
+
+    # Application source fields
+    app_name: Optional[str] = Field(default=None, description="Application name (e.g., 'home_assistant')")
+    app_url: Optional[str] = Field(default=None, description="Application base URL")
+    app_token: Optional[str] = Field(default=None, description="Application access token")
+    app_endpoint: Optional[str] = Field(default=None, description="Application endpoint (e.g., 'states', 'history')")
+    entity_filter: Optional[str] = Field(default=None, description="Comma-separated entity ID prefixes to filter")
 
     # Target configuration
     target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
@@ -533,6 +540,11 @@ class IngestionJobConfig(BaseModel):
             raise ValueError("source_url is required for API ingestion")
         if self.source_type in ("file", "directory") and not self.source_path:
             raise ValueError("source_path is required for file/directory ingestion")
+        if self.source_type == "application":
+            if not self.app_url:
+                raise ValueError("app_url is required for application ingestion")
+            if not self.app_token:
+                raise ValueError("app_token is required for application ingestion")
 
         # Validate target table format
         parts = self.target_table.split(".")
@@ -583,7 +595,7 @@ class ScheduledIngestionCreate(BaseModel):
     timezone: str = Field(default="UTC", description="Timezone for cron schedule")
 
     # Ingestion source configuration
-    source_type: Literal["api", "file", "directory"] = Field(default="api", description="Source type")
+    source_type: Literal["api", "file", "directory", "application"] = Field(default="api", description="Source type")
 
     # API source fields
     source_url: Optional[str] = Field(default=None, description="URL for API ingestion")
@@ -595,6 +607,13 @@ class ScheduledIngestionCreate(BaseModel):
     source_path: Optional[str] = Field(default=None, description="File or directory path")
     file_pattern: Optional[str] = Field(default=None, description="Glob pattern for directory")
     recursive: bool = Field(default=False, description="Recursively scan subdirectories")
+
+    # Application source fields
+    app_name: Optional[str] = Field(default=None, description="Application name (e.g., 'home_assistant')")
+    app_url: Optional[str] = Field(default=None, description="Application base URL")
+    app_token: Optional[str] = Field(default=None, description="Application access token")
+    app_endpoint: Optional[str] = Field(default=None, description="Application endpoint (e.g., 'states', 'history')")
+    entity_filter: Optional[str] = Field(default=None, description="Comma-separated entity ID prefixes to filter")
 
     # Target configuration
     target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
@@ -660,6 +679,11 @@ class ScheduledIngestionCreate(BaseModel):
             raise ValueError("source_url is required for API ingestion")
         if self.source_type in ("file", "directory") and not self.source_path:
             raise ValueError("source_path is required for file/directory ingestion")
+        if self.source_type == "application":
+            if not self.app_url:
+                raise ValueError("app_url is required for application ingestion")
+            if not self.app_token:
+                raise ValueError("app_token is required for application ingestion")
 
         # Validate target table format
         parts = self.target_table.split(".")
@@ -686,6 +710,13 @@ class ScheduledIngestionCreate(BaseModel):
                 config["headers"] = self.headers
             if self.json_path:
                 config["json_path"] = self.json_path
+        elif self.source_type == "application":
+            config["app_name"] = self.app_name
+            config["app_url"] = self.app_url
+            config["app_token"] = self.app_token
+            config["app_endpoint"] = self.app_endpoint or "states"
+            if self.entity_filter:
+                config["entity_filter"] = self.entity_filter
         else:
             config["source_path"] = self.source_path
             if self.source_type == "directory":
@@ -714,7 +745,7 @@ class ScheduledIngestionCreate(BaseModel):
 class ScheduledIngestionListFilters(BaseModel):
     """Filters for listing scheduled ingestion jobs."""
 
-    source_type: Optional[Literal["api", "file", "directory"]] = Field(
+    source_type: Optional[Literal["api", "file", "directory", "application"]] = Field(
         default=None, description="Filter by source type"
     )
     target_table: Optional[str] = Field(default=None, description="Filter by target table (partial match)")

@@ -78,7 +78,7 @@ All files are concatenated and imported into a single table:
 
 ### Server Source
 
-Ingest data directly from server-side sources without uploading through the browser. Supports three source types:
+Ingest data directly from server-side sources without uploading through the browser. Supports four source types:
 
 #### File Source
 
@@ -129,6 +129,22 @@ Fetch and ingest JSON data from external REST APIs:
 - Auto-detection of common data array keys
 - SSRF protection (internal networks blocked)
 
+#### Application Source
+
+Ingest data from supported applications with built-in connectors. Currently supports **Home Assistant**.
+
+1. Select **Application** source type
+2. Choose the application (e.g., Home Assistant)
+3. Enter the application URL (e.g., `http://192.168.1.x:8123`)
+4. Select the endpoint: **States** (current entity states) or **History** (state changes over time)
+5. Paste a Long-Lived Access Token
+6. Optionally set an Entity Filter (comma-separated prefixes like `sensor., light., climate.`)
+7. Click **Test Source** to verify connectivity and preview data
+8. Configure target table and write mode
+9. Click **Create Schedule** to set up recurring ingestion
+
+See [Application Ingestion for Scheduled Jobs](#application-ingestion-for-scheduled-jobs) for full details.
+
 #### Options
 
 - **Normalize Columns**: Convert column names to snake_case (enabled by default)
@@ -139,6 +155,7 @@ Server Source ingestion includes security protections:
 
 - **Path Validation**: File/directory paths must be within allowed directories (configured via `CATALYST_ALLOWED_INGESTION_PATHS` environment variable)
 - **SSRF Protection**: API URLs pointing to localhost, internal networks (10.x, 172.16.x, 192.168.x), or cloud metadata endpoints are blocked
+- **Application Sources**: Application connectors (e.g., Home Assistant) use user-configured trusted URLs and intentionally bypass SSRF restrictions since they typically target local network devices
 - **Header Validation**: Dangerous HTTP headers (Host, etc.) and header injection attempts are blocked
 
 **Default allowed paths:** `/data`, `/var/catalyst/data`, `/tmp`
@@ -542,6 +559,155 @@ The following endpoints validate bucket configuration before proceeding:
 - `POST /ingest/{namespace}/{table_name}/api` with `create_table: true`
 
 Note: Simple ingestion endpoints (CSV, JSON, Parquet) that ingest to existing tables do not require this validation since the table already has a storage location.
+
+## Application Ingestion for Scheduled Jobs
+
+Application ingestion allows Catalyst to pull data from supported applications on a recurring schedule using built-in connectors. Unlike generic API ingestion, application connectors understand the target application's data model, handle authentication natively, and flatten complex responses into tabular Iceberg tables.
+
+### Supported Applications
+
+| Application | App Name | Endpoints | Description |
+|------------|----------|-----------|-------------|
+| **Home Assistant** | `home_assistant` | `states`, `history` | Smart home platform for IoT device monitoring |
+
+### How It Works
+
+1. **Schedule creation**: Configure the application source via the UI (Ingestion tab > Schedule) or the API
+2. **Scheduler worker**: The background worker executes the job on the configured cron schedule
+3. **Data fetching**: The connector calls the application's REST API with the configured token
+4. **Flattening**: Nested JSON responses are flattened into tabular rows
+5. **Filtering**: Optional entity filters reduce the dataset to relevant entities
+6. **Ingestion**: Data is written to the target Iceberg table (append or overwrite)
+
+### Home Assistant Connector
+
+#### Prerequisites
+
+- A running Home Assistant instance accessible from the Catalyst server
+- A **Long-Lived Access Token** (generated in Home Assistant under Profile > Security > Long-Lived Access Tokens)
+
+#### States Endpoint
+
+Fetches the current state of all entities. Each execution captures a point-in-time snapshot.
+
+**API called**: `GET {app_url}/api/states`
+
+**Output schema**:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `entity_id` | string | Entity identifier (e.g., `sensor.temperature_living_room`) |
+| `state` | string | Current state value (e.g., `22.5`, `on`, `home`) |
+| `last_changed` | string | ISO timestamp when state last changed |
+| `last_updated` | string | ISO timestamp when state was last updated |
+| `friendly_name` | string | Human-readable name from entity attributes |
+| `unit_of_measurement` | string | Unit (e.g., `°C`, `%`, `W`) |
+| `device_class` | string | Device classification (e.g., `temperature`, `humidity`) |
+
+#### History Endpoint
+
+Fetches state change history for the default period (typically last 24 hours).
+
+**API called**: `GET {app_url}/api/history/period`
+
+**Output schema**:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `entity_id` | string | Entity identifier |
+| `state` | string | State value at that point in time |
+| `last_changed` | string | ISO timestamp when this state change occurred |
+| `last_updated` | string | ISO timestamp of the update |
+
+#### Entity Filtering
+
+Use the `entity_filter` field to limit ingestion to specific entity types. Provide comma-separated entity ID prefixes:
+
+| Filter | Matches |
+|--------|---------|
+| `sensor.` | All sensor entities (temperature, humidity, power, etc.) |
+| `light.` | All light entities |
+| `climate.` | HVAC and thermostat entities |
+| `binary_sensor.` | Binary sensors (motion, door, window) |
+| `sensor.temperature,sensor.humidity` | Only temperature and humidity sensors |
+
+Leave empty to ingest all entities.
+
+### Configuration Reference
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `app_name` | No | `home_assistant` | Application connector to use |
+| `app_url` | Yes | — | Application base URL (e.g., `http://192.168.1.9:8123`) |
+| `app_token` | Yes | — | Long-lived access token for authentication |
+| `app_endpoint` | No | `states` | Data endpoint (`states` or `history`) |
+| `entity_filter` | No | — | Comma-separated entity ID prefixes |
+| `target_table` | Yes | — | Target table in `catalog.namespace.table` format |
+| `write_mode` | No | `append` | `append` or `overwrite` |
+| `create_table` | No | `false` | Create table if it doesn't exist |
+| `normalize_columns` | No | `true` | Convert column names to snake_case |
+| `timeout` | No | `30` | HTTP request timeout in seconds |
+
+### Creating via the UI
+
+1. Go to the **Ingestion** tab
+2. Open the **Scheduled Ingestions** panel
+3. Click **Schedule Ingestion**
+4. Select **Application** source type
+5. Choose **Home Assistant** from the application dropdown
+6. Enter the Home Assistant URL and Long-Lived Access Token
+7. Select the endpoint (States or History)
+8. Optionally set an entity filter
+9. Configure the target table (e.g., `home.assistant.states`)
+10. Set the cron schedule (e.g., every hour: `0 * * * *`)
+11. Click **Test Source** to verify connectivity
+12. Click **Create Schedule**
+
+### Creating via the API
+
+```bash
+POST /ingest/scheduled
+Content-Type: application/json
+
+{
+  "name": "Home Assistant - States",
+  "description": "Hourly snapshot of all sensor states",
+  "cron_expression": "0 * * * *",
+  "timezone": "America/Chicago",
+  "source_type": "application",
+  "app_name": "home_assistant",
+  "app_url": "http://192.168.1.9:8123",
+  "app_token": "your_long_lived_access_token",
+  "app_endpoint": "states",
+  "entity_filter": "sensor.,binary_sensor.",
+  "target_table": "home.assistant.states",
+  "write_mode": "append",
+  "create_table": true,
+  "normalize_columns": true,
+  "tags": ["home-assistant", "iot"]
+}
+```
+
+### Error Handling
+
+The connector provides clear error messages for common failure scenarios:
+
+| Error | Cause | Resolution |
+|-------|-------|------------|
+| `Connection timeout to Home Assistant` | HA is unreachable or slow | Verify HA is running and the URL is correct. Increase `timeout` if HA is slow. |
+| `Home Assistant authentication failed` | Token is invalid or expired | Generate a new Long-Lived Access Token in HA. |
+| `Network error connecting to Home Assistant` | DNS or network issue | Check network connectivity between Catalyst and HA. |
+| `No entities found matching the configured filter` | Entity filter too restrictive | Broaden the filter or remove it to see all entities. |
+| `Unsupported application: X` | Invalid `app_name` value | Use `home_assistant` (the only currently supported application). |
+
+### Extending with New Applications
+
+The application ingestion system is designed to be extensible. To add a new application connector:
+
+1. Add the application name to the `app_name` options in `models/scheduler.py` (`ScheduledIngestionCreate`)
+2. Add a handler function in `core/scheduler/executors.py` (following the `_ingest_home_assistant` pattern)
+3. Route to it from `_ingest_from_application()` based on `app_name`
+4. Add the application to the UI dropdown in `schedule-ingestion-dialog.tsx`
 
 ## Notes
 

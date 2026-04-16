@@ -18,15 +18,15 @@ export const lightColors = [
 ];
 
 export const darkColors = [
-  "#5470c6", // blue
-  "#91cc75", // green
-  "#fac858", // yellow
-  "#ee6666", // red
-  "#73c0de", // cyan
-  "#3ba272", // teal
-  "#fc8452", // orange
-  "#9a60b4", // purple
-  "#ea7ccc", // pink
+  "#4fc3f7", // ice cyan (Rehoboam primary)
+  "#66bb6a", // green
+  "#ffa726", // amber
+  "#ef5350", // red alert
+  "#26c6da", // teal
+  "#ab47bc", // purple
+  "#81d4fa", // light cyan
+  "#ffca28", // gold
+  "#ce93d8", // lavender
 ];
 
 // Tokyo Night color palette
@@ -138,58 +138,58 @@ export const darkTheme: Partial<EChartsOption> = {
   color: darkColors,
   backgroundColor: "transparent",
   textStyle: {
-    color: "#d1d5db", // gray-300
+    color: "#c8d2e0",
   },
   title: {
     textStyle: {
-      color: "#f9fafb", // gray-50
+      color: "#e0e6f0",
     },
     subtextStyle: {
-      color: "#9ca3af", // gray-400
+      color: "#6b7694",
     },
   },
   legend: {
     ...(baseTheme.legend as object || {}),
     textStyle: {
-      color: "#d1d5db",
+      color: "#c8d2e0",
       fontSize: 12,
     },
   },
   tooltip: {
     ...(baseTheme.tooltip as object || {}),
-    backgroundColor: "rgba(31, 41, 55, 0.95)",
-    borderColor: "#374151",
+    backgroundColor: "rgba(12, 15, 24, 0.95)",
+    borderColor: "rgba(79, 195, 247, 0.15)",
     textStyle: {
-      color: "#f9fafb",
+      color: "#c8d2e0",
     },
   },
   xAxis: {
     axisLine: {
       lineStyle: {
-        color: "#4b5563",
+        color: "rgba(79, 195, 247, 0.15)",
       },
     },
     axisLabel: {
-      color: "#9ca3af",
+      color: "#6b7694",
     },
     splitLine: {
       lineStyle: {
-        color: "#374151",
+        color: "rgba(79, 195, 247, 0.06)",
       },
     },
   },
   yAxis: {
     axisLine: {
       lineStyle: {
-        color: "#4b5563",
+        color: "rgba(79, 195, 247, 0.15)",
       },
     },
     axisLabel: {
-      color: "#9ca3af",
+      color: "#6b7694",
     },
     splitLine: {
       lineStyle: {
-        color: "#374151",
+        color: "rgba(79, 195, 247, 0.06)",
       },
     },
   },

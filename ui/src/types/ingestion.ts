@@ -8,7 +8,18 @@ import type { Job, JobSummary, ExecutionStatus, JobStatus } from "./scheduler";
 // Scheduled Ingestion Types
 // ============================================================================
 
-export type IngestionSourceType = "api" | "file" | "directory";
+export type IngestionSourceType = "api" | "file" | "directory" | "application";
+
+/**
+ * Configuration for application-based ingestion (e.g., Home Assistant)
+ */
+export interface ApplicationConfig {
+  app_name: string;
+  app_url: string;
+  app_token: string;
+  app_endpoint: "states" | "history";
+  entity_filter?: string;
+}
 
 /**
  * Configuration for creating a scheduled ingestion job.
@@ -36,6 +47,13 @@ export interface ScheduledIngestionCreate {
   source_path?: string;
   file_pattern?: string;
   recursive?: boolean;
+
+  // Application source fields
+  app_name?: string;
+  app_url?: string;
+  app_token?: string;
+  app_endpoint?: "states" | "history";
+  entity_filter?: string;
 
   // Target configuration
   target_table: string;
@@ -69,6 +87,13 @@ export interface QuickScheduleRequest {
   json_path?: string;
   timeout?: number;
 
+  // Application source fields
+  app_name?: string;
+  app_url?: string;
+  app_token?: string;
+  app_endpoint?: "states" | "history";
+  entity_filter?: string;
+
   // Target
   target_table: string;
   write_mode?: "append" | "overwrite";
@@ -101,6 +126,10 @@ export interface ScheduledIngestion extends JobSummary {
     source_path?: string;
     file_pattern?: string;
     recursive?: boolean;
+    app_name?: string;
+    app_url?: string;
+    app_endpoint?: string;
+    entity_filter?: string;
     target_table: string;
     write_mode: "append" | "overwrite";
     create_table: boolean;
@@ -144,6 +173,12 @@ export const SOURCE_TYPE_OPTIONS: SourceTypeOption[] = [
     label: "Directory",
     description: "Scan and read files from a directory",
     icon: "FolderSearch",
+  },
+  {
+    value: "application",
+    label: "Application",
+    description: "Connect to an application like Home Assistant",
+    icon: "AppWindow",
   },
 ];
 

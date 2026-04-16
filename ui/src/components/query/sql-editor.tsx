@@ -1105,7 +1105,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
               extensions={extensions}
               theme={resolvedTheme === "tokyo-night" ? tokyoNight : resolvedTheme === "dark" ? oneDark : undefined}
               height={`${editorHeight}px`}
-              placeholder="Enter SQL queries separated by ; ... (e.g., SELECT * FROM baseball.bronze.batting;)"
+              placeholder="Enter SQL queries separated by ; ... (e.g., SELECT * FROM catalog.namespace.table;)"
               basicSetup={{
                 lineNumbers: true,
                 highlightActiveLineGutter: true,

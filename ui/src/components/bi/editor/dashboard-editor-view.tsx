@@ -10,7 +10,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { ArrowLeft, BarChart3, Database, Filter, Loader2, MoreVertical, RefreshCw, History, Settings } from "lucide-react";
+import { ArrowLeft, BarChart3, Database, Filter, Loader2, MoreVertical, RefreshCw, History, Settings, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -39,6 +39,7 @@ import { ChartPropertiesPanel } from "./properties/chart-properties";
 import { DashboardSettingsDialog } from "../dashboard-settings-dialog";
 import { VersionHistoryDialog } from "../version-history-dialog";
 import { FilterPanel, FilterConfigDialog } from "../filters";
+import { ShareDashboardDialog } from "../share-dashboard-dialog";
 import { DrillBreadcrumb } from "../drill";
 import type { ChartType, DraggedVisualization, DraggedGist, LayoutConfig } from "@/types/bi";
 import { useState } from "react";
@@ -83,6 +84,7 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isFiltersConfigOpen, setIsFiltersConfigOpen] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("bi-sidebar-collapsed") === "true";
@@ -363,6 +365,14 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
               />
               Refresh
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsShareOpen(true)}
+            >
+              <Share2 className="h-4 w-4 mr-2" />
+              Share
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon" aria-label="Dashboard options">
@@ -471,6 +481,13 @@ function EditorContent({ dashboardId, onBack }: EditorContentProps) {
           onSaved={handleFiltersConfigSaved}
         />
       )}
+
+      {/* Share Dialog */}
+      <ShareDashboardDialog
+        dashboardId={dashboardId}
+        open={isShareOpen}
+        onOpenChange={setIsShareOpen}
+      />
     </DndContext>
   );
 }

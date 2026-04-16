@@ -825,7 +825,7 @@ export async function bulkMergeIngest(
 // Server-Side Source Ingestion (file paths, directories, APIs)
 // ============================================================================
 
-export type ServerSourceType = "file" | "directory" | "api";
+export type ServerSourceType = "file" | "directory" | "api" | "application";
 
 export interface ServerSourceConfig {
   source_type: ServerSourceType;
@@ -838,6 +838,12 @@ export interface ServerSourceConfig {
   headers?: Record<string, string>;
   json_path?: string;
   timeout?: number;
+  // Application source
+  app_name?: string;
+  app_url?: string;
+  app_token?: string;
+  app_endpoint?: string;
+  entity_filter?: string;
   // Options
   normalize_columns?: boolean;
 }
