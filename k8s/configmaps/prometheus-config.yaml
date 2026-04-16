@@ -1,0 +1,239 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: catalyst
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ['alertmanager:9093']
+
+    rule_files:
+      - '/etc/prometheus/alerts.yml'
+
+    scrape_configs:
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+
+      - job_name: 'node'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: ['catalyst']
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            regex: node-exporter
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: instance
+
+      - job_name: 'catalyst-api'
+        static_configs:
+          - targets: ['api:8000']
+        metrics_path: '/metrics'
+        scrape_interval: 10s
+
+      - job_name: 'alertmanager'
+        static_configs:
+          - targets: ['alertmanager:9093']
+
+      - job_name: 'postgres-catalog'
+        static_configs:
+          - targets: ['postgres-exporter-catalog:9187']
+            labels:
+              database: 'iceberg_catalog'
+              role: 'catalog'
+
+      - job_name: 'postgres-app'
+        static_configs:
+          - targets: ['postgres-exporter-app:9188']
+            labels:
+              database: 'supabase'
+              role: 'app'
+
+  alerts.yml: |
+    groups:
+      - name: catalyst-api
+        rules:
+          - alert: APIWorkerDown
+            expr: up{job="catalyst-api"} == 0
+            for: 30s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Catalyst API is down"
+              description: "The Catalyst API at {{ $labels.instance }} has been unreachable for more than 30 seconds."
+
+          - alert: HighErrorRate
+            expr: |
+              (
+                sum(rate(catalyst_http_requests_total{status=~"5.."}[5m]))
+                /
+                sum(rate(catalyst_http_requests_total[5m]))
+              ) > 0.05
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High API error rate"
+              description: "More than 5% of requests are returning 5xx errors over the last 5 minutes."
+
+          - alert: QueryFailureRate
+            expr: |
+              (
+                sum(rate(catalyst_query_executions_total{status="error"}[5m]))
+                /
+                sum(rate(catalyst_query_executions_total[5m]))
+              ) > 0.1
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High query failure rate"
+              description: "More than 10% of SQL queries are failing over the last 5 minutes."
+
+          - alert: SlowResponseTime
+            expr: |
+              histogram_quantile(0.95,
+                sum(rate(catalyst_http_request_duration_seconds_bucket[5m])) by (le)
+              ) > 5
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Slow API response times"
+              description: "95th percentile response time is above 5 seconds."
+
+          - alert: APINoTraffic
+            expr: |
+              sum(rate(catalyst_http_requests_total[5m])) == 0
+              and
+              up{job="catalyst-api"} == 1
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "API receiving no traffic"
+              description: "The API is up but has received no requests in the last 10 minutes."
+
+      - name: catalyst-infrastructure
+        rules:
+          - alert: DatabasePoolExhausted
+            expr: up{job="catalyst-api"} == 1 and absent(catalyst_http_requests_total)
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Possible database pool exhaustion"
+              description: "API is up but not responding with metrics - possible resource exhaustion."
+
+          - alert: HighMemoryUsage
+            expr: |
+              (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 0.9
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High memory usage"
+              description: "Memory usage is above 90% for more than 5 minutes."
+
+          - alert: HighCPUUsage
+            expr: |
+              100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High CPU usage"
+              description: "CPU usage is above 90% for more than 5 minutes."
+
+          - alert: DiskSpaceLow
+            expr: |
+              (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Low disk space"
+              description: "Less than 10% disk space remaining on root filesystem."
+
+      - name: catalyst-databases
+        rules:
+          - alert: IcebergCatalogDBDown
+            expr: pg_up{job="postgres-catalog"} == 0
+            for: 30s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Iceberg catalog database is down"
+              description: "PostgreSQL for Iceberg catalog is unreachable."
+
+          - alert: AppDBDown
+            expr: pg_up{job="postgres-app"} == 0
+            for: 30s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Application database is down"
+              description: "PostgreSQL for application data (Supabase) is unreachable."
+
+          - alert: CatalogDBHighConnections
+            expr: pg_stat_activity_count{job="postgres-catalog",datname="iceberg_catalog"} > 80
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High connection count on Catalog DB"
+              description: "Iceberg catalog database has {{ $value }} active connections."
+
+          - alert: AppDBHighConnections
+            expr: pg_stat_activity_count{job="postgres-app",datname="supabase"} > 80
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High connection count on App DB"
+              description: "Application database has {{ $value }} active connections."
+
+          - alert: CatalogDBLowCacheHit
+            expr: |
+              (pg_stat_database_blks_hit{job="postgres-catalog",datname="iceberg_catalog"} /
+               (pg_stat_database_blks_hit{job="postgres-catalog",datname="iceberg_catalog"} +
+                pg_stat_database_blks_read{job="postgres-catalog",datname="iceberg_catalog"})) < 0.9
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Low cache hit ratio on Catalog DB"
+              description: "Iceberg catalog database cache hit ratio is below 90%."
+
+          - alert: AppDBLowCacheHit
+            expr: |
+              (pg_stat_database_blks_hit{job="postgres-app",datname="supabase"} /
+               (pg_stat_database_blks_hit{job="postgres-app",datname="supabase"} +
+                pg_stat_database_blks_read{job="postgres-app",datname="supabase"})) < 0.9
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Low cache hit ratio on App DB"
+              description: "Application database cache hit ratio is below 90%."
+
+          - alert: ValkeyDown
+            expr: redis_up{job="valkey"} == 0
+            for: 30s
+            labels:
+              severity: warning
+            annotations:
+              summary: "Valkey cache is down"
+              description: "Valkey (Redis) cache server is unreachable."

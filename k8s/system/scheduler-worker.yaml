@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scheduler-worker
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: scheduler-worker
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: catalyst
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scheduler-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scheduler-worker
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: catalyst
+    spec:
+      containers:
+        - name: worker
+          image: localhost:30500/catalyst/api:latest
+          command:
+            - python
+            - -m
+            - core.scheduler.worker
+            - --pool
+            - Default
+          env:
+            - name: APP_DB_HOST
+              value: supabase-db
+            - name: APP_DB_PORT
+              value: "5432"
+            - name: APP_DB_DATABASE
+              value: supabase
+            - name: APP_DB_USER
+              value: supabase
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_DB_PASSWORD
+            - name: PLATFORM_URL
+              value: catalyst-api.atom.splittingatom.io
+            - name: POLARS_RTCOMPAT
+              value: "1"
+            # Override k8s auto-injected service env vars
+            - name: FLIGHT_RUST_HOST
+              value: flight-rust
+            - name: FLIGHT_RUST_PORT
+              value: "8816"
+            - name: FLIGHT_HTTP_PORT
+              value: "8817"
+          resources:
+            requests:
+              memory: 128Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 500m

@@ -1,0 +1,206 @@
+# Operations Runbook
+
+## Accessing the Cluster
+
+```bash
+# SSH to control plane
+ssh claude@compute1.atom.splittingatom.io
+
+# All kubectl commands require sudo
+sudo kubectl get pods -n catalyst
+```
+
+## Common Operations
+
+### Restart a Service
+
+```bash
+sudo kubectl rollout restart deployment/<name> -n catalyst
+# Names: api, ui, flight-rust, shield, terminal, scheduler-worker,
+#        supabase-auth, alertmanager, registry
+#        postgres-exporter-catalog, postgres-exporter-app
+```
+
+### View Logs
+
+```bash
+# Follow logs
+sudo kubectl logs -f deployment/<name> -n catalyst
+
+# Last 100 lines
+sudo kubectl logs deployment/<name> -n catalyst --tail=100
+
+# Previous crashed container
+sudo kubectl logs <pod-name> -n catalyst --previous
+```
+
+### Scale a Deployment
+
+```bash
+sudo kubectl scale deployment/<name> -n catalyst --replicas=2
+```
+
+### Exec into a Pod
+
+```bash
+sudo kubectl exec -it deployment/api -n catalyst -- /bin/bash
+sudo kubectl exec -it postgres-0 -n catalyst -- psql -U catalyst -d iceberg_catalog
+sudo kubectl exec -it supabase-db-0 -n catalyst -- psql -U supabase -d supabase
+```
+
+## Rebuilding Images
+
+When code changes are pushed:
+
+```bash
+# On compute1, sync source and rebuild
+cd ~/catalyst-src
+# rsync from dev machine, then:
+
+sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
+sudo docker push localhost:30500/catalyst/api:latest
+sudo kubectl rollout restart deployment/api -n catalyst
+
+# For UI changes (requires rebuild with build args)
+cd ui
+sudo docker build \
+  --build-arg NEXT_PUBLIC_API_URL=https://catalyst-api.atom.splittingatom.io \
+  --build-arg NEXT_PUBLIC_RUST_API_URL=https://catalyst-flight.atom.splittingatom.io \
+  --build-arg NEXT_PUBLIC_SUPABASE_URL=https://catalyst-api.atom.splittingatom.io \
+  --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY" \
+  -t localhost:30500/catalyst/ui:latest .
+sudo docker push localhost:30500/catalyst/ui:latest
+sudo kubectl rollout restart deployment/ui -n catalyst
+```
+
+## Database Operations
+
+### Backup
+
+```bash
+# Iceberg catalog DB
+sudo kubectl exec postgres-0 -n catalyst -- pg_dump -U catalyst iceberg_catalog > iceberg_backup.sql
+
+# App DB
+sudo kubectl exec supabase-db-0 -n catalyst -- pg_dump -U supabase supabase > supabase_backup.sql
+```
+
+### Restore
+
+```bash
+cat iceberg_backup.sql | sudo kubectl exec -i postgres-0 -n catalyst -- psql -U catalyst -d iceberg_catalog
+cat supabase_backup.sql | sudo kubectl exec -i supabase-db-0 -n catalyst -- psql -U supabase -d supabase
+```
+
+### Create a New User
+
+```bash
+# Get service key
+SERVICE_KEY=$(sudo kubectl get secret catalyst-secrets -n catalyst \
+  -o jsonpath='{.data.SUPABASE_SERVICE_KEY}' | base64 -d)
+
+# Create in GoTrue
+RESULT=$(sudo kubectl exec deployment/api -n catalyst -- curl -s -X POST \
+  http://supabase-auth:9999/admin/users \
+  -H "Authorization: Bearer $SERVICE_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "user@example.com", "password": "SecurePass123", "email_confirm": true}')
+
+# Extract user ID
+USER_ID=$(echo $RESULT | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+
+# Register in Catalyst (set is_super_admin=true for admin users)
+sudo kubectl exec supabase-db-0 -n catalyst -- psql -U supabase -d supabase -c "
+INSERT INTO public.users (supabase_id, email, display_name, is_super_admin)
+VALUES ('$USER_ID', 'user@example.com', 'Display Name', false);
+"
+```
+
+## Secret Rotation
+
+```bash
+# Update a secret value
+sudo kubectl create secret generic catalyst-secrets -n catalyst \
+  --from-literal=POSTGRES_PASSWORD='new-password' \
+  --from-literal=SUPABASE_DB_PASSWORD='existing' \
+  ... \
+  --dry-run=client -o yaml | sudo kubectl apply -f -
+
+# Restart affected services
+sudo kubectl rollout restart deployment/api deployment/scheduler-worker -n catalyst
+```
+
+## Updating the TLS Certificate
+
+The wildcard cert auto-renews via cert-manager. If it needs to be re-copied:
+
+```bash
+sudo kubectl get secret wildcard-atom-splittingatom-io-tls -n kube-system -o yaml \
+  | sed 's/namespace: kube-system/namespace: catalyst/' \
+  | sed 's/name: wildcard-atom-splittingatom-io-tls/name: wildcard-atom-tls/' \
+  | grep -v 'resourceVersion\|uid\|creationTimestamp\|kubectl.kubernetes.io' \
+  | sudo kubectl apply -f -
+```
+
+## Monitoring
+
+### Prometheus
+
+- **URL:** http://192.168.1.80:30090
+- **Retention:** 15 days
+- **Scrape targets:** API, node exporters, postgres exporters, alertmanager, self
+
+### Prometheus Targets Status
+
+```bash
+curl -s http://192.168.1.80:30090/api/v1/targets | python3 -c "
+import sys, json
+for t in json.load(sys.stdin)['data']['activeTargets']:
+    print(f\"{t['labels']['job']:25s} {t['health']:6s} {t['scrapeUrl']}\")"
+```
+
+### External Grafana Integration
+
+Point Grafana's Prometheus datasource to: `http://192.168.1.80:30090`
+
+## Updating ConfigMaps
+
+### Database Init Scripts
+
+If init scripts change (only affects fresh databases):
+```bash
+sudo kubectl create configmap supabase-init -n catalyst \
+  --from-file=/path/to/docker/supabase/init/ \
+  --dry-run=client -o yaml | sudo kubectl apply -f -
+```
+
+### Prometheus Config
+
+Edit `k8s/configmaps/prometheus-config.yaml`, then:
+```bash
+sudo kubectl apply -f k8s/configmaps/prometheus-config.yaml
+# Prometheus auto-reloads via --web.enable-lifecycle, or:
+curl -X POST http://192.168.1.80:30090/-/reload
+```
+
+## Full Teardown
+
+```bash
+# WARNING: Destroys everything including persistent data
+sudo kubectl delete namespace catalyst
+sudo kubectl delete clusterrole catalyst-prometheus
+sudo kubectl delete clusterrolebinding catalyst-prometheus
+```
+
+## Registry Maintenance
+
+```bash
+# List images in registry
+curl -s http://localhost:30500/v2/_catalog
+
+# List tags for an image
+curl -s http://localhost:30500/v2/catalyst/api/tags/list
+
+# Check registry disk usage
+sudo kubectl exec deployment/registry -n catalyst -- du -sh /var/lib/registry
+```

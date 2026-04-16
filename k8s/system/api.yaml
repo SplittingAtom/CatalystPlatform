@@ -1,0 +1,206 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: catalyst
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - port: 8000
+      targetPort: 8000
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: catalyst
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: catalyst
+    spec:
+      containers:
+        - name: api
+          image: localhost:30500/catalyst/api:latest
+          ports:
+            - containerPort: 8000
+              name: http
+          env:
+            # Platform
+            - name: PLATFORM_URL
+              value: catalyst-api.atom.splittingatom.io
+            - name: POLARS_RTCOMPAT
+              value: "1"
+
+            # Iceberg Catalog DB
+            - name: CATALOG_NAME
+              value: catalyst
+            - name: CATALOG_DB_BACKEND
+              value: postgresql
+            - name: CATALOG_PG_HOST
+              value: postgres
+            - name: CATALOG_PG_PORT
+              value: "5432"
+            - name: CATALOG_PG_DATABASE
+              value: iceberg_catalog
+            - name: CATALOG_PG_USER
+              value: catalyst
+            - name: CATALOG_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: POSTGRES_PASSWORD
+
+            # Application DB
+            - name: APP_DB_HOST
+              value: supabase-db
+            - name: APP_DB_PORT
+              value: "5432"
+            - name: APP_DB_DATABASE
+              value: supabase
+            - name: APP_DB_USER
+              value: supabase
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_DB_PASSWORD
+
+            # DuckDB
+            - name: DUCKDB_MEMORY_LIMIT
+              value: "4GB"
+            - name: DUCKDB_THREADS
+              value: "0"
+            - name: DUCKDB_TEMP_DIR
+              value: /mnt/duckdb-spillover
+            - name: DUCKDB_MAX_RESULT_ROWS
+              value: "1000000"
+
+            # Auth
+            - name: SUPABASE_URL
+              value: "http://supabase-auth:9999"
+            - name: SUPABASE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_JWT_SECRET
+            - name: SUPABASE_ANON_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_ANON_KEY
+            - name: SUPABASE_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_SERVICE_KEY
+
+            # S3 (external MinIO)
+            - name: S3_ENDPOINT
+              value: "http://192.168.1.5:9000"
+            - name: S3_REGION
+              value: us-east-1
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: S3_ACCESS_KEY
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: S3_SECRET_KEY
+            - name: S3_BUCKET
+              value: data
+
+            # Valkey
+            - name: VALKEY_HOST
+              value: valkey
+            - name: VALKEY_PORT
+              value: "6379"
+            - name: VALKEY_ENABLED
+              value: "true"
+            - name: VALKEY_RATE_LIMIT_ENABLED
+              value: "true"
+            - name: VALKEY_CIRCUIT_BREAKER_ENABLED
+              value: "true"
+
+            # CORS
+            - name: CORS_ALLOWED_ORIGINS
+              value: "https://catalyst.atom.splittingatom.io"
+            - name: CORS_ALLOW_CREDENTIALS
+              value: "true"
+
+            # Flight Rust (override k8s auto-injected service env vars)
+            - name: FLIGHT_RUST_HOST
+              value: flight-rust
+            - name: FLIGHT_RUST_PORT
+              value: "8816"
+            - name: FLIGHT_HTTP_PORT
+              value: "8817"
+
+            # Shield
+            - name: SHIELD_URL
+              value: "http://shield:8818"
+            - name: SHIELD_TIMEOUT
+              value: "5"
+
+            # Connection Pool
+            - name: DB_POOL_ENABLED
+              value: "true"
+            - name: DB_POOL_MIN
+              value: "2"
+            - name: DB_POOL_MAX
+              value: "10"
+
+            # Scheduler
+            - name: SCHEDULER_ENABLED
+              value: "true"
+            - name: SCHEDULER_CHECK_INTERVAL
+              value: "60"
+
+          volumeMounts:
+            - name: duckdb-temp
+              mountPath: /mnt/duckdb-spillover
+          resources:
+            requests:
+              memory: 2Gi
+              cpu: 500m
+            limits:
+              memory: 6Gi
+              cpu: "2"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+      volumes:
+        - name: duckdb-temp
+          emptyDir:
+            sizeLimit: 10Gi

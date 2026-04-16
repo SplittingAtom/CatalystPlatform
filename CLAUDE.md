@@ -265,6 +265,26 @@ This account is for AI/automated testing purposes only.
 - **Email**: `admin@splittingatom.com`
 - **Password**: `Catalyst123`
 
+### k3s Cluster Accounts
+
+The following accounts exist on the k3s deployment at `*.atom.splittingatom.io`:
+
+| Account | Email | Password | Role |
+|---------|-------|----------|------|
+| Admin | admin@splittingatom.com | Catalyst123 | super_admin |
+| Test | claude@splittingatom.com | catalyst123 | user |
+
+**k3s Endpoints:**
+- **UI**: https://catalyst.atom.splittingatom.io
+- **API**: https://catalyst-api.atom.splittingatom.io
+- **API Docs**: https://catalyst-api.atom.splittingatom.io/docs
+- **Flight HTTP**: https://catalyst-flight.atom.splittingatom.io
+- **Prometheus**: http://192.168.1.80:30090
+
+**Cluster SSH:** `ssh claude@compute1.atom.splittingatom.io` (use `sudo kubectl` for k8s commands)
+
+See `k3sdocs/` for full migration documentation.
+
 ## Technology Stack
 
 | Layer | Technologies |
