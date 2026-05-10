@@ -76,3 +76,6 @@ backups/catalog/
 screenshot.mjs
 ui/screenshot.mjs
 .coordination/
+
+# Local SSH keys (never commit private keys)
+.ssh/
