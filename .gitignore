@@ -77,5 +77,6 @@ screenshot.mjs
 ui/screenshot.mjs
 .coordination/
 
-# Local SSH keys (never commit private keys)
-.ssh/
+# SSH: ignore everything except public keys
+.ssh/*
+!.ssh/*.pub
