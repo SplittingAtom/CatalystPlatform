@@ -821,6 +821,12 @@ def is_feature_enabled(flag_key: str, strict: bool = False) -> bool:
     Raises:
         RuntimeError: If strict=True and database is unavailable or flag not found
     """
+    # Legacy alias: the boolean `infrastructure_enabled` flag was replaced by
+    # the tri-state `infrastructure_mode` config (disabled | docker | k8s).
+    # Treat any non-'disabled' mode as enabled so existing callers keep working.
+    if flag_key == "infrastructure_enabled":
+        return get_infrastructure_mode(strict=strict) != "disabled"
+
     loader = get_hybrid_loader()
 
     if loader.is_db_available() and loader._repository:
@@ -875,6 +881,61 @@ def is_feature_enabled_strict(flag_key: str) -> bool:
         RuntimeError: If database is unavailable or flag cannot be loaded
     """
     return is_feature_enabled(flag_key, strict=True)
+
+
+INFRASTRUCTURE_MODES = ("disabled", "docker", "k8s")
+
+
+def get_infrastructure_mode(strict: bool = False) -> str:
+    """
+    Return the infrastructure module backend mode.
+
+    Reads the `infrastructure_mode` row from `app_config`. Falls back to the
+    `INFRASTRUCTURE_MODE` environment variable when the database is unavailable,
+    defaulting to 'disabled'. Unknown values are coerced to 'disabled'.
+
+    Args:
+        strict: If True, raise RuntimeError instead of falling back to env.
+
+    Returns:
+        'disabled', 'docker', or 'k8s'.
+
+    Raises:
+        RuntimeError: If strict=True and the value cannot be resolved from DB.
+    """
+    loader = get_hybrid_loader()
+
+    if loader.is_db_available() and loader._repository:
+        try:
+            item = loader._repository.get("infrastructure_mode")
+            if item is not None:
+                value = item.config_value
+                if isinstance(value, str) and value in INFRASTRUCTURE_MODES:
+                    return value
+                logger.warning(
+                    f"Unexpected infrastructure_mode value in DB: {value!r}; coercing to 'disabled'"
+                )
+                return "disabled"
+        except Exception as e:
+            if strict:
+                raise RuntimeError(
+                    f"Cannot load infrastructure_mode from database: {e}. "
+                    "Strict mode is enabled - environment fallback is not allowed."
+                )
+            logger.warning(
+                f"Database error reading infrastructure_mode: {e}; falling back to env"
+            )
+
+    if strict:
+        raise RuntimeError(
+            "infrastructure_mode cannot be loaded - database is unavailable. "
+            "Strict mode is enabled - environment fallback is not allowed."
+        )
+
+    env_value = os.getenv("INFRASTRUCTURE_MODE", "disabled").lower()
+    if env_value in INFRASTRUCTURE_MODES:
+        return env_value
+    return "disabled"
 
 
 def is_auth_enabled() -> bool:

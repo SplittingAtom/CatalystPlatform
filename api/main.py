@@ -62,6 +62,7 @@ from api.routes import (
     health,
     iceberg_rest,
     infrastructure,
+    infrastructure_k8s,
     ingestion,
     metrics,
     namespaces,
@@ -195,6 +196,7 @@ app.include_router(catalog_health.router)
 app.include_router(table_maintenance.router)
 app.include_router(terminal.router)
 app.include_router(infrastructure.router)
+app.include_router(infrastructure_k8s.router)
 app.include_router(query_history.router)
 app.include_router(data_policies.router)
 app.include_router(fusion.router)

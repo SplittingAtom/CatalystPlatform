@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from api.middleware.permissions import require_super_admin
 from api.middleware.rate_limit import get_rate_limiter
 from api.services.docker_service import DockerService, PROTECTED_CONTAINERS
-from config.settings import is_feature_enabled
+from config.settings import get_infrastructure_mode
 from core.infra_audit_repository import get_infra_audit_repository
 from models.auth import CurrentUser
 
@@ -39,14 +39,6 @@ router = APIRouter(prefix="/infrastructure", tags=["Infrastructure"])
 # ============================================================================
 # Response Models
 # ============================================================================
-
-
-class InfrastructureStatus(BaseModel):
-    """Infrastructure module status."""
-
-    enabled: bool
-    docker_available: bool
-    docker_version: Optional[str] = None
 
 
 class DockerStack(BaseModel):
@@ -167,11 +159,15 @@ class ProtectedContainersResponse(BaseModel):
 
 
 def _check_feature_enabled() -> None:
-    """Check if the infrastructure feature is enabled."""
-    if not is_feature_enabled("infrastructure_enabled"):
+    """Reject requests unless the infrastructure module is in 'docker' mode.
+
+    Returns 404 (not 403) so a k8s-mode deployment looks like the docker
+    routes simply don't exist - which they effectively don't.
+    """
+    if get_infrastructure_mode() != "docker":
         raise HTTPException(
             status_code=404,
-            detail="Infrastructure module is not enabled",
+            detail="Infrastructure module is not running in docker mode",
         )
 
 
@@ -193,24 +189,6 @@ def _validate_container_id(container_id: str) -> str:
             detail="Invalid container ID format",
         )
     return container_id
-
-
-@router.get("/status", response_model=InfrastructureStatus)
-async def get_infrastructure_status() -> InfrastructureStatus:
-    """Get infrastructure module status.
-
-    Returns feature flag status and Docker daemon availability.
-    This endpoint is public (no auth required) for status checks.
-    """
-    enabled = is_feature_enabled("infrastructure_enabled")
-    docker_available = DockerService.is_available()
-    docker_version = DockerService.get_version() if docker_available else None
-
-    return InfrastructureStatus(
-        enabled=enabled,
-        docker_available=docker_available,
-        docker_version=docker_version,
-    )
 
 
 @router.get("/stacks", response_model=StackListResponse)

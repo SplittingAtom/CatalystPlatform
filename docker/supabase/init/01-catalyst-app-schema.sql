@@ -1124,9 +1124,15 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('gists_enabled', FALSE, 'Enable the Gists module'),
     ('scheduler_enabled', TRUE, 'Enable the Scheduler module'),
     ('terminal_enabled', FALSE, 'Enable the Terminal module (browser-based shell with Claude CLI)'),
-    ('infrastructure_enabled', FALSE, 'Enable the Infrastructure module (Docker monitoring)'),
     ('arrow_export_enabled', FALSE, 'Export datasets to Arrow format')
 ON CONFLICT (flag_key) DO NOTHING;
+
+-- Infrastructure module mode: 'disabled' | 'docker' | 'k8s'
+-- Replaces the legacy infrastructure_enabled boolean flag. 'docker' selects the
+-- Compose-era container monitoring routes; 'k8s' selects the Kubernetes routes.
+INSERT INTO app_config (config_key, config_value, description) VALUES
+    ('infrastructure_mode', '"disabled"'::JSONB, 'Infrastructure module backend: disabled | docker | k8s')
+ON CONFLICT (config_key, environment) DO NOTHING;
 
 -- Default roles
 INSERT INTO roles (id, name, description, is_default) VALUES
