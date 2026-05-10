@@ -3,8 +3,8 @@
 Covers:
 - GET /infrastructure/status reports the current mode
 - Docker endpoints 404 when mode != 'docker'
-- K8s stub endpoints 404 when mode != 'k8s'
-- K8s stubs return 501 when mode == 'k8s'
+- K8s endpoints 404 when mode != 'k8s'
+- K8s endpoints return real shapes (with k8s_inventory mocked) when mode == 'k8s'
 """
 
 import os
@@ -113,23 +113,187 @@ def test_docker_stacks_passes_gate_when_mode_is_docker(monkeypatch, client_with_
 
 
 # ---------------------------------------------------------------------------
-# K8s stub endpoints gated on mode == 'k8s'
+# K8s endpoints gated on mode == 'k8s'
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["/infrastructure/nodes", "/infrastructure/pods", "/infrastructure/deployments"])
-def test_k8s_stubs_404_when_mode_is_docker(monkeypatch, client_with_admin, path):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/infrastructure/namespaces",
+        "/infrastructure/nodes",
+        "/infrastructure/pods",
+        "/infrastructure/deployments",
+        "/infrastructure/pods/catalyst/api-abc",
+        "/infrastructure/pods/catalyst/api-abc/logs",
+    ],
+)
+def test_k8s_endpoints_404_when_mode_is_docker(monkeypatch, client_with_admin, path):
     _set_mode(monkeypatch, "docker")
     resp = client_with_admin.get(path)
     assert resp.status_code == 404
     assert "k8s mode" in resp.json()["detail"]
 
 
-@pytest.mark.parametrize("path", ["/infrastructure/nodes", "/infrastructure/pods", "/infrastructure/deployments"])
-def test_k8s_stubs_501_when_mode_is_k8s(monkeypatch, client_with_admin, path):
+def _patch_inventory(monkeypatch, **fakes):
+    """Replace selected k8s_inventory functions with stand-ins."""
+    from api.services import k8s_inventory
+
+    for name, value in fakes.items():
+        monkeypatch.setattr(k8s_inventory, name, value)
+
+
+def test_k8s_namespaces(monkeypatch, client_with_admin):
     _set_mode(monkeypatch, "k8s")
-    resp = client_with_admin.get(path)
-    assert resp.status_code == 501
+
+    async def fake():
+        return [{"name": "catalyst", "status": "Active", "age_seconds": 100, "labels": {}}]
+
+    _patch_inventory(monkeypatch, list_namespaces=fake)
+    resp = client_with_admin.get("/infrastructure/namespaces")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 1
+    assert body["namespaces"][0]["name"] == "catalyst"
+
+
+def test_k8s_nodes(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+
+    async def fake():
+        return [{
+            "name": "compute1", "status": "Ready", "roles": ["control-plane"],
+            "age_seconds": 1000, "internal_ip": "10.0.0.1",
+            "kubelet_version": "v1.34.6+k3s1", "os_image": "Ubuntu 24.04",
+            "kernel_version": "6.8.0", "container_runtime": "containerd://2.2.2",
+            "capacity_cpu": "8", "capacity_memory": "16Gi",
+            "allocatable_cpu": "7800m", "allocatable_memory": "15Gi",
+        }]
+
+    _patch_inventory(monkeypatch, list_nodes=fake)
+    resp = client_with_admin.get("/infrastructure/nodes")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["nodes"][0]["roles"] == ["control-plane"]
+    assert body["nodes"][0]["kubelet_version"] == "v1.34.6+k3s1"
+
+
+def test_k8s_deployments_filters_by_namespace(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+    seen: dict = {}
+
+    async def fake(namespace=None):
+        seen["namespace"] = namespace
+        return []
+
+    _patch_inventory(monkeypatch, list_deployments=fake)
+    resp = client_with_admin.get("/infrastructure/deployments?namespace=catalyst")
+    assert resp.status_code == 200
+    assert seen["namespace"] == "catalyst"
+
+
+def test_k8s_pods_passes_filters(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+    seen: dict = {}
+
+    async def fake(namespace=None, status=None):
+        seen["namespace"] = namespace
+        seen["status"] = status
+        return [{
+            "name": "api-abc", "namespace": "catalyst",
+            "phase": "Running", "status": "Running", "ready": "1/1",
+            "restart_count": 0, "age_seconds": 60, "node": "compute1",
+            "pod_ip": "10.42.0.10", "containers": 1,
+        }]
+
+    _patch_inventory(monkeypatch, list_pods=fake)
+    resp = client_with_admin.get("/infrastructure/pods?namespace=catalyst&status=Running")
+    assert resp.status_code == 200
+    assert seen == {"namespace": "catalyst", "status": "Running"}
+    assert resp.json()["pods"][0]["name"] == "api-abc"
+
+
+def test_k8s_pod_details_404_when_missing(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+
+    async def fake(namespace, name):
+        return None
+
+    _patch_inventory(monkeypatch, get_pod=fake)
+    resp = client_with_admin.get("/infrastructure/pods/catalyst/missing-pod")
+    assert resp.status_code == 404
+
+
+def test_k8s_pod_details(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+
+    async def fake(namespace, name):
+        return {
+            "name": name, "namespace": namespace,
+            "phase": "Running", "status": "Running", "ready": "1/1",
+            "restart_count": 2, "age_seconds": 100, "node": "compute1",
+            "pod_ip": "10.42.0.10", "containers": 1,
+            "container_statuses": [
+                {"name": "api", "image": "img:1", "ready": True,
+                 "restart_count": 2, "state": "running", "state_reason": None}
+            ],
+            "init_container_statuses": [],
+            "conditions": [],
+            "labels": {"app": "api"},
+            "annotations": {},
+            "node_selector": {},
+            "qos_class": "Burstable",
+            "start_time": "2026-05-10T00:00:00+00:00",
+        }
+
+    _patch_inventory(monkeypatch, get_pod=fake)
+    resp = client_with_admin.get("/infrastructure/pods/catalyst/api-abc")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["name"] == "api-abc"
+    assert body["container_statuses"][0]["ready"] is True
+
+
+def test_k8s_pod_logs(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+
+    async def fake(**kwargs):
+        return "line1\nline2\nline3"
+
+    _patch_inventory(monkeypatch, get_pod_logs=fake)
+    resp = client_with_admin.get("/infrastructure/pods/catalyst/api-abc/logs?tail=50")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["lines"] == 3
+    assert body["pod"] == "api-abc"
+
+
+def test_k8s_pod_logs_404_when_missing(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+
+    async def fake(**kwargs):
+        return None
+
+    _patch_inventory(monkeypatch, get_pod_logs=fake)
+    resp = client_with_admin.get("/infrastructure/pods/catalyst/missing/logs")
+    assert resp.status_code == 404
+
+
+def test_k8s_invalid_namespace_name_400(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+    resp = client_with_admin.get("/infrastructure/pods?namespace=../etc")
+    assert resp.status_code == 400
+
+
+def test_k8s_api_failure_returns_503(monkeypatch, client_with_admin):
+    _set_mode(monkeypatch, "k8s")
+
+    async def fake():
+        raise RuntimeError("connection refused")
+
+    _patch_inventory(monkeypatch, list_namespaces=fake)
+    resp = client_with_admin.get("/infrastructure/namespaces")
+    assert resp.status_code == 503
 
 
 # ---------------------------------------------------------------------------
