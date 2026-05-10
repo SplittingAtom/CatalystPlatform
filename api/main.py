@@ -1,5 +1,7 @@
 """FastAPI application for the Catalyst AI Datalake."""
 
+import logging
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -9,6 +11,22 @@ from starlette.middleware.gzip import GZipMiddleware
 
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+# Configure root logging so that `logger = logging.getLogger(__name__)` calls
+# from `api.*` and `core.*` modules emit through a real handler. Without this,
+# Python's lastResort handler swallows everything below WARNING and INFO logs
+# never reach the pod's stdout.
+#
+# Uvicorn maintains its own handlers on the `uvicorn*` loggers with
+# propagate=False, so this does not double-print uvicorn's access/error logs.
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+# Quiet a few extremely chatty third-party loggers regardless of root level.
+for noisy in ("urllib3", "botocore", "s3transfer", "httpx", "httpcore"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
 
 # Load environment variables from .env file
 def load_env_file():
