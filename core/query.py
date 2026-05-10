@@ -597,6 +597,62 @@ def _extract_nested_table_refs(view_sql: str, available_views: dict[str, str]) -
     return tables
 
 
+_COUNT_STAR_RE = re.compile(
+    r"^\s*SELECT\s+COUNT\s*\(\s*\*\s*\)\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,2})\s*;?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
+    """Answer ``SELECT COUNT(*) FROM table`` from Iceberg manifest stats.
+
+    PyIceberg's ``TableScan.count()`` sums ``record_count`` from manifest
+    entries without reading any data files, which can turn a billion-row
+    scan into a metadata-only query that returns in milliseconds. Falls
+    back to ``None`` if the SQL doesn't match the simple shape — the
+    caller then runs the normal DuckDB path.
+
+    Accepts identifiers in three forms: ``table``, ``namespace.table``,
+    ``catalog.namespace.table``. A WHERE/GROUP BY/JOIN/HAVING disqualifies
+    the fast path since we don't evaluate predicates here.
+    """
+    if not sql:
+        return None
+    m = _COUNT_STAR_RE.match(sql)
+    if not m:
+        return None
+    identifier = m.group(1)
+    parts = identifier.split(".")
+
+    try:
+        if len(parts) == 3:
+            full_name = identifier
+        else:
+            available = {
+                f"{ns}.{t}".lower(): f"{ns}.{t}"
+                for ns in catalog.list_namespaces()
+                for t in catalog.list_tables(ns)
+            }
+            if len(parts) == 2:
+                full_name = available.get(identifier.lower())
+            else:
+                matches = [v for k, v in available.items() if k.endswith(f".{identifier.lower()}")]
+                full_name = matches[0] if len(matches) == 1 else None
+        if not full_name:
+            return None
+        tbl = catalog.get_table(full_name)
+        scan = tbl.scan()
+        try:
+            total = scan.count()
+        except Exception:
+            total = sum(t.file.record_count for t in scan.plan_files())
+        logger.info(f"COUNT(*) fast path: {full_name} -> {total} rows from manifests")
+        return pa.table({"count_star()": pa.array([total], type=pa.int64())})
+    except Exception as e:
+        logger.debug(f"COUNT(*) fast path failed for '{sql[:80]}': {e}")
+        return None
+
+
 def _setup_duckdb_with_tables(
     catalog: Catalog,
     sql: str,
@@ -825,6 +881,13 @@ def query_sql(
     """
     from config.settings import get_duckdb_config
 
+    # Fast path: answer single-table COUNT(*) (no WHERE/JOIN/GROUP BY) from
+    # Iceberg manifest stats so we don't have to materialize billions of rows
+    # in memory.
+    fast = _try_count_star_fast_path(catalog, sql)
+    if fast is not None:
+        return fast
+
     duckdb_config = get_duckdb_config()
     con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
 
@@ -865,6 +928,14 @@ def query_sql_paginated(
     Returns:
         Tuple of (result_table, total_count)
     """
+    # Fast path: single-table COUNT(*) answered from Iceberg manifest stats.
+    fast = _try_count_star_fast_path(catalog, sql)
+    if fast is not None:
+        # Single-row result, total_count is 1.
+        start = min(offset, fast.num_rows)
+        end = min(offset + limit, fast.num_rows)
+        return fast.slice(start, end - start), fast.num_rows
+
     con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
 
     try:

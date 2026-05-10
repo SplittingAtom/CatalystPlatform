@@ -212,6 +212,119 @@ class SupabaseClient:
             logger.error(f"Request error creating user: {e}")
             return None
 
+    async def find_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
+        """Look up a Supabase user by email via the admin API.
+
+        GoTrue's list endpoint supports a direct ``email`` filter in modern
+        versions; older builds require iterating the list. We try the fast
+        path first and fall back to paginated scan.
+        """
+        normalized = email.strip().lower()
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(
+                    f"{self.url}/admin/users",
+                    headers={
+                        "Authorization": f"Bearer {self.service_key}",
+                        "apikey": self.service_key,
+                    },
+                    params={"email": normalized},
+                    timeout=10.0,
+                )
+                if resp.status_code == 200:
+                    users = resp.json().get("users") or []
+                    for u in users:
+                        if (u.get("email") or "").lower() == normalized:
+                            return u
+                # Pagination fallback for GoTrue builds that ignore ?email=
+                page = 1
+                while page <= 10:
+                    resp = await client.get(
+                        f"{self.url}/admin/users",
+                        headers={
+                            "Authorization": f"Bearer {self.service_key}",
+                            "apikey": self.service_key,
+                        },
+                        params={"page": page, "per_page": 200},
+                        timeout=10.0,
+                    )
+                    if resp.status_code != 200:
+                        return None
+                    payload = resp.json()
+                    users = payload.get("users") or []
+                    for u in users:
+                        if (u.get("email") or "").lower() == normalized:
+                            return u
+                    if len(users) < 200:
+                        return None
+                    page += 1
+                return None
+        except httpx.RequestError as e:
+            logger.error(f"Request error finding user by email: {e}")
+            return None
+
+    async def update_user_password(
+        self, user_id: UUID, new_password: str
+    ) -> tuple[bool, Optional[str]]:
+        """Set a user's password via the GoTrue admin API.
+
+        Args:
+            user_id: Supabase user ID
+            new_password: New plaintext password. GoTrue enforces its own
+                min-length policy.
+
+        Returns:
+            (success, error_message). On success, error_message is None.
+        """
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.put(
+                    f"{self.url}/admin/users/{user_id}",
+                    headers={
+                        "Authorization": f"Bearer {self.service_key}",
+                        "apikey": self.service_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={"password": new_password},
+                    timeout=10.0,
+                )
+                if response.status_code == 200:
+                    return True, None
+                logger.warning(
+                    f"Failed to update password for {user_id}: "
+                    f"{response.status_code} - {response.text}"
+                )
+                try:
+                    detail = response.json().get("msg") or response.json().get("error_description")
+                except Exception:
+                    detail = None
+                return False, detail or f"HTTP {response.status_code}"
+        except httpx.RequestError as e:
+            logger.error(f"Request error updating password: {e}")
+            return False, str(e)
+
+    async def verify_password(self, email: str, password: str) -> bool:
+        """Verify an email/password pair by attempting a GoTrue login.
+
+        Used for self-service password change — the caller still has to know
+        their current password before they can replace it.
+        """
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    f"{self.url}/token?grant_type=password",
+                    headers={
+                        "apikey": self.anon_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={"email": email, "password": password},
+                    timeout=10.0,
+                )
+                return response.status_code == 200
+        except httpx.RequestError as e:
+            logger.error(f"Request error verifying password: {e}")
+            return False
+
     async def delete_user(self, user_id: UUID) -> bool:
         """
         Delete a user using the service key (admin operation).

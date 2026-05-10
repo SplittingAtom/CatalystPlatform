@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { AppMenu } from "@/components/app-menu";
 import { ConfigList, ConfigHistory, FeatureFlags, AuditLog } from "@/components/config";
-import { StorageBuckets, NamespaceOverrides, WorkloadLogsConfig, UnstructuredDataConfig } from "@/components/storage";
+import { StorageBuckets, NamespaceOverrides, WorkloadLogsConfig, UnstructuredDataConfig, IcebergTableDiscovery } from "@/components/storage";
 import { ReactorsTab } from "@/components/reactors/reactors-tab";
 import { DatabasesTab } from "@/components/databases";
 import { EndpointSecurity } from "@/components/security";
@@ -418,6 +418,9 @@ export default function ConfigurationsPage() {
                   )}
                 </CardContent>
               </Card>
+              <div className="mt-6">
+                <IcebergTableDiscovery />
+              </div>
             </TabsContent>
 
             <TabsContent value="databases">

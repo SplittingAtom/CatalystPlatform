@@ -14,6 +14,7 @@ class CatalogOperationType(str, Enum):
     DROP_NAMESPACE = "drop_namespace"
     UPDATE_NAMESPACE = "update_namespace"
     CREATE_TABLE = "create_table"
+    REGISTER_TABLE = "register_table"
     DROP_TABLE = "drop_table"
     UPDATE_TABLE = "update_table"
     ADD_COLUMN = "add_column"

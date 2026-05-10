@@ -1,0 +1,401 @@
+-- Compute Module Schema (Workspaces)
+-- Ported from CribPOC: provision Kubernetes-backed developer workspaces
+-- (JupyterLab, code-server, Marimo, etc.) with packages, git repos, templates.
+--
+-- State that CribPOC stored in ConfigMaps is normalized into relational tables
+-- so Catalyst's GBAC, audit, and ownership models apply uniformly.
+
+SET search_path TO public;
+
+-- ============================================================================
+-- ENUMS
+-- ============================================================================
+
+DO $$ BEGIN
+    CREATE TYPE workspace_status AS ENUM (
+        'pending',       -- DB row exists; no k8s resources yet
+        'provisioning',  -- k8s create in flight
+        'ready',         -- pod ready and reachable
+        'stopped',       -- deployment removed, PVC retained
+        'starting',      -- transitioning from stopped → ready
+        'stopping',      -- transitioning from ready → stopped
+        'terminating',   -- namespace delete in flight
+        'terminated',    -- namespace gone; row kept for audit/history
+        'error'
+    );
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+    CREATE TYPE workspace_access_level AS ENUM ('reader', 'editor', 'admin');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+    CREATE TYPE compute_runtime_source_type AS ENUM ('builtin', 'imported', 'dockerfile');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+    CREATE TYPE compute_runtime_status AS ENUM ('ready', 'building', 'failed', 'disabled');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+    CREATE TYPE compute_build_status AS ENUM ('pending', 'building', 'complete', 'failed');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+-- ============================================================================
+-- RUNTIMES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_runtimes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug VARCHAR(64) NOT NULL UNIQUE,                -- stable id used in k8s object names
+    name VARCHAR(200) NOT NULL,
+    description TEXT,
+    image VARCHAR(500) NOT NULL,                     -- pullable image ref, e.g. registry.local:5000/workspace-jupyterlab:latest
+    app_port INTEGER NOT NULL,                       -- primary application port (8888 for Jupyter, 8080 for code-server, ...)
+    source_type compute_runtime_source_type NOT NULL DEFAULT 'imported',
+    source_image VARCHAR(500),                       -- for imported runtimes: the original image
+    dockerfile TEXT,                                 -- for built runtimes: the Dockerfile content
+    status compute_runtime_status NOT NULL DEFAULT 'ready',
+    owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT valid_runtime_slug CHECK (slug ~ '^[a-z][a-z0-9-]*$'),
+    CONSTRAINT valid_app_port CHECK (app_port BETWEEN 1 AND 65535)
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_runtimes_updated_at ON compute_runtimes;
+CREATE TRIGGER trigger_compute_runtimes_updated_at
+    BEFORE UPDATE ON compute_runtimes
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE INDEX IF NOT EXISTS idx_compute_runtimes_status ON compute_runtimes(status);
+CREATE INDEX IF NOT EXISTS idx_compute_runtimes_owner ON compute_runtimes(owner_id);
+
+-- ============================================================================
+-- PACKAGE BUNDLES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_packages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(200) NOT NULL,
+    description TEXT,
+    -- requirements JSONB: list of {name, version, extras?}
+    -- e.g. [{"name": "pandas", "version": "2.1.0"}, {"name": "numpy", "version": "1.26.0"}]
+    requirements JSONB NOT NULL DEFAULT '[]'::jsonb,
+    owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_packages_updated_at ON compute_packages;
+CREATE TRIGGER trigger_compute_packages_updated_at
+    BEFORE UPDATE ON compute_packages
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE INDEX IF NOT EXISTS idx_compute_packages_owner ON compute_packages(owner_id);
+CREATE INDEX IF NOT EXISTS idx_compute_packages_name ON compute_packages(name);
+
+-- ============================================================================
+-- GIT REPOS
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_git_repos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(200) NOT NULL,
+    url TEXT NOT NULL,
+    branch VARCHAR(200) NOT NULL DEFAULT 'main',
+    -- credentials_secret_ref: name of a k8s Secret in catalyst-system holding
+    -- `username`/`token` keys. NULL for public repos.
+    credentials_secret_ref VARCHAR(200),
+    owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_git_repos_updated_at ON compute_git_repos;
+CREATE TRIGGER trigger_compute_git_repos_updated_at
+    BEFORE UPDATE ON compute_git_repos
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE INDEX IF NOT EXISTS idx_compute_git_repos_owner ON compute_git_repos(owner_id);
+
+-- ============================================================================
+-- TEMPLATES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_templates (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(200) NOT NULL,
+    description TEXT,
+    runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
+    package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
+    git_repo_id UUID REFERENCES compute_git_repos(id) ON DELETE SET NULL,
+    cpus NUMERIC(5,2) NOT NULL DEFAULT 1.0,
+    memory_mb INTEGER NOT NULL DEFAULT 1024,
+    storage_gb INTEGER NOT NULL DEFAULT 5,
+    owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT valid_cpus CHECK (cpus > 0 AND cpus <= 64),
+    CONSTRAINT valid_memory CHECK (memory_mb >= 128 AND memory_mb <= 262144),
+    CONSTRAINT valid_storage CHECK (storage_gb >= 1 AND storage_gb <= 1024)
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_templates_updated_at ON compute_templates;
+CREATE TRIGGER trigger_compute_templates_updated_at
+    BEFORE UPDATE ON compute_templates
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE INDEX IF NOT EXISTS idx_compute_templates_owner ON compute_templates(owner_id);
+CREATE INDEX IF NOT EXISTS idx_compute_templates_runtime ON compute_templates(runtime_id);
+
+-- ============================================================================
+-- WORKSPACES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_workspaces (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug VARCHAR(64) NOT NULL UNIQUE,                -- used in k8s namespace / hostname
+    name VARCHAR(200) NOT NULL,
+    description TEXT,
+    status workspace_status NOT NULL DEFAULT 'pending',
+    status_message TEXT,                             -- provisioning phase or error detail
+
+    runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
+    package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
+    git_repo_id UUID REFERENCES compute_git_repos(id) ON DELETE SET NULL,
+    template_id UUID REFERENCES compute_templates(id) ON DELETE SET NULL,
+
+    cpus NUMERIC(5,2) NOT NULL DEFAULT 1.0,
+    memory_mb INTEGER NOT NULL DEFAULT 1024,
+    storage_gb INTEGER NOT NULL DEFAULT 5,
+
+    namespace VARCHAR(253) NOT NULL UNIQUE,          -- e.g. catalyst-ws-abc123
+    ingress_host VARCHAR(253),                       -- ws-abc123.compute.atom.splittingatom.io
+    ssh_nodeport INTEGER,                            -- nodeport exposing sshd
+    -- Encrypted bootstrap token injected into notebook (Jupyter token / code-server password).
+    -- Opaque blob: either base64(fernet) or plaintext if encryption unavailable.
+    access_token_enc TEXT,
+    -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
+    annotations JSONB NOT NULL DEFAULT '{}'::jsonb,
+    locked BOOLEAN NOT NULL DEFAULT FALSE,
+
+    owner_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    ready_at TIMESTAMPTZ,
+    last_started_at TIMESTAMPTZ,
+    last_stopped_at TIMESTAMPTZ,
+    terminated_at TIMESTAMPTZ,
+
+    CONSTRAINT valid_workspace_slug CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'),
+    CONSTRAINT valid_workspace_cpus CHECK (cpus > 0 AND cpus <= 64),
+    CONSTRAINT valid_workspace_memory CHECK (memory_mb >= 128 AND memory_mb <= 262144),
+    CONSTRAINT valid_workspace_storage CHECK (storage_gb >= 1 AND storage_gb <= 1024),
+    CONSTRAINT valid_ssh_port CHECK (ssh_nodeport IS NULL OR ssh_nodeport BETWEEN 1 AND 65535)
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_workspaces_updated_at ON compute_workspaces;
+CREATE TRIGGER trigger_compute_workspaces_updated_at
+    BEFORE UPDATE ON compute_workspaces
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE INDEX IF NOT EXISTS idx_compute_workspaces_owner ON compute_workspaces(owner_id);
+CREATE INDEX IF NOT EXISTS idx_compute_workspaces_status ON compute_workspaces(status);
+CREATE INDEX IF NOT EXISTS idx_compute_workspaces_runtime ON compute_workspaces(runtime_id);
+CREATE INDEX IF NOT EXISTS idx_compute_workspaces_updated ON compute_workspaces(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compute_workspaces_active
+    ON compute_workspaces(owner_id, status)
+    WHERE status NOT IN ('terminated');
+
+-- ============================================================================
+-- PER-WORKSPACE GROUP ACCESS (GBAC overlay)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_workspace_access (
+    workspace_id UUID NOT NULL REFERENCES compute_workspaces(id) ON DELETE CASCADE,
+    group_id UUID NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    access_level workspace_access_level NOT NULL DEFAULT 'reader',
+    granted_at TIMESTAMPTZ DEFAULT NOW(),
+    granted_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    PRIMARY KEY (workspace_id, group_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_compute_workspace_access_workspace
+    ON compute_workspace_access(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_compute_workspace_access_group
+    ON compute_workspace_access(group_id);
+
+-- ============================================================================
+-- BUILDS (Kaniko job tracking)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_builds (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE CASCADE,
+    kaniko_job_name VARCHAR(253) NOT NULL,
+    status compute_build_status NOT NULL DEFAULT 'pending',
+    logs TEXT,                                       -- tail of Kaniko logs captured at completion
+    started_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    started_at TIMESTAMPTZ DEFAULT NOW(),
+    finished_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_compute_builds_runtime
+    ON compute_builds(runtime_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compute_builds_status ON compute_builds(status);
+
+-- ============================================================================
+-- AUDIT LOG
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS compute_audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id UUID REFERENCES compute_workspaces(id) ON DELETE SET NULL,
+    runtime_id UUID REFERENCES compute_runtimes(id) ON DELETE SET NULL,
+    action VARCHAR(64) NOT NULL,                     -- create/start/stop/delete/lock/runtime.build/...
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    details JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_compute_audit_workspace
+    ON compute_audit_log(workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compute_audit_actor
+    ON compute_audit_log(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compute_audit_created
+    ON compute_audit_log USING BRIN(created_at);
+
+-- ============================================================================
+-- HELPER FUNCTIONS
+-- ============================================================================
+
+-- Resolve a user's effective access to a workspace.
+-- Returns the highest access level the user has across:
+--   1. ownership (implicit admin)
+--   2. super_admin role (implicit admin)
+--   3. per-workspace group grants
+-- Returns NULL if the user has no access.
+CREATE OR REPLACE FUNCTION resolve_workspace_access(
+    p_user_id UUID,
+    p_workspace_id UUID
+)
+RETURNS workspace_access_level AS $$
+DECLARE
+    v_owner_id UUID;
+    v_super BOOLEAN;
+    v_group_level workspace_access_level;
+BEGIN
+    SELECT owner_id INTO v_owner_id
+    FROM compute_workspaces
+    WHERE id = p_workspace_id;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_owner_id = p_user_id THEN
+        RETURN 'admin'::workspace_access_level;
+    END IF;
+
+    SELECT COALESCE(bool_or(r.name = 'super_admin'), FALSE)
+    INTO v_super
+    FROM users u
+    LEFT JOIN roles r ON r.id = u.role_id
+    WHERE u.id = p_user_id;
+
+    IF v_super THEN
+        RETURN 'admin'::workspace_access_level;
+    END IF;
+
+    SELECT MAX(cwa.access_level::text)::workspace_access_level
+    INTO v_group_level
+    FROM compute_workspace_access cwa
+    JOIN user_groups ug ON ug.group_id = cwa.group_id
+    WHERE cwa.workspace_id = p_workspace_id
+      AND ug.user_id = p_user_id;
+
+    RETURN v_group_level;
+END;
+$$ LANGUAGE plpgsql STABLE;
+
+-- ============================================================================
+-- Extend api_endpoint_policies.module CHECK constraint
+-- ============================================================================
+
+-- Keep valid_module aligned with models.auth.Module. Idempotent: each
+-- migration rewrites the constraint, so later modules appending to this
+-- list must run in order.
+ALTER TABLE api_endpoint_policies DROP CONSTRAINT IF EXISTS valid_module;
+ALTER TABLE api_endpoint_policies ADD CONSTRAINT valid_module CHECK (module IN (
+    'catalog', 'ingestion', 'wrangling', 'query', 'bi',
+    'logs', 'scheduler', 'configurations', 'user_management',
+    'functions', 'gists', 'shield',
+    'workspaces', 'compute'
+));
+
+-- ============================================================================
+-- FEATURE FLAGS
+-- ============================================================================
+
+INSERT INTO feature_flags (flag_key, enabled, description)
+VALUES ('workspaces_enabled', FALSE, 'Enable Workspaces (Compute) module for provisioning developer notebooks')
+ON CONFLICT (flag_key) DO NOTHING;
+
+INSERT INTO feature_flags (flag_key, enabled, description)
+VALUES ('compute_admin_enabled', FALSE, 'Enable Compute admin console (runtime/package/template management)')
+ON CONFLICT (flag_key) DO NOTHING;
+
+-- ============================================================================
+-- SEED BUILTIN RUNTIMES
+-- ============================================================================
+
+-- Slugs here match the Dockerfile directory names under docker/compute-runtimes/.
+-- Images point at the in-cluster registry (configurable via env var at provisioning time).
+INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status)
+VALUES
+    ('jupyterlab',  'JupyterLab (Python 3.12)', 'JupyterLab with Python 3.12 and sshd',
+        'localhost:30500/workspace-jupyterlab:latest',
+        8888, 'builtin', 'ready'),
+    ('code-server', 'VS Code (code-server)',     'Browser-based VS Code with sshd',
+        'localhost:30500/workspace-code-server:latest',
+        8080, 'builtin', 'ready'),
+    ('marimo',      'Marimo Notebook',           'Marimo reactive notebook (Python 3.12)',
+        'localhost:30500/workspace-marimo:latest',
+        2718, 'builtin', 'ready'),
+    ('langflow',    'Langflow',                  'Langflow visual LLM builder (Python 3.12)',
+        'localhost:30500/workspace-langflow:latest',
+        7860, 'builtin', 'ready'),
+    ('claude-code', 'Claude Code CLI',           'Debian workspace with Claude Code CLI preinstalled',
+        'localhost:30500/workspace-claude-code:latest',
+        7681, 'builtin', 'ready'),
+    ('n8n',         'n8n Workflow Automation',   'Visual workflow builder with 400+ integrations (Node.js)',
+        'localhost:30500/workspace-n8n:latest',
+        5678, 'builtin', 'ready')
+ON CONFLICT (slug) DO NOTHING;
+
+-- ============================================================================
+-- COMMENTS
+-- ============================================================================
+
+COMMENT ON TABLE compute_workspaces IS
+    'Developer workspaces provisioned on Kubernetes. One namespace per workspace.';
+COMMENT ON TABLE compute_runtimes IS
+    'Container images used as workspace runtimes (JupyterLab, code-server, etc.).';
+COMMENT ON TABLE compute_packages IS
+    'Named Python package bundles installed into workspaces via init containers.';
+COMMENT ON TABLE compute_git_repos IS
+    'Git repositories cloned into workspaces at startup via init containers.';
+COMMENT ON TABLE compute_templates IS
+    'Preset workspace configurations (runtime + resources + optional package/repo).';
+COMMENT ON TABLE compute_workspace_access IS
+    'Per-workspace group-based access grants (GBAC overlay on top of ownership).';
+COMMENT ON TABLE compute_builds IS
+    'History of Kaniko runtime image builds.';
+COMMENT ON TABLE compute_audit_log IS
+    'Audit trail for compute module actions (create/start/stop/delete/build).';

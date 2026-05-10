@@ -13,7 +13,9 @@ export type Module =
   | "scheduler"
   | "configurations"
   | "user_management"
-  | "shield";
+  | "shield"
+  | "workspaces"
+  | "compute";
 
 // Access levels for permissions
 export type AccessLevel = "none" | "reader" | "contributor";
@@ -36,6 +38,8 @@ export interface PermissionMatrix {
   configurations: AccessLevel;
   user_management: AccessLevel;
   shield: AccessLevel;
+  workspaces: AccessLevel;
+  compute: AccessLevel;
 }
 
 // Role with permissions
@@ -275,6 +279,8 @@ export const ANONYMOUS_PERMISSIONS: PermissionMatrix = {
   configurations: "contributor",
   user_management: "contributor",
   shield: "contributor",
+  workspaces: "contributor",
+  compute: "contributor",
 };
 
 // Default anonymous user

@@ -89,7 +89,8 @@ export async function getStorage() {
   return fetchApi<StorageInfo>("/storage");
 }
 
-export async function getStorageBreakdown() {
+export async function getStorageBreakdown(options?: { refresh?: boolean }) {
+  const qs = options?.refresh ? "?refresh=true" : "";
   return fetchApi<{
     multi_bucket_enabled: boolean;
     total_bytes: number;
@@ -114,10 +115,19 @@ export async function getStorageBreakdown() {
         formatted: string;
       };
       error?: string | null;
+      truncated?: boolean;
+      reachable?: boolean | null;
+      stale?: boolean;
+      last_good_at?: string | null;
     }>;
     error?: string;
     fallback_error?: string;
-  }>("/storage/breakdown");
+    last_updated_at?: string | null;
+    refresh_interval_seconds?: number | null;
+    truncated?: boolean;
+    stale?: boolean;
+    compute_error?: string;
+  }>(`/storage/breakdown${qs}`);
 }
 
 // Namespaces
@@ -1212,12 +1222,35 @@ export async function updateUser(userId: string, update: UserUpdate, token?: str
   });
 }
 
-export async function deleteUser(userId: string, token?: string) {
+export async function deleteUser(userId: string, opts?: { hard?: boolean; token?: string }) {
   const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  return fetchApi<{ success: boolean }>(`/users/${userId}`, {
-    method: "DELETE",
-    headers,
+  if (opts?.token) headers["Authorization"] = `Bearer ${opts.token}`;
+  const qs = opts?.hard ? "?hard=true" : "";
+  return fetchApi<{ success: boolean; message: string; hard: boolean }>(
+    `/users/${userId}${qs}`,
+    {
+      method: "DELETE",
+      headers,
+    },
+  );
+}
+
+/** Admin: set a user's password. Reset flow; does not require the user's current password. */
+export async function adminSetUserPassword(userId: string, password: string) {
+  return fetchApi<null>(`/users/${userId}/password`, {
+    method: "PUT",
+    body: JSON.stringify({ password }),
+  });
+}
+
+/** Self-service: change your own password. Verifies current password before update. */
+export async function changeOwnPassword(currentPassword: string, newPassword: string) {
+  return fetchApi<null>("/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
   });
 }
 
@@ -1368,6 +1401,9 @@ import type {
   LogsStorageConfigUpdate,
   UnstructuredStorageConfig,
   UnstructuredStorageConfigUpdate,
+  ScanIcebergTablesResponse,
+  AdoptIcebergTableItem,
+  AdoptIcebergTablesResponse,
 } from "@/types/storage";
 
 // Storage Status
@@ -1486,6 +1522,45 @@ export async function browseBucket(
   return fetchApi<BrowseBucketResponse>(
     `/storage/buckets/${bucketId}/browse${query ? `?${query}` : ""}`
   );
+}
+
+// Iceberg Table Discovery
+export async function scanBucketIcebergTables(bucketId: string) {
+  return fetchApi<ScanIcebergTablesResponse>(
+    `/storage/buckets/${bucketId}/scan-iceberg`,
+    { method: "POST" }
+  );
+}
+
+export async function adoptBucketIcebergTables(
+  bucketId: string,
+  tables: AdoptIcebergTableItem[]
+) {
+  return fetchApi<AdoptIcebergTablesResponse>(
+    `/storage/buckets/${bucketId}/adopt-iceberg`,
+    {
+      method: "POST",
+      body: JSON.stringify({ tables }),
+    }
+  );
+}
+
+/** Open a streaming NDJSON scan. Returns the raw Response; caller is
+ * responsible for reading the ReadableStream line-by-line. */
+export async function openBucketIcebergScanStream(
+  bucketId: string,
+  signal?: AbortSignal
+): Promise<Response> {
+  const token = getToken();
+  const headers: Record<string, string> = {
+    Accept: "application/x-ndjson",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(`${API_BASE}/storage/buckets/${bucketId}/scan-iceberg/stream`, {
+    method: "POST",
+    headers,
+    signal,
+  });
 }
 
 // Category-Specific Config

@@ -423,3 +423,73 @@ class BrowseBucketResponse(BaseModel):
     is_truncated: bool
     next_continuation_token: Optional[str] = None
     key_count: int  # Items in this response
+
+
+# ============================================================================
+# Iceberg Table Discovery (Scan & Adopt)
+# ============================================================================
+
+
+class DiscoveredIcebergTable(BaseModel):
+    """A table discovered in a bucket via metadata.json scan."""
+
+    namespace: str = Field(..., description="Dotted namespace derived from S3 path")
+    table_name: str
+    metadata_location: str = Field(..., description="s3://... URL of current metadata.json")
+    size_bytes: int = 0
+    last_modified: Optional[datetime] = None
+    already_registered: bool = Field(
+        default=False,
+        description="True if this identifier is already present in the Iceberg catalog",
+    )
+    metadata_scan_partial: bool = Field(
+        default=False,
+        description=(
+            "True if the metadata/ directory was not fully scanned before the "
+            "per-table budget expired. The reported metadata_location is the "
+            "latest version seen so far and may be older than the true current "
+            "snapshot."
+        ),
+    )
+
+
+class ScanIcebergTablesResponse(BaseModel):
+    """Result of scanning a bucket for Iceberg tables."""
+
+    bucket_id: UUID
+    bucket_name: str
+    warehouse_prefix: str
+    total_discovered: int
+    already_registered_count: int
+    new_count: int
+    tables: list[DiscoveredIcebergTable]
+
+
+class AdoptIcebergTableItem(BaseModel):
+    """Single table to adopt (register) into the catalog."""
+
+    namespace: str = Field(..., description="Dotted namespace, e.g. 'baseball.mlb'")
+    table_name: str
+    metadata_location: str
+
+
+class AdoptIcebergTablesRequest(BaseModel):
+    """Request body for adopting multiple discovered tables."""
+
+    tables: list[AdoptIcebergTableItem] = Field(..., min_length=1)
+
+
+class AdoptIcebergTableResult(BaseModel):
+    """Per-table outcome of an adopt operation."""
+
+    identifier: str = Field(..., description="Fully-qualified identifier 'catalog.namespace.table'")
+    success: bool
+    error: Optional[str] = None
+
+
+class AdoptIcebergTablesResponse(BaseModel):
+    """Result of an adopt operation."""
+
+    adopted_count: int
+    failed_count: int
+    results: list[AdoptIcebergTableResult]

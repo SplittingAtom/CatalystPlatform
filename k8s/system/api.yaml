@@ -36,6 +36,10 @@ spec:
         app.kubernetes.io/component: backend
         app.kubernetes.io/part-of: catalyst
     spec:
+      # Compute module uses kubernetes-asyncio to manage workspace namespaces.
+      # The ServiceAccount + ClusterRoleBinding are defined in
+      # k8s/system/compute-controller-rbac.yaml.
+      serviceAccountName: catalyst-compute-controller
       containers:
         - name: api
           image: localhost:30500/catalyst/api:latest
@@ -175,6 +179,40 @@ spec:
               value: "true"
             - name: SCHEDULER_CHECK_INTERVAL
               value: "60"
+
+            # Compute (Workspaces) module
+            # Reuses the wildcard *.atom.splittingatom.io cert already in the
+            # `catalyst` namespace (wildcard-atom-tls). The provisioner copies
+            # this Secret into each workspace namespace on create.
+            - name: COMPUTE_INGRESS_DOMAIN
+              value: "atom.splittingatom.io"
+            - name: COMPUTE_TLS_SECRET_NAME
+              value: "wildcard-atom-tls"
+            - name: COMPUTE_SYSTEM_NAMESPACE
+              value: "catalyst"
+            # Pull target used in pod specs (CRI resolves via registries.yaml).
+            - name: COMPUTE_IMAGE_REGISTRY
+              value: "localhost:30500"
+            # Kaniko push target — uses cluster DNS because ``localhost`` from
+            # inside a pod refers to the pod, not the node.
+            - name: COMPUTE_BUILD_REGISTRY
+              value: "registry.catalyst.svc.cluster.local:5000"
+            - name: COMPUTE_WORKSPACE_NS_PREFIX
+              value: "catalyst-ws-"
+            - name: COMPUTE_BUILD_NAMESPACE
+              value: "catalyst-compute-builds"
+            - name: COMPUTE_TRAEFIK_ENTRYPOINT
+              value: "websecure"
+            - name: COMPUTE_STORAGE_CLASS
+              value: "longhorn"
+            - name: COMPUTE_MAX_WORKSPACES_PER_USER
+              value: "5"
+            - name: COMPUTE_TOKEN_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: COMPUTE_TOKEN_ENCRYPTION_KEY
+                  optional: true
 
           volumeMounts:
             - name: duckdb-temp

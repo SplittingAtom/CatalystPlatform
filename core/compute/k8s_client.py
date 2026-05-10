@@ -1,0 +1,1133 @@
+"""Async Kubernetes client wrapper for the Compute module.
+
+Thin typed wrapper around ``kubernetes_asyncio`` used by the provisioner and
+admin routes. Keeps all k8s-facing operations here so the rest of the module
+(repository, routes, UI) stays ignorant of CRD details.
+
+Design choices:
+
+* **One async client loaded per-process**, initialized lazily.
+* **Every operation is idempotent-friendly**: delete-if-exists swallows 404s,
+  create methods use ``apply`` semantics where it matters (ConfigMaps).
+* **No hidden retries** — provisioner decides policy.
+* **Dry-run mode** (``COMPUTE_DRY_RUN=1``): client still constructs manifests
+  (so we can assert on them in tests) but never calls the API.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any, AsyncIterator, Optional
+
+from kubernetes_asyncio import client as k8s
+from kubernetes_asyncio import config as k8s_config
+from kubernetes_asyncio.client.exceptions import ApiException
+from kubernetes_asyncio.stream import WsApiClient
+
+
+# k8s pod-exec channel numbers (prefix byte on each WS message).
+# See https://kubernetes.io/docs/reference/using-api/ (pod exec subresource).
+EXEC_STDIN_CHANNEL = 0
+EXEC_STDOUT_CHANNEL = 1
+EXEC_STDERR_CHANNEL = 2
+EXEC_ERROR_CHANNEL = 3
+EXEC_RESIZE_CHANNEL = 4
+
+from core.compute import names
+from core.compute.config import ComputeSettings, get_compute_settings
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Data containers
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ContainerResources:
+    cpus: float
+    memory_mb: int
+
+
+@dataclass(frozen=True)
+class InitContainerSpec:
+    name: str
+    image: str
+    command: list[str]
+    volume_mounts: list[tuple[str, str]]  # (volume_name, mount_path)
+
+
+@dataclass(frozen=True)
+class WorkspacePodSpec:
+    """Inputs needed to render the workspace Pod/Deployment."""
+
+    slug: str
+    runtime_image: str
+    runtime_app_port: int
+    resources: ContainerResources
+    env_vars: dict[str, str]
+    init_containers: list[InitContainerSpec]
+    extra_volumes: list[tuple[str, dict[str, Any]]]  # (volume_name, volume_spec_dict)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def parse_k8s_quantity(q: Any) -> float:
+    """Parse k8s resource quantity to a float.
+
+    CPU returned in cores; memory in MiB. Based on CribPOC's ``parse_k8s_quantity``.
+    """
+    if q is None:
+        return 0.0
+    s = str(q)
+    try:
+        if s.endswith("n"):
+            return float(s[:-1]) / 1e9
+        if s.endswith("u"):
+            return float(s[:-1]) / 1e6
+        if s.endswith("m"):
+            return float(s[:-1]) / 1000.0
+        if s.endswith("Ki"):
+            return float(s[:-2]) / 1024.0
+        if s.endswith("Mi"):
+            return float(s[:-2])
+        if s.endswith("Gi"):
+            return float(s[:-2]) * 1024.0
+        return float(s)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# ---------------------------------------------------------------------------
+# Client
+# ---------------------------------------------------------------------------
+
+
+class K8sClient:
+    """Async Kubernetes client facade for workspace provisioning."""
+
+    def __init__(self, settings: Optional[ComputeSettings] = None) -> None:
+        self._settings = settings or get_compute_settings()
+        self._loaded = False
+        self._api_client: Optional[k8s.ApiClient] = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def load(self) -> None:
+        """Load kube config (in-cluster first, fall back to local kubeconfig)."""
+        if self._loaded:
+            return
+        if self._settings.dry_run:
+            self._loaded = True
+            return
+        try:
+            k8s_config.load_incluster_config()
+        except k8s_config.ConfigException:
+            try:
+                await k8s_config.load_kube_config()
+            except Exception as e:
+                raise RuntimeError(
+                    "Could not load Kubernetes config (neither in-cluster nor "
+                    f"local kubeconfig available): {e}"
+                ) from e
+        self._api_client = k8s.ApiClient()
+        self._loaded = True
+
+    async def close(self) -> None:
+        if self._api_client is not None:
+            await self._api_client.close()
+            self._api_client = None
+        self._loaded = False
+
+    async def __aenter__(self) -> "K8sClient":
+        await self.load()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.close()
+
+    @property
+    def settings(self) -> ComputeSettings:
+        return self._settings
+
+    # ------------------------------------------------------------------
+    # API accessors
+    # ------------------------------------------------------------------
+
+    def _core(self) -> k8s.CoreV1Api:
+        return k8s.CoreV1Api(self._api_client)
+
+    def _apps(self) -> k8s.AppsV1Api:
+        return k8s.AppsV1Api(self._api_client)
+
+    def _net(self) -> k8s.NetworkingV1Api:
+        return k8s.NetworkingV1Api(self._api_client)
+
+    def _batch(self) -> k8s.BatchV1Api:
+        return k8s.BatchV1Api(self._api_client)
+
+    def _custom(self) -> k8s.CustomObjectsApi:
+        return k8s.CustomObjectsApi(self._api_client)
+
+    # ------------------------------------------------------------------
+    # Namespaces
+    # ------------------------------------------------------------------
+
+    async def ensure_namespace(self, namespace: str, labels: dict[str, str] | None = None) -> None:
+        """Create a namespace if it doesn't exist."""
+        if self._settings.dry_run:
+            logger.info("[dry-run] ensure_namespace(%s)", namespace)
+            return
+        await self.load()
+        body = k8s.V1Namespace(
+            metadata=k8s.V1ObjectMeta(name=namespace, labels=labels or {}),
+        )
+        try:
+            await self._core().create_namespace(body=body)
+        except ApiException as e:
+            if e.status != 409:  # already exists
+                raise
+
+    async def delete_namespace(self, namespace: str) -> None:
+        """Delete a namespace (cascades to all child objects)."""
+        if self._settings.dry_run:
+            logger.info("[dry-run] delete_namespace(%s)", namespace)
+            return
+        await self.load()
+        try:
+            await self._core().delete_namespace(name=namespace)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+    async def namespace_exists(self, namespace: str) -> bool:
+        if self._settings.dry_run:
+            return True
+        await self.load()
+        try:
+            await self._core().read_namespace(name=namespace)
+            return True
+        except ApiException as e:
+            if e.status == 404:
+                return False
+            raise
+
+    # ------------------------------------------------------------------
+    # PVCs
+    # ------------------------------------------------------------------
+
+    async def create_pvc(
+        self,
+        namespace: str,
+        name: str,
+        storage_gb: int,
+        *,
+        labels: dict[str, str] | None = None,
+        annotations: dict[str, str] | None = None,
+    ) -> None:
+        if self._settings.dry_run:
+            logger.info("[dry-run] create_pvc(%s/%s, %dGi)", namespace, name, storage_gb)
+            return
+        await self.load()
+        pvc = k8s.V1PersistentVolumeClaim(
+            metadata=k8s.V1ObjectMeta(
+                name=name,
+                namespace=namespace,
+                labels=labels or {},
+                annotations=annotations or {},
+            ),
+            spec=k8s.V1PersistentVolumeClaimSpec(
+                access_modes=["ReadWriteOnce"],
+                resources=k8s.V1VolumeResourceRequirements(
+                    requests={"storage": f"{storage_gb}Gi"}
+                ),
+                storage_class_name=self._settings.storage_class,
+            ),
+        )
+        try:
+            await self._core().create_namespaced_persistent_volume_claim(
+                namespace=namespace, body=pvc
+            )
+        except ApiException as e:
+            if e.status != 409:
+                raise
+
+    async def delete_pvc(self, namespace: str, name: str) -> None:
+        if self._settings.dry_run:
+            return
+        await self.load()
+        try:
+            await self._core().delete_namespaced_persistent_volume_claim(
+                name=name, namespace=namespace
+            )
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+    # ------------------------------------------------------------------
+    # ConfigMaps
+    # ------------------------------------------------------------------
+
+    async def apply_configmap(
+        self,
+        namespace: str,
+        name: str,
+        data: dict[str, str],
+        *,
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        """Create or replace a ConfigMap."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        cm = k8s.V1ConfigMap(
+            metadata=k8s.V1ObjectMeta(name=name, namespace=namespace, labels=labels or {}),
+            data=data,
+        )
+        try:
+            await self._core().create_namespaced_config_map(namespace=namespace, body=cm)
+        except ApiException as e:
+            if e.status == 409:
+                await self._core().replace_namespaced_config_map(
+                    name=name, namespace=namespace, body=cm
+                )
+            else:
+                raise
+
+    async def delete_configmap(self, namespace: str, name: str) -> None:
+        if self._settings.dry_run:
+            return
+        await self.load()
+        try:
+            await self._core().delete_namespaced_config_map(name=name, namespace=namespace)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+    # ------------------------------------------------------------------
+    # Secrets
+    # ------------------------------------------------------------------
+
+    async def apply_secret(
+        self,
+        namespace: str,
+        name: str,
+        string_data: dict[str, str],
+        *,
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        if self._settings.dry_run:
+            return
+        await self.load()
+        secret = k8s.V1Secret(
+            metadata=k8s.V1ObjectMeta(name=name, namespace=namespace, labels=labels or {}),
+            string_data=string_data,
+            type="Opaque",
+        )
+        try:
+            await self._core().create_namespaced_secret(namespace=namespace, body=secret)
+        except ApiException as e:
+            if e.status == 409:
+                await self._core().replace_namespaced_secret(
+                    name=name, namespace=namespace, body=secret
+                )
+            else:
+                raise
+
+    async def copy_secret(
+        self,
+        *,
+        source_namespace: str,
+        source_name: str,
+        target_namespace: str,
+        target_name: Optional[str] = None,
+    ) -> None:
+        """Copy a Secret across namespaces (used for the wildcard TLS cert).
+
+        Per-workspace Ingress objects need the TLS cert in their own namespace.
+        This is a straight read-and-write; we preserve ``data`` and ``type``
+        but strip any namespace-specific metadata that would be rejected on
+        re-apply.
+        """
+        if self._settings.dry_run:
+            return
+        await self.load()
+        target_name = target_name or source_name
+        try:
+            src = await self._core().read_namespaced_secret(
+                name=source_name, namespace=source_namespace,
+            )
+        except ApiException as e:
+            if e.status == 404:
+                raise RuntimeError(
+                    f"Source secret {source_namespace}/{source_name} not found"
+                ) from e
+            raise
+
+        body = k8s.V1Secret(
+            metadata=k8s.V1ObjectMeta(
+                name=target_name,
+                namespace=target_namespace,
+                labels={
+                    "app.kubernetes.io/managed-by": "catalyst-compute",
+                    "catalyst.io/tls-source": source_namespace,
+                },
+            ),
+            type=src.type,
+            data=src.data,
+        )
+        try:
+            await self._core().create_namespaced_secret(
+                namespace=target_namespace, body=body,
+            )
+        except ApiException as e:
+            if e.status == 409:
+                await self._core().replace_namespaced_secret(
+                    name=target_name, namespace=target_namespace, body=body,
+                )
+            else:
+                raise
+
+    # ------------------------------------------------------------------
+    # Workspace workload
+    # ------------------------------------------------------------------
+
+    async def create_workspace_workload(
+        self,
+        namespace: str,
+        spec: WorkspacePodSpec,
+        *,
+        labels: dict[str, str] | None = None,
+        annotations: dict[str, str] | None = None,
+        pvc_name: str,
+    ) -> None:
+        """Create the Deployment + ClusterIP + SSH NodePort Service + Ingress.
+
+        Mirrors CribPOC's ``create_workspace`` but without the inline PVC/CM
+        steps (those are handled separately by the provisioner so we can
+        retry each step independently).
+        """
+        app_name = names.workspace_app_name(spec.slug)
+        match_labels = labels or names.workspace_labels(spec.slug)
+
+        # ---- Container ----
+        env = [k8s.V1EnvVar(name=k, value=v) for k, v in spec.env_vars.items()]
+        container = k8s.V1Container(
+            name="workspace",
+            image=spec.runtime_image,
+            # Always re-pull so a Kaniko rebuild pushing a new image
+            # under the same tag (e.g. ``:v2``) actually reaches the node.
+            # Without this, containerd keeps the stale digest pinned for
+            # any non-``:latest`` tag and restarted pods use the old image.
+            image_pull_policy="Always",
+            ports=[
+                k8s.V1ContainerPort(container_port=spec.runtime_app_port, name="http"),
+                k8s.V1ContainerPort(container_port=22, name="ssh"),
+            ],
+            resources=k8s.V1ResourceRequirements(
+                requests={
+                    "cpu": str(spec.resources.cpus),
+                    "memory": f"{spec.resources.memory_mb}Mi",
+                },
+                limits={
+                    "cpu": str(spec.resources.cpus),
+                    "memory": f"{spec.resources.memory_mb}Mi",
+                },
+            ),
+            env=env or None,
+            volume_mounts=[
+                k8s.V1VolumeMount(name="workspace-data", mount_path="/home/workspace")
+            ],
+        )
+
+        # ---- Volumes ----
+        volumes = [
+            k8s.V1Volume(
+                name="workspace-data",
+                persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(
+                    claim_name=pvc_name,
+                ),
+            )
+        ]
+        for vol_name, vol_spec in spec.extra_volumes:
+            # vol_spec is a dict that we'll rehydrate into the right volume source.
+            if "config_map" in vol_spec:
+                volumes.append(
+                    k8s.V1Volume(
+                        name=vol_name,
+                        config_map=k8s.V1ConfigMapVolumeSource(**vol_spec["config_map"]),
+                    )
+                )
+            elif "secret" in vol_spec:
+                volumes.append(
+                    k8s.V1Volume(
+                        name=vol_name,
+                        secret=k8s.V1SecretVolumeSource(**vol_spec["secret"]),
+                    )
+                )
+            elif "empty_dir" in vol_spec:
+                volumes.append(k8s.V1Volume(name=vol_name, empty_dir=k8s.V1EmptyDirVolumeSource()))
+
+        # ---- Init containers ----
+        init_containers: list[k8s.V1Container] = []
+        for ic in spec.init_containers:
+            mounts = [
+                k8s.V1VolumeMount(name=v, mount_path=p) for v, p in ic.volume_mounts
+            ]
+            init_containers.append(
+                k8s.V1Container(
+                    name=ic.name,
+                    image=ic.image,
+                    command=ic.command,
+                    volume_mounts=mounts,
+                )
+            )
+
+        # ---- Deployment ----
+        deployment = k8s.V1Deployment(
+            metadata=k8s.V1ObjectMeta(
+                name=app_name,
+                namespace=namespace,
+                labels=match_labels,
+                annotations=annotations or {},
+            ),
+            spec=k8s.V1DeploymentSpec(
+                replicas=1,
+                selector=k8s.V1LabelSelector(match_labels=match_labels),
+                template=k8s.V1PodTemplateSpec(
+                    metadata=k8s.V1ObjectMeta(labels=match_labels),
+                    spec=k8s.V1PodSpec(
+                        containers=[container],
+                        init_containers=init_containers or None,
+                        volumes=volumes,
+                        # Workspace runtime images run as uid 1000. Setting
+                        # fsGroup ensures the mounted PVC is group-writable
+                        # by that user; without this, Jupyter/etc. can't
+                        # write ``.local``/``.jupyter`` on first start.
+                        security_context=k8s.V1PodSecurityContext(
+                            fs_group=1000,
+                            fs_group_change_policy="OnRootMismatch",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        # ---- Services ----
+        http_service = k8s.V1Service(
+            metadata=k8s.V1ObjectMeta(
+                name=app_name, namespace=namespace, labels=match_labels
+            ),
+            spec=k8s.V1ServiceSpec(
+                selector=match_labels,
+                ports=[
+                    k8s.V1ServicePort(
+                        port=80, target_port=spec.runtime_app_port, protocol="TCP",
+                        name="http",
+                    )
+                ],
+            ),
+        )
+        ssh_service = k8s.V1Service(
+            metadata=k8s.V1ObjectMeta(
+                name=names.workspace_ssh_service_name(spec.slug),
+                namespace=namespace,
+                labels=match_labels,
+            ),
+            spec=k8s.V1ServiceSpec(
+                type="NodePort",
+                selector=match_labels,
+                ports=[k8s.V1ServicePort(port=22, target_port=22, protocol="TCP", name="ssh")],
+            ),
+        )
+
+        # ---- Ingress ----
+        host = names.workspace_ingress_host(spec.slug, self._settings.ingress_domain)
+        ingress = k8s.V1Ingress(
+            metadata=k8s.V1ObjectMeta(
+                name=app_name,
+                namespace=namespace,
+                labels=match_labels,
+                annotations={
+                    "traefik.ingress.kubernetes.io/router.entrypoints":
+                        self._settings.traefik_entrypoint,
+                    "traefik.ingress.kubernetes.io/router.tls": "true",
+                },
+            ),
+            spec=k8s.V1IngressSpec(
+                ingress_class_name="traefik",
+                tls=[
+                    k8s.V1IngressTLS(
+                        hosts=[host],
+                        secret_name=self._settings.tls_secret_name,
+                    )
+                ],
+                rules=[
+                    k8s.V1IngressRule(
+                        host=host,
+                        http=k8s.V1HTTPIngressRuleValue(
+                            paths=[
+                                k8s.V1HTTPIngressPath(
+                                    path="/",
+                                    path_type="Prefix",
+                                    backend=k8s.V1IngressBackend(
+                                        service=k8s.V1IngressServiceBackend(
+                                            name=app_name,
+                                            port=k8s.V1ServiceBackendPort(number=80),
+                                        )
+                                    ),
+                                )
+                            ]
+                        ),
+                    )
+                ],
+            ),
+        )
+
+        if self._settings.dry_run:
+            logger.info(
+                "[dry-run] create_workspace_workload: ns=%s app=%s image=%s",
+                namespace, app_name, spec.runtime_image,
+            )
+            return
+
+        await self.load()
+        await self._apps().create_namespaced_deployment(namespace=namespace, body=deployment)
+        await self._core().create_namespaced_service(namespace=namespace, body=http_service)
+        await self._core().create_namespaced_service(namespace=namespace, body=ssh_service)
+        await self._net().create_namespaced_ingress(namespace=namespace, body=ingress)
+
+    async def delete_workspace_workload(self, namespace: str, slug: str) -> None:
+        """Remove Deployment, Services, and Ingress but keep the PVC.
+
+        Mirrors CribPOC's ``stop_workspace``. The namespace itself is left
+        in place so Start can recreate the workload against the same data.
+        """
+        if self._settings.dry_run:
+            return
+        await self.load()
+        app_name = names.workspace_app_name(slug)
+        ssh_name = names.workspace_ssh_service_name(slug)
+        for fn in (
+            lambda: self._apps().delete_namespaced_deployment(app_name, namespace),
+            lambda: self._core().delete_namespaced_service(app_name, namespace),
+            lambda: self._core().delete_namespaced_service(ssh_name, namespace),
+            lambda: self._net().delete_namespaced_ingress(app_name, namespace),
+        ):
+            try:
+                await fn()
+            except ApiException as e:
+                if e.status != 404:
+                    logger.warning("delete_workspace_workload: %s", e)
+
+    # ------------------------------------------------------------------
+    # Deployment inspection
+    # ------------------------------------------------------------------
+
+    async def read_workspace_deployment(self, namespace: str, slug: str) -> Optional[Any]:
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            return await self._apps().read_namespaced_deployment(
+                name=names.workspace_app_name(slug), namespace=namespace,
+            )
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def read_ssh_nodeport(self, namespace: str, slug: str) -> Optional[int]:
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            svc = await self._core().read_namespaced_service(
+                name=names.workspace_ssh_service_name(slug), namespace=namespace,
+            )
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+        for port in svc.spec.ports or []:
+            if port.port == 22 and port.node_port:
+                return port.node_port
+        return None
+
+    async def list_workspace_pods(self, namespace: str) -> list[Any]:
+        if self._settings.dry_run:
+            return []
+        await self.load()
+        pods = await self._core().list_namespaced_pod(
+            namespace=namespace,
+            label_selector=f"app={names.WORKSPACE_LABELS_APP}",
+        )
+        return list(pods.items)
+
+    async def list_workspace_pvcs(self) -> list[Any]:
+        """Return every PVC in the cluster labelled as a Catalyst workspace volume.
+
+        Uses the ``app.kubernetes.io/managed-by=catalyst-compute`` label (set
+        by the provisioner) so this picks up orphan PVCs too — their
+        workspace DB row may be gone but the PVC can linger until cleanup.
+        """
+        if self._settings.dry_run:
+            return []
+        await self.load()
+        pvcs = await self._core().list_persistent_volume_claim_for_all_namespaces(
+            label_selector="app.kubernetes.io/managed-by=catalyst-compute",
+        )
+        return list(pvcs.items)
+
+    async def read_persistent_volume(self, pv_name: str) -> Optional[Any]:
+        """Read a PV by name (for workspace PVC backing info).
+
+        Returns ``None`` if the PV doesn't exist; the caller should treat
+        that as "not bound yet" rather than an error.
+        """
+        if self._settings.dry_run or not pv_name:
+            return None
+        await self.load()
+        try:
+            return await self._core().read_persistent_volume(name=pv_name)
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def read_workspace_pod(
+        self, namespace: str, slug: str,
+    ) -> Optional[Any]:
+        """Return the current pod object for a workspace, or ``None``.
+
+        Scoped by the ``catalyst.io/workspace-slug`` label so we pick the
+        right pod even during a rolling update when two ReplicaSets briefly
+        coexist. Returns the newest by creation timestamp.
+        """
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        pods = await self._core().list_namespaced_pod(
+            namespace=namespace,
+            label_selector=f"catalyst.io/workspace-slug={slug}",
+        )
+        if not pods.items:
+            return None
+        return max(
+            pods.items,
+            key=lambda p: getattr(p.metadata, "creation_timestamp", None) or 0,
+        )
+
+    # ------------------------------------------------------------------
+    # Kaniko builds
+    # ------------------------------------------------------------------
+
+    async def submit_kaniko_build(
+        self,
+        *,
+        runtime_slug: str,
+        dockerfile: str,
+        build_destination: str,
+        additional_destinations: Optional[list[str]] = None,
+    ) -> str:
+        """Submit a Kaniko Job that builds a runtime image.
+
+        Returns the Job name.
+        """
+        ns = self._settings.build_namespace
+        cm_name = names.kaniko_dockerfile_cm_name(runtime_slug)
+        job_name = names.kaniko_build_name(runtime_slug)
+
+        await self.ensure_namespace(ns, labels={"app.kubernetes.io/part-of": "catalyst"})
+        await self.apply_configmap(ns, cm_name, {"Dockerfile": dockerfile})
+
+        if self._settings.dry_run:
+            logger.info("[dry-run] submit_kaniko_build(%s)", job_name)
+            return job_name
+
+        await self.load()
+
+        # Delete any stale job with the same name (can't patch Jobs meaningfully).
+        try:
+            await self._batch().delete_namespaced_job(
+                name=job_name, namespace=ns, propagation_policy="Background"
+            )
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+        job = k8s.V1Job(
+            metadata=k8s.V1ObjectMeta(name=job_name, namespace=ns),
+            spec=k8s.V1JobSpec(
+                ttl_seconds_after_finished=900,
+                backoff_limit=0,
+                template=k8s.V1PodTemplateSpec(
+                    spec=k8s.V1PodSpec(
+                        restart_policy="Never",
+                        containers=[
+                            k8s.V1Container(
+                                name="kaniko",
+                                image="gcr.io/kaniko-project/executor:latest",
+                                args=[
+                                    "--dockerfile=/workspace/Dockerfile",
+                                    f"--destination={build_destination}",
+                                    *[
+                                        f"--destination={d}"
+                                        for d in (additional_destinations or [])
+                                    ],
+                                    "--insecure",
+                                    "--insecure-pull",
+                                    "--cache=false",
+                                ],
+                                volume_mounts=[
+                                    k8s.V1VolumeMount(
+                                        name="dockerfile",
+                                        mount_path="/workspace",
+                                    )
+                                ],
+                            )
+                        ],
+                        volumes=[
+                            k8s.V1Volume(
+                                name="dockerfile",
+                                config_map=k8s.V1ConfigMapVolumeSource(name=cm_name),
+                            )
+                        ],
+                    )
+                ),
+            ),
+        )
+        await self._batch().create_namespaced_job(namespace=ns, body=job)
+        return job_name
+
+    async def read_kaniko_build_status(self, runtime_slug: str) -> str:
+        """Return one of: pending | building | complete | failed | unknown."""
+        if self._settings.dry_run:
+            return "complete"
+        await self.load()
+        job_name = names.kaniko_build_name(runtime_slug)
+        try:
+            job = await self._batch().read_namespaced_job(
+                name=job_name, namespace=self._settings.build_namespace,
+            )
+        except ApiException as e:
+            if e.status == 404:
+                return "unknown"
+            raise
+        status = job.status
+        if (status.succeeded or 0) > 0:
+            return "complete"
+        if (status.failed or 0) > 0:
+            return "failed"
+        if (status.active or 0) > 0:
+            return "building"
+        return "pending"
+
+    async def read_kaniko_logs(self, runtime_slug: str, tail_lines: int = 100) -> str:
+        if self._settings.dry_run:
+            return ""
+        await self.load()
+        ns = self._settings.build_namespace
+        job_name = names.kaniko_build_name(runtime_slug)
+        pods = await self._core().list_namespaced_pod(
+            namespace=ns, label_selector=f"job-name={job_name}",
+        )
+        if not pods.items:
+            return "No build pod yet."
+        pod_name = pods.items[0].metadata.name
+        try:
+            return await self._core().read_namespaced_pod_log(
+                name=pod_name, namespace=ns, tail_lines=tail_lines,
+            )
+        except ApiException as e:
+            return f"Failed to read logs: {e.reason}"
+
+    # ------------------------------------------------------------------
+    # Pod logs + metrics
+    # ------------------------------------------------------------------
+
+    async def read_workspace_logs(
+        self, namespace: str, slug: str, tail_lines: int = 200
+    ) -> str:
+        if self._settings.dry_run:
+            return ""
+        await self.load()
+        pods = await self.list_workspace_pods(namespace)
+        target = next(
+            (p for p in pods
+             if (p.metadata.labels or {}).get("catalyst.io/workspace-slug") == slug),
+            None,
+        )
+        if not target:
+            return "No pod running."
+        try:
+            return await self._core().read_namespaced_pod_log(
+                name=target.metadata.name,
+                namespace=namespace,
+                container="workspace",
+                tail_lines=tail_lines,
+            )
+        except ApiException as e:
+            return f"Failed to read logs: {e.reason}"
+
+    async def workspace_pod_metrics(self, namespace: str) -> dict[str, dict[str, float]]:
+        """Pull CPU/memory usage for workspace pods from metrics-server.
+
+        Keyed by workspace slug. Returns {} if metrics-server is unavailable.
+        """
+        if self._settings.dry_run:
+            return {}
+        await self.load()
+        try:
+            pod_metrics = await self._custom().list_namespaced_custom_object(
+                group="metrics.k8s.io",
+                version="v1beta1",
+                namespace=namespace,
+                plural="pods",
+            )
+        except ApiException:
+            return {}
+
+        out: dict[str, dict[str, float]] = {}
+        for pm in pod_metrics.get("items", []):
+            labels = pm.get("metadata", {}).get("labels", {})
+            slug = labels.get("catalyst.io/workspace-slug")
+            if not slug:
+                continue
+            cpu_total = 0.0
+            mem_total = 0.0
+            for c in pm.get("containers", []):
+                cpu_total += parse_k8s_quantity(c.get("usage", {}).get("cpu", "0"))
+                mem_total += parse_k8s_quantity(c.get("usage", {}).get("memory", "0"))
+            out[slug] = {
+                "cpu_cores": round(cpu_total, 4),
+                "cpu_millicores": round(cpu_total * 1000, 1),
+                "memory_mib": round(mem_total, 1),
+            }
+        return out
+
+    async def cluster_metrics(self) -> dict[str, Any]:
+        """Aggregate cluster stats (capacity, usage, pod counts)."""
+        if self._settings.dry_run:
+            return {
+                "nodes": [], "nodes_ready": 0, "nodes_total": 0,
+                "total_cpu_cores": 0.0, "used_cpu_cores": 0.0,
+                "total_memory_gib": 0.0, "used_memory_gib": 0.0,
+                "total_pods": 0, "workspace_pods": 0,
+            }
+
+        await self.load()
+        result: dict[str, Any] = {
+            "nodes": [], "nodes_ready": 0, "nodes_total": 0,
+            "total_cpu_cores": 0.0, "used_cpu_cores": 0.0,
+            "total_memory_gib": 0.0, "used_memory_gib": 0.0,
+            "total_pods": 0, "workspace_pods": 0,
+        }
+
+        try:
+            nodes = await self._core().list_node()
+            result["nodes_total"] = len(nodes.items)
+            for node in nodes.items:
+                cpu_cap = parse_k8s_quantity(node.status.capacity.get("cpu", "0"))
+                mem_cap = parse_k8s_quantity(node.status.capacity.get("memory", "0"))
+                ready = any(
+                    c.type == "Ready" and c.status == "True"
+                    for c in (node.status.conditions or [])
+                )
+                if ready:
+                    result["nodes_ready"] += 1
+                result["total_cpu_cores"] += cpu_cap
+                result["total_memory_gib"] += round(mem_cap / 1024, 2)
+                result["nodes"].append({
+                    "name": node.metadata.name,
+                    "ready": ready,
+                    "cpu_cores": cpu_cap,
+                    "memory_gib": round(mem_cap / 1024, 2),
+                })
+        except ApiException as e:
+            logger.warning("cluster_metrics: list_node failed: %s", e)
+
+        try:
+            node_metrics = await self._custom().list_cluster_custom_object(
+                group="metrics.k8s.io", version="v1beta1", plural="nodes",
+            )
+            for nm in node_metrics.get("items", []):
+                cpu_used = parse_k8s_quantity(nm.get("usage", {}).get("cpu", "0"))
+                mem_used = parse_k8s_quantity(nm.get("usage", {}).get("memory", "0"))
+                result["used_cpu_cores"] += cpu_used
+                result["used_memory_gib"] += round(mem_used / 1024, 2)
+                for n in result["nodes"]:
+                    if n["name"] == nm.get("metadata", {}).get("name"):
+                        n["used_cpu_cores"] = round(cpu_used, 3)
+                        n["used_memory_gib"] = round(mem_used / 1024, 2)
+        except ApiException as e:
+            logger.warning("cluster_metrics: metrics.k8s.io/nodes failed: %s", e)
+
+        result["used_cpu_cores"] = round(result["used_cpu_cores"], 3)
+        result["used_memory_gib"] = round(result["used_memory_gib"], 2)
+        result["total_memory_gib"] = round(result["total_memory_gib"], 2)
+
+        try:
+            pods = await self._core().list_pod_for_all_namespaces()
+            result["total_pods"] = len(pods.items)
+            result["workspace_pods"] = sum(
+                1 for p in pods.items
+                if (p.metadata.labels or {}).get("app") == names.WORKSPACE_LABELS_APP
+            )
+        except ApiException as e:
+            logger.warning("cluster_metrics: list_pod_for_all_namespaces failed: %s", e)
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Pod exec (for file browser + disk usage)
+    # ------------------------------------------------------------------
+
+    async def exec_in_workspace(
+        self, namespace: str, slug: str, command: list[str], container: str = "workspace",
+    ) -> str:
+        """Run a command in the workspace pod via ``exec`` API.
+
+        Uses ``kubernetes_asyncio.stream.WsApiClient`` because the default
+        ApiClient doesn't handle the websocket upgrade. Returns combined
+        stdout+stderr as a string. Used by the file browser and ``df``.
+        """
+        if self._settings.dry_run:
+            return ""
+        await self.load()
+        pods = await self.list_workspace_pods(namespace)
+        target = next(
+            (p for p in pods
+             if (p.metadata.labels or {}).get("catalyst.io/workspace-slug") == slug
+             and p.status.phase == "Running"),
+            None,
+        )
+        if target is None:
+            raise RuntimeError("Workspace pod is not running")
+
+        ws_client = WsApiClient()
+        try:
+            core = k8s.CoreV1Api(ws_client)
+            return await core.connect_get_namespaced_pod_exec(
+                name=target.metadata.name,
+                namespace=namespace,
+                command=command,
+                container=container,
+                stderr=True, stdin=False, stdout=True, tty=False,
+            )
+        finally:
+            await ws_client.close()
+
+    @asynccontextmanager
+    async def open_pod_exec_stream(
+        self,
+        namespace: str,
+        slug: str,
+        *,
+        command: list[str],
+        container: str = "workspace",
+        tty: bool = True,
+    ) -> AsyncIterator[Any]:
+        """Open an interactive ``pod/exec`` WebSocket as an async context manager.
+
+        Yields the aiohttp :class:`ClientWebSocketResponse` directly so the
+        caller can use its ``receive()`` / ``send_bytes()`` interface. The
+        k8s pod-exec subresource frames messages with a leading channel byte
+        (0=stdin, 1=stdout, 2=stderr, 3=error, 4=resize) — the caller is
+        responsible for prefixing/stripping these.
+
+        On exit the underlying WsApiClient is closed. Safe to use from a
+        FastAPI WebSocket handler that runs the full session inside the
+        ``async with`` block.
+        """
+        if self._settings.dry_run:
+            raise RuntimeError("Cannot open pod-exec stream in dry-run mode")
+        await self.load()
+
+        pods = await self.list_workspace_pods(namespace)
+        target = next(
+            (
+                p for p in pods
+                if (p.metadata.labels or {}).get("catalyst.io/workspace-slug") == slug
+                and p.status.phase == "Running"
+            ),
+            None,
+        )
+        if target is None:
+            raise RuntimeError("Workspace pod is not running")
+
+        ws_client = WsApiClient()
+        try:
+            core = k8s.CoreV1Api(ws_client)
+            # With _preload_content=False, kubernetes_asyncio's WsApiClient
+            # returns aiohttp's _WSRequestContextManager *un-awaited* (see
+            # kubernetes_asyncio.stream.ws_client.WsApiClient.request). We
+            # must enter it as an async context manager to get the real
+            # ClientWebSocketResponse — awaiting the outer coroutine alone
+            # just hands back the context manager, which isn't async-iterable.
+            ws_cm = await core.connect_get_namespaced_pod_exec(
+                name=target.metadata.name,
+                namespace=namespace,
+                command=command,
+                container=container,
+                stderr=True, stdin=True, stdout=True, tty=tty,
+                _preload_content=False,
+            )
+            async with ws_cm as ws:
+                yield ws
+        finally:
+            await ws_client.close()
+
+
+# ---------------------------------------------------------------------------
+# Module-level singleton
+# ---------------------------------------------------------------------------
+
+
+_singleton: Optional[K8sClient] = None
+
+
+def get_k8s_client() -> K8sClient:
+    """Return a process-wide K8sClient instance (lazy-initialized)."""
+    global _singleton
+    if _singleton is None:
+        _singleton = K8sClient()
+    return _singleton
+
+
+async def reset_k8s_client() -> None:
+    """Test helper: close the singleton and drop the reference."""
+    global _singleton
+    if _singleton is not None:
+        await _singleton.close()
+    _singleton = None
+
+
+# Re-export for convenience.
+__all__ = [
+    "ContainerResources",
+    "EXEC_ERROR_CHANNEL",
+    "EXEC_RESIZE_CHANNEL",
+    "EXEC_STDERR_CHANNEL",
+    "EXEC_STDIN_CHANNEL",
+    "EXEC_STDOUT_CHANNEL",
+    "InitContainerSpec",
+    "K8sClient",
+    "WorkspacePodSpec",
+    "get_k8s_client",
+    "parse_k8s_quantity",
+    "reset_k8s_client",
+]
+
+
+# Silence F401 for json import kept for downstream modules that may re-export.
+_ = json

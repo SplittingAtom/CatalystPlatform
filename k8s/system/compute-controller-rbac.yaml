@@ -1,0 +1,117 @@
+---
+# ServiceAccount used by the Catalyst API pod when it provisions workspaces.
+# The API mounts this SA's token (via `serviceAccountName: catalyst-compute-controller`
+# in k8s/system/api.yaml) so the kubernetes-asyncio client can authenticate
+# against the cluster API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalyst-compute-controller
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: catalyst-compute-controller
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: compute
+---
+# Cluster-scoped permissions the controller needs:
+#   * manage `namespaces` (create/delete workspace namespaces on demand)
+#   * full CRUD on workspace-scoped workload objects (Deployments, Services,
+#     Ingresses, PVCs, ConfigMaps, Secrets)
+#   * read pods / logs / exec (for the file browser and in-pod terminal)
+#   * manage Jobs (Kaniko builds) in the builds namespace
+#   * read metrics.k8s.io to expose cluster/pod metrics in the admin UI
+#
+# We intentionally scope via ClusterRole rather than per-namespace Roles:
+# namespaces are created dynamically, so binding at cluster scope is simpler
+# than creating a Role+RoleBinding per workspace. Workspace isolation is
+# enforced at the namespace boundary and by Catalyst's GBAC layer, not via
+# Kubernetes RBAC.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: catalyst-compute-controller
+  labels:
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: compute
+rules:
+  - apiGroups: [""]
+    resources:
+      - namespaces
+    verbs: ["get", "list", "watch", "create", "delete"]
+
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+      - persistentvolumeclaims
+      - secrets
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: [""]
+    resources:
+      - pods
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: [""]
+    resources:
+      - pods/log
+    verbs: ["get", "list"]
+
+  - apiGroups: [""]
+    resources:
+      - pods/exec
+    verbs: ["create", "get"]
+
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - apiGroups: [""]
+    resources:
+      - nodes
+    verbs: ["get", "list"]
+
+  # Read-only access to metrics-server for CPU/memory usage on the admin UI.
+  - apiGroups: ["metrics.k8s.io"]
+    resources:
+      - pods
+      - nodes
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: catalyst-compute-controller
+  labels:
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: compute
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: catalyst-compute-controller
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-compute-controller
+    namespace: catalyst
+---
+# Namespace that houses Kaniko build Jobs. Created here so it survives
+# apiserver restarts and can have its own quotas/policies attached later.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: catalyst-compute-builds
+  labels:
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: compute
+    catalyst.io/purpose: runtime-builds

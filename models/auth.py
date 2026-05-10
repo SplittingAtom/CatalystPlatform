@@ -26,6 +26,8 @@ class Module(str, Enum):
     CONFIGURATIONS = "configurations"
     USER_MANAGEMENT = "user_management"
     SHIELD = "shield"
+    WORKSPACES = "workspaces"
+    COMPUTE = "compute"
 
 
 class AccessLevel(str, Enum):
@@ -119,6 +121,8 @@ class PermissionMatrix(BaseModel):
     configurations: AccessLevel = AccessLevel.NONE
     user_management: AccessLevel = AccessLevel.NONE
     shield: AccessLevel = AccessLevel.NONE
+    workspaces: AccessLevel = AccessLevel.NONE
+    compute: AccessLevel = AccessLevel.NONE
 
     def get(self, module: Module) -> AccessLevel:
         """Get access level for a module."""
@@ -199,6 +203,19 @@ class UserUpdate(BaseModel):
     is_active: Optional[bool] = None
     is_super_admin: Optional[bool] = None
     group_ids: Optional[list[UUID]] = None
+
+
+class SetPasswordRequest(BaseModel):
+    """Admin password reset request."""
+
+    password: str = Field(..., min_length=6, description="New password (min 6 chars)")
+
+
+class ChangePasswordRequest(BaseModel):
+    """Self-service password change request."""
+
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=6)
 
 
 class UserSummary(UserBase):

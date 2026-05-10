@@ -8,6 +8,7 @@ import { AppMenu } from "@/components/app-menu";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "next-themes";
 import { ApiKeysSection } from "@/components/settings/api-keys";
+import { ChangePasswordCard } from "@/components/settings/change-password";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -88,6 +89,8 @@ export default function SettingsPage() {
                 </div>
               </CardContent>
             </Card>
+
+            <ChangePasswordCard />
 
             <Card>
               <CardHeader>

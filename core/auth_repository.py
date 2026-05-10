@@ -662,19 +662,36 @@ class AuthRepository(BaseRepository):
 
         return self.get_user(user_id)
 
-    def delete_user(self, user_id: UUID, actor_id: Optional[UUID] = None) -> bool:
-        """Deactivate a user (soft delete)."""
+    def delete_user(
+        self,
+        user_id: UUID,
+        actor_id: Optional[UUID] = None,
+        hard: bool = False,
+    ) -> bool:
+        """Deactivate or fully remove a user.
+
+        When ``hard`` is True the ``public.users`` row is physically removed.
+        Cascading FK rules on related tables take care of dependent rows
+        (``user_groups``, ``sessions``, ``identities``, ``gist_stars``...).
+        When ``hard`` is False the row is marked inactive (soft delete).
+        """
         with self._get_cursor() as cursor:
-            cursor.execute(
-                "UPDATE public.users SET is_active = FALSE WHERE id = %s",
-                (str(user_id),),
-            )
+            if hard:
+                cursor.execute(
+                    "DELETE FROM public.users WHERE id = %s",
+                    (str(user_id),),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE public.users SET is_active = FALSE WHERE id = %s",
+                    (str(user_id),),
+                )
 
             self._log_audit(
                 cursor,
                 AuditEventType.USER_DELETED,
                 user_id=actor_id,
-                details={"deleted_user_id": str(user_id)},
+                details={"deleted_user_id": str(user_id), "hard": hard},
             )
 
             return cursor.rowcount > 0

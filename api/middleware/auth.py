@@ -50,6 +50,8 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/service-accounts": "user_management",
     "/event-hub": "event_hub",
     "/api-keys": "user_management",
+    "/workspaces": "workspaces",
+    "/compute": "compute",
 }
 
 
@@ -93,6 +95,8 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
         "configurations": AccessLevel.NONE,
         "user_management": AccessLevel.NONE,
         "shield": AccessLevel.NONE,
+        "workspaces": AccessLevel.NONE,
+        "compute": AccessLevel.NONE,
     }
 
     # Grant reader access to the module (if it's a standard module)
@@ -184,6 +188,12 @@ def is_public_endpoint(path: str) -> bool:
     for prefix in PUBLIC_SHARE_PREFIXES:
         if path.startswith(prefix):
             return True
+    # Per-workspace WebSocket endpoints (terminal, etc.) do their own
+    # first-message JWT auth and can't receive an Authorization header on
+    # the upgrade handshake from a browser — let them through the HTTP
+    # middleware. Pattern: /workspaces/<id>/ws/<anything>
+    if path.startswith("/workspaces/") and "/ws/" in path:
+        return True
     return False
 
 

@@ -7,6 +7,7 @@ import {
   BarChart3,
   Calendar,
   Code,
+  Cpu,
   Database,
   FileText,
   FunctionSquare,
@@ -78,6 +79,11 @@ const FunctionsTab = dynamic(
   { ssr: false, loading: () => <TabSkeleton type="editor" /> }
 );
 
+const WorkspacesTab = dynamic(
+  () => import("@/components/workspaces").then(m => ({ default: m.WorkspacesTab })),
+  { ssr: false, loading: () => <TabSkeleton type="cards" /> }
+);
+
 const LogsTab = dynamic(
   () => import("@/components/logs/logs-tab").then(m => ({ default: m.LogsTab })),
   { loading: () => <TabSkeleton type="log" /> }
@@ -91,7 +97,7 @@ const SchedulerTab = dynamic(
 import { STORAGE_KEYS, INTERVALS, LIMITS } from "@/lib/constants";
 
 const STORAGE_KEY = STORAGE_KEYS.ACTIVE_TAB;
-const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "logs", "scheduler"];
+const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "workspaces", "logs", "scheduler"];
 
 // Map of tab names to required modules (home is always accessible)
 // Note: "functions" uses "query" permission as it's a developer/data engineer feature
@@ -103,6 +109,7 @@ const TAB_MODULES: Record<string, Module | null> = {
   query: "query",
   bi: "bi",
   functions: "query", // Functions use query permissions
+  workspaces: "workspaces",
   logs: "logs",
   scheduler: "scheduler",
 };
@@ -193,25 +200,28 @@ export default function Home() {
     return () => clearInterval(interval);
   }, []);
 
-  // Fetch storage info periodically
+  // Pull the latest storage totals. Used by the header poller and by the
+  // Storage Breakdown dialog after its Refresh button forces a recompute.
+  const fetchStorage = useCallback(async () => {
+    const result = await getStorageBreakdown();
+    if (result.data) {
+      setStorageInfo({
+        bucket: result.data.multi_bucket_enabled
+          ? "All Buckets"
+          : result.data.buckets[0]?.bucket || "Unknown",
+        total_bytes: result.data.total_bytes,
+        object_count: result.data.total_objects,
+        size: result.data.total_size,
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (isLoading) return;
-    const fetchStorage = async () => {
-      const result = await getStorageBreakdown();
-      if (result.data) {
-        // Use total storage across all buckets
-        setStorageInfo({
-          bucket: result.data.multi_bucket_enabled ? "All Buckets" : result.data.buckets[0]?.bucket || "Unknown",
-          total_bytes: result.data.total_bytes,
-          object_count: result.data.total_objects,
-          size: result.data.total_size,
-        });
-      }
-    };
     fetchStorage();
     const interval = setInterval(fetchStorage, INTERVALS.STORAGE_REFRESH);
     return () => clearInterval(interval);
-  }, [isLoading]);
+  }, [isLoading, fetchStorage]);
 
   // Global keyboard shortcut: ? opens keyboard shortcuts dialog
   useEffect(() => {
@@ -238,7 +248,7 @@ export default function Home() {
   }, []);
 
   // Count workload tabs that are accessible
-  const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "functions"].filter(
+  const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "functions", "workspaces"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
@@ -319,6 +329,12 @@ export default function Home() {
                   <TabsTrigger value="functions" className="flex items-center gap-2">
                     <FunctionSquare className="h-4 w-4" />
                     <span className="hidden lg:inline">Functions</span>
+                  </TabsTrigger>
+                )}
+                {canRead("workspaces") && (
+                  <TabsTrigger value="workspaces" className="flex items-center gap-2">
+                    <Cpu className="h-4 w-4" />
+                    <span className="hidden lg:inline">Workspaces</span>
                   </TabsTrigger>
                 )}
               </TabsList>
@@ -418,13 +434,19 @@ export default function Home() {
                     Settings
                   </DropdownMenuItem>
                   {/* Admin-only links */}
-                  {(canRead("user_management") || canRead("configurations")) && (
+                  {(canRead("user_management") || canRead("configurations") || canRead("compute")) && (
                     <>
                       <DropdownMenuSeparator />
                       {canRead("configurations") && (
                         <DropdownMenuItem onClick={() => router.push("/configurations")}>
                           <Sliders className="mr-2 h-4 w-4" />
                           Configurations
+                        </DropdownMenuItem>
+                      )}
+                      {canRead("compute") && (
+                        <DropdownMenuItem onClick={() => router.push("/compute")}>
+                          <Cpu className="mr-2 h-4 w-4" />
+                          Compute
                         </DropdownMenuItem>
                       )}
                       {canRead("user_management") && (
@@ -518,6 +540,14 @@ export default function Home() {
           </TabsContent>
         )}
 
+        {canRead("workspaces") && (
+          <TabsContent value="workspaces" className="h-full overflow-hidden mt-0">
+            <ErrorBoundary name="Workspaces">
+              <WorkspacesTab />
+            </ErrorBoundary>
+          </TabsContent>
+        )}
+
         {canRead("logs") && (
           <TabsContent value="logs" className="h-full overflow-hidden mt-0">
             <ErrorBoundary name="Logs">
@@ -542,6 +572,7 @@ export default function Home() {
       <StorageBreakdownDialog
         open={storageDialogOpen}
         onOpenChange={setStorageDialogOpen}
+        onRefreshed={fetchStorage}
       />
 
       {/* Keyboard Shortcuts Dialog */}

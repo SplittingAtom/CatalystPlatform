@@ -8,6 +8,8 @@ use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
 use datafusion::execution::context::SessionContext;
 use datafusion::datasource::listing::ListingOptions;
+use datafusion::datasource::memory::MemTable;
+use iceberg::arrow::schema_to_arrow_schema;
 use iceberg::io::FileIO;
 use iceberg::table::Table as IcebergTable;
 use iceberg::{NamespaceIdent, TableIdent};
@@ -307,6 +309,25 @@ impl QueryExecutor {
         let table_metadata: iceberg::spec::TableMetadata =
             serde_json::from_slice(&metadata_bytes)
                 .context("Failed to parse Iceberg metadata JSON")?;
+
+        // Empty-table fast path: if the table has no snapshots yet, iceberg-datafusion
+        // panics when asked to scan it. Register a schema-only MemTable so SELECTs and
+        // COUNT(*) return empty results cleanly.
+        if table_metadata.current_snapshot_id().is_none() {
+            let arrow_schema = schema_to_arrow_schema(table_metadata.current_schema())
+                .context("Failed to convert Iceberg schema to Arrow schema for empty table")?;
+            let provider = MemTable::try_new(Arc::new(arrow_schema), vec![vec![]])
+                .context("Failed to build empty MemTable for snapshot-less table")?;
+            let safe_table_id = table_id.replace('.', "_");
+            self.ctx
+                .register_table(&safe_table_id, Arc::new(provider))
+                .context("Failed to register empty table with DataFusion")?;
+            info!(
+                "Registered empty (no-snapshot) table {} as {} with schema-only provider",
+                table_id, safe_table_id
+            );
+            return Ok(());
+        }
 
         // Build table identifier from the dotted name (e.g., "baseball.mlb.batting")
         let parts: Vec<&str> = table_id.split('.').collect();

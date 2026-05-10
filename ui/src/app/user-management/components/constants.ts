@@ -11,6 +11,8 @@ export const MODULES: Module[] = [
   "configurations",
   "user_management",
   "shield",
+  "workspaces",
+  "compute",
 ];
 
 export const ACCESS_LEVELS: AccessLevel[] = ["none", "reader", "contributor"];
@@ -26,4 +28,6 @@ export const MODULE_DISPLAY_NAMES: Record<Module, string> = {
   configurations: "Configurations",
   user_management: "User Management",
   shield: "Data Policies",
+  workspaces: "Workspaces",
+  compute: "Compute",
 };

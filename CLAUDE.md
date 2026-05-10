@@ -383,6 +383,7 @@ All data endpoints return JSON with columnar data:
 | Document | Description |
 |----------|-------------|
 | [docs/iceberg.md](docs/iceberg.md) | Apache Iceberg features: partitioning, time travel, schema evolution |
+| [docs/iceberg-table-discovery.md](docs/iceberg-table-discovery.md) | Scan S3 buckets for existing Iceberg tables and adopt them into the catalog |
 | [docs/api-reference.md](docs/api-reference.md) | REST API endpoints |
 | [docs/architecture.md](docs/architecture.md) | System architecture overview |
 | [docs/databases.md](docs/databases.md) | PostgreSQL database architecture and monitoring |
@@ -396,6 +397,7 @@ All data endpoints return JSON with columnar data:
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
 | [docs/functions.md](docs/functions.md) | Python functions and playground mode |
+| [docs/workspaces.md](docs/workspaces.md) | Kubernetes-backed developer workspaces (JupyterLab, code-server, Marimo, Langflow, Claude Code) |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
 | [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |

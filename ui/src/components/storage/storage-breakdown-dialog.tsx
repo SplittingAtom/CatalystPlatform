@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from "react";
 import {
   AlertCircle,
+  Clock,
   Database,
   FileBox,
   FolderOpen,
@@ -51,6 +52,10 @@ interface BucketBreakdown {
     formatted: string;
   };
   error?: string | null;
+  truncated?: boolean;
+  reachable?: boolean | null;
+  stale?: boolean;
+  last_good_at?: string | null;
 }
 
 interface StorageBreakdownResponse {
@@ -65,11 +70,33 @@ interface StorageBreakdownResponse {
   buckets: BucketBreakdown[];
   error?: string;
   fallback_error?: string;
+  last_updated_at?: string | null;
+  refresh_interval_seconds?: number | null;
+  truncated?: boolean;
+  stale?: boolean;
+  compute_error?: string;
+}
+
+function formatRelative(iso?: string | null): string {
+  if (!iso) return "never";
+  const d = new Date(iso);
+  const diff = (Date.now() - d.getTime()) / 1000;
+  if (!isFinite(diff)) return "unknown";
+  if (diff < 60) return `${Math.round(diff)}s ago`;
+  if (diff < 3600) return `${Math.round(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.round(diff / 3600)}h ago`;
+  return `${Math.round(diff / 86400)}d ago`;
 }
 
 interface StorageBreakdownDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * Called after a successful refresh (both initial load and manual Refresh
+   * button). Lets the parent re-read whatever storage info it caches — e.g.
+   * the total displayed in the main header bar.
+   */
+  onRefreshed?: () => void;
 }
 
 const CATEGORY_META: Record<
@@ -96,6 +123,7 @@ const CATEGORY_META: Record<
 export function StorageBreakdownDialog({
   open,
   onOpenChange,
+  onRefreshed,
 }: StorageBreakdownDialogProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -104,10 +132,16 @@ export function StorageBreakdownDialog({
   );
   const [browseBucket, setBrowseBucket] = useState<StorageBucket | null>(null);
 
-  const loadBreakdown = async () => {
-    setLoading(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadBreakdown = async (force = false) => {
+    if (force) setRefreshing(true);
+    else setLoading(true);
     setError(null);
-    const result = await getStorageBreakdown();
+    const result = await getStorageBreakdown(
+      force ? { refresh: true } : undefined,
+    );
+    let ok = false;
     if (result.error) {
       setError(result.error);
     } else if (result.data) {
@@ -118,13 +152,17 @@ export function StorageBreakdownDialog({
         ),
       };
       setBreakdown(sortedData);
+      ok = true;
     }
-    setLoading(false);
+    if (force) setRefreshing(false);
+    else setLoading(false);
+    // Tell the parent so the main header's cached total is updated too.
+    if (ok && onRefreshed) onRefreshed();
   };
 
   useEffect(() => {
     if (open) {
-      loadBreakdown();
+      loadBreakdown(false);
     }
   }, [open]);
 
@@ -191,18 +229,36 @@ export function StorageBreakdownDialog({
       )}
       <TableCell className="font-mono text-sm">{bucket.bucket}</TableCell>
       <TableCell className="text-right">
-        {bucket.error ? (
-          <span className="text-destructive text-xs">Error</span>
-        ) : (
-          bucket.object_count.toLocaleString()
-        )}
+        <div className="flex items-center justify-end gap-1">
+          <span className={bucket.stale ? "text-muted-foreground" : ""}>
+            {bucket.object_count.toLocaleString()}
+            {bucket.truncated ? "+" : ""}
+          </span>
+        </div>
       </TableCell>
       <TableCell className="text-right font-medium">
-        {bucket.error ? (
-          <span className="text-destructive text-xs">{bucket.error}</span>
-        ) : (
-          bucket.size.formatted
-        )}
+        <div className="flex flex-col items-end">
+          <span className={bucket.stale ? "text-muted-foreground" : ""}>
+            {bucket.size.formatted}
+            {bucket.truncated ? "+" : ""}
+          </span>
+          {bucket.stale && bucket.last_good_at && (
+            <span
+              className="text-[10px] text-muted-foreground"
+              title={bucket.error ?? "Last successful count preserved"}
+            >
+              stale · {formatRelative(bucket.last_good_at)}
+            </span>
+          )}
+          {bucket.error && !bucket.stale && (
+            <span
+              className="text-[10px] text-destructive max-w-[180px] truncate"
+              title={bucket.error}
+            >
+              {bucket.error}
+            </span>
+          )}
+        </div>
       </TableCell>
       <TableCell>
         <Button
@@ -290,11 +346,49 @@ export function StorageBreakdownDialog({
                 <h3 className="text-lg font-medium">
                   Buckets ({breakdown.buckets.length})
                 </h3>
-                <Button variant="outline" size="sm" onClick={loadBreakdown}>
-                  <RefreshCw className="mr-2 h-4 w-4" />
-                  Refresh
-                </Button>
+                <div className="flex items-center gap-3">
+                  {breakdown.last_updated_at && (
+                    <div
+                      className="flex items-center gap-1 text-xs text-muted-foreground"
+                      title={
+                        breakdown.refresh_interval_seconds
+                          ? `Auto-refresh every ${Math.round(
+                              breakdown.refresh_interval_seconds / 60,
+                            )} min`
+                          : "Last successful calculation"
+                      }
+                    >
+                      <Clock className="h-3 w-3" />
+                      Updated {formatRelative(breakdown.last_updated_at)}
+                    </div>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadBreakdown(true)}
+                    disabled={refreshing}
+                  >
+                    {refreshing ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="mr-2 h-4 w-4" />
+                    )}
+                    {refreshing ? "Recalculating…" : "Refresh"}
+                  </Button>
+                </div>
               </div>
+
+              {/* Banner when any bucket's value is stale from a past compute */}
+              {breakdown.stale && (
+                <Alert>
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertDescription>
+                    Some buckets couldn&apos;t be recalculated — showing the
+                    last successful values for those. Hover the &quot;stale&quot;
+                    label in the table for details.
+                  </AlertDescription>
+                </Alert>
+              )}
 
               {breakdown.buckets.length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground">

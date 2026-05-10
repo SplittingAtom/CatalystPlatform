@@ -838,6 +838,116 @@ class Catalog:
         return list(result)  # return copy
 
     @track_operation()
+    def register_table(
+        self,
+        namespace: str,
+        table_name: str,
+        metadata_location: str,
+        namespace_properties: Optional[dict[str, str]] = None,
+        bucket_id: Optional[Any] = None,
+    ) -> str:
+        """Register an existing Iceberg table by pointing at its metadata.json.
+
+        Unlike create_table, this adopts a table whose data and metadata already exist
+        in S3. The namespace is created if it doesn't exist.
+
+        Args:
+            namespace: Two-level namespace in "catalog.namespace" form
+            table_name: Table name (no dots)
+            metadata_location: Full s3://... URL to the table's metadata.json
+            namespace_properties: Optional properties if the namespace must be created
+            bucket_id: Optional storage bucket ID. When set, registration uses the
+                catalog instance configured with that bucket's credentials — required
+                when adopting a table in a bucket whose credentials differ from the
+                default catalog's.
+
+        Returns:
+            Fully-qualified table identifier "catalog.namespace.table"
+        """
+        from pyiceberg.exceptions import NamespaceAlreadyExistsError, TableAlreadyExistsError
+
+        start_time = time.perf_counter()
+        full_name = f"{namespace}.{table_name}"
+
+        # Pick the catalog instance — use bucket-specific creds when provided so
+        # PyIceberg can read metadata.json from the right S3 account. Also
+        # infer the quality tier from the bucket so the namespace created on
+        # adopt gets the right tier (otherwise the UI falls back to "gold").
+        target_catalog = self.catalog
+        inferred_tier: Optional[str] = None
+        if bucket_id is not None:
+            storage_repo = self._get_storage_repository()
+            if storage_repo is not None:
+                bucket_with_creds = storage_repo.get_bucket_with_credentials(bucket_id)
+                if bucket_with_creds is not None:
+                    bucket_resolution = BucketResolution(
+                        bucket_id=bucket_with_creds.id,
+                        bucket_name=bucket_with_creds.bucket_name,
+                        endpoint=bucket_with_creds.endpoint,
+                        warehouse_prefix=bucket_with_creds.warehouse_prefix,
+                        warehouse_path=f"s3://{bucket_with_creds.bucket_name}/{bucket_with_creds.warehouse_prefix}",
+                        region=bucket_with_creds.region,
+                        resolution_method="explicit",
+                        access_key_id=bucket_with_creds.access_key_id,
+                        secret_access_key=bucket_with_creds.secret_access_key,
+                    )
+                    target_catalog = self._get_catalog_for_bucket(bucket_resolution)
+                    if bucket_with_creds.tiers:
+                        inferred_tier = bucket_with_creds.tiers[0].value
+
+        # Merge inferred tier into namespace properties without overriding
+        # anything the caller explicitly set.
+        effective_ns_props: dict[str, str] = dict(namespace_properties or {})
+        if inferred_tier and "quality" not in effective_ns_props:
+            effective_ns_props["quality"] = inferred_tier
+
+        try:
+            target_catalog.create_namespace(namespace, properties=effective_ns_props)
+        except NamespaceAlreadyExistsError:
+            # Namespace already exists — backfill the quality property only if
+            # it's missing, never overwrite an explicit tier the user already set.
+            if "quality" in effective_ns_props:
+                try:
+                    existing = target_catalog.load_namespace_properties(namespace)
+                    if "quality" not in existing:
+                        target_catalog.update_namespace_properties(
+                            namespace,
+                            removals=set(),
+                            updates={"quality": effective_ns_props["quality"]},
+                        )
+                except Exception as e:
+                    logger.warning(
+                        f"Could not backfill quality tier for namespace {namespace}: {e}"
+                    )
+
+        try:
+            target_catalog.register_table(full_name, metadata_location)
+            self._cache_invalidate()
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.REGISTER_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=full_name,
+                metadata={"metadata_location": metadata_location},
+                duration_ms=duration_ms,
+            )
+        except TableAlreadyExistsError:
+            raise ValueError(f"Table already exists in catalog: {full_name}")
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.REGISTER_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=full_name,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=duration_ms,
+            )
+            raise
+
+        return full_name
+
+    @track_operation()
     def drop_table(self, table_identifier: str) -> None:
         """Drop a table from the catalog."""
         start_time = time.perf_counter()

@@ -9,6 +9,7 @@ from api.middleware.permissions import require_auth, require_user_management
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
+    SetPasswordRequest,
     User,
     UserCreate,
     UserListResponse,
@@ -199,13 +200,124 @@ def update_user(
     return user
 
 
-@router.delete("/{user_id}")
-def delete_user(
+@router.put("/{user_id}/password")
+async def admin_set_user_password(
     user_id: UUID,
+    payload: SetPasswordRequest,
+    current_user: CurrentUser = Depends(require_user_management),
+):
+    """Reset a user's password (admin).
+
+    Proxies to the Supabase GoTrue admin API so the user can immediately
+    log in with the new password. Triggers the existing
+    ``auth/webhook/password-changed`` flow in GoTrue which revokes the
+    user's API keys.
+    """
+    from core.supabase_client import get_supabase_client
+
+    auth_repo = _get_auth_repository()
+    target = auth_repo.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    client = get_supabase_client()
+
+    # Backfill the supabase_id link if missing. Users created before the
+    # current auth wiring — or created via the Catalyst API without a
+    # Supabase counterpart — will only have a public.users row. We first
+    # try to find the GoTrue user by email; if they don't exist yet we
+    # create them with the supplied password and link the id. Either way
+    # the admin gets a single-step "Set Password" that also provisions
+    # the auth identity.
+    from uuid import UUID as _UUID
+
+    supabase_id = target.supabase_id
+    created_auth_user = False
+
+    if not supabase_id:
+        found = await client.find_user_by_email(target.email)
+        if found and found.get("id"):
+            try:
+                supabase_id = _UUID(found["id"])
+            except Exception:
+                supabase_id = None
+
+        if not supabase_id:
+            created = await client.create_user(
+                email=target.email,
+                password=payload.password,
+                user_metadata={"display_name": target.display_name or ""},
+            )
+            if not created or not created.get("id"):
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Could not provision a Supabase identity for {target.email}. "
+                        "Check the Supabase service key and GoTrue availability."
+                    ),
+                )
+            try:
+                supabase_id = _UUID(created["id"])
+                created_auth_user = True
+            except Exception as e:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Supabase returned an invalid user id: {e}",
+                )
+
+        try:
+            auth_repo.link_supabase_id(target.id, supabase_id)
+            logger.info(
+                "Linked Supabase id %s to local user %s (%s)%s",
+                supabase_id,
+                target.id,
+                target.email,
+                " [created]" if created_auth_user else "",
+            )
+        except Exception as e:
+            logger.warning("Could not persist Supabase link for %s: %s", target.email, e)
+            raise HTTPException(
+                status_code=500,
+                detail="Provisioned Supabase user but failed to link it to the local account.",
+            )
+
+    # If we just created the auth user, the password is already set by
+    # create_user. Otherwise update it now.
+    if not created_auth_user:
+        ok, err = await client.update_user_password(supabase_id, payload.password)
+        if not ok:
+            raise HTTPException(status_code=502, detail=f"Supabase rejected password: {err}")
+
+    try:
+        from core.event_publishers import publish_auth_event
+        publish_auth_event(
+            "user.password_reset",
+            user_id=str(current_user.id),
+            user_email=current_user.email,
+            target_user_id=str(target.id),
+            target_email=target.email,
+        )
+    except Exception as e:
+        logger.warning("Failed to publish user.password_reset event: %s", e)
+
+    return {"success": True, "created_auth_user": created_auth_user}
+
+
+@router.delete("/{user_id}")
+async def delete_user(
+    user_id: UUID,
+    hard: bool = Query(
+        default=False,
+        description=(
+            "If true, physically remove the user (public.users row + Supabase "
+            "identity) instead of the default soft delete (is_active=false)."
+        ),
+    ),
     current_user: CurrentUser = Depends(require_user_management),
 ):
     """
-    Deactivate a user (soft delete).
+    Delete a user. Default is a soft delete (is_active=false); pass
+    ``?hard=true`` to fully remove the local row and the Supabase identity.
 
     Requires user_management:contributor access.
     """
@@ -215,11 +327,24 @@ def delete_user(
     if user_id == current_user.id:
         raise HTTPException(
             status_code=400,
-            detail="Cannot deactivate your own account",
+            detail="Cannot delete your own account",
         )
 
-    success = auth_repo.delete_user(user_id, actor_id=current_user.id)
+    target = auth_repo.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
 
+    if hard and target.supabase_id:
+        try:
+            from core.supabase_client import get_supabase_client
+            client = get_supabase_client()
+            await client.delete_user(target.supabase_id)
+        except Exception as e:
+            logger.warning(
+                "Failed to delete Supabase identity for %s: %s", target.email, e
+            )
+
+    success = auth_repo.delete_user(user_id, actor_id=current_user.id, hard=hard)
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -234,7 +359,7 @@ def delete_user(
     except Exception as e:
         logger.warning("Failed to publish user.deleted event: %s", e)
 
-    return {"success": True, "message": "User deactivated"}
+    return {"success": True, "message": "User removed" if hard else "User deactivated", "hard": hard}
 
 
 @router.get("/{user_id}/permissions")

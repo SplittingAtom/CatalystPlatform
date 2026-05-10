@@ -43,6 +43,8 @@ from api.routes import (
     bi,
     catalog_health,
     collections,
+    compute_admin,
+    compute_ws,
     config,
     config_backup,
     config_v2,
@@ -76,6 +78,7 @@ from api.routes import (
     terminal,
     users,
     views,
+    workspaces,
 )
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
@@ -198,6 +201,9 @@ app.include_router(fusion.router)
 app.include_router(event_hub.router)
 app.include_router(health_monitor.router)
 app.include_router(iceberg_rest.router)
+app.include_router(workspaces.router)
+app.include_router(compute_admin.router)
+app.include_router(compute_ws.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
@@ -347,6 +353,25 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start Event Hub trimmer: {e}")
 
+    # Start Compute reconciler if workspaces are enabled.
+    # Catches dead pods, externally deleted namespaces, and orphan cleanup.
+    try:
+        if is_feature_enabled("workspaces_enabled"):
+            from core.compute.reconciler import start_background_reconciler
+            from api.routes.workspaces import get_repository as _get_compute_repo
+            start_background_reconciler(_get_compute_repo())
+    except Exception as e:
+        logger.warning(f"Failed to start compute reconciler: {e}")
+
+    # Start the scheduled storage-breakdown refresh task (1h default). The
+    # /storage/breakdown endpoint is served from the in-memory cache this
+    # populates, keeping it near-instant for the UI header + breakdown dialog.
+    try:
+        from api.routes.health import start_breakdown_refresh_task
+        start_breakdown_refresh_task()
+    except Exception as e:
+        logger.warning(f"Failed to start storage breakdown refresh task: {e}")
+
     # Start webhook delivery worker if Event Hub is enabled
     try:
         if is_feature_enabled("event_hub_enabled"):
@@ -436,6 +461,20 @@ async def shutdown_event():
         close_event_hub()
     except Exception as e:
         logger.warning(f"Error closing Event Hub: {e}")
+
+    # Stop Compute reconciler (best effort; if it wasn't started, this no-ops).
+    try:
+        from core.compute.reconciler import stop_background_reconciler
+        await stop_background_reconciler()
+    except Exception as e:
+        logger.warning(f"Error stopping compute reconciler: {e}")
+
+    # Stop the storage-breakdown refresh task.
+    try:
+        from api.routes.health import stop_breakdown_refresh_task
+        await stop_breakdown_refresh_task()
+    except Exception as e:
+        logger.warning(f"Error stopping storage breakdown task: {e}")
 
     # Close query thread pool executor
     logger.info("Closing query thread pool executor...")
