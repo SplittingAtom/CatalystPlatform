@@ -12,6 +12,12 @@ import type {
   ContainerActionResponse,
   StackActionResponse,
   ProtectedContainersResponse,
+  K8sNamespaceListResponse,
+  K8sNodeListResponse,
+  K8sDeploymentListResponse,
+  K8sPodListResponse,
+  K8sPodDetails,
+  K8sPodLogsResponse,
 } from "@/types/infrastructure";
 
 import { getAuthToken } from "./client";
@@ -239,5 +245,77 @@ export async function restartStack(
   return fetchInfrastructureApi<StackActionResponse>(
     `/infrastructure/stacks/${encodeURIComponent(stackName)}/restart${query ? `?${query}` : ""}`,
     { method: "POST" }
+  );
+}
+
+// ============================================================================
+// Kubernetes mode
+// ============================================================================
+
+export async function listK8sNamespaces(): Promise<{
+  data?: K8sNamespaceListResponse;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<K8sNamespaceListResponse>("/infrastructure/namespaces");
+}
+
+export async function listK8sNodes(): Promise<{
+  data?: K8sNodeListResponse;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<K8sNodeListResponse>("/infrastructure/nodes");
+}
+
+export async function listK8sDeployments(params?: {
+  namespace?: string;
+}): Promise<{ data?: K8sDeploymentListResponse; error?: string }> {
+  const sp = new URLSearchParams();
+  if (params?.namespace) sp.set("namespace", params.namespace);
+  const query = sp.toString();
+  return fetchInfrastructureApi<K8sDeploymentListResponse>(
+    `/infrastructure/deployments${query ? `?${query}` : ""}`
+  );
+}
+
+export async function listK8sPods(params?: {
+  namespace?: string;
+  status?: string;
+}): Promise<{ data?: K8sPodListResponse; error?: string }> {
+  const sp = new URLSearchParams();
+  if (params?.namespace) sp.set("namespace", params.namespace);
+  if (params?.status) sp.set("status", params.status);
+  const query = sp.toString();
+  return fetchInfrastructureApi<K8sPodListResponse>(
+    `/infrastructure/pods${query ? `?${query}` : ""}`
+  );
+}
+
+export async function getK8sPod(
+  namespace: string,
+  name: string
+): Promise<{ data?: K8sPodDetails; error?: string }> {
+  return fetchInfrastructureApi<K8sPodDetails>(
+    `/infrastructure/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+  );
+}
+
+export async function getK8sPodLogs(
+  namespace: string,
+  name: string,
+  params?: {
+    container?: string;
+    tail?: number;
+    timestamps?: boolean;
+    previous?: boolean;
+  }
+): Promise<{ data?: K8sPodLogsResponse; error?: string }> {
+  const sp = new URLSearchParams();
+  if (params?.container) sp.set("container", params.container);
+  if (params?.tail !== undefined) sp.set("tail", String(params.tail));
+  if (params?.timestamps !== undefined) sp.set("timestamps", String(params.timestamps));
+  if (params?.previous !== undefined) sp.set("previous", String(params.previous));
+  const query = sp.toString();
+  return fetchInfrastructureApi<K8sPodLogsResponse>(
+    `/infrastructure/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs${query ? `?${query}` : ""}`
   );
 }

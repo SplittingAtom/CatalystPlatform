@@ -3,12 +3,129 @@
  */
 
 /**
+ * Active backend for the Infrastructure module. `disabled` means neither
+ * router will accept requests; `docker` and `k8s` are mutually exclusive.
+ */
+export type InfrastructureMode = "disabled" | "docker" | "k8s";
+
+/**
  * Infrastructure module status response.
  */
 export interface InfrastructureStatus {
+  mode: InfrastructureMode;
   enabled: boolean;
   docker_available: boolean;
   docker_version: string | null;
+  k8s_available: boolean;
+  k8s_version: string | null;
+}
+
+// ============================================================================
+// K8s mode types
+// ============================================================================
+
+export interface K8sNamespace {
+  name: string;
+  status: string;
+  age_seconds: number;
+  labels: Record<string, string>;
+}
+
+export interface K8sNamespaceListResponse {
+  namespaces: K8sNamespace[];
+  count: number;
+}
+
+export interface K8sNode {
+  name: string;
+  status: string;
+  roles: string[];
+  age_seconds: number;
+  internal_ip: string | null;
+  kubelet_version: string | null;
+  os_image: string | null;
+  kernel_version: string | null;
+  container_runtime: string | null;
+  capacity_cpu: string | null;
+  capacity_memory: string | null;
+  allocatable_cpu: string | null;
+  allocatable_memory: string | null;
+}
+
+export interface K8sNodeListResponse {
+  nodes: K8sNode[];
+  count: number;
+}
+
+export interface K8sDeployment {
+  name: string;
+  namespace: string;
+  replicas_desired: number;
+  replicas_ready: number;
+  replicas_available: number;
+  replicas_unavailable: number;
+  strategy: string;
+  age_seconds: number;
+  images: string[];
+}
+
+export interface K8sDeploymentListResponse {
+  deployments: K8sDeployment[];
+  count: number;
+}
+
+export interface K8sPodSummary {
+  name: string;
+  namespace: string;
+  status: string;
+  phase: string;
+  ready: string; // "1/1"
+  restart_count: number;
+  age_seconds: number;
+  node: string | null;
+  pod_ip: string | null;
+  containers: number;
+}
+
+export interface K8sPodListResponse {
+  pods: K8sPodSummary[];
+  count: number;
+}
+
+export interface K8sContainerStatus {
+  name: string;
+  image: string;
+  ready: boolean;
+  restart_count: number;
+  state: string;
+  state_reason: string | null;
+}
+
+export interface K8sPodCondition {
+  type: string;
+  status: string;
+  reason: string | null;
+  message: string | null;
+  last_transition: string | null;
+}
+
+export interface K8sPodDetails extends K8sPodSummary {
+  container_statuses: K8sContainerStatus[];
+  init_container_statuses: K8sContainerStatus[];
+  conditions: K8sPodCondition[];
+  labels: Record<string, string>;
+  annotations: Record<string, string>;
+  node_selector: Record<string, string>;
+  qos_class: string | null;
+  start_time: string | null;
+}
+
+export interface K8sPodLogsResponse {
+  namespace: string;
+  pod: string;
+  container: string | null;
+  logs: string;
+  lines: number;
 }
 
 /**
