@@ -550,33 +550,74 @@ class UserApiKeysRepository(BaseRepository):
                         updated_at=role_row["updated_at"],
                     )
 
-            # Get group permissions
+            # Get the groups the user belongs to, including each group's
+            # assigned role (members inherit the group role's permissions).
             cursor.execute(
                 """
-                SELECT g.id, g.name, g.description, g.created_at
+                SELECT g.id, g.name, g.description, g.role_id, g.created_at
                 FROM public.groups g
                 JOIN public.user_groups ug ON ug.group_id = g.id
                 WHERE ug.user_id = %s
                 """,
                 (str(owner_user_id),),
             )
-            groups = [
-                GroupSummary(
-                    id=g["id"],
-                    name=g["name"],
-                    description=g["description"],
-                    created_at=g["created_at"],
-                )
-                for g in cursor.fetchall()
-            ]
+            group_rows = cursor.fetchall()
 
-            group_permissions: list[list[Permission]] = []
-            for group in groups:
+            groups: list[GroupSummary] = []
+            group_roles: list[Optional[Role]] = []
+            group_override_permissions: list[list[Permission]] = []
+
+            for g in group_rows:
+                groups.append(
+                    GroupSummary(
+                        id=g["id"],
+                        name=g["name"],
+                        description=g["description"],
+                        created_at=g["created_at"],
+                    )
+                )
+
+                # The group's assigned role and its permissions (primary GBAC
+                # mechanism). May be None if the group has no role.
+                group_role: Optional[Role] = None
+                if g["role_id"]:
+                    cursor.execute(
+                        """
+                        SELECT r.id, r.name, r.description, r.is_default,
+                               r.created_at, r.updated_at
+                        FROM public.roles r WHERE r.id = %s
+                        """,
+                        (str(g["role_id"]),),
+                    )
+                    group_role_row = cursor.fetchone()
+                    if group_role_row:
+                        cursor.execute(
+                            "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
+                            (str(g["role_id"]),),
+                        )
+                        group_role = Role(
+                            id=group_role_row["id"],
+                            name=group_role_row["name"],
+                            description=group_role_row["description"],
+                            is_default=group_role_row["is_default"],
+                            permissions=[
+                                Permission(
+                                    module=Module(r["module"]),
+                                    access=AccessLevel(r["access"]),
+                                )
+                                for r in cursor.fetchall()
+                            ],
+                            created_at=group_role_row["created_at"],
+                            updated_at=group_role_row["updated_at"],
+                        )
+                group_roles.append(group_role)
+
+                # Group-specific permission overrides.
                 cursor.execute(
                     "SELECT module, access FROM public.group_permissions WHERE group_id = %s",
-                    (str(group.id),),
+                    (str(g["id"]),),
                 )
-                group_permissions.append(
+                group_override_permissions.append(
                     [
                         Permission(
                             module=Module(r["module"]), access=AccessLevel(r["access"])
@@ -585,15 +626,17 @@ class UserApiKeysRepository(BaseRepository):
                     ]
                 )
 
-            # Calculate effective permissions
-            # IMPORTANT: Personal keys are NEVER super admin
+            # Calculate effective permissions (GBAC model).
+            # IMPORTANT: Personal keys are NEVER super admin.
             effective_permissions = calculate_effective_permissions(
-                role_permissions,
-                group_permissions,
+                user_role_permissions=role_permissions,
+                group_roles=group_roles,
+                group_override_permissions=group_override_permissions,
                 is_super_admin=False,  # Never super admin for personal keys
             )
 
-            # IMPORTANT: Always exclude user_management for personal keys
+            # IMPORTANT: Always exclude user_management for personal keys.
+            # All other modules are preserved from the calculated matrix.
             effective_permissions = PermissionMatrix(
                 catalog=effective_permissions.catalog,
                 ingestion=effective_permissions.ingestion,
@@ -604,6 +647,9 @@ class UserApiKeysRepository(BaseRepository):
                 scheduler=effective_permissions.scheduler,
                 configurations=effective_permissions.configurations,
                 user_management=AccessLevel.NONE,  # Always excluded
+                shield=effective_permissions.shield,
+                workspaces=effective_permissions.workspaces,
+                compute=effective_permissions.compute,
             )
 
             return CurrentUser(
