@@ -147,9 +147,17 @@ export class CatalystClient {
       "Content-Type": "application/json",
       ...(init.headers as Record<string, string> | undefined),
     };
-    // Only attach auth if the caller hasn't already set it.
-    if (token && !("Authorization" in headers)) {
-      headers["Authorization"] = `Bearer ${token}`;
+    // Attach auth, unless the caller already set a credential header.
+    // IMPORTANT: API keys (pk_live_/sk_live_) go in the `X-API-Key` header;
+    // the server only reads JWTs from `Authorization: Bearer`. Sending an
+    // API key as a Bearer token returns 401.
+    const hasAuth = "Authorization" in headers || "X-API-Key" in headers;
+    if (token && !hasAuth) {
+      if (token.startsWith("pk_live_") || token.startsWith("sk_live_")) {
+        headers["X-API-Key"] = token;
+      } else {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
     }
 
     let res: Response;

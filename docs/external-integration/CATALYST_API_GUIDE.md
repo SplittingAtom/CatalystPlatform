@@ -57,17 +57,17 @@ Best practice: probe `GET /auth/status` on startup (it's public) to learn whethe
 
 | Type | Header | Token shape | Best for |
 |------|--------|-------------|----------|
-| **Personal API key** | `Authorization: Bearer pk_live_…` or `X-API-Key: pk_live_…` | `pk_live_…` | **← Recommended for an extension.** Self-service, user-generated, 1–30 day expiry. |
-| **Service account key** | `Authorization: Bearer sk_live_…` or `X-API-Key: sk_live_…` | `sk_live_…` | Shared/system integrations. |
+| **Personal API key** | `X-API-Key: pk_live_…` | `pk_live_…` | **← Recommended for an extension.** Self-service, user-generated, 1–30 day expiry. |
+| **Service account key** | `X-API-Key: sk_live_…` | `sk_live_…` | Shared/system integrations. |
 | **User JWT** | `Authorization: Bearer <jwt>` | Supabase GoTrue JWT | Full interactive login flow (heavier — needs token refresh). |
+
+> ⚠️ **API keys must use the `X-API-Key` header — NOT `Authorization: Bearer`.** The server reads API keys only from `X-API-Key` (`extract_api_key` in `api/middleware/auth.py`); the `Authorization: Bearer` header is reserved for JWTs. Sending a `pk_live_`/`sk_live_` key as a Bearer token returns `401` (verified against the live API). This applies to both personal and service-account keys.
 
 **Recommendation:** Use **personal API keys**. A user creates one in the Catalyst UI (My Settings → API Keys) and pastes it into the extension settings (store it with VS Code `SecretStorage`, never in plain settings). Send it as:
 
 ```http
-Authorization: Bearer pk_live_xxxxxxxxxxxx
+X-API-Key: pk_live_xxxxxxxxxxxx
 ```
-
-Both header styles work (`Authorization: Bearer` and `X-API-Key`); prefer `Authorization: Bearer` for consistency with the rest of the API.
 
 ### 3.2 Public endpoints (no auth, even when `auth_enabled` is on)
 
@@ -90,7 +90,12 @@ async function callCatalyst<T>(path: string, init: RequestInit = {}): Promise<T>
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string>),
   };
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  // API keys go in X-API-Key; only JWTs use Authorization: Bearer.
+  if (token?.startsWith("pk_live_") || token?.startsWith("sk_live_")) {
+    headers["X-API-Key"] = token;
+  } else if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
@@ -258,7 +263,7 @@ Store the user's API key in VS Code **`SecretStorage`**, never in `settings.json
 2. ✅ Generate a typed client (`openapi-typescript` or `@hey-api/openapi-ts`).
 3. ✅ Add settings: `catalyst.apiUrl` (string) + API key in `SecretStorage`.
 4. ✅ On activation, call `GET /auth/status`; only require a key if auth is on.
-5. ✅ Inject `Authorization: Bearer <pk_live_…>` on every request.
+5. ✅ Inject the credential on every request — `X-API-Key: <pk_live_…>` for API keys (NOT Bearer), `Authorization: Bearer <jwt>` for JWTs.
 6. ✅ Decode the columnar response envelope (§5) when rendering data.
 7. ✅ Distinguish `401` (credential) vs `403` (permission) in error UX.
 8. ✅ Never persist secrets in plain settings; never disable auth.
