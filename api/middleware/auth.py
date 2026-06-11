@@ -26,19 +26,11 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/ingestion": "ingestion",
     "/ingest": "ingestion",
     "/upload": "ingestion",
-    "/polars": "wrangling",
-    "/wrangling": "wrangling",
     "/query-history": "query_history",
     "/query": "query",
-    "/bi": "bi",
-    "/dashboards": "bi",
-    "/charts": "bi",
-    "/analytics": "bi",  # Analytics module uses BI permissions
-    "/collections": "bi",  # Collections module uses BI permissions
     "/logs": "logs",
     "/scheduler": "scheduler",
     "/jobs": "scheduler",
-    "/functions": "functions",
     "/gists": "gists",
     "/reactors": "reactors",
     "/config": "configurations",
@@ -87,9 +79,7 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
     permissions_dict = {
         "catalog": AccessLevel.NONE,
         "ingestion": AccessLevel.NONE,
-        "wrangling": AccessLevel.NONE,
         "query": AccessLevel.NONE,
-        "bi": AccessLevel.NONE,
         "logs": AccessLevel.NONE,
         "scheduler": AccessLevel.NONE,
         "configurations": AccessLevel.NONE,
@@ -165,10 +155,8 @@ PUBLIC_ENDPOINTS = {
     "/infrastructure/status",  # Status check is public (no auth required)
 }
 
-# Prefixes for public share links (analytics module)
-PUBLIC_SHARE_PREFIXES = [
-    "/analytics/share/",  # Public share link access
-]
+# Prefixes for public share links
+PUBLIC_SHARE_PREFIXES: list[str] = []
 
 # Prefixes that are public
 PUBLIC_PREFIXES = [

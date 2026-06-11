@@ -84,16 +84,6 @@ def require_ingestion_contributor(request: Request) -> CurrentUser:
     return require_access(Module.INGESTION, AccessLevel.CONTRIBUTOR)(request)
 
 
-def require_wrangling_reader(request: Request) -> CurrentUser:
-    """Requires reader access to wrangling module."""
-    return require_access(Module.WRANGLING, AccessLevel.READER)(request)
-
-
-def require_wrangling_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to wrangling module."""
-    return require_access(Module.WRANGLING, AccessLevel.CONTRIBUTOR)(request)
-
-
 def require_query_reader(request: Request) -> CurrentUser:
     """Requires reader access to query module."""
     return require_access(Module.QUERY, AccessLevel.READER)(request)
@@ -102,16 +92,6 @@ def require_query_reader(request: Request) -> CurrentUser:
 def require_query_contributor(request: Request) -> CurrentUser:
     """Requires contributor access to query module."""
     return require_access(Module.QUERY, AccessLevel.CONTRIBUTOR)(request)
-
-
-def require_bi_reader(request: Request) -> CurrentUser:
-    """Requires reader access to BI module."""
-    return require_access(Module.BI, AccessLevel.READER)(request)
-
-
-def require_bi_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to BI module."""
-    return require_access(Module.BI, AccessLevel.CONTRIBUTOR)(request)
 
 
 def require_logs_reader(request: Request) -> CurrentUser:

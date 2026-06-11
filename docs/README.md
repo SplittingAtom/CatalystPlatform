@@ -36,10 +36,8 @@ Welcome to the Catalyst documentation.
 ### Features
 - [Iceberg Tables](iceberg.md) - Partitioning, time travel, schema evolution, row-level operations
 - [Ingestion](ingestion.md) - Upload and import data files
-- [Wrangling](wrangling.md) - Data transformation pipeline
 - [Query](query.md) - SQL query interface and visual builder
 - [Views](views.md) - Saved SQL queries as reusable views
-- [Functions](functions.md) - Python functions for data processing
 - [Terminal](terminal-spec.md) - Browser-based terminal with Claude CLI
 - [Logs](logs.md) - Application log viewer
 - [Catalog Health](catalog-health.md) - Health checks, issue tracking, and auto-repair
@@ -68,10 +66,8 @@ Welcome to the Catalyst documentation.
 |---------|-------------|
 | **Iceberg Tables** | Partitioning, time travel, schema evolution, row-level operations |
 | **Ingestion** | Upload CSV, JSON, Parquet files to Iceberg tables |
-| **Wrangling** | Filter, sort, select, rename, drop columns with Polars |
 | **Query** | Visual query builder and SQL editor with DuckDB |
 | **Views** | Saved SQL queries with versioning, collaboration, and tagging |
-| **Functions** | Python functions with playground mode for data processing |
 | **Storage** | Multi-bucket S3 management with tier-based routing and file browser |
 | **Terminal** | Browser-based shell with Claude CLI for AI-assisted data operations |
 | **Logs** | Real-time API, UI, and Workload log viewer |

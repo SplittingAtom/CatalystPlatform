@@ -56,7 +56,7 @@
 | PVC | Size | Longhorn Replicas | Purpose |
 |-----|------|-------------------|---------|
 | data-postgres-0 | 5Gi | 2 | Iceberg catalog metadata |
-| data-supabase-db-0 | 10Gi | 2 | Application data (auth, config, BI, gists, etc.) |
+| data-supabase-db-0 | 10Gi | 2 | Application data (auth, config, gists, etc.) |
 | data-valkey-0 | 2Gi | 2 | Rate limiting, sessions, cache (AOF + RDB) |
 | data-prometheus-0 | 15Gi | 1 | Metrics time-series (15d retention, rebuildable) |
 | alertmanager-data | 1Gi | 1 | Alert state (transient) |

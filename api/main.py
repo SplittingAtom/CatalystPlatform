@@ -53,14 +53,11 @@ def load_env_file():
 load_env_file()
 
 from api.routes import (
-    analytics,
     api_keys,
     arrow_export,
     audit,
     auth,
-    bi,
     catalog_health,
-    collections,
     compute_admin,
     compute_ws,
     config,
@@ -69,10 +66,8 @@ from api.routes import (
     data,
     data_policies,
     databases,
-    domains,
     endpoint_security,
     event_hub,
-    functions,
     health_monitor,
     fusion,
     gists,
@@ -84,7 +79,6 @@ from api.routes import (
     ingestion,
     metrics,
     namespaces,
-    polars,
     query,
     query_history,
     reactors,
@@ -172,8 +166,6 @@ def get_catalog() -> Catalog:
         query.set_catalog(_catalog)
         arrow_export.set_catalog(_catalog)
         data.set_catalog(_catalog)
-        polars.set_catalog(_catalog)
-        bi.set_catalog(_catalog)
         fusion.set_catalog(_catalog)
     return _catalog
 
@@ -197,18 +189,12 @@ app.include_router(ingestion.router)
 app.include_router(query.router)
 app.include_router(arrow_export.router)
 app.include_router(data.router)
-app.include_router(polars.router)
-app.include_router(bi.router)
 app.include_router(gists.router)
 app.include_router(views.router)
-app.include_router(domains.router)
-app.include_router(functions.router)
 app.include_router(storage.router)
 app.include_router(databases.router)
 app.include_router(scheduler.router)
 app.include_router(reactors.router)
-app.include_router(analytics.router)
-app.include_router(collections.router)
 app.include_router(audit.router)
 app.include_router(catalog_health.router)
 app.include_router(table_maintenance.router)

@@ -30,6 +30,23 @@ from models.auth import (
 logger = logging.getLogger(__name__)
 
 
+def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
+    """Convert permission rows to Permission models.
+
+    Skips rows referencing modules that no longer exist (stale
+    permissions left behind by removed modules).
+    """
+    permissions: list[Permission] = []
+    for row in rows:
+        try:
+            permissions.append(
+                Permission(module=Module(row["module"]), access=AccessLevel(row["access"]))
+            )
+        except ValueError:
+            logger.warning("Skipping permission for unknown module: %s", row["module"])
+    return permissions
+
+
 class UserApiKeysRepository(BaseRepository):
     """Repository for personal API key CRUD operations."""
 
@@ -534,12 +551,7 @@ class UserApiKeysRepository(BaseRepository):
                         "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
                         (str(user_row["role_id"]),),
                     )
-                    role_permissions = [
-                        Permission(
-                            module=Module(r["module"]), access=AccessLevel(r["access"])
-                        )
-                        for r in cursor.fetchall()
-                    ]
+                    role_permissions = _rows_to_permissions(cursor.fetchall())
                     role = Role(
                         id=role_row["id"],
                         name=role_row["name"],
@@ -600,13 +612,7 @@ class UserApiKeysRepository(BaseRepository):
                             name=group_role_row["name"],
                             description=group_role_row["description"],
                             is_default=group_role_row["is_default"],
-                            permissions=[
-                                Permission(
-                                    module=Module(r["module"]),
-                                    access=AccessLevel(r["access"]),
-                                )
-                                for r in cursor.fetchall()
-                            ],
+                            permissions=_rows_to_permissions(cursor.fetchall()),
                             created_at=group_role_row["created_at"],
                             updated_at=group_role_row["updated_at"],
                         )
@@ -617,14 +623,7 @@ class UserApiKeysRepository(BaseRepository):
                     "SELECT module, access FROM public.group_permissions WHERE group_id = %s",
                     (str(g["id"]),),
                 )
-                group_override_permissions.append(
-                    [
-                        Permission(
-                            module=Module(r["module"]), access=AccessLevel(r["access"])
-                        )
-                        for r in cursor.fetchall()
-                    ]
-                )
+                group_override_permissions.append(_rows_to_permissions(cursor.fetchall()))
 
             # Calculate effective permissions (GBAC model).
             # IMPORTANT: Personal keys are NEVER super admin.
@@ -640,9 +639,7 @@ class UserApiKeysRepository(BaseRepository):
             effective_permissions = PermissionMatrix(
                 catalog=effective_permissions.catalog,
                 ingestion=effective_permissions.ingestion,
-                wrangling=effective_permissions.wrangling,
                 query=effective_permissions.query,
-                bi=effective_permissions.bi,
                 logs=effective_permissions.logs,
                 scheduler=effective_permissions.scheduler,
                 configurations=effective_permissions.configurations,

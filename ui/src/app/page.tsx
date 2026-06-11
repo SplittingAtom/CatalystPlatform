@@ -4,16 +4,13 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
-  BarChart3,
   Calendar,
   Code,
   Cpu,
   Database,
   FileText,
-  FunctionSquare,
   HardDrive,
   LogOut,
-  Network,
   Search,
   Server,
   Settings,
@@ -23,7 +20,6 @@ import {
   User,
   Users,
 } from "lucide-react";
-import { LassoIcon } from "@/components/icons/lasso-icon";
 import { AppMenu } from "@/components/app-menu";
 import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/terminal";
 import { EventHubProvider, NotificationBell, ActivityFeedPanel } from "@/components/event-hub";
@@ -59,24 +55,9 @@ const IngestionTab = dynamic(
   { loading: () => <TabSkeleton type="cards" /> }
 );
 
-const WranglingTab = dynamic(
-  () => import("@/components/wrangling/wrangling-tab").then(m => ({ default: m.WranglingTab })),
-  { loading: () => <TabSkeleton type="pipeline" /> }
-);
-
 const QueryTab = dynamic(
   () => import("@/components/query/query-tab").then(m => ({ default: m.QueryTab })),
   { ssr: false, loading: () => <TabSkeleton type="query" /> }
-);
-
-const BiTab = dynamic(
-  () => import("@/components/bi/bi-tab").then(m => ({ default: m.BiTab })),
-  { ssr: false, loading: () => <TabSkeleton type="cards" /> }
-);
-
-const FunctionsTab = dynamic(
-  () => import("@/components/functions").then(m => ({ default: m.FunctionsTab })),
-  { ssr: false, loading: () => <TabSkeleton type="editor" /> }
 );
 
 const WorkspacesTab = dynamic(
@@ -97,18 +78,14 @@ const SchedulerTab = dynamic(
 import { STORAGE_KEYS, INTERVALS, LIMITS } from "@/lib/constants";
 
 const STORAGE_KEY = STORAGE_KEYS.ACTIVE_TAB;
-const VALID_TABS = ["home", "catalog", "ingestion", "wrangling", "query", "bi", "functions", "workspaces", "logs", "scheduler"];
+const VALID_TABS = ["home", "catalog", "ingestion", "query", "workspaces", "logs", "scheduler"];
 
 // Map of tab names to required modules (home is always accessible)
-// Note: "functions" uses "query" permission as it's a developer/data engineer feature
 const TAB_MODULES: Record<string, Module | null> = {
   home: null, // Always accessible
   catalog: "catalog",
   ingestion: "ingestion",
-  wrangling: "wrangling",
   query: "query",
-  bi: "bi",
-  functions: "query", // Functions use query permissions
   workspaces: "workspaces",
   logs: "logs",
   scheduler: "scheduler",
@@ -248,7 +225,7 @@ export default function Home() {
   }, []);
 
   // Count workload tabs that are accessible
-  const workloadTabCount = ["ingestion", "wrangling", "query", "bi", "functions", "workspaces"].filter(
+  const workloadTabCount = ["ingestion", "query", "workspaces"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
@@ -307,28 +284,10 @@ export default function Home() {
                     <span className="hidden lg:inline">Ingestion</span>
                   </TabsTrigger>
                 )}
-                {canRead("wrangling") && (
-                  <TabsTrigger value="wrangling" className="flex items-center gap-2">
-                    <LassoIcon className="h-4 w-4" />
-                    <span className="hidden lg:inline">Wrangling</span>
-                  </TabsTrigger>
-                )}
                 {canRead("query") && (
                   <TabsTrigger value="query" className="flex items-center gap-2">
                     <Search className="h-4 w-4" />
                     <span className="hidden lg:inline">Query</span>
-                  </TabsTrigger>
-                )}
-                {canRead("bi") && (
-                  <TabsTrigger value="bi" className="flex items-center gap-2">
-                    <BarChart3 className="h-4 w-4" />
-                    <span className="hidden lg:inline">Insights</span>
-                  </TabsTrigger>
-                )}
-                {canRead("query") && (
-                  <TabsTrigger value="functions" className="flex items-center gap-2">
-                    <FunctionSquare className="h-4 w-4" />
-                    <span className="hidden lg:inline">Functions</span>
                   </TabsTrigger>
                 )}
                 {canRead("workspaces") && (
@@ -425,10 +384,6 @@ export default function Home() {
                     <Code className="mr-2 h-4 w-4" />
                     My Gists
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => router.push("/domains")}>
-                    <Network className="mr-2 h-4 w-4" />
-                    Domain Modeling
-                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => router.push("/settings")}>
                     <Settings className="mr-2 h-4 w-4" />
                     Settings
@@ -508,34 +463,10 @@ export default function Home() {
           </TabsContent>
         )}
 
-        {canRead("wrangling") && (
-          <TabsContent value="wrangling" className="h-full overflow-hidden mt-0">
-            <ErrorBoundary name="Wrangling">
-              <WranglingTab />
-            </ErrorBoundary>
-          </TabsContent>
-        )}
-
         {canRead("query") && (
           <TabsContent value="query" className="h-full overflow-hidden mt-0">
             <ErrorBoundary name="Query">
               <QueryTab initialSql={queryInitSql} onInitialSqlConsumed={() => setQueryInitSql(null)} />
-            </ErrorBoundary>
-          </TabsContent>
-        )}
-
-        {canRead("bi") && (
-          <TabsContent value="bi" className="h-full overflow-hidden mt-0">
-            <ErrorBoundary name="Insights">
-              <BiTab />
-            </ErrorBoundary>
-          </TabsContent>
-        )}
-
-        {canRead("query") && (
-          <TabsContent value="functions" className="h-full overflow-hidden mt-0">
-            <ErrorBoundary name="Functions">
-              <FunctionsTab />
             </ErrorBoundary>
           </TabsContent>
         )}

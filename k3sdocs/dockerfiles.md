@@ -26,7 +26,7 @@ Runtime stage: python:3.11-slim-bookworm
 - `cryptography` — used by `core/catalog_backup.py` (Fernet encryption)
 - `websockets` — used by the terminal proxy
 - `numpy` — used by data processing code
-- `pandas` — used by wrangling operations
+- `pandas` — available for scheduler script jobs
 
 ## New: UI Dockerfile (`ui/Dockerfile`)
 

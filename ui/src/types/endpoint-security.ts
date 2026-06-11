@@ -84,22 +84,10 @@ export const MODULE_METADATA: Record<string, ModuleMetadata> = {
     icon: "Upload",
     isProtected: false,
   },
-  wrangling: {
-    label: "Wrangling",
-    description: "Transform and clean data with visual pipelines",
-    icon: "Workflow",
-    isProtected: false,
-  },
   query: {
     label: "Query",
     description: "Execute SQL queries against the data lake",
     icon: "Search",
-    isProtected: false,
-  },
-  bi: {
-    label: "Insights",
-    description: "Create dashboards and visualizations",
-    icon: "BarChart3",
     isProtected: false,
   },
   logs: {
@@ -112,12 +100,6 @@ export const MODULE_METADATA: Record<string, ModuleMetadata> = {
     label: "Scheduler",
     description: "Schedule and manage data jobs",
     icon: "Clock",
-    isProtected: false,
-  },
-  functions: {
-    label: "Functions",
-    description: "Execute Python functions on data",
-    icon: "Code",
     isProtected: false,
   },
   gists: {

@@ -21,14 +21,11 @@ PROTECTED_MODULES: set[str] = {"configurations", "user_management"}
 ALL_MODULES: list[str] = [
     "catalog",
     "ingestion",
-    "wrangling",
     "query",
-    "bi",
     "logs",
     "scheduler",
     "configurations",
     "user_management",
-    "functions",
     "gists",
 ]
 

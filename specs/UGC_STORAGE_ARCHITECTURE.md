@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-This document outlines the architecture for storing and securing user-generated content (UGC) in the Catalyst AI Datalake, including saved queries, wrangling pipelines, visual query states, and generated code. The recommended approach uses PostgreSQL JSONB for content under 100KB with S3 for larger files, secured by a defense-in-depth model combining API-level authorization with PostgreSQL Row-Level Security (RLS).
+This document outlines the architecture for storing and securing user-generated content (UGC) in the Catalyst AI Datalake, including saved queries, visual query states, and generated code. The recommended approach uses PostgreSQL JSONB for content under 100KB with S3 for larger files, secured by a defense-in-depth model combining API-level authorization with PostgreSQL Row-Level Security (RLS).
 
 ---
 
@@ -33,13 +33,9 @@ This document outlines the architecture for storing and securing user-generated 
 
 | Content Type | Current Storage | Location | Issues |
 |--------------|-----------------|----------|--------|
-| BI Dashboards | PostgreSQL JSONB | `bi_dashboards` table | Anonymous session IDs, no user linkage |
-| BI Charts | PostgreSQL JSONB | `bi_charts` table | Tied to dashboard ownership |
 | Saved Queries | Browser localStorage | `catalyst-saved-queries` | Lost on device change, no sync |
 | Query History | Browser localStorage | `catalyst-query-history` | Client-only, max 100 items |
 | Visual Query State | React state (memory) | Not persisted | Session only |
-| Wrangling Sessions | In-memory Python | `SessionManager` class | 30-minute TTL, no persistence |
-| Generated Polars Code | Not stored | Generated on-demand | Ephemeral |
 | App Config | PostgreSQL JSONB | `app_config` table | Working well, versioned |
 
 ### 1.2 Identified Gaps
@@ -48,8 +44,6 @@ This document outlines the architecture for storing and securing user-generated 
 |-----|--------|----------|
 | Saved queries not synced | Lost on browser/device change | High |
 | Visual query state ephemeral | Cannot save/share complex joins | High |
-| Wrangling pipelines not persisted | Repeated work, no automation | High |
-| BI dashboards use anonymous IDs | No true user ownership | Medium |
 | No sharing mechanism | Single-user only | Medium |
 | localStorage size limits (~5MB) | Data loss at scale | Low |
 | No notebook storage | Future feature blocked | Low |
@@ -63,9 +57,6 @@ This document outlines the architecture for storing and securing user-generated 
 | Type | Typical Size | Versioning Need | Search Need |
 |------|--------------|-----------------|-------------|
 | Saved queries (SQL + visual state) | 1-50 KB | Yes (history) | Full-text on SQL |
-| Dashboard configurations | 5-100 KB | Yes (rollback) | Name, description |
-| Chart definitions | 1-20 KB | Via dashboard | Name |
-| Wrangling pipelines | 5-100 KB | Yes | Source table, operations |
 | Visual query builder state | 10-50 KB | Via saved query | Tables, joins |
 
 ### 2.2 Code Content
@@ -73,7 +64,6 @@ This document outlines the architecture for storing and securing user-generated 
 | Type | Typical Size | Execution Risk | Storage Need |
 |------|--------------|----------------|--------------|
 | Generated Polars code | 1-10 KB | Display only | Optional |
-| SQL queries in charts | 0.5-5 KB | Validated execution | Required |
 | Custom ETL scripts (future) | 1-50 KB | Sandboxed execution | Required |
 | Notebook cells (future) | Variable | Sandboxed execution | S3 |
 
@@ -98,7 +88,7 @@ This document outlines the architecture for storing and securing user-generated 
 ```
 
 **Pros:**
-- Already proven with BI dashboards
+- Already proven with the `app_config` table
 - ACID transactions for consistency
 - Rich querying with JSONB operators (`@>`, `?`, `->`)
 - GIN indexes for fast JSON path queries
@@ -111,7 +101,7 @@ This document outlines the architecture for storing and securing user-generated 
 - No real-time collaboration primitives
 - Version history grows table size
 
-**Best For:** Saved queries, visual query state, dashboard configs, wrangling pipelines
+**Best For:** Saved queries, visual query state
 
 ### 3.2 Option B: S3 + PostgreSQL Index (For large files)
 
@@ -135,7 +125,7 @@ This document outlines the architecture for storing and securing user-generated 
 - No transactional consistency across DB and S3
 - Higher latency for small objects
 
-**Best For:** Notebooks (>1MB), large exports, archived pipelines
+**Best For:** Notebooks (>1MB), large exports
 
 ### 3.3 Option C: MongoDB (Not Recommended)
 
@@ -152,7 +142,7 @@ This document outlines the architecture for storing and securing user-generated 
 - Poor for frequent small updates
 - Merge conflicts require resolution logic
 
-**Potential Future Use:** Production pipeline versioning, CI/CD integration
+**Potential Future Use:** CI/CD integration
 
 ---
 
@@ -179,8 +169,6 @@ This document outlines the architecture for storing and securing user-generated 
 │                 │      │                 │      │                 │
 │ • Saved queries │      │ • Notebooks     │      │ • Polars code   │
 │ • Visual state  │      │ • Large exports │      │ • Custom ETL    │
-│ • Dashboard cfg │      │                 │      │                 │
-│ • Wrangling ops │      │                 │      │                 │
 └────────┬────────┘      └────────┬────────┘      └────────┬────────┘
          │                        │                        │
          ▼                        ▼                        ▼
@@ -196,9 +184,7 @@ This document outlines the architecture for storing and securing user-generated 
 |--------------|-----------------|------------|--------|
 | Saved Queries | PostgreSQL JSONB | Table-level snapshots | Full-text on SQL |
 | Visual Query State | PostgreSQL JSONB | Via saved query | JSONB path queries |
-| Wrangling Pipelines | PostgreSQL JSONB | Table-level snapshots | Full-text |
 | Generated Code | PostgreSQL TEXT | Table-level | Full-text |
-| Dashboard Configs | PostgreSQL JSONB (existing) | Table-level | Full-text |
 | Notebooks (future) | S3 + PostgreSQL index | S3 versioning | PostgreSQL FTS |
 
 ---
@@ -312,9 +298,7 @@ All stored SQL queries are validated before storage and execution:
 
 | Content | Execution Model | Risk Mitigation |
 |---------|-----------------|-----------------|
-| SQL in charts | Executed via DuckDB | Validated, table references checked |
 | Generated Polars code | **Display only**, never `exec()` | User downloads and runs locally |
-| Wrangling operations | Whitelist of allowed ops | `ALLOWED_OPERATIONS` enum |
 | Notebooks (future) | Sandboxed kernel | Resource limits, network isolation |
 
 ### 5.7 Audit Logging
@@ -323,7 +307,7 @@ Every UGC access attempt is logged:
 
 | Field | Purpose |
 |-------|---------|
-| `content_type` | dashboard, query, pipeline |
+| `content_type` | query |
 | `content_id` | UUID of content |
 | `event_type` | created, viewed, executed, edited, deleted, shared, access_denied |
 | `user_id` | Acting user |
@@ -394,42 +378,13 @@ CREATE TABLE saved_query_versions (
 );
 
 -- ============================================
--- WRANGLING PIPELINES
--- ============================================
-CREATE TABLE wrangling_pipelines (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(255) NOT NULL,
-    description TEXT,
-
-    -- Pipeline definition
-    source_table VARCHAR(500),
-    operations JSONB NOT NULL,  -- Array of WranglingOperation
-    generated_code TEXT,
-
-    -- Ownership & Security
-    owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    visibility visibility_level NOT NULL DEFAULT 'private',
-
-    -- Validation
-    is_validated BOOLEAN DEFAULT FALSE,
-    validated_at TIMESTAMPTZ,
-
-    -- Metadata
-    is_template BOOLEAN DEFAULT FALSE,
-    last_executed_at TIMESTAMPTZ,
-    execution_count INTEGER DEFAULT 0,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- ============================================
 -- CONTENT SHARES
 -- ============================================
 CREATE TABLE content_shares (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
     -- Content reference (polymorphic)
-    content_type VARCHAR(50) NOT NULL,  -- 'dashboard', 'query', 'pipeline'
+    content_type VARCHAR(50) NOT NULL,  -- 'query'
     content_id UUID NOT NULL,
 
     -- Share target (exactly one must be set)
@@ -477,9 +432,6 @@ CREATE INDEX idx_saved_queries_visibility ON saved_queries(visibility);
 CREATE INDEX idx_saved_queries_folder ON saved_queries(owner_user_id, folder);
 CREATE INDEX idx_saved_queries_tags ON saved_queries USING GIN(tags);
 
-CREATE INDEX idx_wrangling_pipelines_owner ON wrangling_pipelines(owner_user_id);
-CREATE INDEX idx_wrangling_pipelines_source ON wrangling_pipelines(source_table);
-
 CREATE INDEX idx_content_shares_content ON content_shares(content_type, content_id);
 CREATE INDEX idx_content_shares_user ON content_shares(shared_with_user_id);
 CREATE INDEX idx_content_shares_group ON content_shares(shared_with_group_id);
@@ -493,7 +445,6 @@ CREATE INDEX idx_ugc_audit_user ON ugc_audit_log(user_id, created_at DESC);
 ```sql
 -- Enable RLS
 ALTER TABLE saved_queries ENABLE ROW LEVEL SECURITY;
-ALTER TABLE wrangling_pipelines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE content_shares ENABLE ROW LEVEL SECURITY;
 
 -- Helper function to get current user from session
@@ -536,21 +487,6 @@ CREATE POLICY saved_queries_delete ON saved_queries
     );
 ```
 
-### 6.3 Updates to Existing Tables
-
-```sql
--- Add proper user linkage to bi_dashboards
-ALTER TABLE bi_dashboards
-    ADD COLUMN owner_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    ADD COLUMN visibility visibility_level NOT NULL DEFAULT 'private',
-    ADD COLUMN created_by_session VARCHAR(255);
-
--- Migrate existing anonymous data
-UPDATE bi_dashboards
-SET created_by_session = owner_id
-WHERE owner_id LIKE 'anon:%';
-```
-
 ---
 
 ## 7. API Design
@@ -568,14 +504,6 @@ WHERE owner_id LIKE 'anon:%';
 | GET | `/ugc/queries/{id}/versions` | Get version history |
 | POST | `/ugc/queries/{id}/versions/{v}/restore` | Restore version |
 | POST | `/ugc/queries/{id}/execute` | Execute query |
-| **Wrangling Pipelines** | | |
-| GET | `/ugc/pipelines` | List user's pipelines |
-| POST | `/ugc/pipelines` | Create pipeline |
-| GET | `/ugc/pipelines/{id}` | Get pipeline |
-| PUT | `/ugc/pipelines/{id}` | Update pipeline |
-| DELETE | `/ugc/pipelines/{id}` | Delete pipeline |
-| POST | `/ugc/pipelines/{id}/execute` | Execute pipeline |
-| POST | `/ugc/pipelines/{id}/code` | Generate code |
 | **Sharing** | | |
 | GET | `/ugc/{type}/{id}/shares` | List shares |
 | POST | `/ugc/{type}/{id}/shares` | Create share |
@@ -631,7 +559,6 @@ class ShareCreate(BaseModel):
 |------|----------|--------------|
 | Create database migration script | High | None |
 | Implement `saved_queries` table | High | Migration |
-| Implement `wrangling_pipelines` table | High | Migration |
 | Implement `content_shares` table | High | Migration |
 | Create UGC audit log table | Medium | Migration |
 
@@ -662,7 +589,6 @@ class ShareCreate(BaseModel):
 | Update `saved-queries.tsx` to use API | High | Phase 2 |
 | Add localStorage migration prompt | Medium | API integration |
 | Update visual query builder state persistence | High | Phase 2 |
-| Add wrangling pipeline save UI | Medium | Phase 2 |
 | Implement sharing UI | Medium | Sharing endpoints |
 
 ### Phase 5: Testing & Validation (Week 5-6)
@@ -688,14 +614,7 @@ class ShareCreate(BaseModel):
 5. **Cleanup**: Clear localStorage after successful migration
 6. **Fallback**: Keep localStorage as read-only backup for 30 days
 
-### 9.2 Anonymous BI Dashboards
-
-1. **Add columns**: `owner_user_id`, `visibility`, `created_by_session`
-2. **Preserve sessions**: Copy `owner_id` to `created_by_session`
-3. **Claim flow**: Authenticated users can claim dashboards matching their session
-4. **Orphan handling**: Dashboards unclaimed after 90 days marked for deletion
-
-### 9.3 Rollback Plan
+### 9.2 Rollback Plan
 
 1. Keep localStorage code paths (disabled by feature flag)
 2. Database migration includes down migration
@@ -711,14 +630,14 @@ class ShareCreate(BaseModel):
 **Date:** 2026-01-20
 **Status:** Accepted
 
-**Context:** Need to store user-generated content including saved queries, wrangling pipelines, and visual query states.
+**Context:** Need to store user-generated content including saved queries and visual query states.
 
 **Decision:** Use PostgreSQL JSONB as the primary storage for UGC under 100KB, with S3 for larger files.
 
 **Consequences:**
 - (+) Unified backup strategy
 - (+) ACID transactions
-- (+) Existing patterns from BI module
+- (+) Existing JSONB patterns in the app database
 - (+) Rich querying capabilities
 - (-) Not optimized for real-time collaboration
 - (-) Version history increases table size
@@ -728,7 +647,7 @@ class ShareCreate(BaseModel):
 **Date:** 2026-01-20
 **Status:** Accepted
 
-**Context:** UGC contains potentially sensitive data (queries, pipelines) that must be protected per-user.
+**Context:** UGC contains potentially sensitive data (queries) that must be protected per-user.
 
 **Decision:** Implement two-layer security: API-level authorization + PostgreSQL Row-Level Security.
 
@@ -773,7 +692,6 @@ class ShareCreate(BaseModel):
 
 - [Configuration Management](configuration.md)
 - [Authentication](../CLAUDE.md#authentication)
-- [BI Module Schema](../docker/postgres/init/03-bi-schema.sql)
 - [Auth Schema](../docker/postgres/init/04-auth-schema.sql)
 
 ---

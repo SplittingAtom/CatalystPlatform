@@ -137,7 +137,6 @@ cd ui && npm install && npm run dev &
   User-provided                              All app data:
   OR deployed                                - Config & Flags
   by Catalyst                                - Users & Roles
-                                             - BI Dashboards
                                              - Gists
 ```
 
@@ -148,10 +147,10 @@ cd ui && npm install && npm run dev &
 | **Frontend** | Next.js 15, React 19 | User interface, data visualization |
 | **API Server** | FastAPI, Python 3.11 | REST API, business logic |
 | **Query Engine** | DuckDB | SQL query execution |
-| **DataFrame Engine** | Polars | Data wrangling operations |
+| **DataFrame Engine** | Polars | Ingestion and scheduler script data processing |
 | **Catalog Manager** | PyIceberg | Iceberg table management |
 | **Catalog Database** | PostgreSQL 16 | Iceberg metadata only (user-provided or Catalyst-deployed) |
-| **Application Database** | Supabase PostgreSQL | Config, users, roles, BI, gists |
+| **Application Database** | Supabase PostgreSQL | Config, users, roles, gists |
 | **Auth Service** | Supabase GoTrue | JWT authentication |
 | **Object Storage** | MinIO | Iceberg data files |
 | **Metrics** | Prometheus + Grafana | Monitoring |
@@ -172,7 +171,6 @@ Catalyst uses two separate PostgreSQL databases:
 - Configuration: `app_config`, `feature_flags`, `config_history`, `audit_log`
 - Authentication: `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups`
 - Service Accounts: `service_accounts`, `service_account_permissions`, `auth_audit_log`
-- BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
 - Gists: `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars`, `gist_group_access`
 
 ### 3.4 Data Flow
@@ -189,9 +187,6 @@ Authentication:
 
 Configuration:
   Config Update → API /config/v2 → Supabase App DB → Audit Log
-
-BI Dashboard:
-  Create Chart → API /bi → Supabase App DB (dashboard/chart data)
 ```
 
 ---
@@ -290,7 +285,6 @@ Supabase provides both the application database and authentication service.
 **Supabase PostgreSQL (port 5433)** stores all application data:
 - Configuration and feature flags
 - Users, roles, groups, and permissions
-- BI dashboards and charts
 - Code snippets (gists)
 
 **Supabase GoTrue (port 9999)** provides:
@@ -300,7 +294,7 @@ Supabase provides both the application database and authentication service.
 
 **Init scripts executed in order:**
 1. `00-create-auth-schema.sql` - GoTrue auth schema
-2. `01-catalyst-app-schema.sql` - All application tables (config, auth, BI, gists)
+2. `01-catalyst-app-schema.sql` - All application tables (config, auth, gists)
 
 **Key environment variables:**
 ```bash
@@ -392,7 +386,7 @@ CATALOG_PG_PASSWORD=your_strong_password_here
 # =============================================================================
 # Application Database (Supabase PostgreSQL - all app data)
 # =============================================================================
-# Stores: config, users, roles, BI dashboards, gists
+# Stores: config, users, roles, gists
 APP_DB_HOST=localhost
 APP_DB_PORT=5433
 APP_DB_DATABASE=postgres
@@ -837,7 +831,6 @@ API servers are stateless and can scale horizontally:
 
 | Limitation | Mitigation |
 |------------|------------|
-| In-memory wrangling sessions | Add Redis for session storage |
 | DuckDB memory-bound queries | Limit result sets, add timeouts |
 | No query result caching | Add Redis cache layer |
 
@@ -849,7 +842,7 @@ API servers are stateless and can scale horizontally:
 
 | Component | Priority | Frequency | Content |
 |-----------|----------|-----------|---------|
-| Supabase PostgreSQL | Critical | Daily | App config, users, BI, gists |
+| Supabase PostgreSQL | Critical | Daily | App config, users, gists |
 | Iceberg Catalog DB | Critical | Daily | Table metadata |
 | MinIO S3 data | Critical | Daily incremental | Parquet data files |
 | .env files | High | After changes | Configuration |
@@ -1004,7 +997,7 @@ cd ui && npm run build && npm start  # Production
 # Iceberg catalog (metadata only)
 docker exec -it catalyst-postgres psql -U catalyst -d iceberg_catalog
 
-# Application database (config, users, BI, gists)
+# Application database (config, users, gists)
 docker exec -it catalyst-supabase-db psql -U supabase -d postgres
 
 # Feature flags

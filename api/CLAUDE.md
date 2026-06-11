@@ -18,7 +18,6 @@ api/
     ├── ingestion.py     # Data ingestion
     ├── query.py         # SQL query execution
     ├── data.py          # RESTful data exploration
-    ├── polars.py        # Polars wrangling sessions
     ├── config.py        # Legacy configuration
     ├── config_v2.py     # Database-backed configuration
     ├── storage.py       # S3 bucket management and file browser
@@ -27,10 +26,8 @@ api/
     ├── roles.py         # Role management
     ├── groups.py        # Group management
     ├── service_accounts.py  # API key management
-    ├── bi.py            # Insights dashboards/charts
     ├── gists.py         # Code snippets
     ├── views.py         # Views CRUD, versioning, stars, tags
-    ├── functions.py     # Python functions and playground
     └── event_hub.py     # Event Hub health and stream info
 ```
 
@@ -54,33 +51,6 @@ Float NaN/Infinity values are sanitized to `null` before JSON serialization:
 ```python
 def sanitize_for_json(data):
     # Replace NaN/Infinity with None to prevent JSON errors
-```
-
-### Polars Wrangling System (`core/polars_wrangling/`)
-
-Stateful data transformation with sessions:
-
-**Sessions** (`session.py`):
-- Current DataFrame state
-- Operation history for undo/redo
-- Source table reference
-- 30-minute TTL with automatic cleanup
-
-**Operations** (`executor.py`): 50+ transformations including:
-- Filter (eq, ne, gt, lt, in, contains, regex, etc.)
-- Group by with aggregations (sum, mean, min, max, count, etc.)
-- Join operations (inner, left, right, outer, semi, anti)
-- Window functions (sum, mean, rank over partition)
-- String manipulations (lower, upper, replace, extract, etc.)
-- DateTime extractions (year, month, day, hour, etc.)
-
-**Code Generation** (`codegen.py`):
-```python
-import polars as pl
-df = load_table("baseball.imported.batting")
-df = df.filter(pl.col("year") > 2000)
-df = df.sort("year", descending=True)
-df = df.group_by("team").agg(pl.col("runs").sum())
 ```
 
 ### Pydantic Model Patterns

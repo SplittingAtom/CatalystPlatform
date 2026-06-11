@@ -56,18 +56,6 @@ INGESTION_ROWS = Counter(
     ['namespace', 'table']
 )
 
-# Wrangling session metrics
-WRANGLING_SESSIONS_ACTIVE = Gauge(
-    'catalyst_wrangling_sessions_active',
-    'Number of active wrangling sessions'
-)
-
-WRANGLING_OPERATIONS_TOTAL = Counter(
-    'catalyst_wrangling_operations_total',
-    'Total wrangling operations executed',
-    ['operation_type']
-)
-
 
 # Event Hub metrics
 EVENTS_PUBLISHED_TOTAL = Counter(

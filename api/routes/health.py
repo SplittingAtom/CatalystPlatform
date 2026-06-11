@@ -66,7 +66,7 @@ _breakdown_bg_task: Optional[asyncio.Task] = None
 
 class WorkloadLogEntry(BaseModel):
     """A workload log entry from the UI."""
-    module: str  # catalog, ingestion, wrangling, query
+    module: str  # catalog, ingestion, query
     action: str  # e.g., "table_selected", "file_uploaded", "query_executed"
     details: Optional[dict] = None
 

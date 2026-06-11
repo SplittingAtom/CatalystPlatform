@@ -511,7 +511,7 @@ export async function getLogs(source: "api" | "ui" | "workload" = "api", lines: 
 }
 
 // Workload Logging
-export type WorkloadModule = "catalog" | "ingestion" | "wrangling" | "query";
+export type WorkloadModule = "catalog" | "ingestion" | "query";
 
 export async function logWorkload(
   module: WorkloadModule,
@@ -525,118 +525,6 @@ export async function logWorkload(
       body: JSON.stringify({ module, action, details }),
     }
   );
-}
-
-// Polars Wrangling
-export interface Operation {
-  id?: string;
-  type: string;
-  config: Record<string, unknown>;
-  enabled?: boolean;
-}
-
-export interface SessionState {
-  session_id: string;
-  source_table: string;
-  schema: Array<{ name: string; dtype: string }>;
-  row_count: number;
-  history_length: number;
-  can_undo: boolean;
-  applied_operations: Operation[];
-  engine: WranglingEngine;
-}
-
-export type WranglingEngine = "polars" | "pandas";
-
-export async function startSession(sourceTable: string, engine: WranglingEngine = "polars") {
-  return fetchApi<{
-    session_id: string;
-    schema: Array<{ name: string; dtype: string }>;
-    row_count: number;
-    data: Record<string, unknown[]>;
-    engine: WranglingEngine;
-  }>(`/polars/session/start?source_table=${encodeURIComponent(sourceTable)}&engine=${engine}`, {
-    method: "POST",
-  });
-}
-
-export async function getSession(sessionId: string) {
-  return fetchApi<SessionState>(`/polars/session/${sessionId}`);
-}
-
-export async function executeOperations(
-  sessionId: string,
-  operations: Operation[],
-  preview: boolean = true,
-  limit: number = 1000
-) {
-  return fetchApi<{
-    schema: Array<{ name: string; dtype: string }>;
-    row_count: number;
-    data: Record<string, unknown[]>;
-    applied: boolean;
-    error?: string;
-  }>(`/polars/session/${sessionId}/execute`, {
-    method: "POST",
-    body: JSON.stringify({ operations, preview, limit }),
-  });
-}
-
-export async function undoOperation(sessionId: string) {
-  return fetchApi<{
-    success: boolean;
-    schema?: Array<{ name: string; dtype: string }>;
-    row_count?: number;
-    data?: Record<string, unknown[]>;
-    can_undo?: boolean;
-  }>(`/polars/session/${sessionId}/undo`, {
-    method: "POST",
-  });
-}
-
-export async function resetSession(sessionId: string) {
-  return fetchApi<{
-    success: boolean;
-    schema: Array<{ name: string; dtype: string }>;
-    row_count: number;
-    data: Record<string, unknown[]>;
-  }>(`/polars/session/${sessionId}/reset`, {
-    method: "POST",
-  });
-}
-
-export async function saveToTable(
-  sessionId: string,
-  targetTable: string,
-  mode: "overwrite" | "append" = "overwrite"
-) {
-  return fetchApi<{ success: boolean; rows_written: number; error?: string }>(
-    `/polars/session/${sessionId}/save`,
-    {
-      method: "POST",
-      body: JSON.stringify({ target_table: targetTable, mode }),
-    }
-  );
-}
-
-export interface GenerateCodeOptions {
-  format?: "inline" | "function";
-  functionName?: string;
-}
-
-export async function generateCode(
-  sessionId: string,
-  operations: Operation[],
-  options?: GenerateCodeOptions
-) {
-  return fetchApi<{ code: string }>(`/polars/session/${sessionId}/code`, {
-    method: "POST",
-    body: JSON.stringify({
-      operations,
-      format: options?.format || "inline",
-      function_name: options?.functionName,
-    }),
-  });
 }
 
 // Ingestion

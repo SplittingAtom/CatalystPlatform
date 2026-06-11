@@ -132,7 +132,7 @@ $$ LANGUAGE plpgsql;
 -- ENUMS
 DO $$ BEGIN
     CREATE TYPE module_type AS ENUM (
-        'catalog', 'ingestion', 'wrangling', 'query', 'bi',
+        'catalog', 'ingestion', 'query',
         'logs', 'scheduler', 'configurations', 'user_management'
     );
 EXCEPTION
@@ -383,159 +383,6 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- ============================================================================
--- BI SCHEMA (from 03-bi-schema.sql)
--- ============================================================================
-
-CREATE TABLE IF NOT EXISTS bi_dashboards (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(255) NOT NULL,
-    description TEXT,
-    owner_id VARCHAR(255) NOT NULL DEFAULT 'anon',
-    layout JSONB NOT NULL DEFAULT '[]',
-    settings JSONB NOT NULL DEFAULT '{}',
-    global_filters JSONB NOT NULL DEFAULT '[]',
-    is_template BOOLEAN DEFAULT FALSE,
-    is_public BOOLEAN DEFAULT FALSE,
-    template_id UUID REFERENCES bi_dashboards(id),
-    version INTEGER NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW(),
-    CONSTRAINT valid_name CHECK (char_length(name) >= 1 AND char_length(name) <= 255)
-);
-
-CREATE INDEX IF NOT EXISTS idx_bi_dashboards_owner ON bi_dashboards(owner_id);
-CREATE INDEX IF NOT EXISTS idx_bi_dashboards_template ON bi_dashboards(is_template) WHERE is_template = TRUE;
-CREATE INDEX IF NOT EXISTS idx_bi_dashboards_public ON bi_dashboards(is_public) WHERE is_public = TRUE;
-CREATE INDEX IF NOT EXISTS idx_bi_dashboards_updated ON bi_dashboards(updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS bi_dashboard_versions (
-    id SERIAL PRIMARY KEY,
-    dashboard_id UUID NOT NULL REFERENCES bi_dashboards(id) ON DELETE CASCADE,
-    version INTEGER NOT NULL,
-    name VARCHAR(255) NOT NULL,
-    description TEXT,
-    layout JSONB NOT NULL,
-    settings JSONB NOT NULL,
-    global_filters JSONB NOT NULL,
-    change_type VARCHAR(20) NOT NULL CHECK (change_type IN ('create', 'update', 'restore')),
-    changed_by VARCHAR(255) DEFAULT 'system',
-    changed_at TIMESTAMPTZ DEFAULT NOW(),
-    change_reason TEXT,
-    previous_layout JSONB,
-    previous_settings JSONB
-);
-
-CREATE INDEX IF NOT EXISTS idx_bi_dashboard_versions_dashboard ON bi_dashboard_versions(dashboard_id);
-CREATE INDEX IF NOT EXISTS idx_bi_dashboard_versions_version ON bi_dashboard_versions(dashboard_id, version DESC);
-
-CREATE TABLE IF NOT EXISTS bi_charts (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    dashboard_id UUID NOT NULL REFERENCES bi_dashboards(id) ON DELETE CASCADE,
-    name VARCHAR(255) NOT NULL,
-    description TEXT,
-    chart_type VARCHAR(50) NOT NULL,
-    data_source JSONB NOT NULL,
-    chart_config JSONB NOT NULL DEFAULT '{}',
-    layout_config JSONB NOT NULL DEFAULT '{"x": 0, "y": 0, "w": 6, "h": 4}',
-    filters JSONB NOT NULL DEFAULT '[]',
-    drill_down JSONB,
-    cache_ttl INTEGER DEFAULT 60,
-    version INTEGER NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW(),
-    CONSTRAINT valid_chart_type CHECK (chart_type IN (
-        'bar', 'line', 'area', 'pie', 'donut', 'scatter',
-        'gauge', 'kpi', 'treemap', 'table',
-        'heatmap', 'funnel', 'radar', 'waterfall', 'boxplot',
-        'sankey', 'sunburst', 'candlestick', 'parallel', 'calendar'
-    ))
-);
-
-CREATE INDEX IF NOT EXISTS idx_bi_charts_dashboard ON bi_charts(dashboard_id);
-CREATE INDEX IF NOT EXISTS idx_bi_charts_type ON bi_charts(chart_type);
-
-CREATE TABLE IF NOT EXISTS bi_templates (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(255) NOT NULL,
-    description TEXT,
-    category VARCHAR(100) NOT NULL DEFAULT 'general',
-    thumbnail_url TEXT,
-    dashboard_config JSONB NOT NULL,
-    tags TEXT[] DEFAULT '{}',
-    is_active BOOLEAN DEFAULT TRUE,
-    usage_count INTEGER DEFAULT 0,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_bi_templates_category ON bi_templates(category);
-CREATE INDEX IF NOT EXISTS idx_bi_templates_active ON bi_templates(is_active) WHERE is_active = TRUE;
-CREATE INDEX IF NOT EXISTS idx_bi_templates_tags ON bi_templates USING GIN(tags);
-
--- BI triggers
-DROP TRIGGER IF EXISTS trigger_bi_dashboards_updated_at ON bi_dashboards;
-CREATE TRIGGER trigger_bi_dashboards_updated_at
-    BEFORE UPDATE ON bi_dashboards
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
-DROP TRIGGER IF EXISTS trigger_bi_charts_updated_at ON bi_charts;
-CREATE TRIGGER trigger_bi_charts_updated_at
-    BEFORE UPDATE ON bi_charts
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
-DROP TRIGGER IF EXISTS trigger_bi_templates_updated_at ON bi_templates;
-CREATE TRIGGER trigger_bi_templates_updated_at
-    BEFORE UPDATE ON bi_templates
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
--- BI helper functions
-CREATE OR REPLACE FUNCTION increment_dashboard_version()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.version = OLD.version + 1;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trigger_bi_dashboards_version ON bi_dashboards;
-CREATE TRIGGER trigger_bi_dashboards_version
-    BEFORE UPDATE ON bi_dashboards
-    FOR EACH ROW
-    WHEN (OLD.layout IS DISTINCT FROM NEW.layout OR
-          OLD.settings IS DISTINCT FROM NEW.settings OR
-          OLD.global_filters IS DISTINCT FROM NEW.global_filters)
-    EXECUTE FUNCTION increment_dashboard_version();
-
-CREATE OR REPLACE FUNCTION increment_chart_version()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.version = OLD.version + 1;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trigger_bi_charts_version ON bi_charts;
-CREATE TRIGGER trigger_bi_charts_version
-    BEFORE UPDATE ON bi_charts
-    FOR EACH ROW
-    WHEN (OLD.data_source IS DISTINCT FROM NEW.data_source OR
-          OLD.chart_config IS DISTINCT FROM NEW.chart_config OR
-          OLD.filters IS DISTINCT FROM NEW.filters)
-    EXECUTE FUNCTION increment_chart_version();
-
-CREATE OR REPLACE FUNCTION increment_template_usage(p_template_id UUID)
-RETURNS VOID AS $$
-BEGIN
-    UPDATE bi_templates
-    SET usage_count = usage_count + 1
-    WHERE id = p_template_id;
-END;
-$$ LANGUAGE plpgsql;
-
--- ============================================================================
 -- GISTS SCHEMA (from 05-gists-schema.sql)
 -- ============================================================================
 
@@ -744,7 +591,7 @@ $$ LANGUAGE plpgsql;
 
 DO $$ BEGIN
     CREATE TYPE job_type AS ENUM (
-        'pipeline', 'ingestion', 'query', 'script', 'fusion_compaction'
+        'ingestion', 'query', 'script', 'fusion_compaction'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;
@@ -1137,8 +984,8 @@ ON CONFLICT (config_key, environment) DO NOTHING;
 -- Default roles
 INSERT INTO roles (id, name, description, is_default) VALUES
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'Data Engineer', 'Full access to all AI datalake features', FALSE),
-    ('a0000001-0000-0000-0000-000000000002'::UUID, 'Business Analyst', 'Read access to catalog and query, full access to BI', FALSE),
-    ('a0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to wrangling, ingestion, and query; read access to catalog and BI', FALSE),
+    ('a0000001-0000-0000-0000-000000000002'::UUID, 'Business Analyst', 'Read access to catalog and query', FALSE),
+    ('a0000001-0000-0000-0000-000000000003'::UUID, 'Data Scientist', 'Read/write access to ingestion and query; read access to catalog', FALSE),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'Viewer', 'Read-only access to catalog and query results', TRUE)
 ON CONFLICT (id) DO NOTHING;
 
@@ -1146,9 +993,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'catalog', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'ingestion', 'contributor'),
-    ('a0000001-0000-0000-0000-000000000001'::UUID, 'wrangling', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'query', 'contributor'),
-    ('a0000001-0000-0000-0000-000000000001'::UUID, 'bi', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'logs', 'reader'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'scheduler', 'contributor'),
     ('a0000001-0000-0000-0000-000000000001'::UUID, 'configurations', 'contributor'),
@@ -1159,9 +1004,7 @@ ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'catalog', 'reader'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'ingestion', 'none'),
-    ('a0000001-0000-0000-0000-000000000002'::UUID, 'wrangling', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'query', 'reader'),
-    ('a0000001-0000-0000-0000-000000000002'::UUID, 'bi', 'contributor'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'logs', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'scheduler', 'none'),
     ('a0000001-0000-0000-0000-000000000002'::UUID, 'configurations', 'none'),
@@ -1172,9 +1015,7 @@ ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'catalog', 'reader'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'ingestion', 'contributor'),
-    ('a0000001-0000-0000-0000-000000000003'::UUID, 'wrangling', 'contributor'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'query', 'contributor'),
-    ('a0000001-0000-0000-0000-000000000003'::UUID, 'bi', 'reader'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'logs', 'none'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'scheduler', 'none'),
     ('a0000001-0000-0000-0000-000000000003'::UUID, 'configurations', 'none'),
@@ -1185,42 +1026,12 @@ ON CONFLICT DO NOTHING;
 INSERT INTO role_permissions (role_id, module, access) VALUES
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'catalog', 'reader'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'ingestion', 'none'),
-    ('a0000001-0000-0000-0000-000000000004'::UUID, 'wrangling', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'query', 'reader'),
-    ('a0000001-0000-0000-0000-000000000004'::UUID, 'bi', 'reader'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'logs', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'scheduler', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'configurations', 'none'),
     ('a0000001-0000-0000-0000-000000000004'::UUID, 'user_management', 'none')
 ON CONFLICT DO NOTHING;
-
--- Default BI templates
-INSERT INTO bi_templates (id, name, description, category, dashboard_config, tags) VALUES
-    (
-        'b0000001-0000-0000-0000-000000000001'::UUID,
-        'Blank Dashboard',
-        'Start with an empty canvas',
-        'starter',
-        '{"charts": [], "settings": {"refreshInterval": 0, "theme": "system"}}',
-        ARRAY['starter', 'blank']
-    ),
-    (
-        'b0000001-0000-0000-0000-000000000002'::UUID,
-        'Sales Overview',
-        'Track sales metrics with KPIs, trends, and breakdowns',
-        'business',
-        '{"charts": [{"type": "kpi", "name": "Total Revenue", "position": {"x": 0, "y": 0, "w": 3, "h": 2}}], "settings": {"refreshInterval": 300, "theme": "system"}}',
-        ARRAY['sales', 'business', 'kpi']
-    ),
-    (
-        'b0000001-0000-0000-0000-000000000003'::UUID,
-        'Data Quality Monitor',
-        'Monitor data quality metrics and issues',
-        'data',
-        '{"charts": [{"type": "gauge", "name": "Overall Quality Score", "position": {"x": 0, "y": 0, "w": 4, "h": 3}}], "settings": {"refreshInterval": 60, "theme": "system"}}',
-        ARRAY['data', 'quality', 'monitoring']
-    )
-ON CONFLICT (id) DO NOTHING;
 
 -- ============================================================================
 -- COMMENTS
@@ -1239,10 +1050,6 @@ COMMENT ON TABLE user_groups IS 'Many-to-many relationship between users and gro
 COMMENT ON TABLE service_accounts IS 'API key-based service accounts for programmatic access';
 COMMENT ON TABLE service_account_permissions IS 'Module access permissions for service accounts';
 COMMENT ON TABLE auth_audit_log IS 'Security audit trail for authentication events';
-COMMENT ON TABLE bi_dashboards IS 'BI dashboard definitions with layout and settings';
-COMMENT ON TABLE bi_dashboard_versions IS 'Version history for dashboard changes';
-COMMENT ON TABLE bi_charts IS 'Chart definitions within dashboards';
-COMMENT ON TABLE bi_templates IS 'Pre-built dashboard templates';
 COMMENT ON TABLE gists IS 'Main gists table storing code snippets with visibility control';
 COMMENT ON TABLE gist_group_access IS 'Many-to-many mapping of gists to groups for group visibility';
 COMMENT ON TABLE gist_versions IS 'Version history for gists with content snapshots';

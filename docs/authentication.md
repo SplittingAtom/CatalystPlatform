@@ -85,9 +85,7 @@ The user's effective permissions are the maximum of all sources, so they get:
 |--------|-------------|
 | `catalog` | Browse namespaces and tables |
 | `ingestion` | Import and ingest data |
-| `wrangling` | Transform data with Polars |
 | `query` | Execute SQL queries |
-| `bi` | Insights dashboards and charts |
 | `logs` | View application logs |
 | `scheduler` | Scheduled job management |
 | `configurations` | System configuration |
@@ -99,10 +97,10 @@ Roles define a base set of permissions for all modules. Catalyst includes these 
 
 | Role | Description | Key Permissions |
 |------|-------------|-----------------|
-| **Data Engineer** | Build and maintain data pipelines | catalog, ingestion, wrangling, query, bi: contributor |
-| **Business Analyst** | Create dashboards and explore data | catalog, query, bi: contributor; ingestion, wrangling: reader |
-| **Data Scientist** | Data exploration and transformation | catalog, query, wrangling, bi: contributor |
-| **Viewer** | Read-only access | catalog, query, bi, logs: reader |
+| **Data Engineer** | Build and maintain data pipelines | catalog, ingestion, query, scheduler, configurations: contributor; logs: reader |
+| **Business Analyst** | Run queries and explore data | catalog, query: reader |
+| **Data Scientist** | Data exploration and transformation | ingestion, query: contributor; catalog: reader |
+| **Viewer** | Read-only access | catalog, query: reader |
 
 ## Default Groups
 
@@ -128,7 +126,6 @@ These groups use a base role (typically Viewer) plus permission overrides for sp
 | **Log Auditors** | Viewer | `logs:reader` | Compliance and audit team |
 | **Config Managers** | Viewer | `configurations:contributor` | Platform configuration team |
 | **Ingestion Operators** | Viewer | `ingestion:contributor` | Data loading team for batch operations |
-| **Query Power Users** | Business Analyst | `wrangling:reader` | Analysts who need wrangling visibility |
 
 ## Module Permissions
 
@@ -155,18 +152,6 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 |--------|-----------|
 | `reader` | `POST /ingest/preview`, `POST /ingest/api/preview` |
 | `contributor` | `POST /ingest/{ns}/{tbl}/*`, `POST /ingest/bulk/*` |
-
-### Wrangling Module (wrangling)
-| Access | Endpoints |
-|--------|-----------|
-| `reader` | `GET /polars/session/*` |
-| `contributor` | `POST /polars/*`, `POST /wrangle/*` |
-
-### BI Module (bi)
-| Access | Endpoints |
-|--------|-----------|
-| `reader` | `GET /bi/*` |
-| `contributor` | `POST /bi/*`, `PUT /bi/*`, `DELETE /bi/*` |
 
 ### Logs Module (logs)
 | Access | Endpoints |
@@ -551,12 +536,9 @@ When the `auth_enabled` feature flag is enabled, each API module can be configur
 |--------|-------------|----------------|
 | `catalog` | Neutron — Browse and manage Iceberg catalog | Yes |
 | `ingestion` | Import data files | Yes |
-| `wrangling` | Transform data with pipelines | Yes |
 | `query` | Execute SQL queries | Yes |
-| `bi` | Insights dashboards and charts | Yes |
 | `logs` | View application logs | Yes |
 | `scheduler` | Scheduled jobs | Yes |
-| `functions` | Python functions | Yes |
 | `gists` | Code snippets | Yes |
 | `configurations` | System settings | **No (Protected)** |
 | `user_management` | User administration | **No (Protected)** |

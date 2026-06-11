@@ -366,7 +366,6 @@ export function WorkloadLogsViewer() {
                   <SelectContent>
                     <SelectItem value="all">All modules</SelectItem>
                     <SelectItem value="reactors">Reactors</SelectItem>
-                    <SelectItem value="wrangling">Wrangling</SelectItem>
                     <SelectItem value="query">Query</SelectItem>
                     <SelectItem value="scheduler">Scheduler</SelectItem>
                   </SelectContent>

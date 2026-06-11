@@ -84,7 +84,6 @@ Stores **ALL platform and application data**:
 | **Configuration** | `app_config`, `feature_flags`, `config_audit_log` |
 | **Authentication** | `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups` |
 | **API Access** | `service_accounts`, `personal_api_keys`, `auth_audit_log` |
-| **BI/Insights** | `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions` |
 | **Gists** | `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars` |
 | **Scheduler** | `scheduled_jobs`, `job_executions`, `worker_pools` |
 | **Data Policies** | `data_policies`, `policy_principals`, `policy_audit_log` |
@@ -308,7 +307,7 @@ The Event Hub uses Valkey Streams (DB 1) for real-time event publishing. There a
 | `events:auth` | Login, logout, permission changes |
 | `events:config` | Config/flag create, update, delete, toggle |
 | `events:storage` | Bucket create, update, delete |
-| `events:wrangling` | Session start, operation execute, save |
+| `events:workloads` | Reactor workload dispatch and completion |
 | `events:scheduler` | Job create, execute, complete, error |
 | `events:system` | Health changes, service start/stop |
 
@@ -439,11 +438,6 @@ File Upload → Parse → Validate Schema → Convert to Arrow → Write to Iceb
 SQL Query → Parse Table Names → Load Iceberg Tables → Register in DuckDB → Execute → Sanitize NaN → Return JSON
 ```
 
-### Wrangling Flow
-```
-Start Session → Load Table → Apply Operations → Preview → Undo/Redo → Save to Table
-```
-
 ## Key Design Decisions
 
 ### SQL Execution with DuckDB
@@ -458,13 +452,6 @@ Tables use `catalog.namespace.table` notation matching Apache Iceberg standards.
 
 ### NaN Handling
 Float NaN and Infinity values are sanitized to `null` before JSON serialization to prevent client-side errors.
-
-### Polars for Wrangling
-Polars was chosen for data wrangling because:
-- High performance (Rust-based)
-- Expressive API
-- Native Arrow support
-- Lazy evaluation support
 
 ## Security
 
@@ -506,7 +493,6 @@ SUPABASE_JWT_SECRET=your-secret-here
 ├── core/                    # Business logic
 │   ├── catalog.py           # Iceberg catalog
 │   ├── query.py             # DuckDB query execution
-│   ├── polars_wrangling/    # Data transformation
 │   ├── *_repository.py      # Data access layers
 │   └── dispatcher.py        # Reactor workload dispatch
 ├── models/                  # Pydantic models

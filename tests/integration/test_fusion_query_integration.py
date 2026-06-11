@@ -40,9 +40,7 @@ def _make_test_user(**overrides):
         "effective_permissions": PermissionMatrix(
             catalog=AccessLevel.CONTRIBUTOR,
             ingestion=AccessLevel.CONTRIBUTOR,
-            wrangling=AccessLevel.CONTRIBUTOR,
             query=AccessLevel.CONTRIBUTOR,
-            bi=AccessLevel.CONTRIBUTOR,
             logs=AccessLevel.CONTRIBUTOR,
             scheduler=AccessLevel.CONTRIBUTOR,
             configurations=AccessLevel.CONTRIBUTOR,

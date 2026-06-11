@@ -2,7 +2,7 @@
 
 ## Summary
 
-Created 8 public SQL gists for MLB historical data analytics, suitable for use in the BI module for creating charts and visualizations.
+Created 8 public SQL gists for MLB historical data analytics, suitable for use as saved queries in the Query module.
 
 **Date**: 2026-01-22
 **User**: admin@splittingatom.com (created via claude@splittingatom.com test account)
@@ -258,16 +258,13 @@ All gists are organized in the **MLB** folder using the `folder-mlb` tag. This a
 - Group related MLB queries together
 - Maintain organized gist collections
 
-## Usage in BI Module
+## Usage in Query Module
 
-These gists are designed to be used directly in the Catalyst BI module for creating dashboards and visualizations:
+These gists are available as saved queries in the Query module:
 
-1. Navigate to BI → Insights
-2. Create a new chart
-3. Select "From Gist" as data source
-4. Choose one of the MLB folder gists
-5. Configure chart type and styling
-6. Add to dashboard
+1. Navigate to Query → Saved Queries
+2. Open the MLB folder
+3. Load a gist into the SQL editor and execute it
 
 ## Notes
 

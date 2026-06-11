@@ -25,9 +25,7 @@ ANONYMOUS_USER = CurrentUser(
     effective_permissions=PermissionMatrix(
         catalog=AccessLevel.CONTRIBUTOR,
         ingestion=AccessLevel.CONTRIBUTOR,
-        wrangling=AccessLevel.CONTRIBUTOR,
         query=AccessLevel.CONTRIBUTOR,
-        bi=AccessLevel.CONTRIBUTOR,
         logs=AccessLevel.CONTRIBUTOR,
         scheduler=AccessLevel.CONTRIBUTOR,
         configurations=AccessLevel.CONTRIBUTOR,
@@ -68,9 +66,7 @@ def calculate_effective_permissions(
         return PermissionMatrix(
             catalog=AccessLevel.CONTRIBUTOR,
             ingestion=AccessLevel.CONTRIBUTOR,
-            wrangling=AccessLevel.CONTRIBUTOR,
             query=AccessLevel.CONTRIBUTOR,
-            bi=AccessLevel.CONTRIBUTOR,
             logs=AccessLevel.CONTRIBUTOR,
             scheduler=AccessLevel.CONTRIBUTOR,
             configurations=AccessLevel.CONTRIBUTOR,
@@ -104,9 +100,7 @@ def calculate_effective_permissions(
     return PermissionMatrix(
         catalog=effective[Module.CATALOG],
         ingestion=effective[Module.INGESTION],
-        wrangling=effective[Module.WRANGLING],
         query=effective[Module.QUERY],
-        bi=effective[Module.BI],
         logs=effective[Module.LOGS],
         scheduler=effective[Module.SCHEDULER],
         configurations=effective[Module.CONFIGURATIONS],

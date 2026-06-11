@@ -11,30 +11,9 @@ export type { ApiResponse } from "./client";
 
 // Module APIs
 export * from "./views";
-export * from "./bi";
 export * from "./gists";
-export * from "./functions";
 export * from "./scheduler";
 export * from "./reactor";
-// analytics and data-policies both export `invalidateCache`.
-// Use namespaced re-exports to avoid collision.
-export {
-  getCacheStats,
-  invalidateCache as invalidateAnalyticsCache,
-  clearCache,
-  createShareLink,
-  getSharedContent,
-  verifySharePassword,
-  deleteShareLink,
-  listDashboardShareLinks,
-  exportToCsv,
-  exportToExcel,
-  downloadFile,
-  getDashboardPermissions,
-  updateDashboardPermissions,
-  getUsageStats,
-  getAnalyticsHealth,
-} from "./analytics";
 export {
   listPolicies,
   getPolicy,
@@ -44,9 +23,7 @@ export {
   getAuditLog as getPolicyAuditLog,
   invalidateCache as invalidatePoliciesCache,
 } from "./data-policies";
-export * from "./collections";
 export * from "./databases";
-export * from "./domain-modeling";
 export * from "./infrastructure";
 export * from "./endpoint-security";
 export * from "./event-hub";

@@ -234,7 +234,7 @@ Sections: System Overview, CPU and Load, Memory, Disk, Network, PostgreSQL Datab
 |-------|----------|-----------|--------|
 | DatabasePoolExhausted | Critical | API up but no metrics | Restart API. Check `DB_POOL_MAX` setting. Look for connection leaks. |
 | HighMemoryUsage | Warning | >90% memory for 5m | Check for memory leaks. Consider increasing DuckDB memory limit or reducing workers. Kill runaway processes. |
-| HighCPUUsage | Warning | >90% CPU for 5m | Identify heavy queries. Check wrangling sessions. Consider reducing worker count. |
+| HighCPUUsage | Warning | >90% CPU for 5m | Identify heavy queries. Consider reducing worker count. |
 | DiskSpaceLow | Warning | <10% disk free for 5m | Clean up old logs, Docker images. Check DuckDB temp directory. Remove unused Parquet files. |
 
 #### Database Alerts (`catalyst-databases`)
@@ -274,11 +274,6 @@ pg_stat_database_blks_hit{datname="iceberg_catalog"} / (pg_stat_database_blks_hi
 **Memory usage percentage:**
 ```promql
 (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100
-```
-
-**Active wrangling sessions:**
-```promql
-catalyst_wrangling_sessions_active
 ```
 
 ### 3.5 Configuring Alert Notifications
@@ -733,7 +728,7 @@ curl http://localhost:8000/health
 
 ### 7.2 Horizontal Scaling
 
-The API is stateless (except in-memory wrangling sessions) and can run multiple instances behind a load balancer:
+The API is stateless and can run multiple instances behind a load balancer:
 
 ```bash
 # Instance 1
@@ -744,7 +739,6 @@ POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8001 --w
 ```
 
 Limitations when scaling horizontally:
-- Wrangling sessions are in-memory (not shared between instances). Enable `VALKEY_SESSION_ENABLED=true` when available.
 - Each instance needs its own connection pool to both databases.
 
 ### 7.3 Resource Sizing Guide

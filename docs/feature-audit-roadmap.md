@@ -1,28 +1,28 @@
 # Catalyst AI Datalake - Feature Audit & Roadmap Report
 
 **Date**: 2026-02-15
-**Scope**: Full codebase analysis across 28 modules, 89 existing issues, and all documentation
+**Scope**: Full codebase analysis across 24 modules, 89 existing issues, and all documentation
 
 ---
 
 ## Executive Summary
 
-Catalyst is a self-service AI datalake with **28 distinct modules** spanning a hybrid Python + Rust architecture. This audit compares implemented functionality against documentation and test coverage, identifies gaps, and proposes next steps.
+Catalyst is a self-service AI datalake with **24 distinct modules** spanning a hybrid Python + Rust architecture. This audit compares implemented functionality against documentation and test coverage, identifies gaps, and proposes next steps.
 
 **Key Findings:**
 
 | Metric | Count |
 |--------|-------|
-| Total modules | 28 |
-| Modules with zero test coverage | 12 |
-| Modules lacking documentation | 11 |
+| Total modules | 24 |
+| Modules with zero test coverage | 9 |
+| Modules lacking documentation | 10 |
 | Existing GitHub issues (open) | 40 |
-| **New issues created by this audit** | **17** |
+| **New issues created by this audit** | **12** |
 
-- **Test Coverage**: 12 of 28 modules have zero test coverage. Only Auth, Event Hub, Scheduler, Fusion, Shield, Catalog Health, and Query History have meaningful tests.
-- **Documentation**: 11 modules lack dedicated documentation. Existing docs cover the original core but haven't kept pace with newer features.
+- **Test Coverage**: 9 of 24 modules have zero test coverage. Only Auth, Event Hub, Scheduler, Fusion, Shield, Catalog Health, and Query History have meaningful tests.
+- **Documentation**: 10 modules lack dedicated documentation. Existing docs cover the original core but haven't kept pace with newer features.
 - **Rust Flight**: Functional but has 7 known gaps including bypassed Iceberg manifests, missing group resolution, and a simplistic SQL parser.
-- **Feature Maturity**: Core features (Catalog, Query, Ingestion, Auth) are production-ready. Newer modules (Reactors, Fusion, Domain Modeling, Event Hub) need hardening.
+- **Feature Maturity**: Core features (Catalog, Query, Ingestion, Auth) are production-ready. Newer modules (Reactors, Fusion, Event Hub) need hardening.
 
 ---
 
@@ -110,46 +110,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 5: Data Wrangling (Polars/Pandas)
-
-| Attribute | Value |
-|-----------|-------|
-| **Status** | Feature-Complete, **Needs Testing** |
-| **Routes** | `/polars` |
-| **Core Files** | `polars_wrangling/`, `pandas_wrangling/` |
-| **Test Coverage** | **ZERO** (Issue #90 created) |
-| **Documentation** | `wrangling.md` |
-
-**Implemented**: 50+ operations in 11 categories (selection, columns, sorting, aggregation, joins, strings, datetime, null handling, expressions, nested data, datalake ops), session management with recovery, engine toggle, save-as-gist, save-to-table, resizable preview and properties panels.
-
-**Next Steps**:
-- **Add comprehensive test suite (Issue #90)** - High Priority
-- Data profiling (Issue #31)
-- Recipe templates (Issue #30)
-
----
-
-### Module 6: BI/Insights (Dashboards & Charts)
-
-| Attribute | Value |
-|-----------|-------|
-| **Status** | Feature-Complete, **Needs Testing** |
-| **Routes** | `/bi`, `/analytics`, `/collections` |
-| **Core Files** | `bi_repository.py`, `analytics_repository.py`, `analytics_cache.py`, `analytics_export.py`, `collections_repository.py` |
-| **Test Coverage** | **ZERO** (Issue #91 created) |
-| **Documentation** | `bi.md` |
-
-**Implemented**: Dashboard CRUD with versioning, chart builder (bar, line, pie, scatter, area, heatmap, treemap, gauge, radar, funnel, box, candlestick), drag-and-drop editor, global filters (select, multi-select, range, date), drill-through and cross-filtering, KPI widgets, share links with password protection, CSV/Excel export, dashboard permissions, collections/folders.
-
-**Next Steps**:
-- **Add test suite (Issue #91)** - High Priority
-- Chart annotations and thresholds (Issue #16)
-- Dashboard sharing with public links (Issue #14)
-- Templates and embedded analytics (Issue #103)
-
----
-
-### Module 7: Gists (Code Snippets)
+### Module 5: Gists (Code Snippets)
 
 | Attribute | Value |
 |-----------|-------|
@@ -167,7 +128,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 8: Views (Saved SQL Queries)
+### Module 6: Views (Saved SQL Queries)
 
 | Attribute | Value |
 |-----------|-------|
@@ -177,7 +138,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 | **Test Coverage** | **ZERO** (Issue #92 created) |
 | **Documentation** | `views.md` |
 
-**Implemented**: Full CRUD with versioning, SQL validation, schema derivation, view execution, starring, tags, group access, namespace scoping, catalog tree integration, wrangling source selector support.
+**Implemented**: Full CRUD with versioning, SQL validation, schema derivation, view execution, starring, tags, group access, namespace scoping, catalog tree integration.
 
 **Next Steps**:
 - Add test suite (Issue #92)
@@ -186,25 +147,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 9: Functions (Python Functions)
-
-| Attribute | Value |
-|-----------|-------|
-| **Status** | Feature-Complete, **Needs Testing** |
-| **Routes** | `/functions` |
-| **Core Files** | `functions_repository.py`, `function_executor.py` |
-| **Test Coverage** | **ZERO** (Issue #92 created) |
-| **Documentation** | `functions.md` |
-
-**Implemented**: Full CRUD with versioning, code validation, playground mode with sample code, auto-parse parameters from function signature, sandboxed execution, execution history, drag-and-drop table references.
-
-**Next Steps**:
-- Add test suite (Issue #92)
-- Dependency management and scheduled execution (Issue #101)
-
----
-
-### Module 10: Event Hub (Real-Time Events)
+### Module 7: Event Hub (Real-Time Events)
 
 | Attribute | Value |
 |-----------|-------|
@@ -221,7 +164,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 11: Scheduler
+### Module 8: Scheduler
 
 | Attribute | Value |
 |-----------|-------|
@@ -240,7 +183,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 12: Reactors (Distributed Workloads)
+### Module 9: Reactors (Distributed Workloads)
 
 | Attribute | Value |
 |-----------|-------|
@@ -259,25 +202,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 13: Domain Modeling
-
-| Attribute | Value |
-|-----------|-------|
-| **Status** | Functional, Needs Enhancement |
-| **Routes** | `/api/domains` |
-| **Core Files** | `domain_modeling_repository.py` |
-| **Test Coverage** | Minimal (1+ test file) |
-| **Documentation** | **None** (Issue #94 created) |
-
-**Implemented**: Domain CRUD with visibility/status, entity CRUD with canvas positioning, table linking with roles (fact/dimension), relationship management with cardinality, computed fields, metrics, bulk field editing, auto-layout, publish dialog.
-
-**Next Steps**:
-- Add documentation (Issue #94)
-- Relationship auto-discovery and ERD export (Issue #99)
-
----
-
-### Module 14: Storage Management
+### Module 10: Storage Management
 
 | Attribute | Value |
 |-----------|-------|
@@ -294,7 +219,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 15: Configuration Management
+### Module 11: Configuration Management
 
 | Attribute | Value |
 |-----------|-------|
@@ -311,7 +236,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 16: Catalog Health & Table Maintenance
+### Module 12: Catalog Health & Table Maintenance
 
 | Attribute | Value |
 |-----------|-------|
@@ -328,7 +253,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 17: Fusion Tables (Hot-Tier Write Buffer)
+### Module 13: Fusion Tables (Hot-Tier Write Buffer)
 
 | Attribute | Value |
 |-----------|-------|
@@ -345,7 +270,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 18: Data Policies (Shield)
+### Module 14: Data Policies (Shield)
 
 | Attribute | Value |
 |-----------|-------|
@@ -364,7 +289,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 19: Endpoint Security
+### Module 15: Endpoint Security
 
 | Attribute | Value |
 |-----------|-------|
@@ -382,7 +307,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 20: Infrastructure Management
+### Module 16: Infrastructure Management
 
 | Attribute | Value |
 |-----------|-------|
@@ -399,7 +324,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 21: Databases
+### Module 17: Databases
 
 | Attribute | Value |
 |-----------|-------|
@@ -415,7 +340,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 22: Audit Trail
+### Module 18: Audit Trail
 
 | Attribute | Value |
 |-----------|-------|
@@ -432,7 +357,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 23: Terminal (Browser-Based Shell)
+### Module 19: Terminal (Browser-Based Shell)
 
 | Attribute | Value |
 |-----------|-------|
@@ -448,7 +373,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 24: Query History
+### Module 20: Query History
 
 | Attribute | Value |
 |-----------|-------|
@@ -465,7 +390,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 25: Rust Flight Server
+### Module 21: Rust Flight Server
 
 | Attribute | Value |
 |-----------|-------|
@@ -494,7 +419,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 26: Metrics & Monitoring
+### Module 22: Metrics & Monitoring
 
 | Attribute | Value |
 |-----------|-------|
@@ -510,7 +435,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 27: Data Exploration API
+### Module 23: Data Exploration API
 
 | Attribute | Value |
 |-----------|-------|
@@ -523,7 +448,7 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 ---
 
-### Module 28: Logs Viewer
+### Module 24: Logs Viewer
 
 | Attribute | Value |
 |-----------|-------|
@@ -538,20 +463,15 @@ Catalyst is a self-service AI datalake with **28 distinct modules** spanning a h
 
 | Issue | Title | Priority |
 |-------|-------|----------|
-| [#90](https://github.com/SplittingAtom/CatalystPlatform/issues/90) | test: Add unit tests for Wrangling module | High |
-| [#91](https://github.com/SplittingAtom/CatalystPlatform/issues/91) | test: Add unit tests for BI/Insights module | High |
-| [#92](https://github.com/SplittingAtom/CatalystPlatform/issues/92) | test: Add unit tests for Gists, Views, Functions | Medium |
+| [#92](https://github.com/SplittingAtom/CatalystPlatform/issues/92) | test: Add unit tests for Gists, Views | Medium |
 | [#93](https://github.com/SplittingAtom/CatalystPlatform/issues/93) | test: Add unit tests for Reactors, Config, Endpoint Security | Medium |
-| [#94](https://github.com/SplittingAtom/CatalystPlatform/issues/94) | docs: Add docs for Domain Modeling, Reactors, Gists, Fusion, Audit, Endpoint Security | Medium |
+| [#94](https://github.com/SplittingAtom/CatalystPlatform/issues/94) | docs: Add docs for Reactors, Gists, Fusion, Audit, Endpoint Security | Medium |
 | [#95](https://github.com/SplittingAtom/CatalystPlatform/issues/95) | feat: Rust Flight - Native Iceberg manifest reading | High |
 | [#96](https://github.com/SplittingAtom/CatalystPlatform/issues/96) | feat: Rust Flight - User group resolution for Shield | High |
 | [#97](https://github.com/SplittingAtom/CatalystPlatform/issues/97) | feat: Rust Flight - Replace SQL parser with sqlparser-rs | Medium |
 | [#98](https://github.com/SplittingAtom/CatalystPlatform/issues/98) | feat: Rust Flight - Table cache invalidation + GetSchema | Medium |
-| [#99](https://github.com/SplittingAtom/CatalystPlatform/issues/99) | feat: Domain Modeling - Auto-discovery + ERD export | Low |
 | [#100](https://github.com/SplittingAtom/CatalystPlatform/issues/100) | feat: Event Hub - DLQ, replay, retention policies | Medium |
-| [#101](https://github.com/SplittingAtom/CatalystPlatform/issues/101) | feat: Functions - Dependency mgmt + scheduled execution | Medium |
 | [#102](https://github.com/SplittingAtom/CatalystPlatform/issues/102) | feat: Reactors - Execution detail + log streaming | Medium |
-| [#103](https://github.com/SplittingAtom/CatalystPlatform/issues/103) | feat: BI - Templates + embedded analytics | Low |
 | [#104](https://github.com/SplittingAtom/CatalystPlatform/issues/104) | feat: Terminal - Multi-session + history persistence | Low |
 | [#105](https://github.com/SplittingAtom/CatalystPlatform/issues/105) | docs: Update existing documentation accuracy | Medium |
 | [#106](https://github.com/SplittingAtom/CatalystPlatform/issues/106) | feat: Storage - Lifecycle policies + cost dashboard | Low |
@@ -566,8 +486,6 @@ These address security gaps, data correctness, and testing for critical modules:
 
 | Item | Issue | Rationale |
 |------|-------|-----------|
-| Test Wrangling module | #90 | 50+ untested operations, critical user-facing feature |
-| Test BI/Insights module | #91 | Complex dashboard system with zero tests |
 | Rust Flight Iceberg manifests | #95 | Currently bypasses partition pruning - performance and correctness |
 | Rust Flight group resolution | #96 | Group-based Shield policies silently not enforced - security gap |
 | REST Catalog createTable | #70 | External tool integration blocked |
@@ -579,14 +497,13 @@ Enhance reliability, documentation, and developer experience:
 
 | Item | Issue | Rationale |
 |------|-------|-----------|
-| Test Gists/Views/Functions | #92 | Three content modules with zero coverage |
+| Test Gists/Views | #92 | Content modules with zero coverage |
 | Test Reactors/Config | #93 | Infrastructure modules with zero coverage |
-| Document 7 modules | #94 | Developers can't understand features without reading source |
+| Document undocumented modules | #94 | Developers can't understand features without reading source |
 | Update existing docs | #105 | Several docs outdated vs current codebase |
 | Rust Flight SQL parser | #97 | Current parser can misidentify table references |
 | Rust Flight cache + GetSchema | #98 | Schema changes require server restart |
 | Event Hub DLQ + replay | #100 | Production readiness for event-driven workflows |
-| Functions enhancements | #101 | Dependency management and scheduled execution |
 | Reactors UI improvements | #102 | Execution detail views and live log streaming |
 | Parameterized queries | #76 | Reusable query templates |
 | Result caching | #77 | Performance for repeated queries |
@@ -597,8 +514,6 @@ Feature enhancements that add value:
 
 | Item | Issue | Rationale |
 |------|-------|-----------|
-| Domain Modeling auto-discovery | #99 | Reduce manual relationship creation |
-| BI templates + embedding | #103 | Faster dashboard creation, external embedding |
 | Terminal multi-session | #104 | Power user workflow improvement |
 | Storage lifecycle policies | #106 | Automated data management |
 | AI text-to-SQL | #74 | Natural language query interface |
@@ -623,13 +538,9 @@ Feature enhancements that add value:
 | Catalog Health | Good | - | - | Moderate |
 | Storage | Partial | - | - | Weak |
 | Metrics/Security | Partial | - | - | Weak |
-| Domain Modeling | Minimal | - | - | Weak |
 | Audit Trail | Minimal | - | - | Weak |
-| **Wrangling** | - | - | - | **None** |
-| **BI/Insights** | - | - | - | **None** |
 | **Gists** | - | - | - | **None** |
 | **Views** | - | - | - | **None** |
-| **Functions** | - | - | - | **None** |
 | **Reactors** | - | - | - | **None** |
 | **Config** | - | - | - | **None** |
 | **Endpoint Security** | - | - | - | **None** |
@@ -647,10 +558,7 @@ Feature enhancements that add value:
 | Catalog/Tables | `catalog-health.md`, `datalake-storage.md` | Yes | Good |
 | Query | `query.md` | Yes | Needs Update |
 | Ingestion | `ingestion.md` | Yes | Good |
-| Wrangling | `wrangling.md` | Yes | Good |
-| BI/Insights | `bi.md` | Yes | Good |
 | Views | `views.md` | Yes | Good |
-| Functions | `functions.md` | Yes | Good |
 | Event Hub | `event-hub.md`, `event-hub-agent-development.md` | Yes | Good |
 | Monitoring | `monitoring.md` | Yes | Good |
 | Terminal | `terminal-spec.md` | Yes | Good |
@@ -659,21 +567,19 @@ Feature enhancements that add value:
 | Architecture | `architecture.md` | Yes | Needs Update |
 | **Scheduler** | None | Yes | **Needs Doc** |
 | **Gists** | None | Partial | **Needs Doc** |
-| **Domain Modeling** | None | No | **Needs Doc** |
 | **Reactors** | None | No | **Needs Doc** |
 | **Fusion Tables** | None | No | **Needs Doc** |
 | **Audit Trail** | None | No | **Needs Doc** |
 | **Endpoint Security** | None | No | **Needs Doc** |
 | **Rust Flight** | None | Partial | **Needs Doc** |
-| **Collections** | None | No | **Needs Doc** |
 | **Query History** | None | No | **Needs Doc** |
 
 ---
 
 ## Conclusion
 
-Catalyst is a comprehensive AI datalake with impressive breadth across 28 modules. The core data management features (Catalog, Query, Ingestion, Auth) are production-ready with good test coverage and documentation. The datalake's newer modules (Domain Modeling, Reactors, Fusion Tables, Event Hub) are functional but need testing and documentation to reach production readiness.
+Catalyst is a comprehensive AI datalake with impressive breadth across 24 modules. The core data management features (Catalog, Query, Ingestion, Auth) are production-ready with good test coverage and documentation. The datalake's newer modules (Reactors, Fusion Tables, Event Hub) are functional but need testing and documentation to reach production readiness.
 
 The Rust Flight server is a powerful addition but has critical gaps around Iceberg manifest reading and group-based policy enforcement that should be addressed before production use with sensitive data.
 
-The 17 new GitHub issues created in this audit provide a clear roadmap for closing the most impactful gaps, prioritized by security impact, data correctness, and testing coverage.
+The 12 new GitHub issues created in this audit provide a clear roadmap for closing the most impactful gaps, prioritized by security impact, data correctness, and testing coverage.

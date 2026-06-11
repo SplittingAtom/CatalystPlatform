@@ -1,6 +1,6 @@
 # Gists Module
 
-The Gists module provides versioned, tagged code snippet management for Catalyst. Gists store SQL queries, Python scripts, and other code with full version history, visibility controls, and deep integration across the Query, Insights, Functions, and Wrangling modules.
+The Gists module provides versioned, tagged code snippet management for Catalyst. Gists store SQL queries, Python scripts, and other code with full version history, visibility controls, and deep integration with the Query module.
 
 ## Prerequisites
 
@@ -41,7 +41,7 @@ Gists are code snippets that:
 - Support visibility levels (private, group, public)
 - Include tagging for discovery and folder-based organization
 - Track view counts and star counts
-- Integrate with Query (saved queries), Insights (SQL palette), Functions (code palette), and Wrangling (save as gist)
+- Integrate with Query (saved queries)
 
 ## Supported Languages
 
@@ -526,29 +526,6 @@ SQL gists serve as saved queries in the Query tab. The "Saved Queries" panel (`s
 - Right-click a saved query to load, star, edit, or delete
 - The "Save Query" dialog creates/updates SQL gists directly
 - On first load, legacy localStorage queries are detected and a migration dialog is offered
-
-### Insights Module — SQL Palette
-
-The BI editor sidebar includes an SQL Palette that shows SQL gists as draggable data sources.
-
-- Drag a gist onto a chart widget to attach it as the chart's data source
-- The gist's SQL is automatically executed and the chart renders with the results
-- Gists are grouped by folder and searchable
-
-### Functions Module — Code Palette
-
-The Functions editor includes a Python gists palette in the right sidebar.
-
-- Drag a Python gist onto the editor to insert its code
-- Inserted code is prefixed with a `# --- Imported from Gist ---` comment
-
-### Wrangling Module — Save as Gist
-
-After building a transformation pipeline, the generated Polars/Pandas code can be saved as a Python gist:
-
-- Auto-fills title from the source table name
-- Adds tags: `wrangling`, `generated`, and the engine name (`polars` or `pandas`)
-- Defaults to private visibility
 
 ## Database Schema
 

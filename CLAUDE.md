@@ -151,9 +151,7 @@ All ports are **in-cluster** (ClusterIP). External access is via Traefik ingress
 - Storage: `storage_buckets` (S3 bucket configs with tier-based routing)
 - Configuration: `app_config`, `feature_flags`, `config_audit_log`
 - Authentication (GBAC): `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups`, `service_accounts`, `personal_api_keys`, `auth_audit_log`
-- BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
-- Functions: `functions`, `function_versions`, `function_executions`, `function_group_access`
 - Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
 - Reactors: `reactors`, `workloads`
 
@@ -197,7 +195,7 @@ Catalog → Namespace → Table → Fields
 ```
 baseball.mlb_raw.batting      →  ingest raw data
 baseball.mlb_cleaned.batting  →  transform/validate
-baseball.mlb.batting          →  aggregated, ready for BI
+baseball.mlb.batting          →  aggregated, business-ready
 ```
 
 ## Project Structure
@@ -218,7 +216,6 @@ CatalystPlatform/
 │   ├── catalog.py           # Iceberg catalog management
 │   ├── iceberg_rest_adapter.py
 │   ├── query.py             # DuckDB query execution
-│   ├── polars_wrangling/
 │   ├── compute/             # k8s-backed compute provisioning
 │   │   ├── k8s_client.py    # Kubernetes API client
 │   │   ├── kaniko_builder.py # In-cluster image builds
@@ -462,13 +459,10 @@ All data endpoints return JSON with columnar data:
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
 | [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |
-| [docs/wrangling.md](docs/wrangling.md) | Polars transformation operations |
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
-| [docs/functions.md](docs/functions.md) | Python functions and playground mode |
 | [docs/workspaces.md](docs/workspaces.md) | Kubernetes-backed developer workspaces (JupyterLab, code-server, Marimo, Langflow, Claude Code) |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
-| [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
 | [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |
 | [docs/event-hub.md](docs/event-hub.md) | Event Hub real-time event publishing (Valkey Streams) |
 | [docs/event-hub-agent-development.md](docs/event-hub-agent-development.md) | Event Hub AI agent development guide |

@@ -18,9 +18,7 @@ class Module(str, Enum):
 
     CATALOG = "catalog"
     INGESTION = "ingestion"
-    WRANGLING = "wrangling"
     QUERY = "query"
-    BI = "bi"
     LOGS = "logs"
     SCHEDULER = "scheduler"
     CONFIGURATIONS = "configurations"
@@ -113,9 +111,7 @@ class PermissionMatrix(BaseModel):
 
     catalog: AccessLevel = AccessLevel.NONE
     ingestion: AccessLevel = AccessLevel.NONE
-    wrangling: AccessLevel = AccessLevel.NONE
     query: AccessLevel = AccessLevel.NONE
-    bi: AccessLevel = AccessLevel.NONE
     logs: AccessLevel = AccessLevel.NONE
     scheduler: AccessLevel = AccessLevel.NONE
     configurations: AccessLevel = AccessLevel.NONE

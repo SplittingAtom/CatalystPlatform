@@ -94,11 +94,11 @@ class TestPermissionMatrix:
         matrix = PermissionMatrix(
             catalog=AccessLevel.CONTRIBUTOR,
             query=AccessLevel.READER,
-            bi=AccessLevel.NONE,
+            logs=AccessLevel.NONE,
         )
         assert matrix.catalog == AccessLevel.CONTRIBUTOR
         assert matrix.query == AccessLevel.READER
-        assert matrix.bi == AccessLevel.NONE
+        assert matrix.logs == AccessLevel.NONE
 
 
 # ===========================================================================

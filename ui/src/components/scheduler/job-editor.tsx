@@ -382,34 +382,6 @@ export function JobEditor({ job, onBack, onUpdate, onDelete }: JobEditorProps) {
                 </div>
               </div>
             )}
-            {job.job_type === "pipeline" && (
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="source-table">Source Table</Label>
-                  <Input
-                    id="source-table"
-                    value={(jobConfig.source_table as string) || ""}
-                    onChange={(e) => setJobConfig({ ...jobConfig, source_table: e.target.value })}
-                    placeholder="catalog.namespace.table"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="pipeline-target-table">Target Table (optional)</Label>
-                  <Input
-                    id="pipeline-target-table"
-                    value={(jobConfig.target_table as string) || ""}
-                    onChange={(e) => setJobConfig({ ...jobConfig, target_table: e.target.value })}
-                    placeholder="catalog.namespace.table"
-                  />
-                </div>
-                <div className="p-4 bg-muted rounded-md">
-                  <p className="text-sm text-muted-foreground">
-                    Pipeline operations can be configured in the Wrangling module.
-                    Save the pipeline configuration and reference it here.
-                  </p>
-                </div>
-              </div>
-            )}
             {job.job_type === "script" && (
               <div className="space-y-4">
                 <div className="space-y-2">

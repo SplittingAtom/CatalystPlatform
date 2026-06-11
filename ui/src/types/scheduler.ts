@@ -6,7 +6,7 @@
 // Enums
 // ============================================================================
 
-export type JobType = "pipeline" | "ingestion" | "query" | "script" | "fusion_compaction";
+export type JobType = "ingestion" | "query" | "script" | "fusion_compaction";
 
 export type JobStatus = "enabled" | "paused" | "disabled";
 
@@ -194,12 +194,6 @@ export interface CronNextRuns {
 // Job Config Types (for different job types)
 // ============================================================================
 
-export interface PipelineJobConfig {
-  session_id?: string;
-  pipeline?: unknown;
-  target_table?: string;
-}
-
 export interface IngestionJobConfig {
   source_type: "api" | "file" | "directory" | "application";
   // API source fields
@@ -257,7 +251,6 @@ export interface ScriptJobConfig {
 }
 
 export type JobConfig =
-  | PipelineJobConfig
   | IngestionJobConfig
   | QueryJobConfig
   | ScriptJobConfig;
@@ -274,12 +267,6 @@ export interface JobTypeOption {
 }
 
 export const JOB_TYPE_OPTIONS: JobTypeOption[] = [
-  {
-    value: "pipeline",
-    label: "Pipeline",
-    description: "Run a data transformation pipeline",
-    icon: "GitBranch",
-  },
   {
     value: "ingestion",
     label: "Ingestion",

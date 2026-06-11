@@ -58,8 +58,6 @@ This document outlines a strategic roadmap to transform Catalyst's SQL Catalog f
 | **Multi-Bucket Routing** | ✅ Unique | ❌ | ❌ | ❌ |
 | **Schema Evolution** | ✅ | ✅ | ✅ | ✅ |
 | **Time Travel** | ✅ | ✅ | ✅ | ✅ |
-| **Data Wrangling** | ✅ 50+ ops | ✅ | ❌ | ✅ |
-| **BI Dashboards** | ✅ | ✅ | ❌ | ✅ |
 | **Federation** | ❌ | ⚠️ | ✅ 50+ connectors | ✅ |
 | **Multi-Format** | ❌ Iceberg only | ❌ | ✅ All three | ✅ |
 | **Setup Time** | ~30 min | Hours-Days | Hours-Days | Days-Weeks |

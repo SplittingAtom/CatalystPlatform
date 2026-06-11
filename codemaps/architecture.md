@@ -66,8 +66,6 @@ Key flows:
   routes/query.py ──> core/query.py ──> core/catalog.py ──> S3/Iceberg
   routes/ingestion.py ──> core/ingestion.py ──> core/catalog.py
   routes/event_hub.py ──> core/event_hub.py ──> Valkey Streams
-  routes/polars.py ──> core/polars_wrangling/{session,executor,codegen}
-  routes/bi.py ──> core/bi_repository.py ──> core/query.py
   routes/scheduler.py ──> core/scheduler_repository.py ──> core/scheduler/*
   routes/iceberg_rest.py ──> core/iceberg_rest_adapter.py ──> core/catalog.py
 ```
@@ -77,7 +75,7 @@ Key flows:
 | Database | Port | Stores |
 |----------|------|--------|
 | **Iceberg Catalog DB** | 5432 | `iceberg_namespace_properties`, `iceberg_tables`, `fusion_tables`, `compaction_history`, `views`, `view_schemas`, `view_versions`, `view_tags`, `view_stars` |
-| **Supabase App DB** | 5433 | `app_config`, `feature_flags`, `audit_log`, `users`, `roles`, `groups`, `service_accounts`, `bi_dashboards`, `bi_charts`, `gists`, `scheduled_jobs`, `job_executions`, `worker_pools`, `reactors`, `workloads`, `storage_buckets`, `functions`, `query_history`, `event_subscriptions`, `webhook_deliveries`, `collections`, `data_policies` |
+| **Supabase App DB** | 5433 | `app_config`, `feature_flags`, `audit_log`, `users`, `roles`, `groups`, `service_accounts`, `gists`, `scheduled_jobs`, `job_executions`, `worker_pools`, `reactors`, `workloads`, `storage_buckets`, `query_history`, `event_subscriptions`, `webhook_deliveries`, `data_policies` |
 
 Cross-DB references: Views in Catalog DB reference `user_id`/`group_id` from App DB by UUID (no enforced FKs).
 

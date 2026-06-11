@@ -78,13 +78,6 @@ See [catalog-health.md](catalog-health.md) for full health check system document
 | `catalyst_ingestions_total` | Counter | source_type, status | Ingestion operations by type |
 | `catalyst_ingestion_rows_total` | Counter | namespace, table | Rows ingested per table |
 
-### Wrangling Metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `catalyst_wrangling_sessions_active` | Gauge | - | Active Polars wrangling sessions |
-| `catalyst_wrangling_operations_total` | Counter | operation_type | Wrangling operations executed |
-
 ### Event Hub Metrics
 
 Requires the `event_hub_enabled` feature flag. See [Event Hub](event-hub.md) for full documentation.

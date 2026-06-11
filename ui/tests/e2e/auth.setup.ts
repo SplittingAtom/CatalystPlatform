@@ -51,19 +51,15 @@ setup('authenticate', async ({ page }) => {
   await page.context().storageState({ path: authFile })
   console.log('Storage state saved')
 
-  // Now verify by navigating to domains
-  await page.goto('/domains')
+  // Now verify by navigating to the main app
+  await page.goto('/')
   await page.waitForLoadState('networkidle')
   await page.waitForTimeout(2000)
 
-  // Check if authenticated
-  const header = page.locator('h1:has-text("Domain Modeling")')
-  const loginPrompt = page.locator('text=Please log in to view domains')
+  // Check if authenticated (login page redirects leave us on /login)
+  const needsLogin = page.url().includes('/login')
 
-  const hasHeader = await header.isVisible().catch(() => false)
-  const needsLogin = await loginPrompt.isVisible().catch(() => false)
-
-  console.log('Verification - has header:', hasHeader, 'needs login:', needsLogin)
+  console.log('Verification - needs login:', needsLogin)
 
   // If we still need login, the saved state won't help other tests either
   // But let's continue anyway and let individual tests handle re-auth if needed

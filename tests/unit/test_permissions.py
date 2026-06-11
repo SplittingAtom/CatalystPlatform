@@ -99,9 +99,9 @@ class TestCalculateEffectivePermissions:
         assert result.catalog == AccessLevel.CONTRIBUTOR
 
     def test_group_override_permissions_applied(self):
-        overrides = [[_perm(Module.BI, AccessLevel.READER)]]
+        overrides = [[_perm(Module.LOGS, AccessLevel.READER)]]
         result = calculate_effective_permissions([], [], overrides)
-        assert result.bi == AccessLevel.READER
+        assert result.logs == AccessLevel.READER
 
     def test_override_can_elevate_above_group_role(self):
         role = _make_role([_perm(Module.LOGS, AccessLevel.READER)])
@@ -244,7 +244,7 @@ class TestGetAccessibleModules:
         result = get_accessible_modules(user)
         assert Module.CATALOG in result
         assert Module.QUERY in result
-        assert Module.BI not in result
+        assert Module.LOGS not in result
 
     def test_empty_permissions_empty_list(self):
         user = _make_test_user(permissions=PermissionMatrix())
@@ -283,14 +283,14 @@ class TestPermissionsToList:
         by_module = {p.module: p.access for p in result}
         assert by_module[Module.CATALOG] == AccessLevel.CONTRIBUTOR
         assert by_module[Module.QUERY] == AccessLevel.READER
-        assert by_module[Module.BI] == AccessLevel.NONE
+        assert by_module[Module.LOGS] == AccessLevel.NONE
 
 
 class TestListToPermissions:
     def test_round_trip(self):
         original = PermissionMatrix(
             catalog=AccessLevel.CONTRIBUTOR,
-            bi=AccessLevel.READER,
+            logs=AccessLevel.READER,
         )
         perm_list = permissions_to_list(original)
         rebuilt = list_to_permissions(perm_list)

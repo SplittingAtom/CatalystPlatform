@@ -2,7 +2,7 @@
 
 > Hand this file (and the `catalyst-openapi.json` next to it) to any external project — e.g. a VS Code extension — that needs to talk to the Catalyst Platform backend. It is self-contained: you do **not** need access to the Catalyst source repo to use it.
 
-Catalyst is a self-service AI datalake for Apache Iceberg tables on S3. The backend is a **FastAPI** application (the "control plane"), with a separate **Rust Arrow Flight** server for high-performance data queries (the "data plane"). For almost everything an extension needs — auth, catalog browsing, SQL queries, ingestion, functions — you talk to the Python API.
+Catalyst is a self-service AI datalake for Apache Iceberg tables on S3. The backend is a **FastAPI** application (the "control plane"), with a separate **Rust Arrow Flight** server for high-performance data queries (the "data plane"). For almost everything an extension needs — auth, catalog browsing, SQL queries, ingestion — you talk to the Python API.
 
 ---
 
@@ -169,12 +169,9 @@ The API has 416 paths across ~40 route groups. The ones an extension is most lik
 | Data | `/data/...` | RESTful table reads with filter/sort/paginate |
 | **Query** | `POST /query/sql` (or `/query`) | Run SQL (DuckDB). CTAS, history, export |
 | Ingestion | `/ingestion` | Upload CSV/JSON/Parquet, bulk import, API ingestion, file preview |
-| Wrangling | `/polars` | Stateful Polars transform sessions + codegen |
 | Storage | `/storage` | S3 bucket mgmt, file browser, bucket resolution |
-| Functions | `/functions` | Manage Python functions; playground parse/execute |
 | Views | `/views` | Saved SQL views (CRUD, versions, tags, stars) |
 | Gists | `/gists` | Code snippets (saved queries are SQL gists) |
-| BI / Insights | `/bi` | Dashboards, charts, filters |
 | Scheduler | `/scheduler` | Scheduled jobs and runs |
 | Config | `/config/v2/...` | DB-backed config + feature flags |
 | Auth/Users | `/auth`, `/users`, `/roles`, `/groups`, `/api-keys`, `/service-accounts` | Login, GBAC management, key management |
@@ -204,7 +201,7 @@ Content-Type: application/json
 When auth is enabled, access is **Group-Based Access Control**. A credential resolves to an effective permission per module:
 
 - Permission levels per module are **string enums**: `"none"`, `"reader"`, `"contributor"` (not numbers).
-- Modules: `catalog`, `ingestion`, `wrangling`, `query`, `bi`, `logs`, `scheduler`, `configurations`, `user_management`, `shield`, `workspaces`, `compute`.
+- Modules: `catalog`, `ingestion`, `query`, `logs`, `scheduler`, `configurations`, `user_management`, `shield`, `workspaces`, `compute`.
 - A user's effective level = MAX(their direct role, roles from their groups, group overrides).
 
 `GET /auth/me` returns the current identity + permission matrix to drive UI gating (shape confirmed from the spec's `CurrentUser` schema):
@@ -221,8 +218,8 @@ interface CurrentUser {
   is_super_admin: boolean;
   is_service_account: boolean;
   effective_permissions: {                              // fixed keys, one per module
-    catalog: AccessLevel; ingestion: AccessLevel; wrangling: AccessLevel;
-    query: AccessLevel; bi: AccessLevel; logs: AccessLevel; scheduler: AccessLevel;
+    catalog: AccessLevel; ingestion: AccessLevel;
+    query: AccessLevel; logs: AccessLevel; scheduler: AccessLevel;
     configurations: AccessLevel; user_management: AccessLevel; shield: AccessLevel;
     workspaces: AccessLevel; compute: AccessLevel;
   };

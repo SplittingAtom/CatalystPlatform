@@ -236,7 +236,7 @@ Stores only Apache Iceberg metadata (table definitions, schemas, snapshots).
 
 ### Application Database (Supabase PostgreSQL, port 5433)
 
-Stores all platform data: configuration, users, roles, BI dashboards, gists, functions, scheduler jobs.
+Stores all platform data: configuration, users, roles, gists, scheduler jobs.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -246,7 +246,7 @@ Stores all platform data: configuration, users, roles, BI dashboards, gists, fun
 | `APP_DB_USER` | No | `supabase` | Database user |
 | `APP_DB_PASSWORD` | Yes | `supabase_secret` | Database password |
 
-Stores: configuration, users, roles, BI dashboards, gists, functions, scheduler jobs, **query history**.
+Stores: configuration, users, roles, gists, scheduler jobs, **query history**.
 
 ### DuckDB Query Engine
 
@@ -310,8 +310,7 @@ The `auth_enabled` feature flag is stored in the database. These variables confi
 | `REQUEST_TIMEOUT` | No | `30.0` | Default request timeout (seconds) |
 | `QUERY_TIMEOUT` | No | `120.0` | SQL query execution timeout (seconds) |
 | `INGESTION_TIMEOUT` | No | `300.0` | Data ingestion timeout (seconds) |
-| `FUNCTION_TIMEOUT` | No | `60.0` | Function execution timeout (seconds) |
-| `WRANGLING_TIMEOUT` | No | `120.0` | Polars wrangling timeout (seconds) |
+| `FUNCTION_TIMEOUT` | No | `60.0` | Scheduler job endpoint timeout (seconds) |
 
 ### Thread Pools
 
@@ -440,7 +439,7 @@ The Event Hub uses Valkey Streams for real-time event publishing. Enable via fea
 ```
 catalyst/
 +-- api/                    # FastAPI backend (routes, middleware)
-+-- core/                   # Business logic (catalog, query, wrangling, event_hub, webhooks)
++-- core/                   # Business logic (catalog, query, event_hub, webhooks)
 +-- models/                 # Pydantic request/response models (including query_history)
 +-- config/                 # Settings module
 +-- ui/                     # Next.js 15 frontend
@@ -515,7 +514,7 @@ docker compose down            # Stop infrastructure (keeps data)
 - **DnD:** @dnd-kit/core + @dnd-kit/sortable
 - **Themes:** Light, Dark, Tokyo Night
 
-Components are organized by feature domain (`catalog/`, `query/`, `bi/`, `functions/`, etc.) with shared reusable components in `shared/`.
+Components are organized by feature domain (`catalog/`, `query/`, `ingestion/`, `scheduler/`, etc.) with shared reusable components in `shared/`.
 
 ### Rust Flight Development
 

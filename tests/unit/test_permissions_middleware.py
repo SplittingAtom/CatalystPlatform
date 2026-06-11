@@ -11,7 +11,7 @@ from api.middleware.permissions import (
     check_access,
     require_access,
     require_auth,
-    require_bi_reader,
+    require_logs_reader,
     require_catalog_contributor,
     require_catalog_reader,
     require_super_admin,
@@ -160,11 +160,11 @@ class TestModuleShortcuts:
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
     @patch("api.middleware.permissions._log_permission_denied")
-    def test_require_bi_reader_rejects_none(self, _log, _auth):
+    def test_require_logs_reader_rejects_none(self, _log, _auth):
         user = _make_test_user(permissions=PermissionMatrix())
         request = _make_request_with_user(user)
         with pytest.raises(HTTPException) as exc_info:
-            require_bi_reader(request)
+            require_logs_reader(request)
         assert exc_info.value.status_code == 403
 
 

@@ -6,9 +6,7 @@
 export type Module =
   | "catalog"
   | "ingestion"
-  | "wrangling"
   | "query"
-  | "bi"
   | "logs"
   | "scheduler"
   | "configurations"
@@ -30,9 +28,7 @@ export interface Permission {
 export interface PermissionMatrix {
   catalog: AccessLevel;
   ingestion: AccessLevel;
-  wrangling: AccessLevel;
   query: AccessLevel;
-  bi: AccessLevel;
   logs: AccessLevel;
   scheduler: AccessLevel;
   configurations: AccessLevel;
@@ -271,9 +267,7 @@ export function canWrite(permissions: PermissionMatrix | null, module: Module): 
 export const ANONYMOUS_PERMISSIONS: PermissionMatrix = {
   catalog: "contributor",
   ingestion: "contributor",
-  wrangling: "contributor",
   query: "contributor",
-  bi: "contributor",
   logs: "contributor",
   scheduler: "contributor",
   configurations: "contributor",

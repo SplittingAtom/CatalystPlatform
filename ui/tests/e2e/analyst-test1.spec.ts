@@ -171,7 +171,6 @@ test.describe('Analyst Test1 - End-to-End Workflow', () => {
   let analystSupabaseId: string
   let authTokens: AuthTokens
   let createdPolicyId: string | undefined
-  let createdDashboardId: string | undefined
 
   test.beforeAll(async ({ request }) => {
     fs.mkdirSync(SCREENSHOT_DIR, { recursive: true })
@@ -195,9 +194,6 @@ test.describe('Analyst Test1 - End-to-End Workflow', () => {
 
     if (createdPolicyId) {
       await request.delete(`${API_URL}/data-policies/${createdPolicyId}`, { headers }).catch(() => {})
-    }
-    if (createdDashboardId) {
-      await request.delete(`${API_URL}/bi/dashboards/${createdDashboardId}`, { headers }).catch(() => {})
     }
     await request.post(`${API_URL}/query/sql`, {
       headers,
@@ -361,75 +357,4 @@ test.describe('Analyst Test1 - End-to-End Workflow', () => {
     }
   })
 
-  test('Step 4: Create BI dashboard and chart', async ({ page, request }) => {
-    const sessionId = `analyst-test-${TIMESTAMP}`
-    const headers = {
-      Authorization: `Bearer ${authTokens.access_token}`,
-      'Content-Type': 'application/json',
-      'X-Session-ID': sessionId,
-    }
-
-    // Create dashboard via API
-    const dashboardName = `Sales by Quarter - Analyst Test1`
-    const dashCreateResp = await request.post(`${API_URL}/bi/dashboards`, {
-      headers,
-      data: { name: dashboardName, description: 'E2E test dashboard' },
-    })
-    expect(dashCreateResp.ok(), `Dashboard creation failed: ${dashCreateResp.status()}`).toBeTruthy()
-    const dashData = await dashCreateResp.json()
-    createdDashboardId = dashData.id
-    expect(createdDashboardId).toBeTruthy()
-
-    // Create a chart with SQL data source
-    const chartResp = await request.post(
-      `${API_URL}/bi/dashboards/${createdDashboardId}/charts`,
-      {
-        headers,
-        data: {
-          name: 'Quarterly Sales',
-          chart_type: 'bar',
-          data_source: {
-            type: 'sql',
-            sql: `SELECT quarter, SUM(amount) as total_sales FROM sales.sandbox.${TABLE_NAME} GROUP BY quarter ORDER BY quarter`,
-          },
-          chart_config: {
-            x_axis: { field: 'quarter', label: 'Quarter' },
-            y_axis: { field: 'total_sales', label: 'Total Sales' },
-          },
-          layout_config: { x: 0, y: 0, w: 6, h: 4 },
-        },
-      }
-    )
-    expect(chartResp.ok(), `Chart creation failed: ${chartResp.status()}`).toBeTruthy()
-
-    // Verify dashboard via API
-    const listResp = await request.get(`${API_URL}/bi/dashboards`, { headers })
-    expect(listResp.ok()).toBeTruthy()
-    const listData = await listResp.json()
-    const found = (listData.dashboards || []).find(
-      (d: { name: string }) => d.name === dashboardName
-    )
-    expect(found).toBeTruthy()
-
-    // Navigate to BI/Insights tab in browser
-    await loginViaBrowser(page)
-    await page.goto(`${BASE_URL}/?tab=bi`)
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(2000)
-
-    await page.screenshot({ path: `${SCREENSHOT_DIR}/11-bi-tab.png` })
-
-    // Check if dashboard is visible in the browser
-    const dashCard = page.locator(`text=${dashboardName}`)
-    const dashVisible = await dashCard.isVisible({ timeout: 5000 }).catch(() => false)
-
-    if (dashVisible) {
-      await dashCard.click()
-      await page.waitForTimeout(3000)
-      await page.screenshot({ path: `${SCREENSHOT_DIR}/12-dashboard-editor.png` })
-    } else {
-      console.log('Dashboard verified via API; browser may show different session context')
-      await page.screenshot({ path: `${SCREENSHOT_DIR}/12-bi-dashboards-list.png` })
-    }
-  })
 })

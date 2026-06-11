@@ -47,7 +47,6 @@ export function JobSearch({ filters, onChange }: JobSearchProps) {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Types</SelectItem>
-            <SelectItem value="pipeline">Pipeline</SelectItem>
             <SelectItem value="ingestion">Ingestion</SelectItem>
             <SelectItem value="query">Query</SelectItem>
             <SelectItem value="script">Script</SelectItem>

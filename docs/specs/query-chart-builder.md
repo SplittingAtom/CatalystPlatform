@@ -9,13 +9,13 @@
 
 ## Summary
 
-Add a Table/Chart toggle to the Query results pane. The current results table remains the default "Table" view. A new "Chart" view renders interactive ECharts visualizations (Line, Bar, Pie) with a right-side options panel for configuring axes, series, and appearance. Reuses the existing BI chart rendering infrastructure (`ChartRenderer`, option builders, themes).
+Add a Table/Chart toggle to the Query results pane. The current results table remains the default "Table" view. A new "Chart" view renders interactive ECharts visualizations (Line, Bar, Pie) with a right-side options panel for configuring axes, series, and appearance. Reuses the shared chart rendering infrastructure (`ChartRenderer`, option builders, themes) in `components/charts/`.
 
 ---
 
 ## Motivation
 
-Today, visualizing query results requires navigating to the BI/Insights module, creating a dashboard, configuring a chart, and wiring up the SQL. This breaks the exploratory workflow. An inline chart builder lets users toggle between tabular and visual representations without leaving the Query tool.
+Today, visualizing query results requires exporting data to an external tool. This breaks the exploratory workflow. An inline chart builder lets users toggle between tabular and visual representations without leaving the Query tool.
 
 ---
 
@@ -99,7 +99,7 @@ ResultsPanel
 │
 └── [viewMode === "chart"]
     └── <ChartView>                      ← NEW
-        ├── <ChartRenderer />            ← REUSED from bi/charts
+        ├── <ChartRenderer />            ← REUSED from components/charts
         │     (type, data, schema, config)
         └── <ChartOptionsPanel />        ← NEW
               ├── Chart type selector (Bar / Line / Pie)
@@ -108,18 +108,18 @@ ResultsPanel
               └── Appearance toggles
 ```
 
-### Reused BI Components
+### Reused Chart Components
 
 | Component | From | Purpose |
 |-----------|------|---------|
-| `ChartRenderer` | `components/bi/charts/chart-renderer.tsx` | ECharts rendering engine |
-| `buildChartOptions` | `components/bi/charts/option-builders/index.ts` | Option builder registry |
+| `ChartRenderer` | `components/charts/chart-renderer.tsx` | ECharts rendering engine |
+| `buildChartOptions` | `components/charts/option-builders/index.ts` | Option builder registry |
 | `buildBarOption` | `option-builders/bar-option.ts` | Bar chart config |
 | `buildLineOption` | `option-builders/line-option.ts` | Line/Area chart config |
 | `buildPieOption` | `option-builders/pie-option.ts` | Pie/Donut chart config |
 | `getThemeOptions` | `lib/echarts/themes.ts` | Theme-aware colors |
 
-No modifications to any BI components. The Query chart view is a consumer only.
+No modifications to the shared chart primitives. The Query chart view is a consumer only.
 
 ---
 
@@ -136,7 +136,7 @@ No modifications to any BI components. The Query chart view is a consumer only.
        └── returns { config, setChartType, setXAxis, addYSeries, ... }
 
 3. ChartView receives config + data
-   ├── Converts config → ChartConfig (bi.ts interface)
+   ├── Converts config → ChartConfig (types/charts.ts interface)
    ├── Passes to ChartRenderer
    └── ChartRenderer calls buildChartOptions → ECharts renders
 
@@ -216,20 +216,20 @@ function useChartConfig(
 - X-Axis: categorical or date field (dropdown shows all columns, categoricals first)
 - Y-Axis: one or more numeric fields (multi-series grouped bars)
 - Options: Stacked toggle, Show Legend toggle
-- Uses `buildBarOption` from BI
+- Uses the shared `buildBarOption`
 
 ### Line Chart
 - X-Axis: date or categorical field (dates sorted automatically)
 - Y-Axis: one or more numeric fields (multi-series lines)
 - Options: Smooth Lines toggle, Stacked (area fill) toggle, Show Legend toggle
-- Uses `buildLineOption` from BI (with `isArea=true` when stacked)
+- Uses the shared `buildLineOption` (with `isArea=true` when stacked)
 
 ### Pie Chart
 - X-Axis label mapped to the "name" field (categorical)
 - Y-Axis value mapped to the "value" field (single numeric)
 - Multi-series not applicable (Y-Axis limited to 1)
 - Options: Show Legend toggle
-- Uses `buildPieOption` from BI
+- Uses the shared `buildPieOption`
 
 ---
 
@@ -287,8 +287,8 @@ Active type has `bg-primary text-primary-foreground`. Inactive has `bg-muted`.
 ## Phase 2: Future Enhancements
 
 ### Additional Chart Types
-- Scatter, Area, Donut, Heatmap (already have BI builders)
-- Funnel, Radar, Waterfall (already have BI builders)
+- Scatter, Area, Donut, Heatmap (already have option builders)
+- Funnel, Radar, Waterfall (already have option builders)
 
 ### Chart Gists (New Gist Type)
 
@@ -365,7 +365,6 @@ Loading a chart gist:
 - Sort order and Top N limit
 - Fullscreen chart mode
 - Click-to-filter (click bar → filter table view)
-- "Send to Insights" button (creates a BI dashboard chart from current config)
 
 ---
 
@@ -377,7 +376,7 @@ The tree-shaken ECharts setup in `lib/echarts/index.ts` already registers `BarCh
 
 ### Data Format Compatibility
 
-Both the Query results and the BI `ChartRenderer` use the same columnar format:
+Both the Query results and the shared `ChartRenderer` use the same columnar format:
 
 ```typescript
 // Query result
@@ -412,7 +411,7 @@ This means query results can be passed directly to `ChartRenderer` with zero tra
 | `ui/src/components/query/query-tab-types.ts` | Add `chartConfig` to `QueryTabState` |
 | `ui/src/components/query/sql-editor.tsx` | Pass chart config to/from ResultsPanel, snapshot on tab switch |
 
-No changes to any BI module files. No backend changes for Phase 1.
+No changes to the shared chart primitives. No backend changes for Phase 1.
 
 ---
 

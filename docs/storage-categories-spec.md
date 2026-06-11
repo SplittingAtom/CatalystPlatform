@@ -19,9 +19,9 @@ Catalyst currently manages a single class of S3 storage — Iceberg table data �
 the "Storage Buckets" configuration. As the datalake grows, two additional storage
 workloads need first-class configuration:
 
-1. **Workload Logs** — structured log output from scheduled jobs, reactor workloads,
-   function executions, and pipeline runs. Centralizing log storage in a dedicated
-   bucket enables retention policies, cost isolation, and future log analytics.
+1. **Workload Logs** — structured log output from scheduled jobs and reactor
+   workloads. Centralizing log storage in a dedicated bucket enables retention
+   policies, cost isolation, and future log analytics.
 
 2. **Unstructured Data** — traditional files (PDFs, images, CSVs, ML models,
    exports) that don't fit the Iceberg table paradigm. A dedicated bucket provides
@@ -85,7 +85,7 @@ A new `storage_category` concept distinguishes bucket purpose:
 | Category | Value | Description |
 |----------|-------|-------------|
 | Iceberg Storage | `iceberg` | Parquet files for Apache Iceberg tables (existing) |
-| Workload Logs | `logs` | Structured log output from jobs, reactors, functions |
+| Workload Logs | `logs` | Structured log output from jobs and reactors |
 | Unstructured Data | `unstructured` | Traditional files, documents, exports, ML models |
 
 ---
@@ -218,8 +218,8 @@ The inner tab bar expands:
 │  │  Status: ● Not Configured                                         │  │
 │  │                                                                    │  │
 │  │  Workload logs will be stored in this bucket when log shipping    │  │
-│  │  is enabled. Logs from scheduled jobs, reactor workloads, and     │  │
-│  │  function executions will be automatically routed here.           │  │
+│  │  is enabled. Logs from scheduled jobs and reactor workloads       │  │
+│  │  will be automatically routed here.                                │  │
 │  │                                                                    │  │
 │  │  [+ Configure Log Storage]                                        │  │
 │  └────────────────────────────────────────────────────────────────────┘  │
@@ -235,7 +235,6 @@ The inner tab bar expands:
 │  Which workloads will send logs here:                                   │
 │  ┌────────────────────────────────────────────────────────────────────┐  │
 │  │  ☑ Scheduled Jobs        ☑ Reactor Workloads                      │  │
-│  │  ☑ Function Executions   ☐ Pipeline Runs (coming soon)            │  │
 │  └────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -314,8 +313,6 @@ Once log storage is configured, these modules will ship logs:
 |--------|------------|--------------|
 | Scheduler | Job execution stdout/stderr, timing | `logs/{year}/{month}/{day}/jobs/{job_id}/{execution_id}.jsonl.gz` |
 | Reactors | Workload dispatch/completion logs | `logs/{year}/{month}/{day}/reactors/{reactor_id}/{workload_id}.jsonl.gz` |
-| Functions | Function execution output, errors | `logs/{year}/{month}/{day}/functions/{function_id}/{execution_id}.jsonl.gz` |
-| Pipelines | Wrangling pipeline execution traces | `logs/{year}/{month}/{day}/pipelines/{session_id}.jsonl.gz` |
 
 ### Unstructured Data Integration (Future)
 
@@ -324,8 +321,7 @@ Once log storage is configured, these modules will ship logs:
 | File Upload API | `POST /storage/unstructured/upload` with multipart form |
 | Presigned URLs | `GET /storage/unstructured/presign?key=...&expires=3600` |
 | File Manager UI | Browse, upload, download, delete files |
-| Function Attachments | Functions can read/write to unstructured storage |
-| Export Target | Query results, dashboard exports saved here |
+| Export Target | Query result exports saved here |
 
 ---
 
@@ -370,7 +366,7 @@ CREATE INDEX IF NOT EXISTS idx_storage_buckets_category
 | **3b** | UI: Workload Logs config panel | Medium |
 | **3c** | UI: Unstructured Data config panel | Medium |
 | **3d** | UI: Update Storage Breakdown dialog grouping | Small |
-| **4** | Backend: Log shipping integration (scheduler, reactors, functions) | Large |
+| **4** | Backend: Log shipping integration (scheduler, reactors) | Large |
 | **5** | Backend: Unstructured file upload/download API | Large |
 
 Phases 1-3 can be implemented independently of the future integration work in

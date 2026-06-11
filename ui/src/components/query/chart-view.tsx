@@ -2,7 +2,7 @@
 
 import { useMemo, useEffect, useRef } from "react";
 import { AlertTriangle } from "lucide-react";
-import { ChartRenderer } from "@/components/bi/charts/chart-renderer";
+import { ChartRenderer } from "@/components/charts/chart-renderer";
 import { ChartOptionsPanel } from "./chart-options-panel";
 import { useChartConfig } from "./hooks/use-chart-config";
 import type { InlineChartConfig } from "./query-tab-types";

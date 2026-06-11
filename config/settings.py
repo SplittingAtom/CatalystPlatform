@@ -292,7 +292,6 @@ class WorkerConfig:
     query_timeout: float = float(os.getenv("QUERY_TIMEOUT", "120.0"))
     ingestion_timeout: float = float(os.getenv("INGESTION_TIMEOUT", "300.0"))
     function_timeout: float = float(os.getenv("FUNCTION_TIMEOUT", "60.0"))
-    wrangling_timeout: float = float(os.getenv("WRANGLING_TIMEOUT", "120.0"))
 
     # Thread pool settings for async operations
     query_thread_pool_size: int = int(os.getenv("QUERY_THREAD_POOL_SIZE", "4"))

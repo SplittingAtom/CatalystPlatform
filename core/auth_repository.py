@@ -66,12 +66,20 @@ class AuthRepository(BaseRepository):
             ),
         )
 
-    def _row_to_permission(self, row: dict) -> Permission:
-        """Convert a database row to a Permission model."""
-        return Permission(
-            module=Module(row["module"]),
-            access=AccessLevel(row["access"]),
-        )
+    def _row_to_permission(self, row: dict) -> Optional[Permission]:
+        """Convert a database row to a Permission model.
+
+        Returns None for rows referencing modules that no longer exist
+        (stale permissions left behind by removed modules).
+        """
+        try:
+            return Permission(
+                module=Module(row["module"]),
+                access=AccessLevel(row["access"]),
+            )
+        except ValueError:
+            logger.warning("Skipping permission for unknown module: %s", row["module"])
+            return None
 
     def _get_role_permissions(self, cursor: RealDictCursor, role_id: UUID) -> list[Permission]:
         """Get permissions for a role."""
@@ -79,7 +87,8 @@ class AuthRepository(BaseRepository):
             "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
             (str(role_id),),
         )
-        return [self._row_to_permission(row) for row in cursor.fetchall()]
+        permissions = [self._row_to_permission(row) for row in cursor.fetchall()]
+        return [p for p in permissions if p is not None]
 
     def _get_group_permissions(self, cursor: RealDictCursor, group_id: UUID) -> list[Permission]:
         """Get permissions for a group."""
@@ -87,7 +96,8 @@ class AuthRepository(BaseRepository):
             "SELECT module, access FROM public.group_permissions WHERE group_id = %s",
             (str(group_id),),
         )
-        return [self._row_to_permission(row) for row in cursor.fetchall()]
+        permissions = [self._row_to_permission(row) for row in cursor.fetchall()]
+        return [p for p in permissions if p is not None]
 
     # =========================================================================
     # Role CRUD
