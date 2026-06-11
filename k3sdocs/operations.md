@@ -59,9 +59,17 @@ cd ~/catalyst-src
 
 sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
-sudo kubectl rollout restart deployment/api -n catalyst
 
-# For UI changes (requires rebuild with build args)
+# ⚠️ api and scheduler-worker are pinned to an image DIGEST, so a plain
+# `rollout restart` redeploys the OLD image. Set the digest printed by
+# `docker push` explicitly (container names: "api" and "worker"):
+NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
+sudo kubectl set image deployment/api api=$NEW -n catalyst
+sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
+sudo kubectl rollout status deployment/api -n catalyst
+
+# For UI changes (requires rebuild with build args; ui uses :latest, so a
+# rollout restart is sufficient)
 cd ui
 sudo docker build \
   --build-arg NEXT_PUBLIC_API_URL=https://catalyst-api.atom.splittingatom.io \

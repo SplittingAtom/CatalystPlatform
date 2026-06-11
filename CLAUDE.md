@@ -301,16 +301,27 @@ rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
   --exclude='__pycache__' --exclude='.env' \
   ./ claude@compute1.atom.splittingatom.io:~/catalyst-src/
 
-# 2. On compute1, rebuild and push the relevant image, then restart:
+# 2. On compute1, rebuild and push the relevant image, then roll it out:
 ssh claude@compute1.atom.splittingatom.io
 cd ~/catalyst-src
 
-# API (also restarts scheduler-worker, which shares the image)
+# API (the scheduler-worker deployment shares this image)
 sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
-sudo kubectl rollout restart deployment/api deployment/scheduler-worker -n catalyst
 
-# UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md)
+# ⚠️ The api and scheduler-worker deployments are pinned to an image DIGEST,
+# not :latest — `kubectl rollout restart` silently redeploys the OLD image.
+# Take the sha256 digest printed by `docker push` and set it explicitly
+# (container names: api → "api", scheduler-worker → "worker"):
+NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
+sudo kubectl set image deployment/api api=$NEW -n catalyst
+sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
+sudo kubectl rollout status deployment/api -n catalyst
+
+# UI uses :latest with imagePullPolicy Always, so a restart is enough.
+# UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md):
+sudo kubectl rollout restart deployment/ui -n catalyst
+
 # Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),
 # terminal (-f docker/terminal/Dockerfile)
 ```
