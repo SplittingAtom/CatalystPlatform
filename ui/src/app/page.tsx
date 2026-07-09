@@ -12,7 +12,6 @@ import {
   HardDrive,
   LogOut,
   Search,
-  Server,
   Settings,
   ShieldAlert,
   Sliders,
@@ -30,6 +29,7 @@ import { HomeTab } from "@/components/home";
 import { StorageBreakdownDialog } from "@/components/storage";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
 import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
+import { openAdminWindow } from "@/lib/admin-window";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useSchedulerActivity } from "@/hooks/use-scheduler-activity";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -389,13 +389,13 @@ export default function Home() {
                     Settings
                   </DropdownMenuItem>
                   {/* Admin-only links */}
-                  {(canRead("user_management") || canRead("configurations") || canRead("compute")) && (
+                  {(canRead("user_management") || canRead("configurations") || canRead("compute") || user?.is_super_admin) && (
                     <>
                       <DropdownMenuSeparator />
-                      {canRead("configurations") && (
-                        <DropdownMenuItem onClick={() => router.push("/configurations")}>
+                      {(canRead("configurations") || user?.is_super_admin) && (
+                        <DropdownMenuItem onClick={() => openAdminWindow()}>
                           <Sliders className="mr-2 h-4 w-4" />
-                          Configurations
+                          Systems Admin
                         </DropdownMenuItem>
                       )}
                       {canRead("compute") && (
@@ -414,12 +414,6 @@ export default function Home() {
                         <DropdownMenuItem onClick={() => router.push("/settings/data-policies")}>
                           <ShieldAlert className="mr-2 h-4 w-4" />
                           Data Policies
-                        </DropdownMenuItem>
-                      )}
-                      {user?.is_super_admin && (
-                        <DropdownMenuItem onClick={() => router.push("/infrastructure")}>
-                          <Server className="mr-2 h-4 w-4" />
-                          Infrastructure
                         </DropdownMenuItem>
                       )}
                     </>

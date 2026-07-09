@@ -11,12 +11,19 @@ ui/src/
 │   ├── page.tsx             # Main dashboard with tabs
 │   ├── globals.css          # Global styles
 │   ├── login/page.tsx       # Authentication page
-│   ├── configurations/page.tsx  # System settings
+│   ├── admin/page.tsx       # Systems Admin UI (Configurations + Infrastructure), opens in its own window
+│   ├── configurations/page.tsx  # Redirect → /admin?section=configurations
+│   ├── infrastructure/page.tsx  # Redirect → /admin?section=infrastructure
 │   ├── user-management/page.tsx # Users & roles
 │   ├── gists/page.tsx       # Code snippets
 │   └── settings/page.tsx    # Personal preferences
 ├── components/
 │   ├── app-menu.tsx         # Navigation dropdown
+│   ├── admin/               # Systems Admin UI panels
+│   │   ├── configurations-panel.tsx # System Configurations tabs
+│   │   ├── catalog-config-card.tsx  # Neutron catalog config card
+│   │   └── infrastructure-panel.tsx # Infrastructure (k8s/Docker) tabs
+│   ├── infrastructure/      # Pods/deployments/nodes/containers tabs + dialogs
 │   ├── auth/                # Authentication
 │   │   ├── auth-provider.tsx    # AuthContext + useAuth hook
 │   │   └── permission-gate.tsx  # Conditional rendering by permission
@@ -64,6 +71,7 @@ ui/src/
 │   └── ui/                  # shadcn/ui components
 ├── lib/
 │   ├── api.ts               # Typed API client with auth
+│   ├── admin-window.ts      # openAdminWindow() — Systems Admin popup helper
 │   ├── utils.ts             # Utility functions
 │   ├── gists-api.ts         # Gists API client
 │   ├── views-api.ts         # Views API client
@@ -96,7 +104,7 @@ ui/src/
 - **Storage**: Total storage across all buckets (clickable to view breakdown)
 - **API Status**: API connection (green=online, red=offline, yellow=checking)
 - **Terminal**: Toggle terminal panel (Ctrl+` shortcut). Status dot: green=connected, yellow=connecting
-- **User Menu**: My Gists, Settings, Configurations (admin), User Management (admin), Sign out
+- **User Menu**: My Gists, Settings, Systems Admin (admin — opens /admin in its own window), User Management (admin), Sign out
 - **Theme**: Cycles Light (☀) → Dark (☽) → Tokyo Night (✦)
 
 ### Storage Breakdown Dialog

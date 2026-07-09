@@ -56,6 +56,8 @@ export const LIMITS = {
   VIEWS_FETCH: 1_000,
   GISTS_WINDOW_WIDTH: 1_200,
   GISTS_WINDOW_HEIGHT: 800,
+  ADMIN_WINDOW_WIDTH: 1_400,
+  ADMIN_WINDOW_HEIGHT: 900,
 } as const;
 
 // ============================================================================

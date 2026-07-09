@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/components/auth/auth-provider";
+import { openAdminWindow } from "@/lib/admin-window";
 import type { Module } from "@/types/auth";
 
 interface QuickAccessCardProps {
@@ -169,10 +170,10 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
       module: "user_management" as Module,
     },
     {
-      title: "Configurations",
-      description: "System settings and feature flags",
+      title: "Systems Admin",
+      description: "System configurations and infrastructure",
       icon: <HardDrive className="h-5 w-5" />,
-      onClick: () => router.push("/configurations"),
+      onClick: () => openAdminWindow(),
       module: "configurations" as Module,
     },
   ];
