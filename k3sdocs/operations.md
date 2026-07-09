@@ -182,6 +182,24 @@ sudo kubectl create configmap supabase-init -n catalyst \
   --dry-run=client -o yaml | sudo kubectl apply -f -
 ```
 
+### Applying Database Migrations
+
+Init scripts run only when a database initializes an empty data directory —
+updating the `supabase-init` ConfigMap never changes a running database.
+Schema changes for the deployed cluster live in `docker/supabase/migrations/`
+(every file is idempotent and safe to re-run) and are applied by hand:
+
+```bash
+sudo kubectl exec -i supabase-db-0 -n catalyst -- \
+  psql -U supabase -d supabase < docker/supabase/migrations/<file>.sql
+```
+
+Apply the migration **before** rolling out an API image that depends on the
+new schema. For example, `add_module_registry.sql` (creates `public.modules`
+and converts the permission tables' module columns from the `module_type`
+ENUM to TEXT) must be applied before deploying the module-registry API image,
+or `POST /modules` and grants on dynamically registered modules will fail.
+
 ### Prometheus Config
 
 Edit `k8s/configmaps/prometheus-config.yaml`, then:
