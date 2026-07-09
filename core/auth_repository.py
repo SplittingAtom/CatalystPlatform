@@ -69,16 +69,21 @@ class AuthRepository(BaseRepository):
     def _row_to_permission(self, row: dict) -> Optional[Permission]:
         """Convert a database row to a Permission model.
 
-        Returns None for rows referencing modules that no longer exist
-        (stale permissions left behind by removed modules).
+        Returns None for rows with a malformed module key or access level.
+        Well-formed grants for unregistered modules are kept — they stay
+        inert (see core.permissions.has_access) until the module is
+        registered.
         """
         try:
             return Permission(
-                module=Module(row["module"]),
+                module=row["module"],
                 access=AccessLevel(row["access"]),
             )
         except ValueError:
-            logger.warning("Skipping permission for unknown module: %s", row["module"])
+            logger.warning(
+                "Skipping permission row with invalid module key or access level: %s",
+                row["module"],
+            )
             return None
 
     def _get_role_permissions(self, cursor: RealDictCursor, role_id: UUID) -> list[Permission]:
@@ -199,7 +204,7 @@ class AuthRepository(BaseRepository):
                     INSERT INTO public.role_permissions (role_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(row["id"]), perm.module.value, perm.access.value),
+                    (str(row["id"]), perm.module, perm.access.value),
                 )
 
             self._log_audit(
@@ -262,7 +267,7 @@ class AuthRepository(BaseRepository):
                         INSERT INTO public.role_permissions (role_id, module, access)
                         VALUES (%s, %s, %s)
                         """,
-                        (str(role_id), perm.module.value, perm.access.value),
+                        (str(role_id), perm.module, perm.access.value),
                     )
 
             self._log_audit(
@@ -867,7 +872,7 @@ class AuthRepository(BaseRepository):
                     INSERT INTO public.group_permissions (group_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(group_id), perm.module.value, perm.access.value),
+                    (str(group_id), perm.module, perm.access.value),
                 )
 
             # Add members
@@ -944,7 +949,7 @@ class AuthRepository(BaseRepository):
                         INSERT INTO public.group_permissions (group_id, module, access)
                         VALUES (%s, %s, %s)
                         """,
-                        (str(group_id), perm.module.value, perm.access.value),
+                        (str(group_id), perm.module, perm.access.value),
                     )
 
             # Update members
@@ -1163,7 +1168,7 @@ class AuthRepository(BaseRepository):
                     INSERT INTO public.service_account_permissions (service_account_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(account_id), perm.module.value, perm.access.value),
+                    (str(account_id), perm.module, perm.access.value),
                 )
 
             self._log_audit(
@@ -1418,7 +1423,7 @@ class AuthRepository(BaseRepository):
                 AuditEventType.PERMISSION_DENIED,
                 user_id=user_id,
                 ip_address=ip_address,
-                details={"module": module.value, "required_access": required_access.value},
+                details={"module": module, "required_access": required_access.value},
             )
 
     # =========================================================================

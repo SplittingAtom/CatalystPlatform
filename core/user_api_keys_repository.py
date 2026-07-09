@@ -17,7 +17,6 @@ from models.auth import (
     CurrentUser,
     GroupSummary,
     MAX_PERSONAL_KEYS_PER_USER,
-    Module,
     PERSONAL_KEY_MAX_EXPIRATION_DAYS,
     Permission,
     PermissionMatrix,
@@ -33,17 +32,20 @@ logger = logging.getLogger(__name__)
 def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
     """Convert permission rows to Permission models.
 
-    Skips rows referencing modules that no longer exist (stale
-    permissions left behind by removed modules).
+    Skips rows with malformed module keys or access levels (pydantic
+    ValidationError subclasses ValueError).
     """
     permissions: list[Permission] = []
     for row in rows:
         try:
             permissions.append(
-                Permission(module=Module(row["module"]), access=AccessLevel(row["access"]))
+                Permission(module=row["module"], access=AccessLevel(row["access"]))
             )
         except ValueError:
-            logger.warning("Skipping permission for unknown module: %s", row["module"])
+            logger.warning(
+                "Skipping permission row with invalid module key or access level: %s",
+                row["module"],
+            )
     return permissions
 
 
@@ -637,16 +639,10 @@ class UserApiKeysRepository(BaseRepository):
             # IMPORTANT: Always exclude user_management for personal keys.
             # All other modules are preserved from the calculated matrix.
             effective_permissions = PermissionMatrix(
-                catalog=effective_permissions.catalog,
-                ingestion=effective_permissions.ingestion,
-                query=effective_permissions.query,
-                logs=effective_permissions.logs,
-                scheduler=effective_permissions.scheduler,
-                configurations=effective_permissions.configurations,
-                user_management=AccessLevel.NONE,  # Always excluded
-                shield=effective_permissions.shield,
-                workspaces=effective_permissions.workspaces,
-                compute=effective_permissions.compute,
+                {
+                    **effective_permissions.root,
+                    "user_management": AccessLevel.NONE,  # Always excluded
+                }
             )
 
             return CurrentUser(
