@@ -7,6 +7,7 @@ from core.module_registry import (
     SEED_MODULES,
     ModuleDef,
     ModuleRegistry,
+    ProtectedModuleError,
     is_valid_module_key,
 )
 
@@ -28,6 +29,10 @@ class FakeRepository:
     def upsert_module(self, module):
         if self.fail:
             raise RuntimeError("db down")
+        # Mirror the SQL upsert: ON CONFLICT ... WHERE NOT modules.is_protected
+        existing = next((m for m in self.modules if m.key == module.key), None)
+        if existing is not None and existing.is_protected:
+            raise ProtectedModuleError(module.key)
         self.modules = [m for m in self.modules if m.key != module.key] + [module]
         return module
 
@@ -131,6 +136,54 @@ class TestModuleRegistry:
     def test_list_modules_returns_immutable_tuple(self):
         registry = ModuleRegistry(repository=None)
         assert isinstance(registry.list_modules(), tuple)
+
+
+class TestFallbackRetryThrottling:
+    """Failed reads cache the served fallback so the hot path is not charged
+    a failing DB round-trip per request — retries happen once per TTL."""
+
+    def test_failed_cold_read_is_throttled(self):
+        clock = FakeClock()
+        repo = FakeRepository(fail=True)
+        registry = ModuleRegistry(repository=repo, ttl_seconds=60, clock=clock)
+        assert registry.module_keys() == {m.key for m in SEED_MODULES}
+        registry.list_modules()
+        assert repo.list_calls == 1
+
+    def test_failed_refresh_serves_stale_and_throttles(self):
+        clock = FakeClock()
+        repo = FakeRepository(modules=[*SEED_MODULES, DEMO])
+        registry = ModuleRegistry(repository=repo, ttl_seconds=60, clock=clock)
+        registry.list_modules()
+        repo.fail = True
+        clock.advance(61)
+        assert "demo" in registry.module_keys()
+        registry.list_modules()
+        assert repo.list_calls == 2  # one good load + one failed retry
+
+    def test_retries_after_ttl_and_recovers(self):
+        clock = FakeClock()
+        repo = FakeRepository(modules=[*SEED_MODULES, DEMO], fail=True)
+        registry = ModuleRegistry(repository=repo, ttl_seconds=60, clock=clock)
+        assert "demo" not in registry.module_keys()  # seed fallback
+        repo.fail = False
+        clock.advance(61)
+        assert "demo" in registry.module_keys()
+
+
+class TestProtectedModuleEnforcement:
+    def test_register_over_protected_module_raises(self):
+        # FakeRepository mirrors the SQL upsert's WHERE NOT is_protected guard.
+        repo = FakeRepository()
+        registry = ModuleRegistry(repository=repo)
+        with pytest.raises(ProtectedModuleError):
+            registry.register(ModuleDef(key="catalog", display_name="Hijacked"))
+
+    def test_register_new_module_still_works(self):
+        repo = FakeRepository()
+        registry = ModuleRegistry(repository=repo)
+        registered = registry.register(DEMO)
+        assert registered.key == "demo"
 
 
 class TestEmptyTableFallback:

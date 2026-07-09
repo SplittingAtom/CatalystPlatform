@@ -7,7 +7,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.routes import modules as modules_route
-from core.module_registry import SEED_MODULES, ModuleDef, ModuleRegistry
+from core.module_registry import (
+    SEED_MODULES,
+    ModuleDef,
+    ModuleRegistry,
+    ProtectedModuleError,
+)
 
 
 class FakeRepository:
@@ -18,6 +23,10 @@ class FakeRepository:
         return list(self.modules)
 
     def upsert_module(self, module):
+        # Mirror the SQL upsert: ON CONFLICT ... WHERE NOT modules.is_protected
+        existing = next((m for m in self.modules if m.key == module.key), None)
+        if existing is not None and existing.is_protected:
+            raise ProtectedModuleError(module.key)
         self.modules = [m for m in self.modules if m.key != module.key] + [module]
         return module
 
@@ -85,6 +94,27 @@ class TestRegisterModule:
             "/modules",
             json={"key": "catalog", "display_name": "Hijacked"},
         )
+        assert resp.status_code == 409
+
+    def test_protection_does_not_depend_on_registry_cache(self):
+        # Enforcement lives in the repository upsert, so a stale or empty
+        # registry cache cannot let a protected module be overwritten.
+        class BlindListRepository(FakeRepository):
+            def list_modules(self):
+                return []  # cache never learns which modules are protected
+
+        app = FastAPI()
+        app.include_router(modules_route.router)
+        registry = ModuleRegistry(repository=BlindListRepository())
+        with (
+            patch("api.middleware.permissions.is_auth_enabled", return_value=False),
+            patch.object(modules_route, "get_module_registry", return_value=registry),
+        ):
+            client = TestClient(app)
+            resp = client.post(
+                "/modules",
+                json={"key": "catalog", "display_name": "Hijacked"},
+            )
         assert resp.status_code == 409
 
 

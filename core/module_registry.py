@@ -36,6 +36,14 @@ def is_valid_module_key(key: str) -> bool:
     return bool(_MODULE_KEY_RE.match(key))
 
 
+class ProtectedModuleError(Exception):
+    """Raised when an upsert targets a protected (seed) module."""
+
+    def __init__(self, key: str):
+        self.key = key
+        super().__init__(f"Module {key!r} is protected and cannot be modified")
+
+
 @dataclass(frozen=True)
 class ModuleDef:
     """A registered module."""
@@ -94,6 +102,9 @@ class ModuleRegistryRepository(BaseRepository):
 
     def upsert_module(self, module: ModuleDef) -> ModuleDef:
         with self._get_cursor() as cursor:
+            # WHERE NOT modules.is_protected enforces protection in the
+            # database itself — a stale registry cache cannot bypass it. A
+            # protected conflict updates no row, so RETURNING yields nothing.
             cursor.execute(
                 """
                 INSERT INTO public.modules (key, display_name, description, actions, is_protected)
@@ -102,6 +113,7 @@ class ModuleRegistryRepository(BaseRepository):
                     display_name = EXCLUDED.display_name,
                     description = EXCLUDED.description,
                     actions = EXCLUDED.actions
+                WHERE NOT modules.is_protected
                 RETURNING key, display_name, description, actions, is_protected
                 """,
                 (
@@ -112,7 +124,10 @@ class ModuleRegistryRepository(BaseRepository):
                     module.is_protected,
                 ),
             )
-            return self._row_to_module(cursor.fetchone())
+            row = cursor.fetchone()
+            if row is None:
+                raise ProtectedModuleError(module.key)
+            return self._row_to_module(row)
 
     def _row_to_module(self, row: dict) -> ModuleDef:
         actions = row["actions"]
@@ -159,10 +174,14 @@ class ModuleRegistry:
         try:
             modules = tuple(self._repository.list_modules())
         except Exception as e:
+            # Cache the served fallback so the hot path is not charged a
+            # failing DB round-trip per request; retry once per TTL.
+            self._cache_loaded_at = self._clock()
             if self._cache is not None:
                 logger.error(f"Module registry refresh failed, serving stale data: {e}")
                 return self._cache
             logger.error(f"Module registry unavailable, serving seed modules: {e}")
+            self._cache = SEED_MODULES
             return SEED_MODULES
 
         if not modules:

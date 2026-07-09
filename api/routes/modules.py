@@ -13,7 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from api.middleware.permissions import require_auth, require_super_admin
-from core.module_registry import DEFAULT_ACTIONS, ModuleDef, get_module_registry
+from core.module_registry import (
+    DEFAULT_ACTIONS,
+    ModuleDef,
+    ProtectedModuleError,
+    get_module_registry,
+)
 from models.auth import MODULE_KEY_PATTERN, CurrentUser
 
 logger = logging.getLogger(__name__)
@@ -89,13 +94,6 @@ def register_module(
     """
     registry = get_module_registry()
 
-    existing = {m.key: m for m in registry.list_modules()}
-    if registration.key in existing and existing[registration.key].is_protected:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Module '{registration.key}' is protected and cannot be modified",
-        )
-
     try:
         registered = registry.register(
             ModuleDef(
@@ -105,6 +103,13 @@ def register_module(
                 actions=tuple(registration.actions),
                 is_protected=False,  # Runtime registrations are never protected
             )
+        )
+    except ProtectedModuleError:
+        # Enforced by the upsert itself (WHERE NOT modules.is_protected), so
+        # a stale registry cache cannot bypass it.
+        raise HTTPException(
+            status_code=409,
+            detail=f"Module '{registration.key}' is protected and cannot be modified",
         )
     except RuntimeError as e:
         # Registry has no database backing (auth DB not configured)
