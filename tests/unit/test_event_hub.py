@@ -322,5 +322,7 @@ class TestEventTypeMapping:
 
     def test_mapping_count(self):
         from core.event_type_mapping import CATALOG_EVENT_MAP
+        from models.audit import CatalogOperationType
 
-        assert len(CATALOG_EVENT_MAP) == 15
+        # Exactly one mapping per audited operation — no extras, no gaps.
+        assert len(CATALOG_EVENT_MAP) == len(CatalogOperationType)
