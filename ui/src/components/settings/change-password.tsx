@@ -15,6 +15,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { changeOwnPassword } from "@/lib/api";
+import { PASSWORD_MIN_LENGTH } from "@/types/auth";
 
 export function ChangePasswordCard() {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -34,8 +35,8 @@ export function ChangePasswordCard() {
     e.preventDefault();
     setError(null);
     setSuccess(null);
-    if (newPassword.length < 6) {
-      setError("New password must be at least 6 characters.");
+    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+      setError(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -99,7 +100,7 @@ export function ChangePasswordCard() {
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               autoComplete="new-password"
-              placeholder="Minimum 6 characters"
+              placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
               required
             />
           </div>

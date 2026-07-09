@@ -47,7 +47,7 @@ import {
   listGroups,
   adminSetUserPassword,
 } from "@/lib/api";
-import type { UserSummary, Role, GroupSummary } from "@/types/auth";
+import { PASSWORD_MIN_LENGTH, type UserSummary, type Role, type GroupSummary } from "@/types/auth";
 
 export function UsersTab() {
   const [users, setUsers] = useState<UserSummary[]>([]);
@@ -86,8 +86,8 @@ export function UsersTab() {
 
   const handleSetPassword = async () => {
     if (!passwordTarget) return;
-    if (newPassword.length < 6) {
-      setPasswordError("Password must be at least 6 characters.");
+    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+      setPasswordError(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -430,7 +430,7 @@ export function UsersTab() {
                 id="admin-new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
                 autoComplete="new-password"
               />
             </div>

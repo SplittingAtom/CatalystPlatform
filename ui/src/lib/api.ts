@@ -1002,6 +1002,7 @@ export async function getAuditLog(params?: {
 import type {
   AuthStatus,
   CurrentUser,
+  ModuleListResponse,
   PermissionMatrix,
   UserListResponse,
   RoleListResponse,
@@ -1143,6 +1144,12 @@ export async function changeOwnPassword(currentPassword: string, newPassword: st
 }
 
 // Role Management
+export async function listModules(token?: string) {
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return fetchApi<ModuleListResponse>("/modules", { headers });
+}
+
 export async function listRoles(token?: string) {
   const headers: Record<string, string> = {};
   if (token) headers["Authorization"] = `Bearer ${token}`;
