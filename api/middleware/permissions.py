@@ -1,13 +1,14 @@
 """Permission guards for FastAPI route protection."""
 
 import logging
+from typing import Iterable, Optional
 
 from fastapi import HTTPException, Request
 
 from config.settings import is_auth_enabled, get_app_db_uri
 from core.metrics import AUTH_AUDIT_WRITE_FAILURES
 from core.permissions import has_access
-from models.auth import AccessLevel, CurrentUser, Module
+from models.auth import AccessLevel, CurrentUser, Module, Permission
 
 from .auth import get_current_user
 
@@ -114,6 +115,30 @@ def _warn_if_unregistered(module: Module) -> None:
     except Exception:
         # Registry unavailable — permission checks still apply.
         pass
+
+
+def require_registered_modules(permissions: Optional[Iterable[Permission]]) -> None:
+    """Reject permission grants naming modules absent from the registry.
+
+    Pydantic validates only the key shape; this is the registry-membership
+    check at the API write boundary. Without it an unknown key dies on the
+    fk_*_module constraint as an unhandled 500. Call before any repository
+    work in role/group/service-account create and update handlers.
+    """
+    if not permissions:
+        return
+    from core.module_registry import get_module_registry
+
+    registered = get_module_registry().module_keys()
+    unknown = sorted({p.module for p in permissions} - registered)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unknown module keys: {', '.join(unknown)}. "
+                "Register the module first via POST /modules."
+            ),
+        )
 
 
 def require_super_admin(request: Request) -> CurrentUser:

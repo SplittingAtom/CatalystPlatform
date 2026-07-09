@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.middleware.permissions import require_contributor
+from api.middleware.permissions import require_contributor, require_registered_modules
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -98,6 +98,7 @@ def create_service_account(
     IMPORTANT: The API key is only returned ONCE in this response.
     Store it securely - it cannot be retrieved again.
     """
+    require_registered_modules(account_data.permissions)
     auth_repo = _get_auth_repository()
 
     # Check if name already exists
@@ -139,6 +140,7 @@ def update_service_account(
 
     Note: To change the API key, use the rotate endpoint.
     """
+    require_registered_modules(update.permissions)
     auth_repo = _get_auth_repository()
 
     # Check account exists

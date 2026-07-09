@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.middleware.permissions import require_contributor
+from api.middleware.permissions import require_contributor, require_registered_modules
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -84,6 +84,7 @@ def create_group(
     group will inherit permissions from this role in addition to any
     permission overrides specified in the `permissions` field.
     """
+    require_registered_modules(group_data.permissions)
     auth_repo = _get_auth_repository()
 
     # Check if name already exists
@@ -131,6 +132,7 @@ def update_group(
     To assign or change a role, set `role_id` to the desired role's UUID.
     To remove an assigned role, explicitly set `role_id` to `null`.
     """
+    require_registered_modules(update.permissions)
     auth_repo = _get_auth_repository()
 
     # Check group exists

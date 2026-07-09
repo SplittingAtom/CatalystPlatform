@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.middleware.permissions import require_contributor
+from api.middleware.permissions import require_contributor, require_registered_modules
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -80,6 +80,7 @@ def create_role(
 
     Requires user_management:contributor access.
     """
+    require_registered_modules(role_data.permissions)
     auth_repo = _get_auth_repository()
 
     # Check if name already exists
@@ -106,6 +107,7 @@ def update_role(
 
     Requires user_management:contributor access.
     """
+    require_registered_modules(update.permissions)
     auth_repo = _get_auth_repository()
 
     # Check role exists
