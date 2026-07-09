@@ -24,9 +24,15 @@ export function openAdminWindow(section: AdminSection = "configurations") {
   const height = LIMITS.ADMIN_WINDOW_HEIGHT;
   const left = (window.screen.width - width) / 2;
   const top = (window.screen.height - height) / 2;
-  window.open(
-    `/admin?section=${section}`,
+  const url = `/admin?section=${section}`;
+  const adminWindow = window.open(
+    url,
     "catalyst-admin",
     `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
   );
+  if (!adminWindow) {
+    // Popup blocked — fall back to navigating the current tab so the admin
+    // UI is still reachable.
+    window.location.assign(url);
+  }
 }
