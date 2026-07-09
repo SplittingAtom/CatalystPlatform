@@ -33,6 +33,7 @@ from core.compute.metrics import (
 )
 from core.compute.provisioner import WorkspaceProvisioner
 from core.compute.repository import ComputeRepository
+from core.permissions import has_access
 from models.auth import AccessLevel, CurrentUser
 from models.compute import (
     ClusterDashboard,
@@ -109,15 +110,7 @@ def _require_module_edit(user: CurrentUser) -> None:
 
 
 def _can(user: CurrentUser, module: str, level: AccessLevel) -> bool:
-    if getattr(user, "is_super_admin", False):
-        return True
-    perms = getattr(user, "effective_permissions", None)
-    if perms is None:
-        return False
-    current = getattr(perms, module, None)
-    if current is None:
-        return False
-    return current >= level
+    return has_access(user, module, level)
 
 
 def _require_workspace_access(

@@ -30,6 +30,7 @@ from core.compute.k8s_client import get_k8s_client
 from core.compute.kaniko_builder import KanikoBuilder
 from core.compute.names import generate_workspace_slug, is_valid_slug
 from core.compute.admin_repository import ComputeAdminRepository
+from core.permissions import has_access
 from models.auth import AccessLevel, CurrentUser
 from models.compute import (
     ClusterMetrics,
@@ -98,15 +99,7 @@ def require_compute_enabled() -> None:
 
 
 def _can(user: CurrentUser, level: AccessLevel) -> bool:
-    if getattr(user, "is_super_admin", False):
-        return True
-    perms = getattr(user, "effective_permissions", None)
-    if perms is None:
-        return False
-    current = getattr(perms, "compute", None)
-    if current is None:
-        return False
-    return current >= level
+    return has_access(user, "compute", level)
 
 
 def _require_read(user: CurrentUser) -> None:
