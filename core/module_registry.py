@@ -165,6 +165,16 @@ class ModuleRegistry:
             logger.error(f"Module registry unavailable, serving seed modules: {e}")
             return SEED_MODULES
 
+        if not modules:
+            # An empty registry is invalid — the seed migration always inserts
+            # the core modules — so treat it like a failed read and never
+            # cache it.
+            if self._cache is not None:
+                logger.error("Module registry returned no rows, serving stale data")
+                return self._cache
+            logger.error("Module registry returned no rows, serving seed modules")
+            return SEED_MODULES
+
         self._cache = modules
         self._cache_loaded_at = self._clock()
         return modules

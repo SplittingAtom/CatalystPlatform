@@ -131,3 +131,32 @@ class TestModuleRegistry:
     def test_list_modules_returns_immutable_tuple(self):
         registry = ModuleRegistry(repository=None)
         assert isinstance(registry.list_modules(), tuple)
+
+
+class TestEmptyTableFallback:
+    """An empty modules table is invalid (the seed migration always inserts
+    the core modules) — treat it like a failed read, never cache it."""
+
+    def test_empty_table_serves_seed_fallback(self):
+        repo = FakeRepository(modules=[])
+        registry = ModuleRegistry(repository=repo)
+        assert registry.module_keys() == {m.key for m in SEED_MODULES}
+
+    def test_empty_table_is_not_cached(self):
+        clock = FakeClock()
+        repo = FakeRepository(modules=[])
+        registry = ModuleRegistry(repository=repo, ttl_seconds=60, clock=clock)
+        registry.list_modules()
+        # Table is repopulated; the next read must see it immediately rather
+        # than serving a cached empty result for the rest of the TTL.
+        repo.modules = [*SEED_MODULES, DEMO]
+        assert "demo" in registry.module_keys()
+
+    def test_empty_table_serves_stale_cache_when_available(self):
+        clock = FakeClock()
+        repo = FakeRepository(modules=[*SEED_MODULES, DEMO])
+        registry = ModuleRegistry(repository=repo, ttl_seconds=60, clock=clock)
+        registry.list_modules()
+        repo.modules = []
+        clock.advance(61)
+        assert "demo" in registry.module_keys()
