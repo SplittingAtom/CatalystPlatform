@@ -75,24 +75,8 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
     Returns:
         CurrentUser with limited permissions
     """
-    # Build permission matrix with only reader access to the specified module
-    permissions_dict = {
-        "catalog": AccessLevel.NONE,
-        "ingestion": AccessLevel.NONE,
-        "query": AccessLevel.NONE,
-        "logs": AccessLevel.NONE,
-        "scheduler": AccessLevel.NONE,
-        "configurations": AccessLevel.NONE,
-        "user_management": AccessLevel.NONE,
-        "shield": AccessLevel.NONE,
-        "workspaces": AccessLevel.NONE,
-        "compute": AccessLevel.NONE,
-    }
-
-    # Grant reader access to the module (if it's a standard module)
-    if module in permissions_dict:
-        permissions_dict[module] = AccessLevel.READER
-
+    # Reader access to the requested module only; every other module
+    # resolves to NONE (PermissionMatrix defaults absent keys to NONE).
     return CurrentUser(
         id=UUID("00000000-0000-0000-0000-000000000001"),
         supabase_id=None,
@@ -101,7 +85,7 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
         role=None,
         groups=[],
         is_super_admin=False,
-        effective_permissions=PermissionMatrix(**permissions_dict),
+        effective_permissions=PermissionMatrix({module: AccessLevel.READER}),
         is_service_account=False,
     )
 

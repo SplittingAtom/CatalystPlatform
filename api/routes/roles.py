@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.middleware.permissions import require_user_management
+from api.middleware.permissions import require_contributor
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -35,7 +35,7 @@ def _get_auth_repository():
 
 @router.get("", response_model=RoleListResponse)
 def list_roles(
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     List all roles.
@@ -54,7 +54,7 @@ def list_roles(
 @router.get("/{role_id}", response_model=Role)
 def get_role(
     role_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Get a role by ID with permissions.
@@ -73,7 +73,7 @@ def get_role(
 @router.post("", response_model=Role)
 def create_role(
     role_data: RoleCreate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Create a new role.
@@ -99,7 +99,7 @@ def create_role(
 def update_role(
     role_id: UUID,
     update: RoleUpdate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Update a role.
@@ -130,7 +130,7 @@ def update_role(
 @router.delete("/{role_id}")
 def delete_role(
     role_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Delete a role.
@@ -152,7 +152,7 @@ def delete_role(
 @router.post("/{role_id}/set-default")
 def set_default_role(
     role_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Set a role as the default for new users.

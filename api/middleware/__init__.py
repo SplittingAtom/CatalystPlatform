@@ -7,14 +7,6 @@ from .permissions import (
     require_access,
     require_reader,
     require_contributor,
-    require_catalog_reader,
-    require_catalog_contributor,
-    require_ingestion_contributor,
-    require_query_reader,
-    require_query_contributor,
-    require_logs_reader,
-    require_config_contributor,
-    require_user_management,
     require_super_admin,
 )
 
@@ -27,13 +19,5 @@ __all__ = [
     "require_access",
     "require_reader",
     "require_contributor",
-    "require_catalog_reader",
-    "require_catalog_contributor",
-    "require_ingestion_contributor",
-    "require_query_reader",
-    "require_query_contributor",
-    "require_logs_reader",
-    "require_config_contributor",
-    "require_user_management",
     "require_super_admin",
 ]

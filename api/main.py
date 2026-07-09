@@ -78,6 +78,7 @@ from api.routes import (
     infrastructure_k8s,
     ingestion,
     metrics,
+    modules,
     namespaces,
     query,
     query_history,
@@ -177,6 +178,7 @@ app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)
+app.include_router(modules.router)
 app.include_router(service_accounts.router)
 app.include_router(api_keys.router)
 app.include_router(config.router)

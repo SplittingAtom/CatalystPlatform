@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.middleware.permissions import require_user_management
+from api.middleware.permissions import require_contributor
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -48,7 +48,7 @@ def _get_auth_repository():
 
 @router.get("", response_model=ServiceAccountListResponse)
 def list_service_accounts(
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     List all service accounts.
@@ -67,7 +67,7 @@ def list_service_accounts(
 @router.get("/{account_id}", response_model=ServiceAccount)
 def get_service_account(
     account_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Get a service account by ID.
@@ -88,7 +88,7 @@ def get_service_account(
 @router.post("", response_model=ServiceAccountWithKey)
 def create_service_account(
     account_data: ServiceAccountCreate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Create a new service account.
@@ -130,7 +130,7 @@ def create_service_account(
 def update_service_account(
     account_id: UUID,
     update: ServiceAccountUpdate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Update a service account.
@@ -197,7 +197,7 @@ def update_service_account(
                     INSERT INTO service_account_permissions (service_account_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(account_id), perm.module.value, perm.access.value),
+                    (str(account_id), perm.module, perm.access.value),
                 )
 
     return auth_repo.get_service_account(account_id)
@@ -206,7 +206,7 @@ def update_service_account(
 @router.post("/{account_id}/rotate", response_model=ServiceAccountWithKey)
 def rotate_api_key(
     account_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Rotate a service account's API key.
@@ -232,7 +232,7 @@ def rotate_api_key(
 @router.delete("/{account_id}")
 def delete_service_account(
     account_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Delete (revoke) a service account.
@@ -257,7 +257,7 @@ def delete_service_account(
 @router.post("/{account_id}/deactivate")
 def deactivate_service_account(
     account_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Deactivate a service account without deleting it.
@@ -285,7 +285,7 @@ def deactivate_service_account(
 @router.post("/{account_id}/activate")
 def activate_service_account(
     account_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Reactivate a deactivated service account.

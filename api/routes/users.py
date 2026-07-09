@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.middleware.permissions import require_auth, require_user_management
+from api.middleware.permissions import require_auth, require_contributor
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -39,7 +39,7 @@ def list_users(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     include_inactive: bool = Query(False),
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     List all users with pagination.
@@ -64,7 +64,7 @@ def list_users(
 @router.get("/{user_id}", response_model=User)
 def get_user(
     user_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Get a user by ID with full details.
@@ -83,7 +83,7 @@ def get_user(
 @router.post("", response_model=User)
 def create_user(
     user_data: UserCreate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Create a new user.
@@ -143,7 +143,7 @@ def create_user(
 def update_user(
     user_id: UUID,
     update: UserUpdate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Update a user.
@@ -204,7 +204,7 @@ def update_user(
 async def admin_set_user_password(
     user_id: UUID,
     payload: SetPasswordRequest,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """Reset a user's password (admin).
 
@@ -313,7 +313,7 @@ async def delete_user(
             "identity) instead of the default soft delete (is_active=false)."
         ),
     ),
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Delete a user. Default is a soft delete (is_active=false); pass
@@ -365,7 +365,7 @@ async def delete_user(
 @router.get("/{user_id}/permissions")
 def get_user_permissions(
     user_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Get detailed permission breakdown for a user.
@@ -405,7 +405,7 @@ def get_user_permissions(
 @router.post("/{user_id}/activate")
 def activate_user(
     user_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Reactivate a deactivated user.

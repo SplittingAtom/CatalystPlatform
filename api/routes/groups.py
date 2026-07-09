@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.middleware.permissions import require_user_management
+from api.middleware.permissions import require_contributor
 from config.settings import get_app_db_uri
 from models.auth import (
     CurrentUser,
@@ -35,7 +35,7 @@ def _get_auth_repository():
 
 @router.get("", response_model=GroupListResponse)
 def list_groups(
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     List all groups.
@@ -54,7 +54,7 @@ def list_groups(
 @router.get("/{group_id}", response_model=Group)
 def get_group(
     group_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Get a group by ID with members and permissions.
@@ -73,7 +73,7 @@ def get_group(
 @router.post("", response_model=Group)
 def create_group(
     group_data: GroupCreate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Create a new group.
@@ -121,7 +121,7 @@ def create_group(
 def update_group(
     group_id: UUID,
     update: GroupUpdate,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Update a group.
@@ -182,7 +182,7 @@ def update_group(
 @router.delete("/{group_id}")
 def delete_group(
     group_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Delete a group.
@@ -205,7 +205,7 @@ def delete_group(
 def add_member(
     group_id: UUID,
     user_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Add a user to a group.
@@ -241,7 +241,7 @@ def add_member(
 def remove_member(
     group_id: UUID,
     user_id: UUID,
-    current_user: CurrentUser = Depends(require_user_management),
+    current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """
     Remove a user from a group.

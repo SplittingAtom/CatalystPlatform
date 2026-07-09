@@ -13,7 +13,7 @@ from api.middleware.permissions import require_access
 from config.settings import is_feature_enabled
 from core.data_policies.client import get_shield_client
 from core.data_policies.models import PolicyCreate, PolicyUpdate
-from models.auth import AccessLevel, CurrentUser, Module
+from models.auth import AccessLevel, CurrentUser
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ def _check_feature_enabled() -> None:
 @router.get("")
 def list_policies(
     request: Request,
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.READER)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.READER)),
 ):
     """List all data policies."""
     _check_feature_enabled()
@@ -67,7 +67,7 @@ def list_policies(
 def create_policy(
     policy: PolicyCreate,
     request: Request,
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.CONTRIBUTOR)),
 ):
     """Create a new data policy."""
     _check_feature_enabled()
@@ -96,7 +96,7 @@ def get_audit_log(
     table_identifier: Optional[str] = Query(default=None, alias="table"),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.READER)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.READER)),
 ):
     """Query the policy audit log."""
     _check_feature_enabled()
@@ -122,7 +122,7 @@ def get_audit_log(
 @router.post("/cache/invalidate", status_code=204)
 def invalidate_cache(
     request: Request,
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.CONTRIBUTOR)),
 ):
     """Clear the Shield policy evaluation cache."""
     _check_feature_enabled()
@@ -147,7 +147,7 @@ def invalidate_cache(
 def get_policy(
     policy_id: str,
     request: Request,
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.READER)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.READER)),
 ):
     """Get a policy by ID."""
     _check_feature_enabled()
@@ -169,7 +169,7 @@ def update_policy(
     policy_id: str,
     update: PolicyUpdate,
     request: Request,
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.CONTRIBUTOR)),
 ):
     """Update an existing data policy."""
     _check_feature_enabled()
@@ -190,7 +190,7 @@ def update_policy(
 def delete_policy(
     policy_id: str,
     request: Request,
-    user: CurrentUser = Depends(require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)),
+    user: CurrentUser = Depends(require_access("shield", AccessLevel.CONTRIBUTOR)),
 ):
     """Delete a data policy."""
     _check_feature_enabled()

@@ -19,6 +19,13 @@ HTTP_REQUEST_DURATION = Histogram(
     buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
 )
 
+# Auth metrics
+AUTH_AUDIT_WRITE_FAILURES = Counter(
+    'catalyst_auth_audit_write_failures_total',
+    'Auth audit log writes that failed and were dropped',
+    ['event_type']
+)
+
 # Catalog metrics
 CATALOG_TABLES_TOTAL = Gauge(
     'catalyst_catalog_tables_total',
