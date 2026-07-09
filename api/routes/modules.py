@@ -8,6 +8,7 @@ docs/specs/user-service-foundations.md (Workstream A).
 import logging
 from typing import Optional
 
+import psycopg2
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -108,6 +109,11 @@ def register_module(
     except RuntimeError as e:
         # Registry has no database backing (auth DB not configured)
         logger.error(f"Module registration failed: {e}")
+        raise HTTPException(status_code=503, detail="Module registry unavailable")
+    except psycopg2.Error as e:
+        # The read path serves the seed fallback while the DB is down, so an
+        # outage first surfaces here on the write.
+        logger.error(f"Module registration failed, database unavailable: {e}")
         raise HTTPException(status_code=503, detail="Module registry unavailable")
 
     logger.info(f"Module registered: {registered.key} (by {user.email})")

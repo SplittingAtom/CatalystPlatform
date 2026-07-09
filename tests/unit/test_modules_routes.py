@@ -86,3 +86,32 @@ class TestRegisterModule:
             json={"key": "catalog", "display_name": "Hijacked"},
         )
         assert resp.status_code == 409
+
+
+class TestRegisterModuleDbOutage:
+    def test_database_error_maps_to_503(self):
+        # DB unreachable: the protected-module pre-check passes via the seed
+        # fallback, then the upsert fails — must surface as 503, not 500.
+        import psycopg2
+
+        class DownRepository:
+            def list_modules(self):
+                raise psycopg2.OperationalError("server closed the connection")
+
+            def upsert_module(self, module):
+                raise psycopg2.OperationalError("server closed the connection")
+
+        app = FastAPI()
+        app.include_router(modules_route.router)
+        registry = ModuleRegistry(repository=DownRepository())
+        with (
+            patch("api.middleware.permissions.is_auth_enabled", return_value=False),
+            patch.object(modules_route, "get_module_registry", return_value=registry),
+        ):
+            client = TestClient(app, raise_server_exceptions=False)
+            resp = client.post(
+                "/modules",
+                json={"key": "demo", "display_name": "Demo"},
+            )
+        assert resp.status_code == 503
+        assert "unavailable" in resp.json()["detail"].lower()
