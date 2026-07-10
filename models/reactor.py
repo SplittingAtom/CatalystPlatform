@@ -53,7 +53,7 @@ class ReactorCapabilities(BaseModel):
     """Capabilities of a reactor."""
 
     job_types: list[str] = Field(
-        default_factory=lambda: ["query", "pipeline", "ingestion", "script"],
+        default_factory=lambda: ["query", "ingestion", "script"],
         description="Supported job types",
     )
     max_concurrent_jobs: int = Field(default=4, ge=1, le=100, description="Max concurrent jobs")

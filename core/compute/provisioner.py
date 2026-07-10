@@ -1,0 +1,989 @@
+"""Workspace provisioning orchestrator.
+
+Orchestrates DB + Kubernetes state for compute workspaces:
+create / start / stop / delete. Keeps the route layer thin and makes it
+easy to add retries, audit entries, and event emission in one place.
+
+Ported from CribPOC's ``create_workspace`` / ``stop_workspace`` /
+``start_workspace`` / ``delete_workspace`` in ``app/app.py`` lines 197-615.
+Adapted for Catalyst:
+
+  * One namespace per workspace (``catalyst-ws-<slug>``) instead of a
+    shared ``workspaces`` namespace.
+  * Runtime/package/git-repo defs come from the Supabase App DB.
+  * Bootstrap tokens stored encrypted; injected via per-workspace Secret.
+  * No direct calls to the k8s API — routed through :class:`K8sClient`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import os
+import secrets
+from dataclasses import dataclass
+from typing import Optional
+from uuid import UUID
+
+from core.compute import names
+from core.compute.config import ComputeSettings, get_compute_settings
+from core.compute.k8s_client import (
+    ContainerResources,
+    InitContainerSpec,
+    K8sClient,
+    WorkspacePodSpec,
+)
+from core.compute.metrics import record_provisioning_duration
+from core.compute.repository import ComputeRepository
+from models.compute import (
+    PackageRequirement,
+    Workspace,
+    WorkspaceStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+
+# Runtimes whose auth accepts a URL query parameter (so we can inject the
+# workspace token into the Open URL and skip the login form entirely).
+# Anything not in this set runs with auth disabled and relies on slug
+# obscurity + Catalyst-level access control for protection.
+_RUNTIMES_SUPPORTING_URL_TOKEN = {"jupyterlab"}
+
+
+# Init-container name → provision_phase code. Names must match those set
+# in :meth:`WorkspaceProvisioner._build_pod_spec`.
+_INIT_CONTAINER_TO_PHASE: dict[str, str] = {
+    "install-packages": "installing_packages",
+    "clone-repo": "cloning_repo",
+}
+
+
+def build_open_url(*, base_url: str, runtime_slug: str, token: str) -> str:
+    """Build the runtime-specific "open in browser" URL with token injected.
+
+    Returns ``base_url`` unchanged when the runtime doesn't support URL-based
+    auth (or when no token is available). JupyterLab is the only runtime we
+    know accepts ``?token=<token>``; everything else runs auth-disabled.
+    """
+    if not token or runtime_slug not in _RUNTIMES_SUPPORTING_URL_TOKEN:
+        return base_url
+    sep = "&" if "?" in base_url else "?"
+    return f"{base_url}{sep}token={token}"
+
+
+# ---------------------------------------------------------------------------
+# Token encryption
+# ---------------------------------------------------------------------------
+
+
+def _encrypt_token(plaintext: str, key: str) -> str:
+    """Encrypt a workspace bootstrap token for at-rest storage.
+
+    If no key is configured, falls back to base64 encoding with a warning
+    — OK for development. Production deployments MUST set
+    ``COMPUTE_TOKEN_ENCRYPTION_KEY``.
+    """
+    if not key:
+        logger.warning(
+            "COMPUTE_TOKEN_ENCRYPTION_KEY is not set; workspace tokens will be "
+            "stored un-encrypted. Set a Fernet key for production use."
+        )
+        return "plain:" + base64.urlsafe_b64encode(plaintext.encode("utf-8")).decode("ascii")
+    try:
+        from cryptography.fernet import Fernet  # type: ignore
+        return "fernet:" + Fernet(key.encode("utf-8")).encrypt(
+            plaintext.encode("utf-8")
+        ).decode("ascii")
+    except Exception as e:  # pragma: no cover - optional dep
+        logger.error("Fernet encryption failed: %s; falling back to plaintext", e)
+        return "plain:" + base64.urlsafe_b64encode(plaintext.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_token(stored: str, key: str) -> str:
+    """Inverse of :func:`_encrypt_token`."""
+    if stored.startswith("plain:"):
+        return base64.urlsafe_b64decode(stored[len("plain:"):].encode("ascii")).decode("utf-8")
+    if stored.startswith("fernet:") and key:
+        from cryptography.fernet import Fernet  # type: ignore
+        return Fernet(key.encode("utf-8")).decrypt(
+            stored[len("fernet:"):].encode("ascii")
+        ).decode("utf-8")
+    raise ValueError("Unrecognized token encoding")
+
+
+# ---------------------------------------------------------------------------
+# Resolved config for a create-workspace request
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ResolvedWorkspaceConfig:
+    slug: str
+    name: str
+    description: Optional[str]
+    runtime_id: UUID
+    runtime_slug: str
+    runtime_image: str
+    runtime_app_port: int
+    package_id: Optional[UUID]
+    package_name: Optional[str]
+    package_requirements: list[PackageRequirement]
+    git_repo_id: Optional[UUID]
+    git_repo_url: Optional[str]
+    git_repo_branch: Optional[str]
+    template_id: Optional[UUID]
+    cpus: float
+    memory_mb: int
+    storage_gb: int
+    runtime_version_id: Optional[UUID] = None
+    runtime_version_number: Optional[int] = None
+
+
+# ---------------------------------------------------------------------------
+# Provisioner
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceProvisioner:
+    """High-level orchestrator for workspace lifecycle operations."""
+
+    def __init__(
+        self,
+        repository: ComputeRepository,
+        k8s: K8sClient,
+        settings: Optional[ComputeSettings] = None,
+    ) -> None:
+        self._repo = repository
+        self._k8s = k8s
+        self._settings = settings or get_compute_settings()
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _mint_bootstrap_token(self) -> str:
+        """Generate an opaque token injected into the notebook runtime."""
+        return secrets.token_urlsafe(24)
+
+    def _generate_slug(self) -> str:
+        """Generate a slug that doesn't collide with an existing workspace.
+
+        Retries a few times in the astronomically rare event of collision on
+        the 10-hex-char space.
+        """
+        for _ in range(5):
+            candidate = names.generate_workspace_slug()
+            if self._repo.get_workspace_by_slug(candidate) is None:
+                return candidate
+        raise RuntimeError("Could not generate unique workspace slug after retries")
+
+    def resolve_config(
+        self,
+        *,
+        name: str,
+        description: Optional[str],
+        template_id: Optional[UUID],
+        runtime_id: Optional[UUID],
+        package_id: Optional[UUID],
+        git_repo_id: Optional[UUID],
+        cpus: Optional[float],
+        memory_mb: Optional[int],
+        storage_gb: Optional[int],
+        requested_slug: Optional[str],
+        runtime_version_id: Optional[UUID] = None,
+    ) -> ResolvedWorkspaceConfig:
+        """Resolve a create-workspace request into concrete k8s inputs.
+
+        Handles template expansion, defaults, and basic referential checks.
+        Raises ``ValueError`` on bad input (routes map these to 400s).
+        """
+        if template_id:
+            template = self._repo.get_template(template_id)
+            if template is None:
+                raise ValueError(f"Template {template_id} not found")
+            runtime_id = runtime_id or template.runtime_id
+            package_id = package_id or template.package_id
+            git_repo_id = git_repo_id or template.git_repo_id
+            cpus = cpus if cpus is not None else float(template.cpus)
+            memory_mb = memory_mb if memory_mb is not None else int(template.memory_mb)
+            storage_gb = storage_gb if storage_gb is not None else int(template.storage_gb)
+
+        if runtime_id is None:
+            raise ValueError("runtime_id is required when template_id is not set")
+
+        runtime = self._repo.get_runtime(runtime_id)
+        if runtime is None:
+            raise ValueError(f"Runtime {runtime_id} not found")
+        if runtime.status.value != "ready":
+            raise ValueError(f"Runtime {runtime.name} is not ready (status={runtime.status.value})")
+
+        # Resolve effective image + version. If the caller pinned a specific
+        # version_id, override runtime.image with that version's tag. Otherwise
+        # use the runtime's current image (which is already kept in sync with
+        # active_version_id by the builder).
+        resolved_image = runtime.image
+        resolved_version_id: Optional[UUID] = None
+        resolved_version_number: Optional[int] = None
+        if runtime_version_id is not None:
+            build = self._repo.get_build(runtime_version_id)
+            if build is None or build.runtime_id != runtime.id:
+                raise ValueError(
+                    f"Runtime version {runtime_version_id} not found for runtime {runtime.name}"
+                )
+            if build.status.value != "complete":
+                raise ValueError(
+                    f"Runtime version v{build.version_number} is not complete "
+                    f"(status={build.status.value})"
+                )
+            if build.image_tag:
+                # Rewrite the runtime.image tag with the pinned version's tag.
+                base = runtime.image.rsplit(":", 1)[0]
+                resolved_image = f"{base}:{build.image_tag}"
+            resolved_version_id = build.id
+            resolved_version_number = build.version_number
+        elif runtime.active_version_id is not None:
+            resolved_version_id = runtime.active_version_id
+            resolved_version_number = runtime.active_version_number
+
+        package_requirements: list[PackageRequirement] = []
+        package_name: Optional[str] = None
+        if package_id:
+            pkg = self._repo.get_package(package_id)
+            if pkg is None:
+                raise ValueError(f"Package bundle {package_id} not found")
+            package_requirements = pkg.requirements
+            package_name = pkg.name
+
+        git_url: Optional[str] = None
+        git_branch: Optional[str] = None
+        if git_repo_id:
+            repo = self._repo.get_git_repo(git_repo_id)
+            if repo is None:
+                raise ValueError(f"Git repo {git_repo_id} not found")
+            git_url = repo.url
+            git_branch = repo.branch
+
+        slug = requested_slug or self._generate_slug()
+        if self._repo.get_workspace_by_slug(slug) is not None:
+            raise ValueError(f"Workspace slug '{slug}' already taken")
+
+        return ResolvedWorkspaceConfig(
+            slug=slug,
+            name=name,
+            description=description,
+            runtime_id=runtime.id,
+            runtime_slug=runtime.slug,
+            runtime_image=resolved_image,
+            runtime_app_port=int(runtime.app_port),
+            runtime_version_id=resolved_version_id,
+            runtime_version_number=resolved_version_number,
+            package_id=package_id,
+            package_name=package_name,
+            package_requirements=package_requirements,
+            git_repo_id=git_repo_id,
+            git_repo_url=git_url,
+            git_repo_branch=git_branch,
+            template_id=template_id,
+            cpus=cpus if cpus is not None else self._settings.default_cpus,
+            memory_mb=memory_mb if memory_mb is not None else self._settings.default_memory_mb,
+            storage_gb=storage_gb if storage_gb is not None else self._settings.default_storage_gb,
+        )
+
+    def _build_pod_spec(
+        self,
+        cfg: ResolvedWorkspaceConfig,
+        *,
+        slug: str,
+        token: str,
+    ) -> WorkspacePodSpec:
+        init_containers: list[InitContainerSpec] = []
+        extra_volumes: list[tuple[str, dict]] = []
+        env_vars: dict[str, str] = {"WORKSPACE_SLUG": slug}
+        # Only inject the token for runtimes that support URL-based auth.
+        # code-server has no `?token=` equivalent — its entrypoint falls
+        # through to `--auth=none` when the env is absent. For
+        # jupyter/marimo the token is later injected into the ``Open``
+        # URL so the user never sees a login form.
+        if cfg.runtime_slug in _RUNTIMES_SUPPORTING_URL_TOKEN:
+            env_vars["WORKSPACE_ACCESS_TOKEN"] = token
+
+        # Package install init container.
+        if cfg.package_requirements:
+            init_containers.append(
+                InitContainerSpec(
+                    name="install-packages",
+                    image="python:3.12-slim",
+                    command=[
+                        "sh", "-c",
+                        # Install with uv for speed; targets a shared dir that the
+                        # workspace container reads via PYTHONPATH.
+                        "pip install uv && "
+                        "uv pip install --system "
+                        "--target /home/workspace/.packages "
+                        "-r /tmp/pkg/requirements.txt",
+                    ],
+                    volume_mounts=[
+                        ("pkg-reqs", "/tmp/pkg"),
+                        ("workspace-data", "/home/workspace"),
+                    ],
+                )
+            )
+            extra_volumes.append(
+                (
+                    "pkg-reqs",
+                    {"config_map": {"name": names.workspace_packages_cm_name(slug)}},
+                )
+            )
+            env_vars["PYTHONPATH"] = "/home/workspace/.packages"
+
+        # Git clone init container.
+        if cfg.git_repo_url:
+            branch = cfg.git_repo_branch or "main"
+            clone_cmd = (
+                f"(git clone --branch '{branch}' '{cfg.git_repo_url}' /tmp/repo "
+                f"|| git clone '{cfg.git_repo_url}' /tmp/repo) && "
+                "cp -a /tmp/repo/. /home/workspace/ && "
+                "rm -rf /tmp/repo && "
+                "chown -R 1000:1000 /home/workspace/"
+            )
+            init_containers.append(
+                InitContainerSpec(
+                    name="clone-repo",
+                    image="alpine/git:latest",
+                    command=["sh", "-c", clone_cmd],
+                    volume_mounts=[("workspace-data", "/home/workspace")],
+                )
+            )
+
+        return WorkspacePodSpec(
+            slug=slug,
+            runtime_image=cfg.runtime_image,
+            runtime_app_port=cfg.runtime_app_port,
+            resources=ContainerResources(cpus=cfg.cpus, memory_mb=cfg.memory_mb),
+            env_vars=env_vars,
+            init_containers=init_containers,
+            extra_volumes=extra_volumes,
+        )
+
+    # ------------------------------------------------------------------
+    # Lifecycle: create / start / stop / delete
+    # ------------------------------------------------------------------
+
+    async def create_workspace(
+        self,
+        *,
+        cfg: ResolvedWorkspaceConfig,
+        owner_id: UUID,
+    ) -> Workspace:
+        """Full provisioning flow: DB row → k8s namespace + workload."""
+        slug = cfg.slug
+        namespace = names.workspace_namespace(
+            slug, self._settings.workspace_namespace_prefix
+        )
+        ingress_host = names.workspace_ingress_host(slug, self._settings.ingress_domain)
+
+        token = self._mint_bootstrap_token()
+        token_enc = _encrypt_token(token, self._settings.token_encryption_key)
+
+        # 1) Insert DB row in 'pending' so callers see the workspace immediately.
+        workspace = self._repo.create_workspace(
+            slug=slug,
+            name=cfg.name,
+            description=cfg.description,
+            runtime_id=cfg.runtime_id,
+            runtime_version_id=cfg.runtime_version_id,
+            package_id=cfg.package_id,
+            git_repo_id=cfg.git_repo_id,
+            template_id=cfg.template_id,
+            cpus=cfg.cpus,
+            memory_mb=cfg.memory_mb,
+            storage_gb=cfg.storage_gb,
+            namespace=namespace,
+            ingress_host=ingress_host,
+            access_token_enc=token_enc,
+            owner_id=owner_id,
+        )
+
+        self._repo.log_audit(
+            action="workspace.create",
+            actor_id=owner_id,
+            workspace_id=workspace.id,
+            details={
+                "slug": slug,
+                "runtime_id": str(cfg.runtime_id),
+                "cpus": cfg.cpus,
+                "memory_mb": cfg.memory_mb,
+                "storage_gb": cfg.storage_gb,
+            },
+        )
+
+        # 2) Transition to provisioning and do the k8s work. Any failure
+        #    flips status to 'error' with a message so callers see it.
+        self._repo.update_workspace_status(
+            workspace.id, WorkspaceStatus.PROVISIONING,
+            status_message="Creating namespace and workload",
+        )
+        try:
+            labels = names.workspace_labels(
+                slug,
+                extra={"catalyst.io/workspace-id": str(workspace.id)},
+            )
+
+            await self._k8s.ensure_namespace(namespace, labels=labels)
+
+            # Copy the wildcard TLS secret so the per-workspace Ingress can
+            # reference it. Best-effort — if the source secret is missing
+            # we surface the error, since HTTPS ingress won't work without it.
+            try:
+                await self._k8s.copy_secret(
+                    source_namespace=self._settings.system_namespace,
+                    source_name=self._settings.tls_secret_name,
+                    target_namespace=namespace,
+                )
+            except Exception as e:
+                logger.warning(
+                    "copy_secret failed for %s (workspace HTTPS may not work): %s",
+                    slug, e,
+                )
+
+            await self._k8s.apply_secret(
+                namespace=namespace,
+                name=names.workspace_token_secret_name(slug),
+                string_data={"WORKSPACE_ACCESS_TOKEN": token},
+                labels=labels,
+            )
+            await self._k8s.create_pvc(
+                namespace=namespace,
+                name=names.workspace_app_name(slug),
+                storage_gb=cfg.storage_gb,
+                labels=labels,
+            )
+
+            # Package requirements ConfigMap.
+            if cfg.package_requirements:
+                req_lines = [
+                    f"{r.name}{'==' + r.version if r.version else ''}"
+                    for r in cfg.package_requirements
+                ]
+                await self._k8s.apply_configmap(
+                    namespace=namespace,
+                    name=names.workspace_packages_cm_name(slug),
+                    data={"requirements.txt": "\n".join(req_lines) + "\n"},
+                    labels=labels,
+                )
+
+            pod_spec = self._build_pod_spec(cfg, slug=slug, token=token)
+            await self._k8s.create_workspace_workload(
+                namespace=namespace,
+                spec=pod_spec,
+                labels=labels,
+                pvc_name=names.workspace_app_name(slug),
+            )
+
+            # Update DB with resolved ingress host (may differ if defaults changed).
+            self._repo.update_workspace_status(
+                workspace.id,
+                WorkspaceStatus.PROVISIONING,
+                status_message="Workload created; pulling image",
+                ingress_host=ingress_host,
+            )
+        except Exception as e:
+            logger.exception("Workspace create failed for slug=%s", slug)
+            self._repo.update_workspace_status(
+                workspace.id,
+                WorkspaceStatus.ERROR,
+                status_message=f"Provisioning failed: {e}",
+            )
+            # Best-effort cleanup so a failed create doesn't leave orphans.
+            await self._safe_cleanup_namespace(namespace)
+            raise
+
+        refreshed = self._repo.get_workspace(workspace.id)
+        return refreshed or workspace
+
+    async def stop_workspace(self, workspace_id: UUID, actor_id: UUID) -> None:
+        """Tear down Deployment/Services/Ingress, keep the PVC."""
+        workspace = self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            raise ValueError("Workspace not found")
+        if workspace.locked:
+            raise ValueError("Workspace is locked")
+
+        self._repo.update_workspace_status(
+            workspace_id, WorkspaceStatus.STOPPING,
+            status_message="Tearing down workload",
+        )
+        try:
+            await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+        except Exception as e:
+            logger.exception("Workspace stop failed for slug=%s", workspace.slug)
+            self._repo.update_workspace_status(
+                workspace_id, WorkspaceStatus.ERROR,
+                status_message=f"Stop failed: {e}",
+            )
+            raise
+
+        self._repo.update_workspace_status(
+            workspace_id, WorkspaceStatus.STOPPED,
+            status_message=None, stopped_at_now=True,
+        )
+        self._repo.log_audit(
+            action="workspace.stop",
+            actor_id=actor_id,
+            workspace_id=workspace_id,
+        )
+
+    async def start_workspace(self, workspace_id: UUID, actor_id: UUID) -> Workspace:
+        """Recreate workload against the retained PVC using current DB config."""
+        workspace = self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            raise ValueError("Workspace not found")
+        if workspace.status not in (WorkspaceStatus.STOPPED, WorkspaceStatus.ERROR):
+            raise ValueError(
+                f"Cannot start workspace in status {workspace.status.value}"
+            )
+
+        # Resolve the workspace's current runtime/package/repo configs.
+        runtime = self._repo.get_runtime(workspace.runtime_id)
+        if runtime is None or runtime.status.value != "ready":
+            raise ValueError("Workspace runtime is no longer available")
+
+        pkg_reqs: list[PackageRequirement] = []
+        if workspace.package_id:
+            pkg = self._repo.get_package(workspace.package_id)
+            pkg_reqs = pkg.requirements if pkg else []
+
+        git_url = git_branch = None
+        if workspace.git_repo_id:
+            repo = self._repo.get_git_repo(workspace.git_repo_id)
+            if repo:
+                git_url = repo.url
+                git_branch = repo.branch
+
+        cfg = ResolvedWorkspaceConfig(
+            slug=workspace.slug,
+            name=workspace.name,
+            description=workspace.description,
+            runtime_id=runtime.id,
+            runtime_slug=runtime.slug,
+            runtime_image=runtime.image,
+            runtime_app_port=int(runtime.app_port),
+            package_id=workspace.package_id,
+            package_name=None,
+            package_requirements=pkg_reqs,
+            git_repo_id=workspace.git_repo_id,
+            git_repo_url=git_url,
+            git_repo_branch=git_branch,
+            template_id=workspace.template_id,
+            cpus=float(workspace.cpus),
+            memory_mb=int(workspace.memory_mb),
+            storage_gb=int(workspace.storage_gb),
+        )
+
+        self._repo.update_workspace_status(
+            workspace_id, WorkspaceStatus.STARTING,
+            status_message="Recreating workload",
+        )
+
+        # Decrypt the original token (best effort) so the restarted pod keeps
+        # the same URL auth. The encrypted token lives in compute_workspaces
+        # .access_token_enc, which isn't exposed on the Pydantic model — we
+        # pull it directly via a cursor. Fall back to a fresh bootstrap
+        # token if decryption fails.
+        try:
+            token = _decrypt_token(
+                self._read_access_token_enc(workspace_id),
+                self._settings.token_encryption_key,
+            )
+        except Exception:
+            token = self._mint_bootstrap_token()
+
+        try:
+            labels = names.workspace_labels(workspace.slug)
+            await self._k8s.ensure_namespace(workspace.namespace, labels=labels)
+            try:
+                await self._k8s.copy_secret(
+                    source_namespace=self._settings.system_namespace,
+                    source_name=self._settings.tls_secret_name,
+                    target_namespace=workspace.namespace,
+                )
+            except Exception as e:
+                logger.warning("copy_secret on restart failed for %s: %s",
+                               workspace.slug, e)
+            await self._k8s.apply_secret(
+                namespace=workspace.namespace,
+                name=names.workspace_token_secret_name(workspace.slug),
+                string_data={"WORKSPACE_ACCESS_TOKEN": token},
+                labels=labels,
+            )
+            if cfg.package_requirements:
+                req_lines = [
+                    f"{r.name}{'==' + r.version if r.version else ''}"
+                    for r in cfg.package_requirements
+                ]
+                await self._k8s.apply_configmap(
+                    namespace=workspace.namespace,
+                    name=names.workspace_packages_cm_name(workspace.slug),
+                    data={"requirements.txt": "\n".join(req_lines) + "\n"},
+                    labels=labels,
+                )
+            pod_spec = self._build_pod_spec(cfg, slug=workspace.slug, token=token)
+            await self._k8s.create_workspace_workload(
+                namespace=workspace.namespace,
+                spec=pod_spec,
+                labels=labels,
+                pvc_name=names.workspace_app_name(workspace.slug),
+            )
+        except Exception as e:
+            logger.exception("Workspace start failed for slug=%s", workspace.slug)
+            self._repo.update_workspace_status(
+                workspace_id, WorkspaceStatus.ERROR,
+                status_message=f"Start failed: {e}",
+            )
+            raise
+
+        self._repo.update_workspace_status(
+            workspace_id, WorkspaceStatus.PROVISIONING,
+            status_message="Workload recreated", started_at_now=True,
+        )
+        self._repo.log_audit(
+            action="workspace.start",
+            actor_id=actor_id,
+            workspace_id=workspace_id,
+        )
+        refreshed = self._repo.get_workspace(workspace_id)
+        assert refreshed is not None
+        return refreshed
+
+    async def delete_workspace(self, workspace_id: UUID, actor_id: UUID) -> None:
+        """Permanent teardown: delete the entire namespace and mark row terminated."""
+        workspace = self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            raise ValueError("Workspace not found")
+        if workspace.locked:
+            raise ValueError("Workspace is locked")
+
+        self._repo.update_workspace_status(
+            workspace_id, WorkspaceStatus.TERMINATING,
+            status_message="Deleting namespace",
+        )
+        try:
+            await self._k8s.delete_namespace(workspace.namespace)
+        except Exception as e:
+            logger.exception("Workspace delete failed for slug=%s", workspace.slug)
+            self._repo.update_workspace_status(
+                workspace_id, WorkspaceStatus.ERROR,
+                status_message=f"Delete failed: {e}",
+            )
+            raise
+
+        self._repo.update_workspace_status(
+            workspace_id, WorkspaceStatus.TERMINATED,
+            status_message=None, terminated_at_now=True,
+        )
+        self._repo.log_audit(
+            action="workspace.delete",
+            actor_id=actor_id,
+            workspace_id=workspace_id,
+        )
+
+    # ------------------------------------------------------------------
+    # Status reconciliation (called periodically or on-demand)
+    # ------------------------------------------------------------------
+
+    async def refresh_workspace_runtime_status(self, workspace_id: UUID) -> Workspace:
+        """Reconcile DB status with current k8s state for a single workspace.
+
+        Also surfaces a fine-grained ``provision_phase`` into
+        ``annotations`` so the UI can display what's actually happening
+        during the provisioning window (pulling / installing libraries /
+        cloning repo / starting).
+
+        Intended to be cheap and idempotent so it can run in a poll loop or
+        be triggered on GET.
+        """
+        workspace = self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            raise ValueError("Workspace not found")
+
+        # Terminal-ish states: don't touch. ERROR is intentionally NOT here
+        # so that a workspace that was flagged crashed can recover to READY
+        # automatically once its pod heals (e.g. after a runtime image
+        # rebuild that fixed the crash).
+        if workspace.status in (
+            WorkspaceStatus.TERMINATED, WorkspaceStatus.STOPPED,
+        ):
+            return workspace
+
+        dep = await self._k8s.read_workspace_deployment(workspace.namespace, workspace.slug)
+        if dep is None:
+            # Deployment missing but row thinks we're active — flip to stopped.
+            if workspace.status != WorkspaceStatus.STOPPED:
+                self._repo.update_workspace_status(
+                    workspace_id, WorkspaceStatus.STOPPED,
+                    status_message="Workload not found in cluster",
+                )
+                self._repo.set_provision_phase(workspace_id, None)
+            return self._repo.get_workspace(workspace_id) or workspace
+
+        ready_replicas = (getattr(dep.status, "ready_replicas", None) or 0)
+
+        # Crash detection: if a workspace was Ready but its pod is now
+        # crash-looping, flip to Error so the UI stops advertising an "Open"
+        # button that routes to a 503. We detect it from the pod's main
+        # container state rather than waiting for the deployment condition,
+        # which would take ~5 min of back-off before reporting unavailable.
+        if (
+            ready_replicas == 0
+            and workspace.status in (
+                WorkspaceStatus.READY, WorkspaceStatus.STARTING,
+            )
+        ):
+            try:
+                crash = await self._detect_pod_crash(
+                    workspace.namespace, workspace.slug,
+                )
+            except Exception as e:
+                logger.debug("crash detection(%s): %s", workspace.slug, e)
+                crash = None
+            if crash:
+                self._repo.update_workspace_status(
+                    workspace_id, WorkspaceStatus.ERROR,
+                    status_message=f"Workspace container crashed: {crash}",
+                )
+                self._repo.set_provision_phase(workspace_id, None)
+                refreshed = self._repo.get_workspace(workspace_id)
+                return refreshed or workspace
+
+        if ready_replicas > 0 and workspace.status != WorkspaceStatus.READY:
+            ssh_port = await self._k8s.read_ssh_nodeport(workspace.namespace, workspace.slug)
+            self._repo.update_workspace_status(
+                workspace_id, WorkspaceStatus.READY,
+                status_message=None,
+                ssh_nodeport=ssh_port,
+                ready_at_now=True,
+            )
+            self._repo.set_provision_phase(workspace_id, None)
+            # Record provisioning time: pod-ready minus create. Use the
+            # workspace's created_at since last_started_at is only set on
+            # explicit restarts.
+            try:
+                elapsed = (
+                    (workspace.last_started_at or workspace.created_at)
+                    .astimezone()
+                    .timestamp()
+                )
+                from datetime import datetime, timezone
+                now = datetime.now(timezone.utc).timestamp()
+                record_provisioning_duration(now - elapsed)
+            except Exception:
+                pass
+        elif ready_replicas == 0 and workspace.status in (
+            WorkspaceStatus.PENDING,
+            WorkspaceStatus.PROVISIONING,
+            WorkspaceStatus.STARTING,
+        ):
+            # Still provisioning — figure out which sub-phase we're in and
+            # record it on the row so the UI can show meaningful detail.
+            # Gated on status so a ready workspace whose readiness briefly
+            # flaps (e.g. jupyter restart) doesn't flip its phase back to
+            # "pulling" while it's still displayed as Ready.
+            try:
+                phase = await self._derive_provision_phase(
+                    workspace.namespace, workspace.slug,
+                )
+            except Exception as e:
+                logger.debug("derive_provision_phase(%s): %s", workspace.slug, e)
+                phase = None
+            if phase is not None and phase != workspace.provision_phase:
+                self._repo.set_provision_phase(workspace_id, phase)
+
+        refreshed = self._repo.get_workspace(workspace_id)
+        return refreshed or workspace
+
+    async def _detect_pod_crash(
+        self, namespace: str, slug: str,
+    ) -> Optional[str]:
+        """Return a short reason string if the workspace container is
+        crash-looping, otherwise ``None``.
+
+        We look at both the waiting reason (``CrashLoopBackOff`` /
+        ``Error``) and the restart count so transient one-shot failures
+        don't flip us to Error prematurely.
+        """
+        pod = await self._k8s.read_workspace_pod(namespace, slug)
+        if pod is None:
+            return None
+        container_statuses = getattr(
+            getattr(pod, "status", None), "container_statuses", None,
+        ) or []
+        for cs in container_statuses:
+            if getattr(cs, "name", "") != "workspace":
+                continue
+            restart_count = int(getattr(cs, "restart_count", 0) or 0)
+            state = getattr(cs, "state", None)
+            waiting = getattr(state, "waiting", None) if state else None
+            reason = getattr(waiting, "reason", "") if waiting else ""
+            # CrashLoopBackOff after ≥2 restarts is a reliable "broken" signal.
+            # A single startup crash still heals via k8s auto-restart, so we
+            # tolerate it and only escalate on repeated failure.
+            if reason == "CrashLoopBackOff" and restart_count >= 2:
+                last_terminated = (
+                    getattr(cs, "last_state", None).terminated
+                    if getattr(cs, "last_state", None)
+                    and getattr(getattr(cs, "last_state", None), "terminated", None)
+                    else None
+                )
+                exit_code = getattr(last_terminated, "exit_code", None) if last_terminated else None
+                term_reason = getattr(last_terminated, "reason", "") if last_terminated else ""
+                detail = term_reason or "CrashLoopBackOff"
+                if exit_code is not None:
+                    detail = f"{detail} (exit {exit_code})"
+                return f"{detail} after {restart_count} restarts"
+        return None
+
+    async def _derive_provision_phase(
+        self, namespace: str, slug: str,
+    ) -> Optional[str]:
+        """Inspect the workspace pod and classify the current sub-phase.
+
+        Returns one of:
+          - ``scheduling``           — pod isn't yet placed on a node
+          - ``pulling``              — provisioning the container (image pull)
+          - ``installing_packages``  — install-packages init container
+          - ``cloning_repo``         — clone-repo init container
+          - ``starting``             — main container running but not ready
+          - ``None``                 — can't classify; leave the stored phase alone
+        """
+        pod = await self._k8s.read_workspace_pod(namespace, slug)
+        if pod is None:
+            return "scheduling"
+
+        status = getattr(pod, "status", None)
+        if status is None:
+            return "scheduling"
+
+        phase = getattr(status, "phase", "") or ""
+
+        # 1) Pod not yet scheduled → "scheduling".
+        if phase == "Pending":
+            conditions = getattr(status, "conditions", None) or []
+            scheduled = any(
+                getattr(c, "type", "") == "PodScheduled"
+                and getattr(c, "status", "") == "True"
+                for c in conditions
+            )
+            if not scheduled:
+                return "scheduling"
+
+        # 2) Init containers — surface which one is running.
+        init_statuses = getattr(status, "init_container_statuses", None) or []
+        for ics in init_statuses:
+            name = getattr(ics, "name", "")
+            state = getattr(ics, "state", None)
+            if state is None:
+                continue
+            running = getattr(state, "running", None)
+            waiting = getattr(state, "waiting", None)
+            if running is not None:
+                return _INIT_CONTAINER_TO_PHASE.get(name, "starting")
+            # The first waiting-but-not-yet-terminated init container is
+            # the "currently pending" one. Classify it the same way as if
+            # it were running so the UI shows it now rather than later.
+            if waiting is not None:
+                terminated = getattr(state, "terminated", None)
+                if terminated is None:
+                    reason = getattr(waiting, "reason", "") or ""
+                    if reason in ("PodInitializing", "ContainerCreating"):
+                        return _INIT_CONTAINER_TO_PHASE.get(name, "pulling")
+
+        # 3) Main container.
+        container_statuses = getattr(status, "container_statuses", None) or []
+        for cs in container_statuses:
+            if getattr(cs, "name", "") != "workspace":
+                continue
+            state = getattr(cs, "state", None)
+            if state is None:
+                continue
+            if getattr(state, "running", None) is not None:
+                # Main container running but ready_replicas=0 on the
+                # Deployment means the readiness probe hasn't flipped yet
+                # (or there's no probe — currently we don't define one).
+                return "starting"
+            waiting = getattr(state, "waiting", None)
+            if waiting is not None:
+                reason = getattr(waiting, "reason", "") or ""
+                if reason == "ContainerCreating":
+                    return "pulling"
+                if reason in ("ImagePullBackOff", "ErrImagePull"):
+                    return "pulling"
+                # PodInitializing while the workspace container waits for
+                # init → the init branch above already classified; fall
+                # through here means no init containers at all.
+                return "pulling"
+
+        # 4) Nothing classified yet — best guess during a brief window
+        # between scheduling and the image pull starting.
+        return "pulling"
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    async def _safe_cleanup_namespace(self, namespace: str) -> None:
+        """Best-effort namespace delete for failed provisioning paths."""
+        try:
+            await self._k8s.delete_namespace(namespace)
+        except Exception:
+            logger.exception("Cleanup delete_namespace failed for %s", namespace)
+
+    def get_open_url(self, workspace: Workspace) -> str:
+        """Return the URL the UI should open in a new tab.
+
+        For runtimes that support URL-based auth (Jupyter), we fetch the
+        stored token, decrypt, and append it as a query parameter so the
+        user never sees a login form. Other runtimes just get the bare
+        ingress URL (their entrypoints fall through to ``--auth=none``).
+        """
+        base = (
+            workspace.workspace_url
+            or (f"https://{workspace.ingress_host}" if workspace.ingress_host else "")
+        )
+        if not base:
+            return ""
+        runtime_slug = workspace.runtime_slug or ""
+        if runtime_slug not in _RUNTIMES_SUPPORTING_URL_TOKEN:
+            return base
+        try:
+            token_enc = self._read_access_token_enc(workspace.id)
+            token = _decrypt_token(token_enc, self._settings.token_encryption_key)
+        except Exception as e:
+            logger.warning("get_open_url: token decode failed for %s: %s",
+                           workspace.slug, e)
+            return base
+        return build_open_url(
+            base_url=base, runtime_slug=runtime_slug, token=token,
+        )
+
+    def _read_access_token_enc(self, workspace_id: UUID) -> str:
+        """Raw accessor for the encrypted access token column."""
+        with self._repo._get_cursor() as cursor:  # intentional: internal to package
+            cursor.execute(
+                "SELECT access_token_enc FROM compute_workspaces WHERE id = %s",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            if row is None or row["access_token_enc"] is None:
+                raise ValueError("No stored access token")
+            return str(row["access_token_enc"])
+
+
+# Silence unused imports kept for downstream modules.
+_ = asyncio, os
+
+__all__ = [
+    "ResolvedWorkspaceConfig",
+    "WorkspaceProvisioner",
+]

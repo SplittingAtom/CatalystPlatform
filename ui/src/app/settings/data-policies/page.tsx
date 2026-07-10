@@ -382,11 +382,11 @@ function DataPoliciesContent() {
       <main className="flex-1 overflow-auto p-6">
         <div className="max-w-6xl mx-auto">
           <Link
-            href="/configurations"
+            href="/"
             className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-6"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back to Configurations
+            Back to Dashboard
           </Link>
 
           <div className="flex items-center justify-between mb-6">

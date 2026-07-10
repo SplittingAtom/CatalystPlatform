@@ -1,0 +1,50 @@
+FROM python:3.11-slim-bookworm AS builder
+
+WORKDIR /app
+
+# Install build dependencies for psycopg2, cryptography, etc.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libpq-dev && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt && \
+    pip install --no-cache-dir --prefix=/install \
+      email-validator \
+      cryptography \
+      websockets \
+      numpy \
+      pandas
+
+FROM python:3.11-slim-bookworm
+
+WORKDIR /app
+
+# Runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl libpq5 && rm -rf /var/lib/apt/lists/*
+
+# Copy installed Python packages
+COPY --from=builder /install /usr/local
+
+# Copy application code
+COPY api/ ./api/
+COPY core/ ./core/
+COPY config/ ./config/
+COPY models/ ./models/
+COPY reactor/ ./reactor/
+
+# Create non-root user
+RUN useradd -m -u 1000 catalyst
+
+# Create DuckDB temp directory
+RUN mkdir -p /mnt/duckdb-spillover && chown catalyst:catalyst /mnt/duckdb-spillover
+
+USER catalyst
+
+ENV POLARS_RTCOMPAT=1
+EXPOSE 8000
+
+HEALTHCHECK --interval=10s --timeout=5s --retries=5 --start-period=15s \
+    CMD curl -sf http://localhost:8000/health || exit 1
+
+CMD ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

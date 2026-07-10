@@ -14,6 +14,7 @@ CATALOG_EVENT_MAP: dict[CatalogOperationType, tuple[str, str]] = {
     CatalogOperationType.UPDATE_NAMESPACE: ("events:catalog", "namespace.updated"),
     # Table operations -> events:catalog
     CatalogOperationType.CREATE_TABLE: ("events:catalog", "table.created"),
+    CatalogOperationType.REGISTER_TABLE: ("events:catalog", "table.registered"),
     CatalogOperationType.DROP_TABLE: ("events:catalog", "table.dropped"),
     CatalogOperationType.UPDATE_TABLE: ("events:catalog", "table.updated"),
     # Row-level operations -> events:catalog

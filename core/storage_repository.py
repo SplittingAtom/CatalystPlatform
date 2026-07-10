@@ -21,7 +21,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from uuid import UUID
 
 from psycopg2.extras import RealDictCursor
@@ -1316,4 +1316,237 @@ class StorageRepository(BaseRepository):
             next_continuation_token=response.get("NextContinuationToken"),
             key_count=response.get("KeyCount", 0),
         )
+
+    def iter_iceberg_tables(
+        self, bucket_id: UUID
+    ) -> Iterator[dict[str, Any]]:
+        """Walk the warehouse prefix hierarchically and yield Iceberg tables.
+
+        Uses ``Delimiter="/"`` to list only immediate subfolders at each level,
+        so data/ directories (with potentially millions of parquet files) are
+        skipped entirely. Only ``metadata/`` directories are opened with a
+        recursive listing — typically a handful of files each.
+
+        Yields event dicts:
+
+        - ``{"type": "progress", "prefixes_listed": <int>, "tables_found": <int>}``
+          after each listed prefix.
+        - ``{"type": "table", "data": {namespace, table_name, metadata_location,
+          size_bytes, last_modified}}`` when a table's current metadata is
+          resolved.
+        - ``{"type": "done", "total_discovered": <int>, "scanned": <int>}`` at the
+          end (``scanned`` = prefixes listed, kept for UI backwards compatibility).
+        """
+        import boto3
+        from botocore.config import Config as BotoConfig
+        from botocore.exceptions import ClientError
+
+        bucket = self.get_bucket_with_credentials(bucket_id)
+        if not bucket:
+            raise ValueError(f"Bucket not found: {bucket_id}")
+        access_key = bucket.access_key_id
+        secret_key = bucket.secret_access_key
+        if not access_key or not secret_key:
+            raise ValueError(f"Bucket '{bucket.name}' has no credentials configured.")
+
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=bucket.endpoint,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            region_name=bucket.region,
+            config=BotoConfig(
+                connect_timeout=10,
+                read_timeout=60,
+                retries={"max_attempts": 3, "mode": "standard"},
+            ),
+        )
+
+        warehouse_prefix = (bucket.warehouse_prefix or "").strip("/")
+        root_prefix = f"{warehouse_prefix}/" if warehouse_prefix else ""
+        # Max nesting depth safety net (catalog.namespace paths are typically 1–3 deep)
+        max_depth = 8
+        # Per-table time budget when searching metadata/ for the latest .metadata.json.
+        # Some tables have tens of thousands of snapshots; MinIO paginates at
+        # ~100 keys/sec, so a hard page cap keeps a single outlier table from
+        # blocking the whole scan. If we exceed the budget we emit whatever
+        # latest we have and mark it partial.
+        per_table_max_pages = int(os.getenv("ICEBERG_SCAN_METADATA_MAX_PAGES", "40"))
+        per_table_deadline_s = float(os.getenv("ICEBERG_SCAN_METADATA_BUDGET_S", "25"))
+        metadata_page_size = int(os.getenv("ICEBERG_SCAN_METADATA_PAGE_SIZE", "500"))
+
+        def list_subfolders(prefix: str) -> list[str]:
+            """Return immediate subfolders (CommonPrefixes) under ``prefix``."""
+            subfolders: list[str] = []
+            paginator = s3_client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(
+                Bucket=bucket.bucket_name,
+                Prefix=prefix,
+                Delimiter="/",
+                PaginationConfig={"PageSize": 1000},
+            ):
+                for cp in page.get("CommonPrefixes") or []:
+                    subfolders.append(cp["Prefix"])
+            return subfolders
+
+        def find_latest_metadata(
+            metadata_prefix: str,
+        ) -> tuple[Optional[tuple[str, int, Any]], bool]:
+            """Stream-track the latest ``*.metadata.json`` file at the top of a
+            ``metadata/`` directory. Returns ``(latest, partial)`` where
+            ``latest`` is ``(key, size, last_modified)`` or ``None``, and
+            ``partial`` is True if we bailed out before exhausting the directory.
+            Bounded by ``per_table_max_pages`` and ``per_table_deadline_s``.
+            """
+            latest: Optional[tuple[str, int, Any]] = None
+            partial = False
+            started = time.time()
+            pages_read = 0
+            token: Optional[str] = None
+            while True:
+                if pages_read >= per_table_max_pages:
+                    partial = True
+                    break
+                if time.time() - started > per_table_deadline_s:
+                    partial = True
+                    break
+                kwargs = {
+                    "Bucket": bucket.bucket_name,
+                    "Prefix": metadata_prefix,
+                    "MaxKeys": metadata_page_size,
+                }
+                if token:
+                    kwargs["ContinuationToken"] = token
+                resp = s3_client.list_objects_v2(**kwargs)
+                pages_read += 1
+                for obj in resp.get("Contents") or []:
+                    key = obj["Key"]
+                    if not key.endswith(".metadata.json"):
+                        continue
+                    tail = key[len(metadata_prefix):]
+                    if "/" in tail:
+                        continue
+                    # Iceberg metadata.json files use zero-padded sequence
+                    # prefixes (e.g. 00042-<uuid>.metadata.json). Lexicographic
+                    # max corresponds to the newest snapshot. Tie-break on
+                    # LastModified for non-standard naming.
+                    cand = (key, obj.get("Size", 0), obj.get("LastModified"))
+                    if latest is None or cand[0] > latest[0] or (
+                        cand[0] == latest[0] and (cand[2] or 0) > (latest[2] or 0)
+                    ):
+                        latest = cand
+                if not resp.get("IsTruncated"):
+                    break
+                token = resp.get("NextContinuationToken")
+                if not token:
+                    break
+            return latest, partial
+
+        def finalize(
+            metadata_prefix: str,
+            latest: Optional[tuple[str, int, Any]],
+            partial: bool,
+        ) -> Optional[dict[str, Any]]:
+            if latest is None:
+                return None
+            latest_key, size_bytes, last_modified = latest
+            logical = metadata_prefix
+            if root_prefix and logical.startswith(root_prefix):
+                logical = logical[len(root_prefix):]
+            logical_parts = logical.rstrip("/").split("/")
+            if logical_parts and logical_parts[-1] == "metadata":
+                logical_parts = logical_parts[:-1]
+            if len(logical_parts) < 2:
+                return None
+            return {
+                "namespace": ".".join(logical_parts[:-1]),
+                "table_name": logical_parts[-1],
+                "metadata_location": f"s3://{bucket.bucket_name}/{latest_key}",
+                "size_bytes": size_bytes,
+                "last_modified": last_modified,
+                "metadata_scan_partial": partial,
+            }
+
+        prefixes_listed = 0
+        tables_found = 0
+        # BFS queue of (prefix, depth)
+        queue: list[tuple[str, int]] = [(root_prefix, 0)]
+
+        try:
+            while queue:
+                prefix, depth = queue.pop(0)
+                try:
+                    subfolders = list_subfolders(prefix)
+                except ClientError as e:
+                    error_code = e.response.get("Error", {}).get("Code", "")
+                    error_message = e.response.get("Error", {}).get("Message", str(e))
+                    if error_code == "AccessDenied":
+                        raise PermissionError(f"Access denied to bucket: {error_message}")
+                    raise RuntimeError(f"S3 error: {error_code} - {error_message}")
+
+                prefixes_listed += 1
+                yield {
+                    "type": "progress",
+                    "prefixes_listed": prefixes_listed,
+                    "scanned": prefixes_listed,
+                    "tables_found": tables_found,
+                }
+
+                metadata_subfolder = None
+                for sf in subfolders:
+                    tail = sf.rstrip("/").rsplit("/", 1)[-1]
+                    if tail == "metadata":
+                        metadata_subfolder = sf
+                        break
+
+                if metadata_subfolder is not None:
+                    # This prefix is a table directory. Stream-track the latest
+                    # metadata.json without holding the full list in memory —
+                    # some tables (long-running ingestion jobs) have tens of
+                    # thousands of snapshots.
+                    latest, partial = find_latest_metadata(metadata_subfolder)
+                    finalized = finalize(metadata_subfolder, latest, partial)
+                    if finalized is not None:
+                        tables_found += 1
+                        yield {"type": "table", "data": finalized}
+                    # Don't descend into data/, metadata/, or any other siblings
+                    continue
+
+                if depth >= max_depth:
+                    continue
+
+                # Recurse into subfolders, skipping internal Iceberg dirs that
+                # never host catalog tables.
+                for sf in subfolders:
+                    tail = sf.rstrip("/").rsplit("/", 1)[-1]
+                    if tail in ("data", "metadata"):
+                        continue
+                    queue.append((sf, depth + 1))
+        except (PermissionError, RuntimeError):
+            raise
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "")
+            error_message = e.response.get("Error", {}).get("Message", str(e))
+            if error_code == "AccessDenied":
+                raise PermissionError(f"Access denied to bucket: {error_message}")
+            raise RuntimeError(f"S3 error: {error_code} - {error_message}")
+
+        yield {
+            "type": "done",
+            "total_discovered": tables_found,
+            "scanned": prefixes_listed,
+        }
+
+    def scan_for_iceberg_tables(self, bucket_id: UUID) -> list[dict[str, Any]]:
+        """Non-streaming convenience wrapper around ``iter_iceberg_tables``.
+
+        Returns a sorted list of discovered tables. See ``iter_iceberg_tables``
+        for the walk strategy.
+        """
+        discovered: list[dict[str, Any]] = []
+        for event in self.iter_iceberg_tables(bucket_id):
+            if event["type"] == "table":
+                discovered.append(event["data"])
+        discovered.sort(key=lambda d: (d["namespace"], d["table_name"]))
+        return discovered
 

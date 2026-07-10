@@ -28,11 +28,9 @@ class TestEndpointModuleMap:
     def test_known_paths_map_correctly(self):
         assert ENDPOINT_MODULE_MAP["/catalog"] == "catalog"
         assert ENDPOINT_MODULE_MAP["/query"] == "query"
-        assert ENDPOINT_MODULE_MAP["/bi"] == "bi"
         assert ENDPOINT_MODULE_MAP["/users"] == "user_management"
         assert ENDPOINT_MODULE_MAP["/config"] == "configurations"
         assert ENDPOINT_MODULE_MAP["/ingestion"] == "ingestion"
-        assert ENDPOINT_MODULE_MAP["/polars"] == "wrangling"
         assert ENDPOINT_MODULE_MAP["/logs"] == "logs"
         assert ENDPOINT_MODULE_MAP["/scheduler"] == "scheduler"
 
@@ -40,8 +38,7 @@ class TestEndpointModuleMap:
         expected = [
             "/namespaces", "/tables", "/data", "/catalog",
             "/ingestion", "/ingest", "/upload",
-            "/polars", "/wrangling",
-            "/query", "/bi", "/dashboards", "/charts",
+            "/query",
             "/logs", "/scheduler", "/jobs",
             "/config", "/users", "/roles", "/groups",
             "/service-accounts", "/api-keys",
@@ -58,7 +55,7 @@ class TestGetModuleForEndpoint:
         assert get_module_for_endpoint("/unknown/path") is None
 
     def test_exact_match(self):
-        assert get_module_for_endpoint("/bi") == "bi"
+        assert get_module_for_endpoint("/query") == "query"
 
 
 # ===========================================================================
@@ -87,9 +84,6 @@ class TestPublicEndpoints:
 
     def test_openapi_is_public(self):
         assert is_public_endpoint("/openapi.json") is True
-
-    def test_analytics_share_is_public(self):
-        assert is_public_endpoint("/analytics/share/abc123") is True
 
     def test_protected_endpoint_is_not_public(self):
         assert is_public_endpoint("/catalog") is False

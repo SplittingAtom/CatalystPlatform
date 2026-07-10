@@ -17,7 +17,6 @@ from models.auth import (
     CurrentUser,
     GroupSummary,
     MAX_PERSONAL_KEYS_PER_USER,
-    Module,
     PERSONAL_KEY_MAX_EXPIRATION_DAYS,
     Permission,
     PermissionMatrix,
@@ -28,6 +27,26 @@ from models.auth import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
+    """Convert permission rows to Permission models.
+
+    Skips rows with malformed module keys or access levels (pydantic
+    ValidationError subclasses ValueError).
+    """
+    permissions: list[Permission] = []
+    for row in rows:
+        try:
+            permissions.append(
+                Permission(module=row["module"], access=AccessLevel(row["access"]))
+            )
+        except ValueError:
+            logger.warning(
+                "Skipping permission row with invalid module key or access level: %s",
+                row["module"],
+            )
+    return permissions
 
 
 class UserApiKeysRepository(BaseRepository):
@@ -534,12 +553,7 @@ class UserApiKeysRepository(BaseRepository):
                         "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
                         (str(user_row["role_id"]),),
                     )
-                    role_permissions = [
-                        Permission(
-                            module=Module(r["module"]), access=AccessLevel(r["access"])
-                        )
-                        for r in cursor.fetchall()
-                    ]
+                    role_permissions = _rows_to_permissions(cursor.fetchall())
                     role = Role(
                         id=role_row["id"],
                         name=role_row["name"],
@@ -550,60 +564,85 @@ class UserApiKeysRepository(BaseRepository):
                         updated_at=role_row["updated_at"],
                     )
 
-            # Get group permissions
+            # Get the groups the user belongs to, including each group's
+            # assigned role (members inherit the group role's permissions).
             cursor.execute(
                 """
-                SELECT g.id, g.name, g.description, g.created_at
+                SELECT g.id, g.name, g.description, g.role_id, g.created_at
                 FROM public.groups g
                 JOIN public.user_groups ug ON ug.group_id = g.id
                 WHERE ug.user_id = %s
                 """,
                 (str(owner_user_id),),
             )
-            groups = [
-                GroupSummary(
-                    id=g["id"],
-                    name=g["name"],
-                    description=g["description"],
-                    created_at=g["created_at"],
-                )
-                for g in cursor.fetchall()
-            ]
+            group_rows = cursor.fetchall()
 
-            group_permissions: list[list[Permission]] = []
-            for group in groups:
+            groups: list[GroupSummary] = []
+            group_roles: list[Optional[Role]] = []
+            group_override_permissions: list[list[Permission]] = []
+
+            for g in group_rows:
+                groups.append(
+                    GroupSummary(
+                        id=g["id"],
+                        name=g["name"],
+                        description=g["description"],
+                        created_at=g["created_at"],
+                    )
+                )
+
+                # The group's assigned role and its permissions (primary GBAC
+                # mechanism). May be None if the group has no role.
+                group_role: Optional[Role] = None
+                if g["role_id"]:
+                    cursor.execute(
+                        """
+                        SELECT r.id, r.name, r.description, r.is_default,
+                               r.created_at, r.updated_at
+                        FROM public.roles r WHERE r.id = %s
+                        """,
+                        (str(g["role_id"]),),
+                    )
+                    group_role_row = cursor.fetchone()
+                    if group_role_row:
+                        cursor.execute(
+                            "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
+                            (str(g["role_id"]),),
+                        )
+                        group_role = Role(
+                            id=group_role_row["id"],
+                            name=group_role_row["name"],
+                            description=group_role_row["description"],
+                            is_default=group_role_row["is_default"],
+                            permissions=_rows_to_permissions(cursor.fetchall()),
+                            created_at=group_role_row["created_at"],
+                            updated_at=group_role_row["updated_at"],
+                        )
+                group_roles.append(group_role)
+
+                # Group-specific permission overrides.
                 cursor.execute(
                     "SELECT module, access FROM public.group_permissions WHERE group_id = %s",
-                    (str(group.id),),
+                    (str(g["id"]),),
                 )
-                group_permissions.append(
-                    [
-                        Permission(
-                            module=Module(r["module"]), access=AccessLevel(r["access"])
-                        )
-                        for r in cursor.fetchall()
-                    ]
-                )
+                group_override_permissions.append(_rows_to_permissions(cursor.fetchall()))
 
-            # Calculate effective permissions
-            # IMPORTANT: Personal keys are NEVER super admin
+            # Calculate effective permissions (GBAC model).
+            # IMPORTANT: Personal keys are NEVER super admin.
             effective_permissions = calculate_effective_permissions(
-                role_permissions,
-                group_permissions,
+                user_role_permissions=role_permissions,
+                group_roles=group_roles,
+                group_override_permissions=group_override_permissions,
                 is_super_admin=False,  # Never super admin for personal keys
             )
 
-            # IMPORTANT: Always exclude user_management for personal keys
+            # IMPORTANT: Always exclude user_management for personal keys.
+            # All other modules are preserved from the calculated matrix.
             effective_permissions = PermissionMatrix(
-                catalog=effective_permissions.catalog,
-                ingestion=effective_permissions.ingestion,
-                wrangling=effective_permissions.wrangling,
-                query=effective_permissions.query,
-                bi=effective_permissions.bi,
-                logs=effective_permissions.logs,
-                scheduler=effective_permissions.scheduler,
-                configurations=effective_permissions.configurations,
-                user_management=AccessLevel.NONE,  # Always excluded
+                {
+                    **effective_permissions.root,
+                    "user_management": AccessLevel.NONE,  # Always excluded
+                }
             )
 
             return CurrentUser(

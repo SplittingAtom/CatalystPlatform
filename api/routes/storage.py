@@ -1,23 +1,31 @@
 """Storage bucket configuration API routes."""
 
+import json
 import logging
+from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from config.settings import get_app_db_uri
 from core.storage_repository import StorageRepository
 from models.storage import (
+    AdoptIcebergTableResult,
+    AdoptIcebergTablesRequest,
+    AdoptIcebergTablesResponse,
     BrowseBucketResponse,
     BucketConnectivityTestResult,
     BucketResolution,
     ConnectionTestRequest,
+    DiscoveredIcebergTable,
     LogsStorageConfig,
     LogsStorageConfigUpdate,
     NamespaceBucketOverride,
     NamespaceBucketOverrideCreate,
     NamespaceOverrideListResponse,
+    ScanIcebergTablesResponse,
     StorageBucket,
     StorageBucketCreate,
     StorageBucketHistoryItem,
@@ -738,3 +746,220 @@ def delete_override(override_id: int, request: Request):
     except Exception as e:
         logger.error(f"Error deleting override {override_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Iceberg Table Discovery (Scan & Adopt)
+# ============================================================================
+
+
+@router.post(
+    "/buckets/{bucket_id}/scan-iceberg",
+    response_model=ScanIcebergTablesResponse,
+)
+def scan_bucket_for_iceberg_tables(bucket_id: UUID):
+    """Scan a bucket for existing Iceberg tables.
+
+    Walks the bucket's warehouse prefix looking for `.../metadata/*.metadata.json`
+    files. For each table directory found, selects the most recently modified
+    metadata file and cross-references the identifier against the current catalog.
+    Tables already registered are flagged via `already_registered=true`; unregistered
+    tables are candidates for adoption via `/adopt-iceberg`.
+    """
+    from api.main import get_catalog
+
+    try:
+        repo = get_repository()
+        bucket = repo.get_bucket(bucket_id)
+        if not bucket:
+            raise HTTPException(status_code=404, detail=f"Bucket not found: {bucket_id}")
+
+        discovered = repo.scan_for_iceberg_tables(bucket_id)
+        catalog = get_catalog()
+        registered = set(catalog.list_all_tables())
+
+        tables = []
+        already = 0
+        for item in discovered:
+            identifier = f"{item['namespace']}.{item['table_name']}"
+            is_registered = identifier in registered
+            if is_registered:
+                already += 1
+            tables.append(
+                DiscoveredIcebergTable(
+                    namespace=item["namespace"],
+                    table_name=item["table_name"],
+                    metadata_location=item["metadata_location"],
+                    size_bytes=item.get("size_bytes", 0),
+                    last_modified=item.get("last_modified"),
+                    already_registered=is_registered,
+                )
+            )
+
+        return ScanIcebergTablesResponse(
+            bucket_id=bucket_id,
+            bucket_name=bucket.bucket_name,
+            warehouse_prefix=bucket.warehouse_prefix,
+            total_discovered=len(tables),
+            already_registered_count=already,
+            new_count=len(tables) - already,
+            tables=tables,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error scanning bucket {bucket_id} for iceberg tables: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/buckets/{bucket_id}/scan-iceberg/stream")
+def scan_bucket_for_iceberg_tables_stream(bucket_id: UUID):
+    """Stream bucket scan results as newline-delimited JSON.
+
+    Each line is one event:
+
+    - ``{"type": "start", "bucket_id": ..., "bucket_name": ..., "warehouse_prefix": ...}``
+    - ``{"type": "progress", "scanned": <int>, "tables_found": <int>}``
+    - ``{"type": "table", "data": {...DiscoveredIcebergTable...}}``
+    - ``{"type": "done", "total_discovered": ..., "already_registered_count": ..., "new_count": ...}``
+    - ``{"type": "error", "message": "..."}`` (terminal)
+
+    Long scans can take tens of minutes on large buckets; this variant exists
+    so the UI can render tables as they are found instead of waiting for the
+    entire walk to complete.
+    """
+    from api.main import get_catalog
+
+    def _default(o):
+        if isinstance(o, datetime):
+            return o.isoformat()
+        if isinstance(o, UUID):
+            return str(o)
+        raise TypeError(f"Not JSON serializable: {type(o)}")
+
+    def line(event: dict) -> bytes:
+        return (json.dumps(event, default=_default) + "\n").encode("utf-8")
+
+    def events():
+        try:
+            repo = get_repository()
+            bucket = repo.get_bucket(bucket_id)
+            if not bucket:
+                yield line({"type": "error", "message": f"Bucket not found: {bucket_id}"})
+                return
+
+            yield line(
+                {
+                    "type": "start",
+                    "bucket_id": str(bucket_id),
+                    "bucket_name": bucket.bucket_name,
+                    "warehouse_prefix": bucket.warehouse_prefix,
+                }
+            )
+
+            catalog = get_catalog()
+            registered = set(catalog.list_all_tables())
+
+            total = 0
+            already = 0
+            new = 0
+            for event in repo.iter_iceberg_tables(bucket_id):
+                if event["type"] == "table":
+                    data = event["data"]
+                    identifier = f"{data['namespace']}.{data['table_name']}"
+                    is_registered = identifier in registered
+                    data["already_registered"] = is_registered
+                    total += 1
+                    if is_registered:
+                        already += 1
+                    else:
+                        new += 1
+                    yield line({"type": "table", "data": data})
+                elif event["type"] == "done":
+                    yield line(
+                        {
+                            "type": "done",
+                            "total_discovered": total,
+                            "already_registered_count": already,
+                            "new_count": new,
+                            "scanned": event.get("scanned", 0),
+                        }
+                    )
+                else:
+                    yield line(event)
+        except ValueError as e:
+            yield line({"type": "error", "message": str(e), "status": 400})
+        except PermissionError as e:
+            yield line({"type": "error", "message": str(e), "status": 403})
+        except RuntimeError as e:
+            yield line({"type": "error", "message": str(e), "status": 502})
+        except Exception as e:
+            logger.error(f"Error streaming iceberg scan for {bucket_id}: {e}")
+            yield line({"type": "error", "message": str(e), "status": 500})
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post(
+    "/buckets/{bucket_id}/adopt-iceberg",
+    response_model=AdoptIcebergTablesResponse,
+)
+def adopt_iceberg_tables(bucket_id: UUID, payload: AdoptIcebergTablesRequest):
+    """Register discovered Iceberg tables into the catalog.
+
+    Each entry in `tables` is registered via PyIceberg's `register_table`, which
+    points the catalog at an existing metadata.json on S3 without rewriting any
+    data. Namespaces are created on-demand. Per-table errors are collected and
+    returned; the endpoint does not fail the whole request if one table fails.
+    """
+    from api.main import get_catalog
+
+    # Verify bucket exists (sanity check; bucket_id in URL lets us scope future
+    # permission checks to the owning bucket)
+    repo = get_repository()
+    bucket = repo.get_bucket(bucket_id)
+    if not bucket:
+        raise HTTPException(status_code=404, detail=f"Bucket not found: {bucket_id}")
+
+    catalog = get_catalog()
+    results: list[AdoptIcebergTableResult] = []
+    adopted = 0
+    failed = 0
+
+    for item in payload.tables:
+        identifier = f"{item.namespace}.{item.table_name}"
+        try:
+            catalog.register_table(
+                namespace=item.namespace,
+                table_name=item.table_name,
+                metadata_location=item.metadata_location,
+                namespace_properties={"source": "adopted"},
+                bucket_id=bucket_id,
+            )
+            adopted += 1
+            results.append(AdoptIcebergTableResult(identifier=identifier, success=True))
+        except Exception as e:
+            failed += 1
+            logger.warning(f"Failed to adopt {identifier}: {e}")
+            results.append(
+                AdoptIcebergTableResult(identifier=identifier, success=False, error=str(e))
+            )
+
+    return AdoptIcebergTablesResponse(
+        adopted_count=adopted,
+        failed_count=failed,
+        results=results,
+    )

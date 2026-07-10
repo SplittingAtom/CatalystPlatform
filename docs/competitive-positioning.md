@@ -116,11 +116,8 @@ Catalyst is an **open-source, self-hosted AI datalake** built on Apache Iceberg 
 
 | Feature | **Catalyst** | **Dremio** | **Starburst** | **Cloudera** |
 |---------|-------------|-----------|--------------|-------------|
-| **Data Wrangling** | ✅ 50+ Polars ops | ✅ | ❌ | ✅ Data Engineering |
 | **File Upload** | ✅ CSV/JSON/Parquet | ✅ | ❌ | ✅ |
 | **API Ingestion** | ✅ REST + scheduling | ⚠️ | ❌ | ✅ NiFi |
-| **Python Functions** | ✅ Playground + exec | ⚠️ | ⚠️ | ✅ |
-| **BI Dashboards** | ✅ ECharts | ✅ | ❌ | ✅ |
 
 ### Multi-Format & Federation
 
@@ -170,7 +167,7 @@ Catalyst separates concerns with two databases:
 | Database | Purpose | Portability |
 |----------|---------|-------------|
 | **Iceberg Catalog DB** (5432) | Iceberg metadata only | BYO catalog supported |
-| **App DB** (5433) | Datalake data (users, configs, dashboards) | Catalyst-specific |
+| **App DB** (5433) | Datalake data (users, configs, gists) | Catalyst-specific |
 
 **Benefits**:
 - Bring your own Iceberg catalog
@@ -179,29 +176,12 @@ Catalyst separates concerns with two databases:
 
 **Competitors**: Typically monolithic metadata stores.
 
-### 3. Integrated Data Wrangling (50+ Operations)
-
-Built-in Polars-based data preparation with:
-- Stateful sessions with undo/redo
-- Live preview before commit
-- Python code generation
-- No separate ETL tool needed
-
-**Categories**:
-- Selection: filter, select, head, tail, slice, sample, unique
-- Aggregation: group by, pivot, unpivot, window functions
-- Transformation: join, concat, string ops, datetime ops
-- Data Quality: drop nulls, fill nulls, cast types
-
-**Competitors**: Require separate ETL tools or notebooks.
-
-### 4. Modern Developer Experience
+### 3. Modern Developer Experience
 
 | Aspect | Catalyst | Enterprise Competitors |
 |--------|----------|----------------------|
 | **UI Framework** | Next.js 15 / React 19 | Often older frameworks |
 | **Code Editor** | CodeMirror 6 with Iceberg syntax | Basic editors |
-| **Python Playground** | Test functions without saving | Notebooks only |
 | **SQL Gists** | Versioned with collaboration | Basic saved queries |
 | **Real-time Logs** | WebSocket streaming | File-based |
 
@@ -354,7 +334,6 @@ Built-in Polars-based data preparation with:
 
 **For Datalake Teams**:
 - "Multi-bucket routing for cost optimization and governance"
-- "Built-in data wrangling—no separate ETL tool needed"
 - "Modern UI your team will actually want to use"
 
 **For Compliance Officers**:
@@ -420,24 +399,11 @@ credentials = get_bucket_credentials(bucket)  # Separate creds per bucket
 │                      Application DB (5433)                       │
 │  - Users, groups, roles (GBAC)                                  │
 │  - Storage bucket configurations                                │
-│  - BI dashboards and charts                                     │
-│  - Gists, functions, scheduled jobs                             │
+│  - Gists and scheduled jobs                                     │
 │  - Configuration and feature flags                              │
 │  - Audit logs                                                   │
 └─────────────────────────────────────────────────────────────────┘
 ```
-
-### C. Polars Wrangling Operations (50+)
-
-| Category | Operations |
-|----------|------------|
-| **Selection** | filter, select, head, tail, slice, sample, unique, drop_duplicates |
-| **Aggregation** | group_by, agg, pivot, unpivot, rolling, window |
-| **Transformation** | join, concat, melt, explode, with_columns |
-| **String** | str.contains, str.replace, str.split, str.strip |
-| **Datetime** | dt.year, dt.month, dt.day, dt.hour, dt.minute |
-| **Data Quality** | drop_nulls, fill_null, cast, rename, drop |
-| **Math** | sum, mean, min, max, std, var, quantile |
 
 ---
 

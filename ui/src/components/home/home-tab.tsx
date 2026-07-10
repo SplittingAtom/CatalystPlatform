@@ -3,7 +3,6 @@
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
-  BarChart3,
   Calendar,
   Code,
   Database,
@@ -26,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/components/auth/auth-provider";
+import { openAdminWindow } from "@/lib/admin-window";
 import type { Module } from "@/types/auth";
 
 interface QuickAccessCardProps {
@@ -98,25 +98,11 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
       module: "ingestion",
     },
     {
-      id: "wrangling",
-      title: "Wrangling",
-      description: "Transform and clean your data with visual pipelines or code",
-      icon: <LassoIcon className="h-5 w-5" />,
-      module: "wrangling",
-    },
-    {
       id: "query",
       title: "Query",
       description: "Write SQL queries to explore and analyze your data",
       icon: <Search className="h-5 w-5" />,
       module: "query",
-    },
-    {
-      id: "bi",
-      title: "Insights",
-      description: "Create dashboards and visualizations from your data",
-      icon: <BarChart3 className="h-5 w-5" />,
-      module: "bi",
     },
   ];
 
@@ -184,10 +170,10 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
       module: "user_management" as Module,
     },
     {
-      title: "Configurations",
-      description: "System settings and feature flags",
+      title: "Systems Admin",
+      description: "System configurations and infrastructure",
       icon: <HardDrive className="h-5 w-5" />,
-      onClick: () => router.push("/configurations"),
+      onClick: () => openAdminWindow(),
       module: "configurations" as Module,
     },
   ];
@@ -311,13 +297,7 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
             <li className="flex items-start gap-2">
               <span className="text-primary">•</span>
               <span>
-                <strong>Wrangling</strong> lets you transform data using visual pipelines or Polars/Pandas code
-              </span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="text-primary">•</span>
-              <span>
-                Save your SQL queries as <strong>Gists</strong> to reuse them in Insights dashboards
+                Save your SQL queries as <strong>Gists</strong> to reuse them later
               </span>
             </li>
             <li className="flex items-start gap-2">

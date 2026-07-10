@@ -76,3 +76,7 @@ backups/catalog/
 screenshot.mjs
 ui/screenshot.mjs
 .coordination/
+
+# SSH: ignore everything except public keys
+.ssh/*
+!.ssh/*.pub

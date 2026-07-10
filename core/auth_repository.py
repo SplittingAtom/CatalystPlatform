@@ -66,12 +66,25 @@ class AuthRepository(BaseRepository):
             ),
         )
 
-    def _row_to_permission(self, row: dict) -> Permission:
-        """Convert a database row to a Permission model."""
-        return Permission(
-            module=Module(row["module"]),
-            access=AccessLevel(row["access"]),
-        )
+    def _row_to_permission(self, row: dict) -> Optional[Permission]:
+        """Convert a database row to a Permission model.
+
+        Returns None for rows with a malformed module key or access level.
+        Well-formed grants for unregistered modules are kept — they stay
+        inert (see core.permissions.has_access) until the module is
+        registered.
+        """
+        try:
+            return Permission(
+                module=row["module"],
+                access=AccessLevel(row["access"]),
+            )
+        except ValueError:
+            logger.warning(
+                "Skipping permission row with invalid module key or access level: %s",
+                row["module"],
+            )
+            return None
 
     def _get_role_permissions(self, cursor: RealDictCursor, role_id: UUID) -> list[Permission]:
         """Get permissions for a role."""
@@ -79,7 +92,8 @@ class AuthRepository(BaseRepository):
             "SELECT module, access FROM public.role_permissions WHERE role_id = %s",
             (str(role_id),),
         )
-        return [self._row_to_permission(row) for row in cursor.fetchall()]
+        permissions = [self._row_to_permission(row) for row in cursor.fetchall()]
+        return [p for p in permissions if p is not None]
 
     def _get_group_permissions(self, cursor: RealDictCursor, group_id: UUID) -> list[Permission]:
         """Get permissions for a group."""
@@ -87,7 +101,8 @@ class AuthRepository(BaseRepository):
             "SELECT module, access FROM public.group_permissions WHERE group_id = %s",
             (str(group_id),),
         )
-        return [self._row_to_permission(row) for row in cursor.fetchall()]
+        permissions = [self._row_to_permission(row) for row in cursor.fetchall()]
+        return [p for p in permissions if p is not None]
 
     # =========================================================================
     # Role CRUD
@@ -189,7 +204,7 @@ class AuthRepository(BaseRepository):
                     INSERT INTO public.role_permissions (role_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(row["id"]), perm.module.value, perm.access.value),
+                    (str(row["id"]), perm.module, perm.access.value),
                 )
 
             self._log_audit(
@@ -252,7 +267,7 @@ class AuthRepository(BaseRepository):
                         INSERT INTO public.role_permissions (role_id, module, access)
                         VALUES (%s, %s, %s)
                         """,
-                        (str(role_id), perm.module.value, perm.access.value),
+                        (str(role_id), perm.module, perm.access.value),
                     )
 
             self._log_audit(
@@ -662,19 +677,36 @@ class AuthRepository(BaseRepository):
 
         return self.get_user(user_id)
 
-    def delete_user(self, user_id: UUID, actor_id: Optional[UUID] = None) -> bool:
-        """Deactivate a user (soft delete)."""
+    def delete_user(
+        self,
+        user_id: UUID,
+        actor_id: Optional[UUID] = None,
+        hard: bool = False,
+    ) -> bool:
+        """Deactivate or fully remove a user.
+
+        When ``hard`` is True the ``public.users`` row is physically removed.
+        Cascading FK rules on related tables take care of dependent rows
+        (``user_groups``, ``sessions``, ``identities``, ``gist_stars``...).
+        When ``hard`` is False the row is marked inactive (soft delete).
+        """
         with self._get_cursor() as cursor:
-            cursor.execute(
-                "UPDATE public.users SET is_active = FALSE WHERE id = %s",
-                (str(user_id),),
-            )
+            if hard:
+                cursor.execute(
+                    "DELETE FROM public.users WHERE id = %s",
+                    (str(user_id),),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE public.users SET is_active = FALSE WHERE id = %s",
+                    (str(user_id),),
+                )
 
             self._log_audit(
                 cursor,
                 AuditEventType.USER_DELETED,
                 user_id=actor_id,
-                details={"deleted_user_id": str(user_id)},
+                details={"deleted_user_id": str(user_id), "hard": hard},
             )
 
             return cursor.rowcount > 0
@@ -840,7 +872,7 @@ class AuthRepository(BaseRepository):
                     INSERT INTO public.group_permissions (group_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(group_id), perm.module.value, perm.access.value),
+                    (str(group_id), perm.module, perm.access.value),
                 )
 
             # Add members
@@ -917,7 +949,7 @@ class AuthRepository(BaseRepository):
                         INSERT INTO public.group_permissions (group_id, module, access)
                         VALUES (%s, %s, %s)
                         """,
-                        (str(group_id), perm.module.value, perm.access.value),
+                        (str(group_id), perm.module, perm.access.value),
                     )
 
             # Update members
@@ -1136,7 +1168,7 @@ class AuthRepository(BaseRepository):
                     INSERT INTO public.service_account_permissions (service_account_id, module, access)
                     VALUES (%s, %s, %s)
                     """,
-                    (str(account_id), perm.module.value, perm.access.value),
+                    (str(account_id), perm.module, perm.access.value),
                 )
 
             self._log_audit(
@@ -1391,7 +1423,7 @@ class AuthRepository(BaseRepository):
                 AuditEventType.PERMISSION_DENIED,
                 user_id=user_id,
                 ip_address=ip_address,
-                details={"module": module.value, "required_access": required_access.value},
+                details={"module": module, "required_access": required_access.value},
             )
 
     # =========================================================================

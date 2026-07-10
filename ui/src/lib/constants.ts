@@ -12,7 +12,6 @@ export const STORAGE_KEYS = {
   TERMINAL_HEIGHT: "catalyst-terminal-height",
   QUERY_HISTORY: "catalyst-query-history",
   HISTORY_MIGRATED: "catalyst-history-migrated",
-  BI_SESSION_ID: "catalyst-bi-session-id",
   SAVED_QUERIES: "catalyst-saved-queries",
   QUERIES_MIGRATED: "catalyst-queries-migrated",
   QUERY_TABS: "catalyst-query-tabs",
@@ -57,6 +56,8 @@ export const LIMITS = {
   VIEWS_FETCH: 1_000,
   GISTS_WINDOW_WIDTH: 1_200,
   GISTS_WINDOW_HEIGHT: 800,
+  ADMIN_WINDOW_WIDTH: 1_400,
+  ADMIN_WINDOW_HEIGHT: 900,
 } as const;
 
 // ============================================================================

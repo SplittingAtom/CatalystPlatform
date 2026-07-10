@@ -35,6 +35,27 @@ audit_logger = logging.getLogger("catalyst.audit.query")
 router = APIRouter(prefix="/query", tags=["Query"])
 
 
+def _is_admin(request: Request) -> bool:
+    """Return True if the authenticated user is a super admin."""
+    user = getattr(getattr(request, "state", None), "user", None)
+    return bool(getattr(user, "is_super_admin", False))
+
+
+def _enforce_ddl_block(sql: str, request: Request) -> None:
+    """Block DDL/DML statements for non-admin users.
+
+    Admins may run CREATE/INSERT/etc., but writes execute only in DuckDB's
+    in-memory session and do NOT persist back to Iceberg. Use /ingest/* or
+    /query/ctas for persistent writes.
+    """
+    first_word = sql.upper().split()[0] if sql.split() else ""
+    if first_word in BLOCKED_SQL_KEYWORDS and not _is_admin(request):
+        raise HTTPException(
+            status_code=400,
+            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
+        )
+
+
 def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -> None:
     """Log a query execution event for audit purposes."""
     user = getattr(getattr(request, "state", None), "user", None)
@@ -482,13 +503,7 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
         )
 
-    # Block DDL/DML statements
-    first_word = sql.upper().split()[0] if sql.split() else ""
-    if first_word in BLOCKED_SQL_KEYWORDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
-        )
+    _enforce_ddl_block(sql, request)
 
     # Check data policies before executing (returns masking + row filter directives)
     masking_directives = []
@@ -649,13 +664,7 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
             detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
         )
 
-    # Block DDL/DML statements
-    first_word = sql.upper().split()[0] if sql.split() else ""
-    if first_word in BLOCKED_SQL_KEYWORDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
-        )
+    _enforce_ddl_block(sql, request)
 
     # Check data policies before executing (returns masking + row filter directives)
     masking_directives = []
@@ -733,13 +742,7 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     if not request.column.strip():
         raise HTTPException(status_code=400, detail="Column name cannot be empty")
 
-    # Block DDL/DML statements
-    first_word = sql.upper().split()[0] if sql.split() else ""
-    if first_word in BLOCKED_SQL_KEYWORDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
-        )
+    _enforce_ddl_block(sql, http_request)
 
     # Check data policies (access check only — stats are scalar aggregates).
     try:
@@ -840,13 +843,7 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
             detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
         )
 
-    # Block DDL/DML statements
-    first_word = sql.upper().split()[0] if sql.split() else ""
-    if first_word in BLOCKED_SQL_KEYWORDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
-        )
+    _enforce_ddl_block(sql, http_request)
 
     # Check data policies (access check — EXPLAIN ANALYZE executes the query).
     try:

@@ -166,8 +166,6 @@ def execute_job_by_type(job: Job) -> dict:
 
     if job.job_type == JobType.QUERY:
         return execute_query_job(job)
-    elif job.job_type == JobType.PIPELINE:
-        return execute_pipeline_job(job)
     elif job.job_type == JobType.INGESTION:
         return execute_ingestion_job(job)
     elif job.job_type == JobType.SCRIPT:
@@ -192,23 +190,6 @@ def execute_query_job(job: Job) -> dict:
 
     return {
         "rows_affected": result.row_count,
-        "target_table": target_table
-    }
-
-
-def execute_pipeline_job(job: Job) -> dict:
-    """Execute a wrangling pipeline job."""
-    from core.polars_wrangling import PipelineExecutor
-
-    source_table = job.config.get("source_table")
-    operations = job.config.get("operations", [])
-    target_table = job.config.get("target_table")
-
-    executor = PipelineExecutor()
-    result = executor.run(source_table, operations, target_table)
-
-    return {
-        "rows_processed": result.row_count,
         "target_table": target_table
     }
 
@@ -596,7 +577,6 @@ def handle_dead_letter(job_id: str, execution_id: str, error: str):
 - [ ] Update `next_run_at` after execution
 
 ### Phase 3C: All Job Types (Week 3)
-- [ ] Implement pipeline job executor
 - [ ] Implement ingestion job executor
 - [ ] Implement script job executor (sandboxed)
 - [ ] Add job-specific configuration validation

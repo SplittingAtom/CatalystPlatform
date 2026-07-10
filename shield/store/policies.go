@@ -28,11 +28,11 @@ func NewPolicyStore(pool *pgxpool.Pool) *PolicyStore {
 // ListPolicies returns all policies with their principals.
 func (s *PolicyStore) ListPolicies(ctx context.Context) ([]models.Policy, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, description, policy_type, catalog_pattern,
+		SELECT id, name, COALESCE(description, ''), policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at,
-		       masking_columns, masking_function, masking_config,
-		       filter_expression
+		       masking_columns, COALESCE(masking_function, ''), masking_config,
+		       COALESCE(filter_expression, '')
 		FROM data_policies
 		ORDER BY priority DESC, name
 	`)
@@ -52,11 +52,11 @@ func (s *PolicyStore) ListPolicies(ctx context.Context) ([]models.Policy, error)
 // GetPolicy returns a single policy by ID with principals.
 func (s *PolicyStore) GetPolicy(ctx context.Context, id string) (*models.Policy, error) {
 	row := s.pool.QueryRow(ctx, `
-		SELECT id, name, description, policy_type, catalog_pattern,
+		SELECT id, name, COALESCE(description, ''), policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at,
-		       masking_columns, masking_function, masking_config,
-		       filter_expression
+		       masking_columns, COALESCE(masking_function, ''), masking_config,
+		       COALESCE(filter_expression, '')
 		FROM data_policies
 		WHERE id = $1
 	`, id)
@@ -141,11 +141,11 @@ func (s *PolicyStore) CreatePolicy(ctx context.Context, create models.PolicyCrea
 			 masking_columns, masking_function, masking_config,
 			 filter_expression)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13, $14)
-		RETURNING id, name, description, policy_type, catalog_pattern,
+		RETURNING id, name, COALESCE(description, ''), policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
 		          is_enabled, created_by, updated_by, created_at, updated_at,
-		          masking_columns, masking_function, masking_config,
-		          filter_expression
+		          masking_columns, COALESCE(masking_function, ''), masking_config,
+		          COALESCE(filter_expression, '')
 	`,
 		create.Name, create.Description, create.PolicyType,
 		create.CatalogPattern, create.NamespacePattern, create.TablePattern,
@@ -274,11 +274,11 @@ func (s *PolicyStore) UpdatePolicy(ctx context.Context, id string, update models
 	query := fmt.Sprintf(`
 		UPDATE data_policies SET %s
 		WHERE id = $1
-		RETURNING id, name, description, policy_type, catalog_pattern,
+		RETURNING id, name, COALESCE(description, ''), policy_type, catalog_pattern,
 		          namespace_pattern, table_pattern, effect, priority,
 		          is_enabled, created_by, updated_by, created_at, updated_at,
-		          masking_columns, masking_function, masking_config,
-		          filter_expression
+		          masking_columns, COALESCE(masking_function, ''), masking_config,
+		          COALESCE(filter_expression, '')
 	`, setClauses)
 
 	var p models.Policy
@@ -360,11 +360,11 @@ func (s *PolicyStore) DeletePolicy(ctx context.Context, id string) error {
 // GetEnabledPolicies returns only enabled policies with principals (used for evaluation).
 func (s *PolicyStore) GetEnabledPolicies(ctx context.Context) ([]models.Policy, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, description, policy_type, catalog_pattern,
+		SELECT id, name, COALESCE(description, ''), policy_type, catalog_pattern,
 		       namespace_pattern, table_pattern, effect, priority,
 		       is_enabled, created_by, updated_by, created_at, updated_at,
-		       masking_columns, masking_function, masking_config,
-		       filter_expression
+		       masking_columns, COALESCE(masking_function, ''), masking_config,
+		       COALESCE(filter_expression, '')
 		FROM data_policies
 		WHERE is_enabled = true
 		ORDER BY priority DESC
@@ -384,7 +384,7 @@ func (s *PolicyStore) GetEnabledPolicies(ctx context.Context) ([]models.Policy, 
 
 // scanPolicies reads policy rows into a slice.
 func scanPolicies(rows pgx.Rows) ([]models.Policy, error) {
-	var policies []models.Policy
+	policies := []models.Policy{}
 	for rows.Next() {
 		var p models.Policy
 		var maskingConfigJSON []byte

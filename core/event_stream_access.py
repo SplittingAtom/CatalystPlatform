@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from core.permissions import has_access
 from models.auth import AccessLevel, Module
 
 if TYPE_CHECKING:
@@ -16,30 +17,30 @@ if TYPE_CHECKING:
 
 # Stream -> (Module, AccessLevel) for reading/subscribing
 STREAM_READ_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
-    "events:catalog": (Module.CATALOG, AccessLevel.READER),
-    "events:schema": (Module.CATALOG, AccessLevel.READER),
-    "events:ingestion": (Module.INGESTION, AccessLevel.READER),
-    "events:query": (Module.QUERY, AccessLevel.READER),
-    "events:auth": (Module.USER_MANAGEMENT, AccessLevel.READER),
-    "events:config": (Module.CONFIGURATIONS, AccessLevel.READER),
-    "events:scheduler": (Module.SCHEDULER, AccessLevel.READER),
-    "events:workloads": (Module.SCHEDULER, AccessLevel.READER),
-    "events:storage": (Module.CATALOG, AccessLevel.CONTRIBUTOR),
-    "events:system": (Module.CONFIGURATIONS, AccessLevel.READER),
+    "events:catalog": ("catalog", AccessLevel.READER),
+    "events:schema": ("catalog", AccessLevel.READER),
+    "events:ingestion": ("ingestion", AccessLevel.READER),
+    "events:query": ("query", AccessLevel.READER),
+    "events:auth": ("user_management", AccessLevel.READER),
+    "events:config": ("configurations", AccessLevel.READER),
+    "events:scheduler": ("scheduler", AccessLevel.READER),
+    "events:workloads": ("scheduler", AccessLevel.READER),
+    "events:storage": ("catalog", AccessLevel.CONTRIBUTOR),
+    "events:system": ("configurations", AccessLevel.READER),
 }
 
 # Stream -> (Module, AccessLevel) for publishing
 STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
-    "events:catalog": (Module.CATALOG, AccessLevel.CONTRIBUTOR),
-    "events:schema": (Module.CATALOG, AccessLevel.CONTRIBUTOR),
-    "events:ingestion": (Module.INGESTION, AccessLevel.CONTRIBUTOR),
-    "events:query": (Module.QUERY, AccessLevel.CONTRIBUTOR),
-    "events:auth": (Module.USER_MANAGEMENT, AccessLevel.CONTRIBUTOR),
-    "events:config": (Module.CONFIGURATIONS, AccessLevel.CONTRIBUTOR),
-    "events:scheduler": (Module.SCHEDULER, AccessLevel.CONTRIBUTOR),
-    "events:workloads": (Module.SCHEDULER, AccessLevel.CONTRIBUTOR),
-    "events:storage": (Module.CATALOG, AccessLevel.CONTRIBUTOR),
-    "events:system": (Module.CONFIGURATIONS, AccessLevel.CONTRIBUTOR),
+    "events:catalog": ("catalog", AccessLevel.CONTRIBUTOR),
+    "events:schema": ("catalog", AccessLevel.CONTRIBUTOR),
+    "events:ingestion": ("ingestion", AccessLevel.CONTRIBUTOR),
+    "events:query": ("query", AccessLevel.CONTRIBUTOR),
+    "events:auth": ("user_management", AccessLevel.CONTRIBUTOR),
+    "events:config": ("configurations", AccessLevel.CONTRIBUTOR),
+    "events:scheduler": ("scheduler", AccessLevel.CONTRIBUTOR),
+    "events:workloads": ("scheduler", AccessLevel.CONTRIBUTOR),
+    "events:storage": ("catalog", AccessLevel.CONTRIBUTOR),
+    "events:system": ("configurations", AccessLevel.CONTRIBUTOR),
 }
 
 
@@ -69,6 +70,6 @@ def filter_accessible_streams(
         if requirement is None:
             continue
         module, level = requirement
-        if user.effective_permissions.has_access(module, level):
+        if has_access(user, module, level):
             accessible.append(stream)
     return accessible

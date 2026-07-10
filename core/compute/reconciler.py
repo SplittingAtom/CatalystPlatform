@@ -1,0 +1,260 @@
+"""Background reconciliation for the Compute module.
+
+Runs inside the API process as an ``asyncio`` task. Two responsibilities:
+
+1. **Status reconciliation** — for every non-terminated workspace, refresh
+   the DB status against the actual k8s deployment. Catches cases where a
+   pod became ready while no one was watching, or a deployment was
+   externally deleted.
+
+2. **Orphan cleanup** — find k8s namespaces matching the workspace prefix
+   that no longer have a (non-terminated) DB row and delete them.
+   Defensive: catches namespaces that survived a failed create path or
+   were created out-of-band.
+
+The loop is cheap: ``list namespaces`` + ``count(*)`` on a tiny table +
+one GET per live workspace. Default interval is 60s; set
+``COMPUTE_RECONCILE_INTERVAL_SECONDS=0`` to disable entirely.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from typing import Optional
+from uuid import UUID
+
+from core.compute.config import get_compute_settings
+from core.compute.k8s_client import K8sClient, get_k8s_client
+from core.compute.metrics import (
+    observe_cluster_snapshot,
+    observe_workspace_counts,
+)
+from core.compute.provisioner import WorkspaceProvisioner
+from core.compute.repository import ComputeRepository
+from models.compute import WorkspaceStatus
+
+# Placeholder UUID used when we call user-scoped list helpers with
+# ``is_super_admin=True`` (the user id is ignored in that branch).
+_SYSTEM_USER = UUID("00000000-0000-0000-0000-000000000000")
+
+logger = logging.getLogger(__name__)
+
+
+DEFAULT_INTERVAL_SECONDS = 60
+
+
+def _interval_from_env() -> int:
+    raw = os.environ.get("COMPUTE_RECONCILE_INTERVAL_SECONDS", "")
+    if not raw.strip():
+        return DEFAULT_INTERVAL_SECONDS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_INTERVAL_SECONDS
+
+
+async def reconcile_once(
+    repository: ComputeRepository,
+    k8s: K8sClient,
+    *,
+    orphan_cleanup: bool = True,
+) -> dict[str, int]:
+    """Run a single reconciliation pass.
+
+    Returns counters (useful for tests). Logs any errors but never raises.
+    """
+    settings = get_compute_settings()
+    stats = {
+        "refreshed": 0,
+        "marked_terminated": 0,
+        "orphans_deleted": 0,
+        "errors": 0,
+    }
+
+    provisioner = WorkspaceProvisioner(
+        repository=repository, k8s=k8s, settings=settings,
+    )
+
+    # --- 1. Refresh per-workspace status --------------------------------
+    try:
+        workspaces = repository.list_workspaces_for_user(
+            _SYSTEM_USER,
+            is_super_admin=True,
+            include_terminated=False,
+        )
+    except Exception as e:
+        logger.warning("reconcile: list_workspaces_for_user failed: %s", e)
+        stats["errors"] += 1
+        workspaces = []
+
+    for ws in workspaces:
+        try:
+            ns_exists = await k8s.namespace_exists(ws.namespace)
+        except Exception as e:
+            logger.debug("reconcile namespace_exists(%s): %s", ws.namespace, e)
+            stats["errors"] += 1
+            continue
+
+        if not ns_exists:
+            if ws.status != WorkspaceStatus.TERMINATED:
+                try:
+                    repository.update_workspace_status(
+                        ws.id, WorkspaceStatus.TERMINATED,
+                        status_message="Namespace not found in cluster",
+                        terminated_at_now=True,
+                    )
+                    stats["marked_terminated"] += 1
+                except Exception as e:
+                    logger.debug("mark_terminated failed for %s: %s", ws.slug, e)
+                    stats["errors"] += 1
+            continue
+
+        try:
+            await provisioner.refresh_workspace_runtime_status(ws.id)
+            stats["refreshed"] += 1
+        except Exception as e:
+            logger.debug("refresh_workspace_runtime_status(%s): %s", ws.slug, e)
+            stats["errors"] += 1
+
+    # --- 2. Orphan namespace cleanup ------------------------------------
+    if orphan_cleanup:
+        try:
+            stats["orphans_deleted"] += await _cleanup_orphan_namespaces(
+                repository, k8s,
+            )
+        except Exception as e:
+            logger.warning("reconcile: orphan cleanup failed: %s", e)
+            stats["errors"] += 1
+
+    # --- 3. Refresh Prometheus gauges -----------------------------------
+    try:
+        observe_workspace_counts(repository)
+    except Exception:
+        pass
+
+    try:
+        metrics = await k8s.cluster_metrics()
+        observe_cluster_snapshot(int(metrics.get("workspace_pods", 0)))
+    except Exception:
+        pass
+
+    return stats
+
+
+async def _cleanup_orphan_namespaces(
+    repository: ComputeRepository, k8s: K8sClient,
+) -> int:
+    """Delete workspace namespaces whose DB row is terminated or missing.
+
+    We identify candidates by label (``app.kubernetes.io/managed-by =
+    catalyst-compute``) rather than name prefix, so the query is resilient
+    to the prefix being changed via env var.
+    """
+    # Pull every Catalyst workspace DB row (including terminated), as a slug
+    # lookup. The only rows that *should* have a namespace in-cluster are
+    # the ones whose status is not terminated — anything else is orphaned.
+    known: dict[str, str] = {}  # slug -> status
+    try:
+        with repository._get_cursor() as cursor:  # noqa: SLF001
+            cursor.execute(
+                "SELECT slug, status::text AS status FROM compute_workspaces"
+            )
+            for row in cursor.fetchall():
+                known[row["slug"]] = row["status"]
+    except Exception as e:
+        logger.debug("orphan lookup: DB read failed: %s", e)
+        return 0
+
+    # List workspace-labelled namespaces. We list directly rather than via a
+    # helper to keep this file self-contained.
+    try:
+        await k8s.load()
+        ns_list = await k8s._core().list_namespace(  # noqa: SLF001
+            label_selector="app.kubernetes.io/managed-by=catalyst-compute",
+        )
+    except Exception as e:
+        logger.debug("orphan lookup: list_namespace failed: %s", e)
+        return 0
+
+    deleted = 0
+    for ns in ns_list.items:
+        labels = ns.metadata.labels or {}
+        slug = labels.get("catalyst.io/workspace-slug")
+        if not slug:
+            continue
+        status = known.get(slug)
+        if status is None or status == "terminated":
+            logger.info(
+                "reconcile: deleting orphan namespace %s (slug=%s, db_status=%s)",
+                ns.metadata.name, slug, status,
+            )
+            try:
+                await k8s.delete_namespace(ns.metadata.name)
+                deleted += 1
+            except Exception as e:
+                logger.warning("delete orphan %s failed: %s", ns.metadata.name, e)
+    return deleted
+
+
+# ---------------------------------------------------------------------------
+# Background loop
+# ---------------------------------------------------------------------------
+
+
+_task: Optional[asyncio.Task] = None
+
+
+async def _loop(repository: ComputeRepository, interval_seconds: int) -> None:
+    k8s = get_k8s_client()
+    while True:
+        try:
+            stats = await reconcile_once(repository, k8s)
+            if any(stats.get(k) for k in
+                   ("marked_terminated", "orphans_deleted", "errors")):
+                logger.info("compute reconcile: %s", stats)
+            else:
+                logger.debug("compute reconcile: %s", stats)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning("compute reconcile tick failed: %s", e)
+        await asyncio.sleep(interval_seconds)
+
+
+def start_background_reconciler(repository: ComputeRepository) -> None:
+    """Spawn the reconciler task on app startup.
+
+    No-op if the interval is set to 0 or the task is already running.
+    Safe to call multiple times.
+    """
+    global _task
+    if _task is not None and not _task.done():
+        return
+    interval = _interval_from_env()
+    if interval <= 0:
+        logger.info("compute reconciler disabled (COMPUTE_RECONCILE_INTERVAL_SECONDS=0)")
+        return
+    logger.info("compute reconciler started (interval=%ds)", interval)
+    _task = asyncio.create_task(_loop(repository, interval))
+
+
+async def stop_background_reconciler() -> None:
+    """Shut down the reconciler task cleanly at app shutdown."""
+    global _task
+    if _task is None:
+        return
+    _task.cancel()
+    try:
+        await _task
+    except (asyncio.CancelledError, Exception):
+        pass
+    _task = None
+
+
+__all__ = [
+    "reconcile_once",
+    "start_background_reconciler",
+    "stop_background_reconciler",
+]

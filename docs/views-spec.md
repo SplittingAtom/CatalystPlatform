@@ -9,8 +9,8 @@ This document specifies the implementation of Views in the Catalyst AI Datalake,
 ### Goals
 
 1. **Iceberg Alignment**: Follow Apache Iceberg View spec for metadata structure and semantics
-2. **Datalake Integration**: Integrate seamlessly with existing Catalyst patterns (BI, Query, Wrangling)
-3. **Collaboration**: Support visibility levels (private/group/public) consistent with Gists and Functions
+2. **Datalake Integration**: Integrate seamlessly with existing Catalyst patterns (Query, Catalog)
+3. **Collaboration**: Support visibility levels (private/group/public) consistent with Gists
 4. **Version History**: Track changes with rollback capability
 5. **Multi-Engine Support**: Store SQL with dialect metadata for future engine compatibility
 
@@ -824,8 +824,6 @@ ui/src/components/views/
 
 1. **Catalog Tab**: Add "Views" sub-tab alongside "Tables" in namespace view
 2. **Query Interface**: Views appear in autocomplete and "Saved Views" sidebar
-3. **BI Charts**: Views selectable as data source (alongside raw SQL)
-4. **Wrangling**: Views loadable as source data
 
 ---
 
@@ -981,7 +979,6 @@ CREATE INDEX ...;
 #### Phase 4: Future Enhancements (Planned)
 - [ ] Catalog tree: Views alongside Tables in UI
 - [ ] Query interface: Views in autocomplete
-- [ ] BI charts: View as data source option
 - [ ] Dedicated Views management UI components
 
 ---

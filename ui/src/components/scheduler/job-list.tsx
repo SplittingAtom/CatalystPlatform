@@ -52,7 +52,6 @@ interface JobListProps {
 }
 
 const JOB_TYPE_ICONS: Record<string, typeof GitBranch> = {
-  pipeline: GitBranch,
   ingestion: Upload,
   query: Search,
   script: Code,

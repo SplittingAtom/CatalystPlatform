@@ -9,7 +9,7 @@
 
 ### `auth.py` — Authentication & GBAC
 
-**Enums:** `Module` (9: catalog, query, ingestion, bi, scheduler, functions, user_management, configuration, gists), `AccessLevel` (none < reader < contributor), `AuditEventType` (35 events)
+**Enums:** `Module` (10: catalog, ingestion, query, logs, scheduler, configurations, user_management, shield, workspaces, compute), `AccessLevel` (none < reader < contributor), `AuditEventType` (35 events)
 
 **Request:** `RoleCreate`, `RoleUpdate`, `UserCreate`, `UserUpdate`, `GroupCreate`, `GroupUpdate`, `ServiceAccountCreate`, `UserApiKeyCreate`
 
@@ -27,12 +27,6 @@
 
 **Response:** `SubscriptionResponse`, `SubscriptionListResponse`, `EventResponse`, `EventListResponse`, `WebhookDeliveryResponse`
 
-### `bi.py` — Business Intelligence
-
-**Enums:** `ChartType` (20 types: bar, line, area, pie, scatter, gauge, kpi, treemap, table, heatmap, funnel, radar, etc.)
-
-**Models:** `Dashboard`, `DashboardCreate`, `DashboardUpdate`, `Chart`, `ChartCreate`, `ChartConfig`, `LayoutConfig` (grid: x, y, w 1-12, h), `FilterConfig` (select/multi-select/range/date), `DrillThroughConfig`, `SqlDataSource`, `VisualDataSource`, `GistDataSource`
-
 ### `gists.py` — Code Snippets
 
 **Enums:** `GistLanguage` (12: sql, python, json, yaml, javascript, typescript, markdown, text, bash, toml, xml, csv), `GistVisibility` (private, group, public)
@@ -47,7 +41,7 @@ Validators: name/catalog/namespace must match `^[a-z][a-z0-9_]*$`
 
 ### `scheduler.py` — Job Scheduling
 
-**Enums:** `JobType` (pipeline, ingestion, query, script, fusion_compaction), `JobStatus` (enabled, paused, disabled), `ExecutionStatus` (pending, running, success, failed, cancelled, timeout), `ExecutionMode` (local, reactor)
+**Enums:** `JobType` (ingestion, query, script, fusion_compaction), `JobStatus` (enabled, paused, disabled), `ExecutionStatus` (pending, running, success, failed, cancelled, timeout), `ExecutionMode` (local, reactor)
 
 **Models:** `Job`, `JobCreate`, `JobSummary`, `JobExecution`, `WorkerPool`, `Worker`
 
@@ -65,23 +59,15 @@ Validators: name/catalog/namespace must match `^[a-z][a-z0-9_]*$`
 
 **Models:** `ConfigItem`, `ConfigCreate`, `ConfigUpdate`, `ConfigHistoryItem`, `FeatureFlag`, `FeatureFlagCreate`
 
-### `wrangling.py` — Transformation Operations
-
-40+ operation config classes organized by category: Selection (Filter, Select, Head, Tail, Slice, Sample, Unique), Columns (Rename, Drop, Cast, WithColumn, Reorder), Sorting (Sort, TopK), Aggregation (GroupBy, Pivot, Unpivot), Joins (Join, Concat), String ops (8), DateTime ops (3), Null handling (2), Expressions (WhenThen, Window, Rolling, Arithmetic), Nested (Explode, Flatten), Datalake (SaveToExisting, SaveToNew)
-
 ### Other Model Files
 
 | File | Key Models |
 |------|------------|
 | `catalog.py` | `Catalog`, `Namespace`, `Table`, `Field`, `PartitionField` (dataclasses) |
 | `catalog_health.py` | `CheckResult`, `CatalogIssue`, `RepairRequest`, `CatalogHealthSummary` |
-| `domain_modeling.py` | `Domain`, `Entity`, `TableLink`, `Relationship` |
-| `functions.py` | `Function`, `FunctionCreate`, `FunctionParameter`, `PlaygroundExecuteRequest` |
 | `fusion.py` | `FusionTable`, `IngestRequest`, `CompactionResult` |
 | `query_history.py` | `QueryHistoryCreate`, `QueryHistoryResponse`, `QueryAnalytics` |
 | `audit.py` | `AuditLogEntry`, `AuditTrailRequest`, `AuditStatistics` |
-| `analytics.py` | `ShareLink`, `CacheStats`, `ExportRequest` |
-| `collections.py` | `Collection`, `CollectionCreate`, `CollectionTreeNode` |
 | `databases.py` | `DatabaseStatusResponse`, `BackupCreateResponse` |
 | `endpoint_security.py` | `EndpointPolicy`, `EndpointPolicyUpdate` |
 | `iceberg_rest.py` | `IcebergTableMetadata`, `IcebergSchema`, `IcebergSnapshot` |
@@ -113,14 +99,6 @@ Validators: name/catalog/namespace must match `^[a-z][a-z0-9_]*$`
 | `service_accounts` | `id UUID`, `name UNIQUE`, `key_prefix`, `key_hash`, `role_id FK`, `is_active`, `expires_at` |
 
 GBAC resolution: `MAX(user role, group roles, group permission overrides)`. Super admin bypasses all.
-
-#### BI Dashboards
-| Table | Key Columns |
-|-------|-------------|
-| `bi_dashboards` | `id UUID`, `owner_id`, `layout JSONB`, `settings JSONB`, `global_filters JSONB`, `is_public`, `version INT` |
-| `bi_charts` | `dashboard_id FK`, `chart_type`, `data_source JSONB`, `chart_config JSONB`, `layout_config JSONB` |
-| `bi_dashboard_versions` | `dashboard_id FK`, `version`, `layout JSONB`, `change_type` |
-| `bi_templates` | `category`, `dashboard_config JSONB`, `tags TEXT[]`, `usage_count` |
 
 #### Gists
 | Table | Key Columns |
@@ -181,9 +159,9 @@ SUPABASE APP DB (5433)                    ICEBERG CATALOG DB (5432)
           ├── user_groups ── groups          fusion_tables ── compaction_history
           ├── gists                          views ──────────────────────────┐
           ├── scheduled_jobs                   ├── view_schemas             │
-          ├── bi_dashboards                    ├── view_versions            │
-          └── storage_buckets                  ├── view_stars ──────────────┤
-               └── namespace_overrides         └── view_group_access ──────┤
+          └── storage_buckets                  ├── view_versions            │
+               └── namespace_overrides         ├── view_stars ──────────────┤
+                                               └── view_group_access ──────┤
                                                                             │
                                               References users/groups ──────┘
                                               by UUID (no enforced FK)

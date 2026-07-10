@@ -1,8 +1,13 @@
 """Health and info endpoints."""
 
+import asyncio
 import json
-from datetime import datetime
-from typing import Optional
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Optional
 
 import boto3
 from botocore.config import Config as BotoConfig
@@ -11,14 +16,57 @@ from pydantic import BaseModel
 
 from config import get_settings
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(tags=["Health"])
 
 WORKLOAD_LOG_FILE = "/tmp/workload.log"
 
 
+# ---------------------------------------------------------------------------
+# Storage breakdown: per-bucket listing budgets + scheduled refresh state
+# ---------------------------------------------------------------------------
+
+# Per-bucket listing budget. S3 ListObjectsV2 on MinIO paginates 1000
+# keys/page; a few hundred pages against a multi-million-object bucket
+# easily blows through the 30s request budget. Cap each bucket's walk
+# here — partial counts are better than a 504 gateway timeout.
+_BUCKET_LIST_BUDGET_SECONDS = 4.0
+_BUCKET_CONNECT_TIMEOUT_SECONDS = 2.0
+_BUCKET_READ_TIMEOUT_SECONDS = 4.0
+
+# Cap the aggregate breakdown well under the 30s gateway timeout so
+# even if every bucket's first-page listing is slow we still respond.
+_BREAKDOWN_TOTAL_BUDGET_SECONDS = 18.0
+
+# Scheduled-refresh interval. The API runs a background task that walks
+# buckets every this-many seconds. GETs on /storage/breakdown are served
+# from memory. Override via STORAGE_BREAKDOWN_INTERVAL_SECONDS.
+_BREAKDOWN_REFRESH_INTERVAL_SECONDS = float(
+    os.environ.get("STORAGE_BREAKDOWN_INTERVAL_SECONDS", "3600")
+)
+
+# Module-level state for the cached breakdown. Single mutex — we never
+# compute in parallel (no point — they'd hit the same MinIO).
+_breakdown_state: dict[str, Any] = {
+    # Last fully-computed response body (what /storage/breakdown returns).
+    "result": None,                   # dict | None
+    "last_updated_at": None,          # float | None (monotonic)
+    "last_updated_wallclock": None,   # str | None (ISO8601)
+    # Per-bucket last-known-good entry, keyed by DB bucket_id. On the next
+    # compute, any bucket that errors out will have its entry in the new
+    # response replaced with this last-good value so the UI doesn't flash
+    # to "0 B / error" for a transient MinIO hiccup.
+    "last_good_by_bucket_id": {},     # dict[str, dict]
+    "computing": False,
+}
+_breakdown_lock = threading.Lock()
+_breakdown_bg_task: Optional[asyncio.Task] = None
+
+
 class WorkloadLogEntry(BaseModel):
     """A workload log entry from the UI."""
-    module: str  # catalog, ingestion, wrangling, query
+    module: str  # catalog, ingestion, query
     action: str  # e.g., "table_selected", "file_uploaded", "query_executed"
     details: Optional[dict] = None
 
@@ -124,12 +172,102 @@ def get_info():
     }
 
 
+# Map a logical log source to the Kubernetes deployment label it corresponds
+# to. Used when the API runs in-cluster and proxies pod logs via the k8s API.
+_K8S_LOG_SOURCES: dict[str, str] = {
+    "api": "api",
+    "ui": "ui",
+    "rust": "flight-rust",
+    "flight-rust": "flight-rust",
+    "workload": "scheduler-worker",
+    "scheduler": "scheduler-worker",
+}
+
+
+def _in_cluster() -> bool:
+    """True when the process is running inside a Kubernetes pod."""
+    return os.path.isfile("/var/run/secrets/kubernetes.io/serviceaccount/token")
+
+
+def _current_namespace() -> str:
+    """Namespace the pod is running in, with a ``catalyst`` fallback."""
+    try:
+        with open("/var/run/secrets/kubernetes.io/serviceaccount/namespace") as f:
+            return f.read().strip() or "catalyst"
+    except Exception:
+        return "catalyst"
+
+
+async def _fetch_k8s_logs(source: str, lines: int) -> dict:
+    """Fetch the last N lines of logs from the pod(s) that match ``source``.
+
+    Uses the in-cluster Kubernetes API via ``kubernetes-asyncio``. The API
+    pod's ServiceAccount already has ``pods/log`` get/list permissions
+    (see k8s/system/compute-controller-rbac.yaml), so no extra grant is
+    needed.
+    """
+    from kubernetes_asyncio import client, config as k8s_config
+
+    label_value = _K8S_LOG_SOURCES.get(source, source)
+    namespace = _current_namespace()
+    tail = max(1, min(int(lines), 5000))
+
+    k8s_config.load_incluster_config()
+    async with client.ApiClient() as api_client:
+        v1 = client.CoreV1Api(api_client)
+        pods = await v1.list_namespaced_pod(
+            namespace=namespace,
+            label_selector=f"app.kubernetes.io/name={label_value}",
+        )
+        running_pods = [
+            p for p in (pods.items or []) if p.status and p.status.phase == "Running"
+        ] or list(pods.items or [])
+
+        if not running_pods:
+            return {
+                "lines": [
+                    f"No pods found for '{label_value}' in namespace '{namespace}'."
+                ],
+                "count": 1,
+                "source": source,
+            }
+
+        pod = running_pods[0]
+        log = await v1.read_namespaced_pod_log(
+            name=pod.metadata.name,
+            namespace=namespace,
+            tail_lines=tail,
+        )
+
+    log_lines = log.splitlines() if log else []
+    return {
+        "lines": log_lines,
+        "count": len(log_lines),
+        "source": source,
+        "pod": pod.metadata.name,
+    }
+
+
 @router.get("/logs")
-def get_logs(
+async def get_logs(
     lines: int = 100,
     source: str = "api",
 ):
-    """Get recent application logs."""
+    """Get recent application logs.
+
+    In a Kubernetes deployment this reads from the live pod logs via the
+    Kubernetes API. Outside the cluster (dev / docker-compose) it falls
+    back to tailing ``/tmp/{source}.log``.
+    """
+    if _in_cluster():
+        try:
+            return await _fetch_k8s_logs(source, lines)
+        except Exception as e:
+            logger.warning(
+                f"Kubernetes log fetch failed for source={source}: {e}; "
+                "falling back to file tail."
+            )
+
     import subprocess
 
     if source == "api":
@@ -139,7 +277,7 @@ def get_logs(
     elif source == "workload":
         log_file = WORKLOAD_LOG_FILE
     else:
-        log_file = "/tmp/api.log"
+        log_file = f"/tmp/{source}.log"
 
     try:
         result = subprocess.run(
@@ -195,44 +333,93 @@ def _format_bytes(size_bytes: int) -> dict:
         return {"value": round(value, 2), "unit": "TB", "formatted": f"{value:.2f} TB"}
 
 
-def _get_bucket_size(bucket_name: str, endpoint: str, access_key: str, secret_key: str, region: str) -> dict:
-    """Helper function to get size and object count for a specific bucket."""
-    try:
-        s3_client = boto3.client(
-            "s3",
-            endpoint_url=endpoint,
-            aws_access_key_id=access_key,
-            aws_secret_access_key=secret_key,
-            region_name=region,
-            config=BotoConfig(signature_version="s3v4"),
-        )
+def _get_bucket_size(
+    bucket_name: str,
+    endpoint: str,
+    access_key: str,
+    secret_key: str,
+    region: str,
+    *,
+    max_duration_seconds: float = _BUCKET_LIST_BUDGET_SECONDS,
+) -> dict:
+    """Return size + object count for a bucket.
 
+    Walks pages of ``list_objects_v2`` but stops after ``max_duration_seconds``
+    wall-clock time to avoid blowing the request budget on large buckets.
+    When the walk is truncated the partial counts are returned with
+    ``truncated=True`` so the UI can render "123+ objects, 1.2 GB+".
+    """
+    if max_duration_seconds <= 0:
+        return {
+            "bucket": bucket_name,
+            "error": "Skipped (breakdown time budget exceeded)",
+            "total_bytes": 0,
+            "object_count": 0,
+            "size": {"value": 0, "unit": "B", "formatted": "0 B"},
+            "truncated": True,
+            "reachable": None,
+        }
+
+    # Keep per-call socket timeouts bounded by our remaining budget so a
+    # single slow bucket can't monopolize the request.
+    read_timeout = min(_BUCKET_READ_TIMEOUT_SECONDS, max_duration_seconds)
+
+    s3_client = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name=region,
+        config=BotoConfig(
+            signature_version="s3v4",
+            connect_timeout=_BUCKET_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=read_timeout,
+            retries={"max_attempts": 1, "mode": "standard"},
+        ),
+    )
+
+    try:
         total_size = 0
         object_count = 0
         paginator = s3_client.get_paginator("list_objects_v2")
+        truncated = False
 
+        deadline = time.monotonic() + max_duration_seconds
         for page in paginator.paginate(Bucket=bucket_name):
             if "Contents" in page:
                 for obj in page["Contents"]:
                     total_size += obj.get("Size", 0)
                     object_count += 1
-
-        size_info = _format_bytes(total_size)
+            if time.monotonic() > deadline:
+                truncated = True
+                break
 
         return {
             "bucket": bucket_name,
             "total_bytes": total_size,
             "object_count": object_count,
-            "size": size_info,
+            "size": _format_bytes(total_size),
+            "truncated": truncated,
+            "reachable": True,
             "error": None,
         }
-    except Exception as e:
+    except Exception as list_error:
+        # List is slow/failed. Fall back to head_bucket so we can at least
+        # confirm the bucket exists and is credentialed correctly.
+        reachable: Optional[bool] = None
+        try:
+            s3_client.head_bucket(Bucket=bucket_name)
+            reachable = True
+        except Exception:
+            reachable = False
         return {
             "bucket": bucket_name,
-            "error": str(e),
+            "error": str(list_error),
             "total_bytes": 0,
             "object_count": 0,
             "size": {"value": 0, "unit": "B", "formatted": "0 B"},
+            "truncated": False,
+            "reachable": reachable,
         }
 
 
@@ -251,15 +438,17 @@ def get_storage_size():
     return result
 
 
-@router.get("/storage/breakdown")
-def get_storage_breakdown():
-    """Get storage breakdown by bucket.
+def _compute_storage_breakdown() -> dict:
+    """Walk every configured bucket and return the breakdown payload.
 
-    Returns storage size for each configured bucket.
+    On per-bucket errors, falls back to the last-known-good value for that
+    bucket (held in :data:`_breakdown_state`). On top-level errors returns
+    the last full cached result if available, otherwise a minimal error
+    payload.
+
+    This function is synchronous and uses in-process state; the HTTP route
+    and the background task both call into it under :data:`_breakdown_lock`.
     """
-    settings = get_settings()
-
-    # Import here to avoid circular dependency
     from config.settings import get_app_db_uri
 
     try:
@@ -272,65 +461,239 @@ def get_storage_breakdown():
         repo = StorageRepository(connection_string)
         buckets = repo.list_buckets(include_disabled=False)
 
-        bucket_breakdowns = []
+        last_good = _breakdown_state["last_good_by_bucket_id"]
+        bucket_breakdowns: list[dict] = []
         total_bytes = 0
         total_objects = 0
+        new_last_good: dict[str, dict] = {}
+        overall_deadline = time.monotonic() + _BREAKDOWN_TOTAL_BUDGET_SECONDS
 
         for bucket in buckets:
-            # Get bucket with credentials
-            bucket_with_creds = repo.get_bucket_with_credentials(bucket.id)
+            bucket_id = str(bucket.id)
 
-            # Require bucket-specific credentials - no env fallback
-            if not bucket_with_creds or not bucket_with_creds.access_key_id or not bucket_with_creds.secret_access_key:
-                bucket_breakdowns.append({
-                    "bucket_id": str(bucket.id),
+            # Missing credentials → persist the error state but preserve any
+            # prior successful count for the UI (avoids flashing to 0).
+            bucket_with_creds = repo.get_bucket_with_credentials(bucket.id)
+            if (
+                not bucket_with_creds
+                or not bucket_with_creds.access_key_id
+                or not bucket_with_creds.secret_access_key
+            ):
+                stale = last_good.get(bucket_id)
+                entry = {
+                    "bucket_id": bucket_id,
                     "name": bucket.name,
+                    "bucket": bucket.bucket_name,
                     "tiers": bucket.tiers,
                     "is_default": bucket.is_default,
                     "status": bucket.status,
                     "error": "Bucket credentials not configured",
-                    "total_bytes": 0,
-                    "object_count": 0,
-                })
+                    "total_bytes": (stale or {}).get("total_bytes", 0),
+                    "object_count": (stale or {}).get("object_count", 0),
+                    "size": (stale or {}).get(
+                        "size", {"value": 0, "unit": "B", "formatted": "0 B"}
+                    ),
+                    "truncated": False,
+                    "reachable": False,
+                    "stale": stale is not None,
+                    "last_good_at": (stale or {}).get("last_good_at"),
+                }
+                bucket_breakdowns.append(entry)
+                # Don't update last-good — creds are missing
                 continue
 
-            access_key = bucket_with_creds.access_key_id
-            secret_key = bucket_with_creds.secret_access_key
-
+            remaining = overall_deadline - time.monotonic()
             bucket_info = _get_bucket_size(
                 bucket_name=bucket.bucket_name,
                 endpoint=bucket.endpoint,
-                access_key=access_key,
-                secret_key=secret_key,
+                access_key=bucket_with_creds.access_key_id,
+                secret_key=bucket_with_creds.secret_access_key,
                 region=bucket.region,
+                max_duration_seconds=max(
+                    0.0, min(remaining, _BUCKET_LIST_BUDGET_SECONDS)
+                ),
             )
 
-            # Add bucket metadata
-            bucket_info["bucket_id"] = str(bucket.id)
+            bucket_info["bucket_id"] = bucket_id
             bucket_info["name"] = bucket.name
             bucket_info["tiers"] = bucket.tiers
             bucket_info["is_default"] = bucket.is_default
             bucket_info["status"] = bucket.status
 
+            if bucket_info.get("error"):
+                # Compute failed. If we have a last-good value for this
+                # bucket, overlay its numbers and mark as stale so the UI
+                # shows the previous number + an info indicator instead of
+                # flashing to 0 / error.
+                stale = last_good.get(bucket_id)
+                if stale is not None:
+                    bucket_info["total_bytes"] = stale["total_bytes"]
+                    bucket_info["object_count"] = stale["object_count"]
+                    bucket_info["size"] = stale["size"]
+                    bucket_info["truncated"] = stale.get("truncated", False)
+                    bucket_info["stale"] = True
+                    bucket_info["last_good_at"] = stale.get("last_good_at")
+                else:
+                    bucket_info["stale"] = False
+                # Keep the previous last-good entry intact.
+                if stale is not None:
+                    new_last_good[bucket_id] = stale
+            else:
+                # Successful compute — update the last-good pointer.
+                now_iso = datetime.now(timezone.utc).isoformat()
+                bucket_info["stale"] = False
+                bucket_info["last_good_at"] = now_iso
+                new_last_good[bucket_id] = {
+                    "total_bytes": bucket_info["total_bytes"],
+                    "object_count": bucket_info["object_count"],
+                    "size": bucket_info["size"],
+                    "truncated": bucket_info.get("truncated", False),
+                    "last_good_at": now_iso,
+                }
+
             bucket_breakdowns.append(bucket_info)
+            total_bytes += bucket_info["total_bytes"]
+            total_objects += bucket_info["object_count"]
 
-            if not bucket_info.get("error"):
-                total_bytes += bucket_info["total_bytes"]
-                total_objects += bucket_info["object_count"]
-
-        return {
-            "multi_bucket_enabled": True,  # Always enabled (kept for backward compatibility)
+        any_truncated = any(b.get("truncated") for b in bucket_breakdowns)
+        any_stale = any(b.get("stale") for b in bucket_breakdowns)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        result = {
+            "multi_bucket_enabled": True,
             "total_bytes": total_bytes,
             "total_objects": total_objects,
             "total_size": _format_bytes(total_bytes),
             "buckets": bucket_breakdowns,
+            "truncated": any_truncated,
+            "stale": any_stale,
+            "last_updated_at": now_iso,
+            "refresh_interval_seconds": _BREAKDOWN_REFRESH_INTERVAL_SECONDS,
         }
+
+        _breakdown_state["result"] = result
+        _breakdown_state["last_updated_at"] = time.monotonic()
+        _breakdown_state["last_updated_wallclock"] = now_iso
+        _breakdown_state["last_good_by_bucket_id"] = new_last_good
+        return result
     except Exception as e:
+        logger.exception("storage breakdown compute failed")
+        # Top-level error: prefer returning a stale cached result if we
+        # have one, rather than empty data.
+        cached = _breakdown_state.get("result")
+        if cached:
+            return {
+                **cached,
+                "stale": True,
+                "compute_error": str(e),
+            }
         return {
-            "multi_bucket_enabled": True,  # Always enabled (kept for backward compatibility)
+            "multi_bucket_enabled": True,
             "error": str(e),
             "total_bytes": 0,
             "total_objects": 0,
             "total_size": {"value": 0, "unit": "B", "formatted": "0 B"},
             "buckets": [],
+            "truncated": False,
+            "stale": False,
         }
+
+
+@router.get("/storage/breakdown")
+def get_storage_breakdown(refresh: bool = False):
+    """Return storage usage per configured bucket.
+
+    Served from the in-process cache populated by a background task that
+    runs every :data:`_BREAKDOWN_REFRESH_INTERVAL_SECONDS` (default 3600).
+    Individual bucket errors leave the previous last-known-good value in
+    place; the response flags the bucket as ``stale: true`` so the UI
+    indicates the value is from a prior successful compute.
+
+    Pass ``?refresh=true`` to force a synchronous recompute. Useful for
+    the Refresh button on the Storage Breakdown dialog.
+    """
+    if refresh:
+        with _breakdown_lock:
+            _breakdown_state["computing"] = True
+            try:
+                return _compute_storage_breakdown()
+            finally:
+                _breakdown_state["computing"] = False
+
+    cached = _breakdown_state.get("result")
+    if cached is not None:
+        return cached
+
+    # First call of the process: compute synchronously so we have data
+    # for the UI to display. Subsequent calls will hit the cache.
+    with _breakdown_lock:
+        if _breakdown_state.get("result") is not None:
+            return _breakdown_state["result"]
+        _breakdown_state["computing"] = True
+        try:
+            return _compute_storage_breakdown()
+        finally:
+            _breakdown_state["computing"] = False
+
+
+# ---------------------------------------------------------------------------
+# Background refresh task
+# ---------------------------------------------------------------------------
+
+
+async def _breakdown_refresh_loop() -> None:
+    """Recompute the storage breakdown every _BREAKDOWN_REFRESH_INTERVAL_SECONDS.
+
+    Run as an asyncio background task started from ``startup_event``. The
+    walk itself is synchronous (boto3) so we dispatch it into a thread to
+    avoid blocking the event loop.
+    """
+    loop = asyncio.get_running_loop()
+    # Kick off one compute immediately so the first UI load has data.
+    while True:
+        try:
+            def _tick() -> None:
+                with _breakdown_lock:
+                    if _breakdown_state.get("computing"):
+                        return
+                    _breakdown_state["computing"] = True
+                    try:
+                        _compute_storage_breakdown()
+                    finally:
+                        _breakdown_state["computing"] = False
+
+            await loop.run_in_executor(None, _tick)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # never let a tick kill the loop
+            logger.warning("storage breakdown background tick failed: %s", e)
+        await asyncio.sleep(_BREAKDOWN_REFRESH_INTERVAL_SECONDS)
+
+
+def start_breakdown_refresh_task() -> None:
+    """Start the background refresh task. Idempotent."""
+    global _breakdown_bg_task
+    if _breakdown_bg_task is not None and not _breakdown_bg_task.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("storage breakdown task: no running loop at startup")
+        return
+    _breakdown_bg_task = loop.create_task(_breakdown_refresh_loop())
+    logger.info(
+        "storage breakdown background refresh started (interval=%ds)",
+        int(_BREAKDOWN_REFRESH_INTERVAL_SECONDS),
+    )
+
+
+async def stop_breakdown_refresh_task() -> None:
+    """Cancel the background refresh task on shutdown."""
+    global _breakdown_bg_task
+    if _breakdown_bg_task is None:
+        return
+    _breakdown_bg_task.cancel()
+    try:
+        await _breakdown_bg_task
+    except (asyncio.CancelledError, Exception):
+        pass
+    _breakdown_bg_task = None

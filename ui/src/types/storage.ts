@@ -247,3 +247,45 @@ export interface BrowseBucketResponse {
   next_continuation_token: string | null;
   key_count: number;
 }
+
+// ============================================================================
+// Iceberg Table Discovery (Scan & Adopt)
+// ============================================================================
+
+export interface DiscoveredIcebergTable {
+  namespace: string;
+  table_name: string;
+  metadata_location: string;
+  size_bytes: number;
+  last_modified: string | null;
+  already_registered: boolean;
+  metadata_scan_partial?: boolean;
+}
+
+export interface ScanIcebergTablesResponse {
+  bucket_id: string;
+  bucket_name: string;
+  warehouse_prefix: string;
+  total_discovered: number;
+  already_registered_count: number;
+  new_count: number;
+  tables: DiscoveredIcebergTable[];
+}
+
+export interface AdoptIcebergTableItem {
+  namespace: string;
+  table_name: string;
+  metadata_location: string;
+}
+
+export interface AdoptIcebergTableResult {
+  identifier: string;
+  success: boolean;
+  error: string | null;
+}
+
+export interface AdoptIcebergTablesResponse {
+  adopted_count: number;
+  failed_count: number;
+  results: AdoptIcebergTableResult[];
+}

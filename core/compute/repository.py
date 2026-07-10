@@ -1,0 +1,698 @@
+"""Repository for Compute module database operations.
+
+Covers all reads and writes against the ``compute_*`` tables in the
+Supabase App DB. Kept separate from the k8s client so business logic
+(provisioner, routes) can mock the DB layer without standing up a cluster.
+
+Phase 2 surface: workspaces CRUD + access grants + audit + read-only
+accessors for runtimes/packages/git_repos/templates (needed when composing
+workspace configs). Full admin CRUD for runtimes/packages/etc lives in
+:mod:`core.compute.admin_repository`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Optional
+from uuid import UUID
+
+from core.base_repository import BaseRepository
+from models.compute import (
+    ComputeBuild,
+    ComputeBuildStatus,
+    ComputeRuntimeSourceType,
+    ComputeRuntimeStatus,
+    GitRepo,
+    InitProgress,
+    PackageBundle,
+    PackageRequirement,
+    Runtime,
+    Template,
+    Workspace,
+    WorkspaceAccessLevel,
+    WorkspaceGroupAccess,
+    WorkspaceStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+
+# Columns selected for full workspace rows. Keep in one place so list/get
+# stay in sync.
+_WORKSPACE_COLUMNS = """
+    w.id, w.slug, w.name, w.description, w.status, w.status_message,
+    w.runtime_id, w.package_id, w.git_repo_id, w.template_id,
+    w.cpus, w.memory_mb, w.storage_gb,
+    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc,
+    w.annotations, w.locked,
+    w.owner_id,
+    w.created_at, w.updated_at, w.ready_at,
+    w.last_started_at, w.last_stopped_at, w.terminated_at,
+    r.slug AS runtime_slug, r.name AS runtime_name, r.app_port AS runtime_app_port,
+    p.name AS package_name,
+    g.name AS git_repo_name,
+    u.display_name AS owner_name
+"""
+
+_WORKSPACE_JOINS = """
+    FROM compute_workspaces w
+    JOIN compute_runtimes r ON r.id = w.runtime_id
+    LEFT JOIN compute_packages p ON p.id = w.package_id
+    LEFT JOIN compute_git_repos g ON g.id = w.git_repo_id
+    LEFT JOIN public.users u ON u.id = w.owner_id
+"""
+
+
+class ComputeRepository(BaseRepository):
+    """DB layer for the Compute module."""
+
+    # =====================================================================
+    # Workspace CRUD
+    # =====================================================================
+
+    def create_workspace(
+        self,
+        *,
+        slug: str,
+        name: str,
+        description: Optional[str],
+        runtime_id: UUID,
+        package_id: Optional[UUID],
+        git_repo_id: Optional[UUID],
+        template_id: Optional[UUID],
+        cpus: float,
+        memory_mb: int,
+        storage_gb: int,
+        namespace: str,
+        ingress_host: Optional[str],
+        access_token_enc: Optional[str],
+        owner_id: UUID,
+        runtime_version_id: Optional[UUID] = None,
+    ) -> Workspace:
+        """Insert a new workspace row in ``pending`` status.
+
+        The provisioner then updates status as k8s objects come up.
+        """
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO compute_workspaces
+                    (slug, name, description, status,
+                     runtime_id, runtime_version_id,
+                     package_id, git_repo_id, template_id,
+                     cpus, memory_mb, storage_gb,
+                     namespace, ingress_host, access_token_enc, owner_id)
+                VALUES (%s, %s, %s, 'pending',
+                        %s, %s,
+                        %s, %s, %s,
+                        %s, %s, %s,
+                        %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    slug, name, description,
+                    str(runtime_id),
+                    str(runtime_version_id) if runtime_version_id else None,
+                    str(package_id) if package_id else None,
+                    str(git_repo_id) if git_repo_id else None,
+                    str(template_id) if template_id else None,
+                    cpus, memory_mb, storage_gb,
+                    namespace, ingress_host, access_token_enc, str(owner_id),
+                ),
+            )
+            workspace_id = cursor.fetchone()["id"]
+            ws = self._fetch_workspace(cursor, workspace_id)
+            assert ws is not None, "Just-inserted workspace must be retrievable"
+            return ws
+
+    def get_workspace(
+        self,
+        workspace_id: UUID,
+    ) -> Optional[Workspace]:
+        with self._get_cursor() as cursor:
+            return self._fetch_workspace(cursor, workspace_id)
+
+    def get_workspace_by_slug(self, slug: str) -> Optional[Workspace]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} WHERE w.slug = %s",
+                (slug,),
+            )
+            row = cursor.fetchone()
+            return _row_to_workspace(row) if row else None
+
+    def list_workspaces_for_user(
+        self,
+        user_id: UUID,
+        *,
+        is_super_admin: bool = False,
+        include_terminated: bool = False,
+    ) -> list[Workspace]:
+        """List all workspaces the user can see.
+
+        A user can see a workspace if any of:
+          * they own it
+          * they are a super admin
+          * the workspace has a per-workspace group grant for one of their groups
+        """
+        with self._get_cursor() as cursor:
+            where = []
+            params: list[Any] = []
+
+            if is_super_admin:
+                # No ownership filter; just filter terminated.
+                pass
+            else:
+                where.append(
+                    """
+                    (w.owner_id = %s
+                     OR EXISTS (
+                         SELECT 1 FROM compute_workspace_access cwa
+                         JOIN user_groups ug ON ug.group_id = cwa.group_id
+                         WHERE cwa.workspace_id = w.id AND ug.user_id = %s
+                     ))
+                    """
+                )
+                params.extend([str(user_id), str(user_id)])
+
+            if not include_terminated:
+                where.append("w.status <> 'terminated'")
+
+            where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+            cursor.execute(
+                f"""
+                SELECT {_WORKSPACE_COLUMNS}
+                {_WORKSPACE_JOINS}
+                {where_sql}
+                ORDER BY w.created_at DESC
+                """,
+                params,
+            )
+            return [_row_to_workspace(r) for r in cursor.fetchall()]
+
+    def update_workspace_status(
+        self,
+        workspace_id: UUID,
+        status: WorkspaceStatus,
+        *,
+        status_message: Optional[str] = None,
+        ingress_host: Optional[str] = None,
+        ssh_nodeport: Optional[int] = None,
+        ready_at_now: bool = False,
+        stopped_at_now: bool = False,
+        started_at_now: bool = False,
+        terminated_at_now: bool = False,
+    ) -> None:
+        """Transition status and optionally update derived fields."""
+        sets = ["status = %s"]
+        params: list[Any] = [status.value]
+
+        # Mutate status_message only when caller provided one (None + "clear" are
+        # distinct). Use a sentinel via kwarg pattern.
+        if status_message is not None:
+            sets.append("status_message = %s")
+            params.append(status_message)
+
+        if ingress_host is not None:
+            sets.append("ingress_host = %s")
+            params.append(ingress_host)
+
+        if ssh_nodeport is not None:
+            sets.append("ssh_nodeport = %s")
+            params.append(ssh_nodeport)
+
+        if ready_at_now:
+            sets.append("ready_at = NOW()")
+        if stopped_at_now:
+            sets.append("last_stopped_at = NOW()")
+        if started_at_now:
+            sets.append("last_started_at = NOW()")
+        if terminated_at_now:
+            sets.append("terminated_at = NOW()")
+
+        params.append(str(workspace_id))
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE compute_workspaces SET {', '.join(sets)} WHERE id = %s",
+                params,
+            )
+
+    def set_provision_phase(
+        self, workspace_id: UUID, phase: Optional[str],
+    ) -> None:
+        """Merge ``provision_phase`` into the workspace's annotations JSONB.
+
+        Used by the reconciler to surface sub-status detail (pulling,
+        installing libraries, cloning repo, starting) to the UI without
+        burning a dedicated column. Pass ``phase=None`` to clear.
+        """
+        with self._get_cursor() as cursor:
+            if phase is None:
+                cursor.execute(
+                    """
+                    UPDATE compute_workspaces
+                    SET annotations = COALESCE(annotations, '{}'::jsonb) - 'provision_phase'
+                    WHERE id = %s
+                    """,
+                    (str(workspace_id),),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE compute_workspaces
+                    SET annotations =
+                        COALESCE(annotations, '{}'::jsonb)
+                        || jsonb_build_object('provision_phase', %s::text)
+                    WHERE id = %s
+                    """,
+                    (phase, str(workspace_id)),
+                )
+
+    def update_workspace_metadata(
+        self,
+        workspace_id: UUID,
+        *,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        locked: Optional[bool] = None,
+    ) -> None:
+        sets: list[str] = []
+        params: list[Any] = []
+        if name is not None:
+            sets.append("name = %s")
+            params.append(name)
+        if description is not None:
+            sets.append("description = %s")
+            params.append(description)
+        if locked is not None:
+            sets.append("locked = %s")
+            params.append(locked)
+        if not sets:
+            return
+        params.append(str(workspace_id))
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE compute_workspaces SET {', '.join(sets)} WHERE id = %s",
+                params,
+            )
+
+    def count_active_workspaces_for_owner(self, owner_id: UUID) -> int:
+        """Count non-terminated workspaces owned by a user (for quota enforcement)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS c
+                FROM compute_workspaces
+                WHERE owner_id = %s AND status <> 'terminated'
+                """,
+                (str(owner_id),),
+            )
+            row = cursor.fetchone()
+            return int(row["c"]) if row else 0
+
+    def delete_workspace_row(self, workspace_id: UUID) -> None:
+        """Hard-delete the workspace row (only for orphan cleanup)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM compute_workspaces WHERE id = %s",
+                (str(workspace_id),),
+            )
+
+    # =====================================================================
+    # Access control
+    # =====================================================================
+
+    def resolve_effective_access(
+        self, workspace_id: UUID, user_id: UUID
+    ) -> Optional[WorkspaceAccessLevel]:
+        """Return the caller's effective access level using the DB helper."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT resolve_workspace_access(%s, %s) AS access",
+                (str(user_id), str(workspace_id)),
+            )
+            row = cursor.fetchone()
+            if not row or row["access"] is None:
+                return None
+            return WorkspaceAccessLevel(row["access"])
+
+    def list_workspace_access_grants(
+        self, workspace_id: UUID
+    ) -> list[WorkspaceGroupAccess]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT cwa.group_id, g.name AS group_name, cwa.access_level,
+                       cwa.granted_at, cwa.granted_by
+                FROM compute_workspace_access cwa
+                JOIN groups g ON g.id = cwa.group_id
+                WHERE cwa.workspace_id = %s
+                ORDER BY g.name
+                """,
+                (str(workspace_id),),
+            )
+            return [
+                WorkspaceGroupAccess(
+                    group_id=r["group_id"],
+                    group_name=r["group_name"],
+                    access_level=WorkspaceAccessLevel(r["access_level"]),
+                    granted_at=r["granted_at"],
+                    granted_by=r["granted_by"],
+                )
+                for r in cursor.fetchall()
+            ]
+
+    def replace_workspace_access(
+        self,
+        workspace_id: UUID,
+        grants: list[WorkspaceGroupAccess],
+        *,
+        granted_by: UUID,
+    ) -> None:
+        """Replace the full set of per-workspace group grants atomically."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM compute_workspace_access WHERE workspace_id = %s",
+                (str(workspace_id),),
+            )
+            for grant in grants:
+                cursor.execute(
+                    """
+                    INSERT INTO compute_workspace_access
+                        (workspace_id, group_id, access_level, granted_by)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        str(workspace_id),
+                        str(grant.group_id),
+                        grant.access_level.value,
+                        str(granted_by),
+                    ),
+                )
+
+    # =====================================================================
+    # Audit
+    # =====================================================================
+
+    def log_audit(
+        self,
+        *,
+        action: str,
+        actor_id: Optional[UUID],
+        workspace_id: Optional[UUID] = None,
+        runtime_id: Optional[UUID] = None,
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO compute_audit_log
+                    (workspace_id, runtime_id, action, actor_id, details)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (
+                    str(workspace_id) if workspace_id else None,
+                    str(runtime_id) if runtime_id else None,
+                    action,
+                    str(actor_id) if actor_id else None,
+                    json.dumps(details or {}),
+                ),
+            )
+
+    # =====================================================================
+    # Read-only accessors for provisioner composition
+    # =====================================================================
+
+    def get_runtime(self, runtime_id: UUID) -> Optional[Runtime]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT r.*, u.display_name AS owner_name,
+                       (r.dockerfile IS NOT NULL) AS has_dockerfile,
+                       av.version_number AS active_version_number,
+                       av.image_tag       AS active_image_tag,
+                       (SELECT COUNT(*) FROM compute_builds b WHERE b.runtime_id = r.id) AS version_count
+                FROM compute_runtimes r
+                LEFT JOIN public.users u ON u.id = r.owner_id
+                LEFT JOIN compute_builds av ON av.id = r.active_version_id
+                WHERE r.id = %s
+                """,
+                (str(runtime_id),),
+            )
+            row = cursor.fetchone()
+            return _row_to_runtime(row) if row else None
+
+    def list_runtimes(self) -> list[Runtime]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT r.*, u.display_name AS owner_name,
+                       (r.dockerfile IS NOT NULL) AS has_dockerfile,
+                       av.version_number AS active_version_number,
+                       av.image_tag       AS active_image_tag,
+                       (SELECT COUNT(*) FROM compute_builds b WHERE b.runtime_id = r.id) AS version_count
+                FROM compute_runtimes r
+                LEFT JOIN public.users u ON u.id = r.owner_id
+                LEFT JOIN compute_builds av ON av.id = r.active_version_id
+                ORDER BY r.name
+                """
+            )
+            return [_row_to_runtime(r) for r in cursor.fetchall()]
+
+    def get_build(self, build_id: UUID) -> Optional[ComputeBuild]:
+        """Fetch a single build row. Shared between admin and user-facing
+        code paths — the provisioner resolves pinned runtime versions via
+        this method when launching a workspace."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM compute_builds WHERE id = %s",
+                (str(build_id),),
+            )
+            row = cursor.fetchone()
+            return _row_to_build(row) if row else None
+
+    def get_package(self, package_id: UUID) -> Optional[PackageBundle]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT p.*, u.display_name AS owner_name
+                FROM compute_packages p
+                LEFT JOIN public.users u ON u.id = p.owner_id
+                WHERE p.id = %s
+                """,
+                (str(package_id),),
+            )
+            row = cursor.fetchone()
+            return _row_to_package(row) if row else None
+
+    def get_git_repo(self, git_repo_id: UUID) -> Optional[GitRepo]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT g.*, u.display_name AS owner_name
+                FROM compute_git_repos g
+                LEFT JOIN public.users u ON u.id = g.owner_id
+                WHERE g.id = %s
+                """,
+                (str(git_repo_id),),
+            )
+            row = cursor.fetchone()
+            return _row_to_git_repo(row) if row else None
+
+    def get_template(self, template_id: UUID) -> Optional[Template]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT t.*,
+                       r.name AS runtime_name,
+                       p.name AS package_name,
+                       g.name AS git_repo_name,
+                       u.display_name AS owner_name
+                FROM compute_templates t
+                LEFT JOIN compute_runtimes r   ON r.id = t.runtime_id
+                LEFT JOIN compute_packages p   ON p.id = t.package_id
+                LEFT JOIN compute_git_repos g  ON g.id = t.git_repo_id
+                LEFT JOIN public.users u       ON u.id = t.owner_id
+                WHERE t.id = %s
+                """,
+                (str(template_id),),
+            )
+            row = cursor.fetchone()
+            return _row_to_template(row) if row else None
+
+    # =====================================================================
+    # Helpers
+    # =====================================================================
+
+    def _fetch_workspace(self, cursor, workspace_id) -> Optional[Workspace]:
+        """Fetch a workspace row with the standard JOINs."""
+        cursor.execute(
+            f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} WHERE w.id = %s",
+            (str(workspace_id),),
+        )
+        row = cursor.fetchone()
+        return _row_to_workspace(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# Row → model conversions (kept as module-level free functions so tests can
+# exercise them without spinning up a repository)
+# ---------------------------------------------------------------------------
+
+
+def _row_to_workspace(row: dict[str, Any]) -> Workspace:
+    annotations = row.get("annotations") or {}
+    if isinstance(annotations, str):
+        try:
+            annotations = json.loads(annotations)
+        except ValueError:
+            annotations = {}
+
+    init = None
+    raw_init = annotations.get("init_progress") if isinstance(annotations, dict) else None
+    if isinstance(raw_init, dict):
+        init = InitProgress(
+            total=int(raw_init.get("total") or 0),
+            completed=int(raw_init.get("completed") or 0),
+            current=raw_init.get("current"),
+        )
+
+    return Workspace(
+        id=row["id"],
+        slug=row["slug"],
+        name=row["name"],
+        description=row.get("description"),
+        status=WorkspaceStatus(row["status"]),
+        status_message=row.get("status_message"),
+        provision_phase=(annotations.get("provision_phase")
+                         if isinstance(annotations, dict) else None),
+        runtime_id=row["runtime_id"],
+        runtime_name=row.get("runtime_name"),
+        runtime_slug=row.get("runtime_slug"),
+        runtime_app_port=row.get("runtime_app_port"),
+        package_id=row.get("package_id"),
+        package_name=row.get("package_name"),
+        git_repo_id=row.get("git_repo_id"),
+        git_repo_name=row.get("git_repo_name"),
+        template_id=row.get("template_id"),
+        cpus=float(row["cpus"]),
+        memory_mb=int(row["memory_mb"]),
+        storage_gb=int(row["storage_gb"]),
+        namespace=row["namespace"],
+        ingress_host=row.get("ingress_host"),
+        workspace_url=(f"https://{row['ingress_host']}"
+                       if row.get("ingress_host") else None),
+        ssh_nodeport=row.get("ssh_nodeport"),
+        locked=bool(row["locked"]),
+        owner_id=row["owner_id"],
+        owner_name=row.get("owner_name"),
+        init_progress=init,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        ready_at=row.get("ready_at"),
+        last_started_at=row.get("last_started_at"),
+        last_stopped_at=row.get("last_stopped_at"),
+        terminated_at=row.get("terminated_at"),
+    )
+
+
+def _row_to_runtime(row: dict[str, Any]) -> Runtime:
+    return Runtime(
+        id=row["id"],
+        slug=row["slug"],
+        name=row["name"],
+        description=row.get("description"),
+        image=row["image"],
+        app_port=int(row["app_port"]),
+        source_type=ComputeRuntimeSourceType(row["source_type"]),
+        source_image=row.get("source_image"),
+        has_dockerfile=bool(row.get("has_dockerfile", False)),
+        status=ComputeRuntimeStatus(row["status"]),
+        owner_id=row.get("owner_id"),
+        owner_name=row.get("owner_name"),
+        active_version_id=row.get("active_version_id"),
+        active_version_number=row.get("active_version_number"),
+        active_image_tag=row.get("active_image_tag"),
+        version_count=int(row.get("version_count") or 0),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_package(row: dict[str, Any]) -> PackageBundle:
+    requirements = row.get("requirements") or []
+    if isinstance(requirements, str):
+        try:
+            requirements = json.loads(requirements)
+        except ValueError:
+            requirements = []
+    parsed = [PackageRequirement(**r) for r in requirements if isinstance(r, dict)]
+    return PackageBundle(
+        id=row["id"],
+        name=row["name"],
+        description=row.get("description"),
+        requirements=parsed,
+        owner_id=row.get("owner_id"),
+        owner_name=row.get("owner_name"),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_git_repo(row: dict[str, Any]) -> GitRepo:
+    return GitRepo(
+        id=row["id"],
+        name=row["name"],
+        url=row["url"],
+        branch=row["branch"],
+        credentials_secret_ref=row.get("credentials_secret_ref"),
+        owner_id=row.get("owner_id"),
+        owner_name=row.get("owner_name"),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_build(row: dict[str, Any]) -> ComputeBuild:
+    return ComputeBuild(
+        id=row["id"],
+        runtime_id=row["runtime_id"],
+        kaniko_job_name=row["kaniko_job_name"],
+        status=ComputeBuildStatus(row["status"]),
+        logs=row.get("logs"),
+        started_by=row.get("started_by"),
+        started_at=row["started_at"],
+        finished_at=row.get("finished_at"),
+        version_number=row.get("version_number"),
+        image_tag=row.get("image_tag"),
+        dockerfile=row.get("dockerfile"),
+        note=row.get("note"),
+        is_active=bool(row.get("is_active", False)),
+    )
+
+
+def _row_to_template(row: dict[str, Any]) -> Template:
+    return Template(
+        id=row["id"],
+        name=row["name"],
+        description=row.get("description"),
+        runtime_id=row["runtime_id"],
+        runtime_name=row.get("runtime_name"),
+        package_id=row.get("package_id"),
+        package_name=row.get("package_name"),
+        git_repo_id=row.get("git_repo_id"),
+        git_repo_name=row.get("git_repo_name"),
+        cpus=float(row["cpus"]),
+        memory_mb=int(row["memory_mb"]),
+        storage_gb=int(row["storage_gb"]),
+        owner_id=row.get("owner_id"),
+        owner_name=row.get("owner_name"),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+__all__ = [
+    "ComputeRepository",
+]

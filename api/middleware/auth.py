@@ -26,19 +26,11 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/ingestion": "ingestion",
     "/ingest": "ingestion",
     "/upload": "ingestion",
-    "/polars": "wrangling",
-    "/wrangling": "wrangling",
     "/query-history": "query_history",
     "/query": "query",
-    "/bi": "bi",
-    "/dashboards": "bi",
-    "/charts": "bi",
-    "/analytics": "bi",  # Analytics module uses BI permissions
-    "/collections": "bi",  # Collections module uses BI permissions
     "/logs": "logs",
     "/scheduler": "scheduler",
     "/jobs": "scheduler",
-    "/functions": "functions",
     "/gists": "gists",
     "/reactors": "reactors",
     "/config": "configurations",
@@ -50,6 +42,8 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/service-accounts": "user_management",
     "/event-hub": "event_hub",
     "/api-keys": "user_management",
+    "/workspaces": "workspaces",
+    "/compute": "compute",
 }
 
 
@@ -81,24 +75,8 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
     Returns:
         CurrentUser with limited permissions
     """
-    # Build permission matrix with only reader access to the specified module
-    permissions_dict = {
-        "catalog": AccessLevel.NONE,
-        "ingestion": AccessLevel.NONE,
-        "wrangling": AccessLevel.NONE,
-        "query": AccessLevel.NONE,
-        "bi": AccessLevel.NONE,
-        "logs": AccessLevel.NONE,
-        "scheduler": AccessLevel.NONE,
-        "configurations": AccessLevel.NONE,
-        "user_management": AccessLevel.NONE,
-        "shield": AccessLevel.NONE,
-    }
-
-    # Grant reader access to the module (if it's a standard module)
-    if module in permissions_dict:
-        permissions_dict[module] = AccessLevel.READER
-
+    # Reader access to the requested module only; every other module
+    # resolves to NONE (PermissionMatrix defaults absent keys to NONE).
     return CurrentUser(
         id=UUID("00000000-0000-0000-0000-000000000001"),
         supabase_id=None,
@@ -107,7 +85,7 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
         role=None,
         groups=[],
         is_super_admin=False,
-        effective_permissions=PermissionMatrix(**permissions_dict),
+        effective_permissions=PermissionMatrix({module: AccessLevel.READER}),
         is_service_account=False,
     )
 
@@ -161,10 +139,8 @@ PUBLIC_ENDPOINTS = {
     "/infrastructure/status",  # Status check is public (no auth required)
 }
 
-# Prefixes for public share links (analytics module)
-PUBLIC_SHARE_PREFIXES = [
-    "/analytics/share/",  # Public share link access
-]
+# Prefixes for public share links
+PUBLIC_SHARE_PREFIXES: list[str] = []
 
 # Prefixes that are public
 PUBLIC_PREFIXES = [
@@ -184,6 +160,12 @@ def is_public_endpoint(path: str) -> bool:
     for prefix in PUBLIC_SHARE_PREFIXES:
         if path.startswith(prefix):
             return True
+    # Per-workspace WebSocket endpoints (terminal, etc.) do their own
+    # first-message JWT auth and can't receive an Authorization header on
+    # the upgrade handshake from a browser — let them through the HTTP
+    # middleware. Pattern: /workspaces/<id>/ws/<anything>
+    if path.startswith("/workspaces/") and "/ws/" in path:
+        return True
     return False
 
 

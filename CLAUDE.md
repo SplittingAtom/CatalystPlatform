@@ -64,6 +64,19 @@ curl -s -X POST "$HURL/tickets/{id}/cost" \
 
 ## Architecture Overview
 
+### Deployment
+
+Catalyst runs on a **4-node k3s cluster** at `*.atom.splittingatom.io` (migrated from Docker Compose on 2026-04-16). All services run in the `catalyst` namespace; Traefik handles ingress with a Let's Encrypt wildcard cert. See `k3sdocs/` for full details.
+
+| Node | IP | Role |
+|------|-----|------|
+| compute1.atom.splittingatom.io | 192.168.1.80 | Server (control plane) |
+| compute2.atom.splittingatom.io | 192.168.1.81 | Agent |
+| compute3.atom.splittingatom.io | 192.168.1.82 | Agent |
+| compute4.atom.splittingatom.io | 192.168.1.83 | Agent |
+
+k3s v1.34.6+k3s1 on Ubuntu 24.04. Pre-installed: Longhorn (default StorageClass), Traefik, cert-manager, Rancher (`rancher.atom.splittingatom.io`), wildcard TLS for `*.atom.splittingatom.io`.
+
 ### Hybrid Rust + Python Architecture
 
 Catalyst uses a hybrid architecture with two data planes:
@@ -74,21 +87,25 @@ Catalyst uses a hybrid architecture with two data planes:
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              CLIENTS                                         │
 │         (UI, Python, DuckDB ADBC, BI Tools, External Services)              │
-└─────────────────────────────────────────────────────────────────────────────┘
-                    │                               │
-                    │ REST/HTTP                     │ gRPC/Flight
-                    ▼                               ▼
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       │ HTTPS
+                                       ▼
+                ┌─────────────────────────────────────────────┐
+                │   Traefik Ingress  *.atom.splittingatom.io   │
+                └────────┬───────────────┬───────────────┬─────┘
+                         │               │               │
+              catalyst.  │  catalyst-api.│  catalyst-flight.
+                         ▼               ▼               ▼
 ┌───────────────────────────────┐   ┌─────────────────────────────────────────┐
 │     PYTHON CONTROL PLANE      │   │         RUST DATA PLANE                 │
-│         FastAPI :8000         │   │      Arrow Flight :8816                 │
-│                               │   │                                         │
-│  • REST API (existing)        │   │  • DataFusion query engine              │
+│         FastAPI :8000         │   │  Arrow Flight :8816 (gRPC)              │
+│                               │   │  HTTP :8817                             │
+│  • REST API                   │   │  • DataFusion query engine              │
 │  • Auth (JWT, API keys)       │   │  • iceberg-rust catalog client          │
 │  • Config management          │   │  • Direct S3 Parquet reads              │
 │  • UI backend                 │   │  • Streaming query execution            │
 │  • Iceberg REST Catalog API   │◄──┤  • JWT validation                       │
 │    (/v1/catalyst/*)           │   │                                         │
-│  • Python Flight :8815        │   │                                         │
 └───────────────────────────────┘   └─────────────────────────────────────────┘
                     │                               │
         ┌───────────┴───────────┐                   │
@@ -97,39 +114,44 @@ Catalyst uses a hybrid architecture with two data planes:
 │ PostgreSQL    │     │ Supabase      │     │ MinIO S3      │
 │ Iceberg       │     │ PostgreSQL    │     │ Data Files    │
 │ Catalog       │     │ + GoTrue      │     │ (Parquet)     │
-│ (5432)        │     │ (5433 + 9999) │     │               │
+│ (in-cluster)  │     │ (in-cluster)  │     │ 192.168.1.5   │
 └───────────────┘     └───────────────┘     └───────────────┘
 ```
 
 ### Service Ports
 
+All ports are **in-cluster** (ClusterIP). External access is via Traefik ingress on 443 (or NodePort where noted).
+
 | Service | Port | Description |
 |---------|------|-------------|
 | **Python API** | 8000 | REST API, Iceberg REST Catalog |
-| **Python Flight** | 8815 | Arrow Flight (Python, backward compat) |
-| **Rust Flight** | 8816 | Arrow Flight (Rust, high-performance, gRPC) |
+| **Rust Flight** | 8816 | Arrow Flight gRPC (high-performance data plane) |
 | **Rust HTTP** | 8817 | HTTP REST API (browser access to Rust data plane) |
 | **UI** | 3000 | Next.js frontend |
-| **Supabase Auth** | 9999 | JWT authentication |
-| **Iceberg Catalog DB** | 5432 | PostgreSQL for Iceberg metadata |
-| **App DB** | 5433 | PostgreSQL for datalake data |
-| **Terminal** | 7681 (internal) | Browser-based shell with Claude CLI (proxied via API) |
+| **Supabase Auth** | 9999 | JWT authentication (GoTrue) — internal only; UI proxies through API |
+| **Shield** | 8818 | Data policy engine |
+| **Iceberg Catalog DB** | 5432 | PostgreSQL (service: `postgres`) |
+| **App DB** | 5432 | Supabase PostgreSQL (service: `supabase-db`) |
+| **Valkey** | 6379 | Redis-compatible cache |
+| **Terminal** | 7681 | ttyd + Claude CLI (proxied via API) |
+| **Prometheus** | 9090 | Internal; NodePort 30090 on 192.168.1.80 for external Grafana |
+| **Registry** | 5000 | NodePort 30500 — in-cluster container registry |
+
+> **Note:** The legacy Python Flight server (port 8815) is no longer deployed in k3s. The Rust Flight server is the sole Arrow Flight endpoint.
 
 **Database Architecture (Two Separate Databases):**
 
-| Database | Port | Purpose | Required |
-|----------|------|---------|----------|
-| **Iceberg Catalog DB** | 5432 | Apache Iceberg metadata (table definitions, snapshots, partitions) and Views module tables. | Optional (can use external) |
-| **Supabase App DB** | 5433 | ALL datalake and application data (see below). This is where Catalyst stores everything except raw data files. | Required |
-| **Supabase Auth** | 9999 | JWT authentication via GoTrue | Required |
+| Database | Service | Purpose | Required |
+|----------|---------|---------|----------|
+| **Iceberg Catalog DB** | `postgres:5432` | Apache Iceberg metadata (table definitions, snapshots, partitions) and Views module tables. | Optional (can use external) |
+| **Supabase App DB** | `supabase-db:5432` | ALL datalake and application data (see below). | Required |
+| **Supabase Auth** | `supabase-auth:9999` | JWT authentication via GoTrue | Required |
 
 **Supabase App DB stores:**
 - Storage: `storage_buckets` (S3 bucket configs with tier-based routing)
 - Configuration: `app_config`, `feature_flags`, `config_audit_log`
 - Authentication (GBAC): `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups`, `service_accounts`, `personal_api_keys`, `auth_audit_log`
-- BI/Insights: `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions`
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
-- Functions: `functions`, `function_versions`, `function_executions`, `function_group_access`
 - Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
 - Reactors: `reactors`, `workloads`
 
@@ -173,111 +195,174 @@ Catalog → Namespace → Table → Fields
 ```
 baseball.mlb_raw.batting      →  ingest raw data
 baseball.mlb_cleaned.batting  →  transform/validate
-baseball.mlb.batting          →  aggregated, ready for BI
+baseball.mlb.batting          →  aggregated, business-ready
 ```
 
 ## Project Structure
 
 ```
-/home/ansible/projects/catalyst/
+CatalystPlatform/
 ├── api/                     # FastAPI backend (see api/CLAUDE.md)
 │   ├── main.py              # Application entry point
-│   ├── middleware/          # Auth, metrics, permissions
+│   ├── middleware/          # Auth, metrics, permissions, timeout
 │   └── routes/              # API endpoints
-│       └── iceberg_rest.py  # Iceberg REST Catalog API
+│       ├── iceberg_rest.py  # Iceberg REST Catalog API
+│       ├── compute_admin.py # Compute module admin endpoints
+│       ├── compute_ws.py    # Compute WebSocket (logs, exec)
+│       └── workspaces.py    # Workspaces module
 ├── config/
 │   └── settings.py          # S3 and catalog configuration
 ├── core/                    # Business logic
 │   ├── catalog.py           # Iceberg catalog management
-│   ├── iceberg_rest_adapter.py  # REST Catalog adapter
+│   ├── iceberg_rest_adapter.py
 │   ├── query.py             # DuckDB query execution
-│   ├── polars_wrangling/    # Data transformation module
-│   └── *_repository.py      # Data access layers
-├── models/                  # Pydantic models
-│   └── iceberg_rest.py      # Iceberg REST API models
-├── tests/                   # Unit and integration tests
+│   ├── compute/             # k8s-backed compute provisioning
+│   │   ├── k8s_client.py    # Kubernetes API client
+│   │   ├── kaniko_builder.py # In-cluster image builds
+│   │   ├── provisioner.py   # Workspace provisioning
+│   │   └── reconciler.py    # State reconciliation
+│   └── *_repository.py
+├── models/                  # Pydantic models (compute.py, audit.py, ...)
+├── tests/
 ├── ui/                      # Next.js frontend (see ui/CLAUDE.md)
-│   ├── src/app/             # Pages and routes
-│   ├── src/components/      # React components
-│   ├── src/lib/             # API clients and utilities
-│   └── src/types/           # TypeScript types
-├── rust-flight/             # Rust Flight server (high-performance data plane)
-│   ├── Cargo.toml           # Rust dependencies
-│   ├── Dockerfile           # Container build
+│   ├── Dockerfile           # Standalone Next.js build
+│   ├── src/app/             # Pages (incl. /compute, /workspaces)
+│   ├── src/components/      # React components (incl. compute/, workspaces/)
+│   └── src/types/
+├── rust-flight/             # Rust Flight server (data plane)
+│   ├── Dockerfile
 │   └── src/
-│       ├── main.rs          # Entry point
-│       ├── config.rs        # Environment configuration
-│       ├── catalog/         # REST Catalog client
-│       ├── flight/          # Flight server + JWT auth
-│       ├── query/           # DataFusion query executor
-│       └── storage/         # S3 object store config
+├── shield/                  # Data policy engine (Go)
+│   └── Dockerfile
 ├── terminal/                # Terminal container working directory
-│   ├── CLAUDE.md            # Claude CLI context file (API docs, examples)
-│   ├── scripts/             # Pre-built helper scripts
-│   └── workspace/           # User working area
-├── docker/                  # Infrastructure (see docker/CLAUDE.md)
-├── docs/                    # Documentation
-│   ├── api-reference.md     # REST API endpoints
-│   ├── authentication.md    # Auth system details
-│   ├── configuration.md     # Config management
-│   └── ...
-├── docker-compose.yml       # Container orchestration
-├── .env                     # API environment (secrets - not in git)
-└── .env.example             # Template for .env
+├── docker/                  # Infrastructure
+│   ├── compute-runtimes/    # Workspace runtime images (claude-code,
+│   │                        #   code-server, jupyterlab, langflow, marimo, n8n)
+│   ├── postgres/init/       # Iceberg catalog init SQL (mounted as ConfigMap)
+│   ├── supabase/            # App DB init SQL + migrations (ConfigMap)
+│   └── terminal/            # Terminal container
+├── k8s/                     # ── Kubernetes manifests (see k3sdocs/) ──
+│   ├── Makefile             # Build & deploy automation
+│   ├── namespace.yaml
+│   ├── data/                # postgres, valkey, flight-rust
+│   ├── system/              # api, ui, supabase-*, shield, terminal,
+│   │                        #   scheduler-worker, compute-controller-rbac
+│   ├── frontend/            # ui
+│   ├── observability/       # prometheus, alertmanager, exporters
+│   ├── ingress/             # Traefik Ingress rules
+│   ├── registry/            # In-cluster container registry
+│   ├── configmaps/          # Prometheus + Alertmanager config
+│   └── secrets/             # Secret templates (real values not in git)
+├── k3sdocs/                 # k3s migration & operations documentation
+│   ├── overview.md          # Cluster architecture & decisions
+│   ├── architecture.md      # Service topology, resources, networking
+│   ├── deployment-guide.md  # Step-by-step deploy
+│   ├── operations.md        # Day-to-day runbook
+│   ├── troubleshooting.md
+│   ├── dockerfiles.md
+│   ├── environment-variables.md
+│   └── files-changed.md
+├── docs/                    # Product documentation
+├── Dockerfile               # Python API image (also used by scheduler-worker)
+├── ui/Dockerfile            # Next.js standalone UI image
+└── .env.example             # Template for .env (used for local dev only)
 ```
 
 ## Quick Start
 
-### 1. Start Infrastructure
+### Endpoints
+
+| Service | URL |
+|---------|-----|
+| UI | https://catalyst.atom.splittingatom.io |
+| API | https://catalyst-api.atom.splittingatom.io |
+| API Docs (Swagger) | https://catalyst-api.atom.splittingatom.io/docs |
+| Flight HTTP | https://catalyst-flight.atom.splittingatom.io |
+| Prometheus | http://192.168.1.80:30090 |
+| Rancher | https://rancher.atom.splittingatom.io |
+
+### Cluster Access
+
 ```bash
-cd /home/ansible/projects/catalyst
-docker compose up -d
+# SSH to the control plane node
+ssh claude@compute1.atom.splittingatom.io
+
+# All kubectl commands require sudo
+sudo kubectl get pods -n catalyst
+sudo kubectl logs -f deployment/api -n catalyst
+sudo kubectl rollout restart deployment/api -n catalyst
 ```
 
-### 2. Start the API Server
+### Deploying Code Changes
+
 ```bash
-POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2 > /tmp/api.log 2>&1 &
+# 1. Sync source to compute1
+rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
+  --exclude='__pycache__' --exclude='.env' \
+  ./ claude@compute1.atom.splittingatom.io:~/catalyst-src/
+
+# 2. On compute1, rebuild and push the relevant image, then roll it out:
+ssh claude@compute1.atom.splittingatom.io
+cd ~/catalyst-src
+
+# API (the scheduler-worker deployment shares this image)
+sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
+sudo docker push localhost:30500/catalyst/api:latest
+
+# ⚠️ The api and scheduler-worker deployments are pinned to an image DIGEST,
+# not :latest — `kubectl rollout restart` silently redeploys the OLD image.
+# Take the sha256 digest printed by `docker push` and set it explicitly
+# (container names: api → "api", scheduler-worker → "worker"):
+NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
+sudo kubectl set image deployment/api api=$NEW -n catalyst
+sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
+sudo kubectl rollout status deployment/api -n catalyst
+
+# UI uses :latest with imagePullPolicy Always, so a restart is enough.
+# UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md):
+sudo kubectl rollout restart deployment/ui -n catalyst
+
+# Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),
+# terminal (-f docker/terminal/Dockerfile)
 ```
 
-**Notes**:
-- `POLARS_RTCOMPAT=1` required for CPU compatibility on some systems
+For deploying from scratch, see [k3sdocs/deployment-guide.md](k3sdocs/deployment-guide.md). For day-to-day operations (logs, exec, scaling, backups), see [k3sdocs/operations.md](k3sdocs/operations.md).
 
-### 3. Start the UI Development Server
+### Local Development
+
+For iterating on backend code without a cluster round-trip, run the API and UI directly against the in-cluster databases (requires VPN/LAN access and an entry in `.env`):
+
 ```bash
+POLARS_RTCOMPAT=1 python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload > /tmp/api.log 2>&1 &
 cd ui && npm run dev > /tmp/ui.log 2>&1 &
 ```
 
-### Access Points
-- **UI**: http://192.168.1.18:3000
-- **API**: http://192.168.1.18:8000
-- **API Docs**: http://192.168.1.18:8000/docs (Swagger UI)
-- **Python Flight**: grpc://192.168.1.18:8815
-- **Rust Flight**: grpc://192.168.1.18:8816
+Local UI: http://localhost:3000 — Local API: http://localhost:8000
 
-### AI Test Account
-When testing Catalyst features that require authentication, use:
-- **Email**: `claude@splittingatom.com`
-- **Password**: `catalyst123`
+### Accounts
 
-This account is for AI/automated testing purposes only.
+| Account | Email | Password | Role |
+|---------|-------|----------|------|
+| Admin | admin@splittingatom.com | Catalyst123 | super_admin |
+| AI Test | claude@splittingatom.com | catalyst123 | user |
 
-### Admin Account
-- **Email**: `admin@splittingatom.com`
-- **Password**: `Catalyst123`
+The `claude@splittingatom.com` account is for AI/automated testing only.
 
 ## Technology Stack
 
 | Layer | Technologies |
 |-------|-------------|
-| **Frontend** | Next.js 15, React 19, shadcn/ui, Tailwind, CodeMirror 6, ECharts |
+| **Orchestration** | k3s (Kubernetes), Traefik ingress, cert-manager, Longhorn storage, Rancher |
+| **Frontend** | Next.js 15 (standalone build), React 19, shadcn/ui, Tailwind, CodeMirror 6, ECharts |
 | **Backend (Python)** | FastAPI, PyIceberg, DuckDB, Polars, PyArrow, Arrow Flight |
 | **Backend (Rust)** | Arrow Flight, DataFusion, iceberg-rust, tokio, tonic |
-| **Data Storage** | MinIO (S3-compatible) for Parquet files. Bucket configs in `storage_buckets` table. |
-| **Iceberg Catalog** | PostgreSQL (port 5432) - Iceberg metadata only |
-| **App Database** | Supabase PostgreSQL (port 5433) - All datalake/app data including S3 bucket configs |
-| **Auth** | Supabase GoTrue (port 9999), JWT, API keys |
+| **Data Storage** | MinIO at 192.168.1.5 (S3-compatible, external) for Parquet files. Bucket configs in `storage_buckets` table. |
+| **Iceberg Catalog** | PostgreSQL 16 (in-cluster, service `postgres:5432`) — Iceberg metadata only |
+| **App Database** | Supabase PostgreSQL 15 (in-cluster, service `supabase-db:5432`) — All datalake/app data |
+| **Auth** | Supabase GoTrue (in-cluster, service `supabase-auth:9999`), JWT, API keys |
+| **Compute / Workspaces** | Kubernetes-native provisioning via `core/compute/` (k8s_client, kaniko_builder) |
 | **Terminal** | xterm.js, ttyd 1.7.7, Claude CLI, Debian bookworm-slim container |
-| **Monitoring** | Prometheus, Grafana, Node Exporter |
+| **Monitoring** | Prometheus (in-cluster, NodePort 30090), Alertmanager, Node Exporter (DaemonSet), external Grafana |
 
 ## Iceberg REST Catalog API
 
@@ -360,9 +445,22 @@ All data endpoints return JSON with columnar data:
 
 ## Documentation
 
+### k3s Cluster
+| Document | Description |
+|----------|-------------|
+| [k3sdocs/overview.md](k3sdocs/overview.md) | Cluster nodes, migration scope, key decisions |
+| [k3sdocs/architecture.md](k3sdocs/architecture.md) | Service topology, resource allocation, networking, secrets |
+| [k3sdocs/deployment-guide.md](k3sdocs/deployment-guide.md) | Step-by-step deploy from scratch |
+| [k3sdocs/operations.md](k3sdocs/operations.md) | Day-to-day runbook (logs, restarts, backups, secret rotation) |
+| [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md) | Known issues and fixes encountered during the migration |
+| [k3sdocs/dockerfiles.md](k3sdocs/dockerfiles.md) | API + UI Dockerfile details and required build args |
+| [k3sdocs/environment-variables.md](k3sdocs/environment-variables.md) | Env var mapping from Docker Compose to k8s |
+
+### Application
 | Document | Description |
 |----------|-------------|
 | [docs/iceberg.md](docs/iceberg.md) | Apache Iceberg features: partitioning, time travel, schema evolution |
+| [docs/iceberg-table-discovery.md](docs/iceberg-table-discovery.md) | Scan S3 buckets for existing Iceberg tables and adopt them into the catalog |
 | [docs/api-reference.md](docs/api-reference.md) | REST API endpoints |
 | [docs/architecture.md](docs/architecture.md) | System architecture overview |
 | [docs/databases.md](docs/databases.md) | PostgreSQL database architecture and monitoring |
@@ -372,12 +470,10 @@ All data endpoints return JSON with columnar data:
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
 | [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |
-| [docs/wrangling.md](docs/wrangling.md) | Polars transformation operations |
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
-| [docs/functions.md](docs/functions.md) | Python functions and playground mode |
+| [docs/workspaces.md](docs/workspaces.md) | Kubernetes-backed developer workspaces (JupyterLab, code-server, Marimo, Langflow, Claude Code) |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
-| [docs/bi.md](docs/bi.md) | Insights dashboards and charts |
 | [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |
 | [docs/event-hub.md](docs/event-hub.md) | Event Hub real-time event publishing (Valkey Streams) |
 | [docs/event-hub-agent-development.md](docs/event-hub-agent-development.md) | Event Hub AI agent development guide |
@@ -392,58 +488,56 @@ All data endpoints return JSON with columnar data:
 
 ## Logs
 
-- **API Logs**: `/tmp/api.log` - `tail -f /tmp/api.log`
-- **UI Logs**: `/tmp/ui.log` - `tail -f /tmp/ui.log`
-- Or use the Logs tab in the UI
-
-## Multi-Agent Coordination
-
-When multiple Claude Code agents work on Catalyst simultaneously, use the coordination system to avoid conflicts.
-
-### Before Restarting Services
+All service logs are pulled from Kubernetes:
 
 ```bash
-# Option 1: Use coordinated restart script (recommended)
-./scripts/restart-api.sh "reason for restart"
+# Follow logs for a service
+sudo kubectl logs -f deployment/api -n catalyst
+sudo kubectl logs -f deployment/ui -n catalyst
+sudo kubectl logs -f deployment/flight-rust -n catalyst
+sudo kubectl logs -f deployment/shield -n catalyst
+sudo kubectl logs -f deployment/scheduler-worker -n catalyst
 
-# Option 2: Manual coordination
-./scripts/coord.sh restart api "updating auth middleware"
-# ... restart the service ...
-./scripts/coord.sh ready api
+# StatefulSets (use pod name, not deployment)
+sudo kubectl logs -f postgres-0 -n catalyst
+sudo kubectl logs -f supabase-db-0 -n catalyst
+
+# Last N lines
+sudo kubectl logs deployment/api -n catalyst --tail=200
+
+# Previous (crashed) container
+sudo kubectl logs <pod-name> -n catalyst --previous
 ```
 
-### Before API-Dependent Operations
+The UI also exposes a Logs tab that aggregates these via the API.
+
+## Cluster Operations
+
+Common commands when working against the live cluster:
 
 ```bash
-# Check if another agent is restarting the API
-./scripts/coord.sh status api
+# What's running
+sudo kubectl get pods -n catalyst
+sudo kubectl get pods -n catalyst -o wide   # show node placement
 
-# Or wait for API to be ready
-./scripts/coord.sh wait api
+# Restart a service after pushing a new image
+sudo kubectl rollout restart deployment/<name> -n catalyst
+sudo kubectl rollout status  deployment/<name> -n catalyst
+
+# Exec into a pod
+sudo kubectl exec -it deployment/api  -n catalyst -- /bin/bash
+sudo kubectl exec -it postgres-0      -n catalyst -- psql -U catalyst -d iceberg_catalog
+sudo kubectl exec -it supabase-db-0   -n catalyst -- psql -U supabase  -d supabase
+
+# Inspect events / failures
+sudo kubectl describe pod <pod-name> -n catalyst
+sudo kubectl get events -n catalyst --sort-by=.lastTimestamp | tail -20
 ```
 
-### Coordination Commands
+Deployment names: `api`, `ui`, `flight-rust`, `shield`, `terminal`, `scheduler-worker`, `supabase-auth`, `alertmanager`, `registry`, `postgres-exporter-catalog`, `postgres-exporter-app`. StatefulSets: `postgres`, `supabase-db`, `valkey`, `prometheus`. DaemonSet: `node-exporter`.
 
-| Command | Description |
-|---------|-------------|
-| `./scripts/coord.sh restart <svc> "reason"` | Announce service restart |
-| `./scripts/coord.sh ready <svc>` | Mark service as ready |
-| `./scripts/coord.sh status <svc>` | Check service status |
-| `./scripts/coord.sh wait <svc>` | Wait for service to be ready |
-| `./scripts/coord.sh list` | List all service statuses |
+For full operational guidance (image rebuilds, secret rotation, backups, restores, ConfigMap updates), see [k3sdocs/operations.md](k3sdocs/operations.md). For known issues and fixes, see [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md).
 
-Services: `api`, `rust`, `db`, `ui`
+### Coordinating with Other Agents
 
-### Port Isolation for Parallel Work
-
-Run separate API instances to avoid conflicts:
-
-```bash
-# Agent working on backend (uses :8000)
-./scripts/restart-api.sh "backend changes" 8000
-
-# Agent working on frontend (stable API on :8001)
-./scripts/restart-api.sh "stable for UI testing" 8001
-```
-
-Status files are stored in `.coordination/` (gitignored).
+When multiple Claude agents are working on Catalyst, restarting a shared deployment will affect everyone. Be explicit in commit messages and Hadron notes about what you're rolling out, and prefer `kubectl rollout status` to confirm the new pod is healthy before moving on. The legacy `scripts/coord.sh` and `scripts/restart-api.sh` were designed for the single-host Docker Compose setup and are not used in the k3s deployment.

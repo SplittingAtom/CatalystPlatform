@@ -143,19 +143,6 @@ test.describe('Page Error Audit', () => {
       await takeScreenshot(page, '02-ingestion-tab')
     }
 
-    // Wrangling tab
-    console.log('\n--- Testing Wrangling Tab ---')
-    await rateLimitDelay(page)
-    const wranglingTab = page.locator('button:has-text("Wrangling"), [role="tab"]:has-text("Wrangling")')
-    if (await wranglingTab.isVisible().catch(() => false)) {
-      await wranglingTab.click()
-      await waitForPageStable(page)
-      await takeScreenshot(page, '03-wrangling-tab')
-      console.log('Wrangling tab loaded')
-    } else {
-      console.log('Wrangling tab not found')
-    }
-
     // Query tab
     console.log('\n--- Testing Query Tab ---')
     await rateLimitDelay(page)
@@ -167,32 +154,6 @@ test.describe('Page Error Audit', () => {
       console.log('Query tab loaded')
     } else {
       console.log('Query tab not found')
-    }
-
-    // Insights tab
-    console.log('\n--- Testing Insights Tab ---')
-    await rateLimitDelay(page)
-    const insightsTab = page.locator('button:has-text("Insights"), [role="tab"]:has-text("Insights")')
-    if (await insightsTab.isVisible().catch(() => false)) {
-      await insightsTab.click()
-      await waitForPageStable(page)
-      await takeScreenshot(page, '05-insights-tab')
-      console.log('Insights tab loaded')
-    } else {
-      console.log('Insights tab not found')
-    }
-
-    // Functions tab
-    console.log('\n--- Testing Functions Tab ---')
-    await rateLimitDelay(page)
-    const functionsTab = page.locator('button:has-text("Functions"), [role="tab"]:has-text("Functions")')
-    if (await functionsTab.isVisible().catch(() => false)) {
-      await functionsTab.click()
-      await waitForPageStable(page)
-      await takeScreenshot(page, '06-functions-tab')
-      console.log('Functions tab loaded')
-    } else {
-      console.log('Functions tab not found')
     }
 
     // Catalog (header button)
@@ -250,14 +211,6 @@ test.describe('Page Error Audit', () => {
     await waitForPageStable(page)
     await takeScreenshot(page, '12-infrastructure')
     console.log('Infrastructure page loaded')
-
-    // Domains page
-    console.log('\n--- Testing Domains Page ---')
-    await rateLimitDelay(page)
-    await page.goto('/domains')
-    await waitForPageStable(page)
-    await takeScreenshot(page, '13-domains')
-    console.log('Domains page loaded')
 
     // Scheduler page
     console.log('\n--- Testing Scheduler Page ---')

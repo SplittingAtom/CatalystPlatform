@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Loader2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -44,8 +45,9 @@ import {
   deleteUser,
   listRoles,
   listGroups,
+  adminSetUserPassword,
 } from "@/lib/api";
-import type { UserSummary, Role, GroupSummary } from "@/types/auth";
+import { PASSWORD_MIN_LENGTH, type UserSummary, type Role, type GroupSummary } from "@/types/auth";
 
 export function UsersTab() {
   const [users, setUsers] = useState<UserSummary[]>([]);
@@ -63,6 +65,47 @@ export function UsersTab() {
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Password reset dialog state
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
+  const [passwordTarget, setPasswordTarget] = useState<UserSummary | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+
+  const openPasswordDialog = (user: UserSummary) => {
+    setPasswordTarget(user);
+    setNewPassword("");
+    setConfirmPassword("");
+    setPasswordError(null);
+    setPasswordSuccess(null);
+    setPasswordDialogOpen(true);
+  };
+
+  const handleSetPassword = async () => {
+    if (!passwordTarget) return;
+    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+      setPasswordError(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("Passwords do not match.");
+      return;
+    }
+    setPasswordSaving(true);
+    setPasswordError(null);
+    const result = await adminSetUserPassword(passwordTarget.id, newPassword);
+    setPasswordSaving(false);
+    if (result.error) {
+      setPasswordError(result.error);
+      return;
+    }
+    setPasswordSuccess(`Password updated for ${passwordTarget.email}.`);
+    setNewPassword("");
+    setConfirmPassword("");
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -139,9 +182,14 @@ export function UsersTab() {
   };
 
   const handleDelete = async (userId: string) => {
-    if (!confirm("Are you sure you want to delete this user?")) return;
+    if (
+      !confirm(
+        "Permanently delete this user? This removes the Catalyst record and the linked Supabase identity. This cannot be undone.",
+      )
+    )
+      return;
     try {
-      await deleteUser(userId);
+      await deleteUser(userId, { hard: true });
       loadData();
     } catch {
       setError("Failed to delete user");
@@ -226,6 +274,10 @@ export function UsersTab() {
                       <DropdownMenuItem onClick={() => openEditDialog(user)}>
                         <Pencil className="h-4 w-4 mr-2" />
                         Edit
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => openPasswordDialog(user)}>
+                        <KeyRound className="h-4 w-4 mr-2" />
+                        Set Password
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onClick={() => handleDelete(user.id)}
@@ -342,6 +394,66 @@ export function UsersTab() {
             <Button onClick={handleSave} disabled={saving || (!editingUser && !formData.email)}>
               {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               {editingUser ? "Save Changes" : "Create User"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={passwordDialogOpen} onOpenChange={setPasswordDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Set Password</DialogTitle>
+            <DialogDescription>
+              {passwordTarget ? (
+                <>
+                  Reset the password for{" "}
+                  <span className="font-mono">{passwordTarget.email}</span>.
+                  The user will need to sign in again with the new password.
+                </>
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            {passwordError && (
+              <Alert variant="destructive">
+                <AlertDescription>{passwordError}</AlertDescription>
+              </Alert>
+            )}
+            {passwordSuccess && (
+              <Alert>
+                <AlertDescription>{passwordSuccess}</AlertDescription>
+              </Alert>
+            )}
+            <div className="space-y-2">
+              <Label htmlFor="admin-new-password">New password</Label>
+              <PasswordInput
+                id="admin-new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="admin-confirm-password">Confirm password</Label>
+              <PasswordInput
+                id="admin-confirm-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                autoComplete="new-password"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPasswordDialogOpen(false)}>
+              Close
+            </Button>
+            <Button
+              onClick={handleSetPassword}
+              disabled={passwordSaving || !newPassword || !confirmPassword}
+            >
+              {passwordSaving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Update Password
             </Button>
           </DialogFooter>
         </DialogContent>

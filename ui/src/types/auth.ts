@@ -2,21 +2,29 @@
  * Authentication and RBAC types for Catalyst AI Datalake
  */
 
-// Module types that can be protected
-export type Module =
-  | "catalog"
-  | "ingestion"
-  | "wrangling"
-  | "query"
-  | "bi"
-  | "logs"
-  | "scheduler"
-  | "configurations"
-  | "user_management"
-  | "shield";
+// Module keys are dynamic — the backend module registry (GET /modules) is
+// the source of truth. See ModuleInfo below.
+export type Module = string;
+
+// A module registered in the backend registry
+export interface ModuleInfo {
+  key: string;
+  display_name: string;
+  description: string | null;
+  actions: string[];
+  is_protected: boolean;
+}
+
+export interface ModuleListResponse {
+  modules: ModuleInfo[];
+  total: number;
+}
 
 // Access levels for permissions
 export type AccessLevel = "none" | "reader" | "contributor";
+
+// Password policy — must match PASSWORD_MIN_LENGTH in models/auth.py
+export const PASSWORD_MIN_LENGTH = 12;
 
 // Permission for a single module
 export interface Permission {
@@ -24,19 +32,9 @@ export interface Permission {
   access: AccessLevel;
 }
 
-// Complete permission matrix for all modules
-export interface PermissionMatrix {
-  catalog: AccessLevel;
-  ingestion: AccessLevel;
-  wrangling: AccessLevel;
-  query: AccessLevel;
-  bi: AccessLevel;
-  logs: AccessLevel;
-  scheduler: AccessLevel;
-  configurations: AccessLevel;
-  user_management: AccessLevel;
-  shield: AccessLevel;
-}
+// Effective access levels keyed by module. Modules absent from the object
+// resolve to "none" (see hasAccess).
+export type PermissionMatrix = Record<string, AccessLevel>;
 
 // Role with permissions
 export interface Role {
@@ -251,7 +249,7 @@ export function hasAccess(
     contributor: 2,
   };
 
-  const userAccess = permissions[module];
+  const userAccess = permissions[module] ?? "none";
   return accessOrder[userAccess] >= accessOrder[required];
 }
 
@@ -267,14 +265,14 @@ export function canWrite(permissions: PermissionMatrix | null, module: Module): 
 export const ANONYMOUS_PERMISSIONS: PermissionMatrix = {
   catalog: "contributor",
   ingestion: "contributor",
-  wrangling: "contributor",
   query: "contributor",
-  bi: "contributor",
   logs: "contributor",
   scheduler: "contributor",
   configurations: "contributor",
   user_management: "contributor",
   shield: "contributor",
+  workspaces: "contributor",
+  compute: "contributor",
 };
 
 // Default anonymous user

@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 class JobType(str, Enum):
     """Types of scheduled jobs."""
 
-    PIPELINE = "pipeline"
     INGESTION = "ingestion"
     QUERY = "query"
     SCRIPT = "script"

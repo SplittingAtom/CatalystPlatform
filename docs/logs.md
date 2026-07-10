@@ -72,7 +72,6 @@ Each workload entry contains:
 ### Tracked Modules
 - **Ingestion** - File uploads, CSV/JSON/Parquet ingestion, bulk imports
 - **Query** - SQL queries, table queries
-- **Wrangling** - Session starts, save operations
 
 ## API Endpoints
 

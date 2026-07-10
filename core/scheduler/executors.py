@@ -2,7 +2,6 @@
 
 This module provides executors for different job types:
 - Query: Execute SQL queries via DuckDB
-- Pipeline: Execute Polars wrangling pipelines
 - Ingestion: Ingest data from external sources
 - Script: Execute Python or SQL scripts (sandboxed)
 """
@@ -153,8 +152,6 @@ def execute_job_by_type(job: Job) -> JobExecutionResult:
     try:
         if job.job_type == JobType.QUERY:
             result = execute_query_job(job)
-        elif job.job_type == JobType.PIPELINE:
-            result = execute_pipeline_job(job)
         elif job.job_type == JobType.INGESTION:
             result = execute_ingestion_job(job)
         elif job.job_type == JobType.SCRIPT:
@@ -217,70 +214,6 @@ def execute_query_job(job: Job) -> JobExecutionResult:
         output["target_table"] = target_table
 
     logger.info(f"Query job {job.id} completed: {row_count} rows")
-    return JobExecutionResult(success=True, output=output)
-
-
-def execute_pipeline_job(job: Job) -> JobExecutionResult:
-    """Execute a wrangling pipeline job.
-
-    Config fields:
-        - source_table: Source table to read from (required)
-        - operations: List of operation definitions (required)
-        - target_table: Optional table to write results to
-
-    Returns:
-        JobExecutionResult with row count and operation count
-    """
-    import polars as pl
-
-    from core.catalog import Catalog
-    from core.polars_wrangling.executor import PolarsExecutor
-    from models.wrangling import Operation
-
-    config = job.config
-    source_table = config.get("source_table")
-    operations_data = config.get("operations", [])
-    target_table = config.get("target_table")
-
-    if not source_table:
-        raise JobExecutionError("Pipeline job requires 'source_table' in config")
-
-    if not operations_data:
-        raise JobExecutionError("Pipeline job requires 'operations' in config")
-
-    logger.info(f"Executing pipeline job {job.id}: {job.name}")
-    logger.debug(f"Source: {source_table}, Operations: {len(operations_data)}")
-
-    catalog = Catalog()
-
-    # Load source data
-    def load_table(table_id: str) -> pl.DataFrame:
-        iceberg_table = catalog.get_table(table_id)
-        arrow_table = iceberg_table.scan().to_arrow()
-        return pl.from_arrow(arrow_table)
-
-    source_df = load_table(source_table)
-
-    # Parse operations
-    operations = [Operation(**op) for op in operations_data]
-
-    # Execute pipeline
-    executor = PolarsExecutor(table_loader=load_table)
-    result_df = executor.execute_pipeline(source_df, operations)
-
-    output: dict[str, Any] = {
-        "rows_processed": len(result_df),
-        "columns": result_df.columns,
-        "operations_applied": len([op for op in operations if op.enabled]),
-    }
-
-    # Optional: Write results to target table
-    if target_table:
-        result_arrow = result_df.to_arrow()
-        _write_results_to_table(catalog, result_arrow, target_table, config)
-        output["target_table"] = target_table
-
-    logger.info(f"Pipeline job {job.id} completed: {len(result_df)} rows")
     return JobExecutionResult(success=True, output=output)
 
 

@@ -7,16 +7,18 @@ from pydantic import ValidationError
 
 from models.auth import (
     MAX_PERSONAL_KEYS_PER_USER,
+    PASSWORD_MIN_LENGTH,
     PERSONAL_KEY_MAX_EXPIRATION_DAYS,
     AccessLevel,
+    ChangePasswordRequest,
     CurrentUser,
     GroupCreate,
     GroupUpdate,
-    Module,
     Permission,
     PermissionMatrix,
     RoleCreate,
     RoleUpdate,
+    SetPasswordRequest,
     UserApiKeyCreate,
     UserCreate,
     UserUpdate,
@@ -69,36 +71,42 @@ class TestAccessLevel:
 class TestPermissionMatrix:
     def test_default_values_are_none(self):
         matrix = PermissionMatrix()
-        for module in Module:
+        for module in ("catalog", "query", "anything_else"):
             assert matrix.get(module) == AccessLevel.NONE
 
     def test_get_returns_correct_level(self):
-        matrix = PermissionMatrix(catalog=AccessLevel.CONTRIBUTOR)
-        assert matrix.get(Module.CATALOG) == AccessLevel.CONTRIBUTOR
-        assert matrix.get(Module.QUERY) == AccessLevel.NONE
+        matrix = PermissionMatrix({"catalog": AccessLevel.CONTRIBUTOR})
+        assert matrix.get("catalog") == AccessLevel.CONTRIBUTOR
+        assert matrix.get("query") == AccessLevel.NONE
 
     def test_has_access_true(self):
-        matrix = PermissionMatrix(catalog=AccessLevel.CONTRIBUTOR)
-        assert matrix.has_access(Module.CATALOG, AccessLevel.READER) is True
-        assert matrix.has_access(Module.CATALOG, AccessLevel.CONTRIBUTOR) is True
+        matrix = PermissionMatrix({"catalog": AccessLevel.CONTRIBUTOR})
+        assert matrix.has_access("catalog", AccessLevel.READER) is True
+        assert matrix.has_access("catalog", AccessLevel.CONTRIBUTOR) is True
 
     def test_has_access_false(self):
-        matrix = PermissionMatrix(catalog=AccessLevel.READER)
-        assert matrix.has_access(Module.CATALOG, AccessLevel.CONTRIBUTOR) is False
+        matrix = PermissionMatrix({"catalog": AccessLevel.READER})
+        assert matrix.has_access("catalog", AccessLevel.CONTRIBUTOR) is False
 
     def test_has_access_none(self):
         matrix = PermissionMatrix()
-        assert matrix.has_access(Module.CATALOG, AccessLevel.READER) is False
+        assert matrix.has_access("catalog", AccessLevel.READER) is False
 
     def test_mixed_levels(self):
         matrix = PermissionMatrix(
-            catalog=AccessLevel.CONTRIBUTOR,
-            query=AccessLevel.READER,
-            bi=AccessLevel.NONE,
+            {
+                "catalog": AccessLevel.CONTRIBUTOR,
+                "query": AccessLevel.READER,
+                "logs": AccessLevel.NONE,
+            }
         )
-        assert matrix.catalog == AccessLevel.CONTRIBUTOR
-        assert matrix.query == AccessLevel.READER
-        assert matrix.bi == AccessLevel.NONE
+        assert matrix.get("catalog") == AccessLevel.CONTRIBUTOR
+        assert matrix.get("query") == AccessLevel.READER
+        assert matrix.get("logs") == AccessLevel.NONE
+
+    def test_serializes_to_flat_object(self):
+        matrix = PermissionMatrix({"catalog": AccessLevel.READER})
+        assert matrix.model_dump() == {"catalog": AccessLevel.READER}
 
 
 # ===========================================================================
@@ -160,7 +168,7 @@ class TestRoleCreate:
             RoleCreate(name="x" * 101)
 
     def test_with_permissions(self):
-        perms = [Permission(module=Module.CATALOG, access=AccessLevel.READER)]
+        perms = [Permission(module="catalog", access=AccessLevel.READER)]
         role = RoleCreate(name="Reader", permissions=perms)
         assert len(role.permissions) == 1
 
@@ -236,7 +244,7 @@ class TestGroupCreate:
 
     def test_with_role_and_permissions(self):
         uid = UUID("33333333-3333-3333-3333-333333333333")
-        perms = [Permission(module=Module.CATALOG, access=AccessLevel.READER)]
+        perms = [Permission(module="catalog", access=AccessLevel.READER)]
         group = GroupCreate(name="Team", role_id=uid, permissions=perms)
         assert group.role_id == uid
         assert len(group.permissions) == 1
@@ -292,3 +300,48 @@ class TestUserApiKeyCreate:
     def test_name_validation_pattern(self):
         key = UserApiKeyCreate(name="My Key-1_test")
         assert key.name == "My Key-1_test"
+
+
+# ===========================================================================
+# TestPasswordPolicy
+# ===========================================================================
+
+
+class TestPasswordPolicy:
+    def test_min_length_constant(self):
+        assert PASSWORD_MIN_LENGTH == 12
+
+    def test_set_password_accepts_min_length(self):
+        req = SetPasswordRequest(password="a" * PASSWORD_MIN_LENGTH)
+        assert req.password == "a" * PASSWORD_MIN_LENGTH
+
+    def test_set_password_rejects_below_min_length(self):
+        with pytest.raises(ValidationError):
+            SetPasswordRequest(password="a" * (PASSWORD_MIN_LENGTH - 1))
+
+    def test_set_password_rejects_legacy_six_char(self):
+        with pytest.raises(ValidationError):
+            SetPasswordRequest(password="abc123")
+
+    def test_change_password_accepts_min_length_new_password(self):
+        req = ChangePasswordRequest(
+            current_password="x",
+            new_password="b" * PASSWORD_MIN_LENGTH,
+        )
+        assert req.new_password == "b" * PASSWORD_MIN_LENGTH
+
+    def test_change_password_rejects_short_new_password(self):
+        with pytest.raises(ValidationError):
+            ChangePasswordRequest(
+                current_password="x",
+                new_password="b" * (PASSWORD_MIN_LENGTH - 1),
+            )
+
+    def test_change_password_current_password_not_length_checked(self):
+        # Grace path: users with legacy short passwords must be able to
+        # submit them as current_password when upgrading to a longer one.
+        req = ChangePasswordRequest(
+            current_password="abc123",
+            new_password="c" * PASSWORD_MIN_LENGTH,
+        )
+        assert req.current_password == "abc123"

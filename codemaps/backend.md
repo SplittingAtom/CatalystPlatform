@@ -5,27 +5,22 @@
 
 ---
 
-## API Routes (38 modules)
+## API Routes (33 modules)
 
 | File | Prefix | Key Endpoints |
 |------|--------|---------------|
-| `analytics.py` | `/analytics` | Cache stats, share links, CSV/Excel export |
 | `api_keys.py` | `/api-keys` | Personal API key CRUD |
 | `audit.py` | `/audit` | Audit trail, resource/user/error logs |
 | `auth.py` | `/auth` | Login, refresh, logout, current user, permissions |
-| `bi.py` | `/bi` | Dashboard/chart CRUD, execute, preview, filters |
 | `catalog_health.py` | `/catalog/health` | Health checks, issue tracking, repair |
-| `collections.py` | `/collections` | Collection hierarchy, dashboard membership |
 | `config.py` | `/config` | S3 config, Postgres status |
 | `config_backup.py` | `/config/catalog-backup` | Catalog backup/restore |
 | `config_v2.py` | `/config/v2` | Config CRUD, feature flags, audit log |
 | `data.py` | `/data` | Table data GET/POST, schema, column stats |
 | `data_policies.py` | `/data-policies` | Policy CRUD, cache invalidation |
 | `databases.py` | `/databases` | DB status, backup/restore |
-| `domains.py` | `/api/domains` | Domain/entity CRUD, relationships |
 | `endpoint_security.py` | `/endpoint-security` | Per-module auth mode config |
 | `event_hub.py` | `/event-hub` | Health, publish, read, subscriptions, SSE |
-| `functions.py` | `/functions` | Function CRUD, playground, invoke |
 | `fusion.py` | `/api/fusion` | Fusion table CRUD, compaction |
 | `gists.py` | `/gists` | Code snippet CRUD, stars, versions |
 | `groups.py` | `/groups` | Group CRUD, member management |
@@ -35,7 +30,6 @@
 | `ingestion.py` | `/ingest` | CSV/JSON/Parquet/bulk/API ingest |
 | `metrics.py` | *(root)* | `GET /metrics` Prometheus scrape |
 | `namespaces.py` | `/namespaces` | Namespace list/create |
-| `polars.py` | `/polars` | Wrangling session/execute/save/codegen |
 | `query.py` | `/query` | SQL execution, CTAS, explain |
 | `query_history.py` | `/query-history` | Query history CRUD, analytics |
 | `reactors.py` | `/reactors` | Reactor registry, workload dispatch |
@@ -83,18 +77,6 @@
 | `ingestion.py` | Data ingestion (CSV, JSON, Parquet, API) |
 | `fusion_hot_tier.py` | DuckDB hot-tier for Fusion Tables |
 | `fusion_compaction.py` | Hot tier → Iceberg compaction |
-| `view_sql_generator.py` | SQL generation from domain entities |
-
-### Wrangling
-
-| Module | Purpose |
-|--------|---------|
-| `polars_wrangling/session.py` | Stateful DataFrame sessions (30-min TTL) |
-| `polars_wrangling/executor.py` | 50+ Polars transformations |
-| `polars_wrangling/codegen.py` | Python code generation from operations |
-| `pandas_wrangling/session.py` | Pandas equivalent session |
-| `pandas_wrangling/executor.py` | Pandas transformations |
-| `pandas_wrangling/codegen.py` | Pandas code generation |
 
 ### Event Hub
 
@@ -147,15 +129,7 @@
 
 | Module | Purpose |
 |--------|---------|
-| `bi_repository.py` | Dashboard/chart/template CRUD |
-| `analytics_repository.py` | Share links, usage logs, permissions |
-| `analytics_cache.py` | Valkey-backed query result cache |
-| `analytics_export.py` | CSV/Excel export |
-| `collections_repository.py` | Dashboard collection hierarchy |
 | `config_repository.py` | DB-backed config with versioning |
-| `domain_modeling_repository.py` | Domain/entity/relationship CRUD |
-| `functions_repository.py` | Function definitions and versions |
-| `function_executor.py` | Sandboxed Python function execution |
 | `gists_repository.py` | Code snippet CRUD with versions |
 | `views_repository.py` | Iceberg View CRUD with versioning |
 | `query_history_repository.py` | Query history log |
@@ -164,11 +138,11 @@
 | `data_policies/masking.py` | Column masking logic |
 | `data_policies/row_filter.py` | Row-level filtering |
 
-## Repositories (22 total)
+## Repositories (17 total)
 
 All inherit from `core/base_repository.py`:
 
-`analytics_repository`, `auth_repository`, `bi_repository`, `catalog_auditor`, `catalog_health_repository`, `collections_repository`, `config_repository`, `domain_modeling_repository`, `endpoint_security_repository`, `event_subscription_repository`, `functions_repository`, `fusion_repository`, `gists_repository`, `infra_audit_repository`, `query_history_repository`, `reactor_repository`, `scheduler_repository`, `storage_repository`, `table_maintenance_repository`, `user_api_keys_repository`, `views_repository`, `workload_log_repository`
+`auth_repository`, `catalog_auditor`, `catalog_health_repository`, `config_repository`, `endpoint_security_repository`, `event_subscription_repository`, `fusion_repository`, `gists_repository`, `infra_audit_repository`, `query_history_repository`, `reactor_repository`, `scheduler_repository`, `storage_repository`, `table_maintenance_repository`, `user_api_keys_repository`, `views_repository`, `workload_log_repository`
 
 ## Config (`config/settings.py`)
 

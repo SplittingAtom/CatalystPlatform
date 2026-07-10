@@ -542,15 +542,10 @@ Views are displayed alongside tables throughout the UI using an **Eye** icon in 
 | **SQL Editor Autocomplete** | `query/sql-editor.tsx` | Views appear in SQL autocomplete suggestions |
 | **Create View Dialog** | `query/create-view-dialog.tsx` | Create new View from query results with auto-populated catalog/namespace |
 | **Ingestion Table Selector** | `ingestion/table-selector.tsx` | Views selectable as targets alongside tables |
-| **Wrangling Source Selector** | `wrangling/visual-pipeline/visual-pipeline.tsx` | Views available as source data, labeled `[View]` in grouped dropdown |
-| **Join Form** | `wrangling/visual-pipeline/operation-forms/join-form.tsx` | Browse views as join targets via catalog picker |
-| **Save to Existing Form** | `wrangling/visual-pipeline/operation-forms/save-to-existing-form.tsx` | Browse views as save targets via catalog picker |
-| **Concat Form** | `wrangling/visual-pipeline/operation-forms/concat-form.tsx` | Browse views to add to concat list via catalog picker |
-| **Functions Gists Palette** | `functions/gists-palette.tsx` | Views available alongside tables |
 
 ### Shared Catalog Picker
 
-The **CatalogPickerPopover** (`components/shared/catalog-picker-popover.tsx`) is a reusable popover component used by the wrangling operation forms. It provides:
+The **CatalogPickerPopover** (`components/shared/catalog-picker-popover.tsx`) is a reusable popover component for browsing the catalog. It provides:
 - Hierarchical catalog > namespace > table/view browsing
 - Search filtering across all levels
 - Eye icon (purple) for views, Table icon for tables
@@ -636,13 +631,6 @@ You can modify these values if you want to save the view to a different location
 3. Update SQL, view version history
 4. Share as public when ready
 5. Team members star useful views
-
-### BI Dashboard Integration
-
-Views can be used as data sources for BI charts:
-- Stable identifier (`catalog.namespace.view`)
-- Version control for auditing
-- Execution tracking for usage analytics
 
 ### Data Quality Monitoring
 

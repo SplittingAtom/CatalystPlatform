@@ -27,9 +27,9 @@ CREATE TABLE IF NOT EXISTS api_endpoint_policies (
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     updated_by VARCHAR(255) DEFAULT 'system',
     CONSTRAINT valid_module CHECK (module IN (
-        'catalog', 'ingestion', 'wrangling', 'query', 'bi',
+        'catalog', 'ingestion', 'query',
         'logs', 'scheduler', 'configurations', 'user_management',
-        'functions', 'gists'
+        'gists'
     ))
 );
 
@@ -67,14 +67,11 @@ CREATE INDEX IF NOT EXISTS idx_api_endpoint_policy_audit_changed_at ON api_endpo
 INSERT INTO api_endpoint_policies (module, auth_mode, description) VALUES
     ('catalog', 'key_auth', 'Catalog browsing and table metadata'),
     ('ingestion', 'key_auth', 'Data ingestion from files and APIs'),
-    ('wrangling', 'key_auth', 'Data transformation and wrangling sessions'),
     ('query', 'key_auth', 'SQL query execution'),
-    ('bi', 'key_auth', 'Business intelligence dashboards and charts'),
     ('logs', 'key_auth', 'Application logs viewing'),
     ('scheduler', 'key_auth', 'Job scheduling and execution'),
     ('configurations', 'key_auth', 'System configuration management (protected)'),
     ('user_management', 'key_auth', 'User and role management (protected)'),
-    ('functions', 'key_auth', 'Python function execution'),
     ('gists', 'key_auth', 'Code snippet storage and sharing')
 ON CONFLICT (module) DO NOTHING;
 

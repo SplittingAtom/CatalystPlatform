@@ -2,30 +2,31 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, RootModel
+
+
+# ============================================================================
+# Module Keys
+# ============================================================================
+
+# Modules are dynamic — the set of valid keys lives in the module registry
+# (core/module_registry.py, backed by public.modules). Models validate only
+# the key *shape*; registry membership is checked at API boundaries.
+MODULE_KEY_PATTERN = r"^[a-z][a-z0-9_]{1,63}$"
+
+# Type alias for readability in signatures. Use plain string literals for
+# module keys (e.g. "catalog"); the registry is the source of truth.
+Module = str
+
+ModuleKey = Annotated[str, Field(pattern=MODULE_KEY_PATTERN)]
 
 
 # ============================================================================
 # Enums
 # ============================================================================
-
-
-class Module(str, Enum):
-    """Protected modules in the application."""
-
-    CATALOG = "catalog"
-    INGESTION = "ingestion"
-    WRANGLING = "wrangling"
-    QUERY = "query"
-    BI = "bi"
-    LOGS = "logs"
-    SCHEDULER = "scheduler"
-    CONFIGURATIONS = "configurations"
-    USER_MANAGEMENT = "user_management"
-    SHIELD = "shield"
 
 
 class AccessLevel(str, Enum):
@@ -95,6 +96,15 @@ PERSONAL_KEY_MAX_EXPIRATION_DAYS = 30
 
 
 # ============================================================================
+# Password Policy Constants
+# ============================================================================
+
+# NIST-style policy: enforce length, not composition rules. Applies only when
+# a NEW password is set — existing users keep working until their next change.
+PASSWORD_MIN_LENGTH = 12
+
+
+# ============================================================================
 # Permission Models
 # ============================================================================
 
@@ -102,31 +112,31 @@ PERSONAL_KEY_MAX_EXPIRATION_DAYS = 30
 class Permission(BaseModel):
     """A single module permission."""
 
-    module: Module
+    module: ModuleKey
     access: AccessLevel
 
 
-class PermissionMatrix(BaseModel):
-    """Complete permission matrix for all modules."""
+class PermissionMatrix(RootModel[dict[str, AccessLevel]]):
+    """Effective access levels keyed by module.
 
-    catalog: AccessLevel = AccessLevel.NONE
-    ingestion: AccessLevel = AccessLevel.NONE
-    wrangling: AccessLevel = AccessLevel.NONE
-    query: AccessLevel = AccessLevel.NONE
-    bi: AccessLevel = AccessLevel.NONE
-    logs: AccessLevel = AccessLevel.NONE
-    scheduler: AccessLevel = AccessLevel.NONE
-    configurations: AccessLevel = AccessLevel.NONE
-    user_management: AccessLevel = AccessLevel.NONE
-    shield: AccessLevel = AccessLevel.NONE
+    Serializes to a plain JSON object ({"catalog": "reader", ...}), the same
+    wire shape as the previous fixed-field model. Modules absent from the
+    dict resolve to NONE, so consumers never need the full module list.
+    """
+
+    root: dict[str, AccessLevel] = Field(default_factory=dict)
 
     def get(self, module: Module) -> AccessLevel:
-        """Get access level for a module."""
-        return getattr(self, module.value)
+        """Get access level for a module (NONE if absent)."""
+        return self.root.get(module, AccessLevel.NONE)
 
     def has_access(self, module: Module, required: AccessLevel) -> bool:
         """Check if permission matrix grants required access to module."""
         return self.get(module) >= required
+
+    def modules(self) -> list[Module]:
+        """Module keys present in the matrix."""
+        return list(self.root.keys())
 
 
 # ============================================================================
@@ -199,6 +209,27 @@ class UserUpdate(BaseModel):
     is_active: Optional[bool] = None
     is_super_admin: Optional[bool] = None
     group_ids: Optional[list[UUID]] = None
+
+
+class SetPasswordRequest(BaseModel):
+    """Admin password reset request."""
+
+    password: str = Field(
+        ...,
+        min_length=PASSWORD_MIN_LENGTH,
+        description=f"New password (min {PASSWORD_MIN_LENGTH} chars)",
+    )
+
+
+class ChangePasswordRequest(BaseModel):
+    """Self-service password change request.
+
+    current_password is deliberately not length-checked so users with
+    legacy shorter passwords can still change to a compliant one.
+    """
+
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=PASSWORD_MIN_LENGTH)
 
 
 class UserSummary(UserBase):

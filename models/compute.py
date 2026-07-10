@@ -1,0 +1,607 @@
+"""Pydantic models for the Compute (Workspaces) module.
+
+Ported from CribPOC. State that CribPOC kept in ConfigMaps is modeled
+here as typed API objects backed by the Supabase App DB tables defined in
+docker/supabase/init/18-compute-schema.sql.
+"""
+
+from datetime import datetime
+from enum import Enum
+from typing import Any, Optional
+from uuid import UUID
+
+from pydantic import BaseModel, Field, field_validator
+
+
+# ============================================================================
+# Enums
+# ============================================================================
+
+
+class WorkspaceStatus(str, Enum):
+    PENDING = "pending"
+    PROVISIONING = "provisioning"
+    READY = "ready"
+    STOPPED = "stopped"
+    STARTING = "starting"
+    STOPPING = "stopping"
+    TERMINATING = "terminating"
+    TERMINATED = "terminated"
+    ERROR = "error"
+
+
+class WorkspaceAccessLevel(str, Enum):
+    READER = "reader"
+    EDITOR = "editor"
+    ADMIN = "admin"
+
+
+class ComputeRuntimeSourceType(str, Enum):
+    BUILTIN = "builtin"
+    IMPORTED = "imported"
+    DOCKERFILE = "dockerfile"
+
+
+class ComputeRuntimeStatus(str, Enum):
+    READY = "ready"
+    BUILDING = "building"
+    FAILED = "failed"
+    DISABLED = "disabled"
+
+
+class ComputeBuildStatus(str, Enum):
+    PENDING = "pending"
+    BUILDING = "building"
+    COMPLETE = "complete"
+    FAILED = "failed"
+
+
+# ============================================================================
+# Package bundles
+# ============================================================================
+
+
+class PackageRequirement(BaseModel):
+    """A single package requirement entry in a bundle."""
+
+    name: str = Field(..., min_length=1, max_length=200,
+                      description="PyPI package name")
+    version: Optional[str] = Field(
+        default=None, max_length=64,
+        description="Pinned version (e.g. '2.1.0'). Omit for latest.",
+    )
+    extras: Optional[list[str]] = Field(
+        default=None,
+        description="Optional extras, e.g. ['all', 'parquet']",
+    )
+
+
+class PackageBundleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    requirements: list[PackageRequirement] = Field(default_factory=list)
+
+    @field_validator("requirements")
+    @classmethod
+    def _cap_requirements(cls, v: list[PackageRequirement]) -> list[PackageRequirement]:
+        if len(v) > 500:
+            raise ValueError("Maximum 500 requirements per bundle")
+        return v
+
+
+class PackageBundleUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    requirements: Optional[list[PackageRequirement]] = None
+
+
+class PackageBundle(BaseModel):
+    id: UUID
+    name: str
+    description: Optional[str]
+    requirements: list[PackageRequirement]
+    owner_id: Optional[UUID]
+    owner_name: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# Git repos
+# ============================================================================
+
+
+class GitRepoCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    url: str = Field(..., min_length=1, max_length=2048)
+    branch: str = Field(default="main", min_length=1, max_length=200)
+    credentials_secret_ref: Optional[str] = Field(
+        default=None, max_length=200,
+        description="Name of a Kubernetes Secret holding username/token for private repos",
+    )
+
+
+class GitRepoUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    url: Optional[str] = Field(default=None, min_length=1, max_length=2048)
+    branch: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    credentials_secret_ref: Optional[str] = Field(default=None, max_length=200)
+
+
+class GitRepo(BaseModel):
+    id: UUID
+    name: str
+    url: str
+    branch: str
+    credentials_secret_ref: Optional[str]
+    owner_id: Optional[UUID]
+    owner_name: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# Runtimes
+# ============================================================================
+
+
+class RuntimeImportRequest(BaseModel):
+    """Wrap an existing public/private image as a Catalyst runtime (Kaniko retags)."""
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    source_image: str = Field(..., min_length=1, max_length=500)
+    app_port: int = Field(default=8080, ge=1, le=65535)
+    slug: Optional[str] = Field(
+        default=None, max_length=64,
+        pattern=r"^[a-z][a-z0-9-]*$",
+        description="Stable identifier; autogenerated if omitted",
+    )
+
+
+class RuntimeBuildRequest(BaseModel):
+    """Build a runtime from a user-supplied Dockerfile."""
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    dockerfile: str = Field(..., min_length=1)
+    app_port: int = Field(default=8080, ge=1, le=65535)
+    slug: Optional[str] = Field(
+        default=None, max_length=64,
+        pattern=r"^[a-z][a-z0-9-]*$",
+    )
+
+    @field_validator("dockerfile")
+    @classmethod
+    def _dockerfile_size(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 128 * 1024:
+            raise ValueError("Dockerfile exceeds 128KB limit")
+        return v
+
+
+class RuntimeUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    app_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    status: Optional[ComputeRuntimeStatus] = None
+
+
+class Runtime(BaseModel):
+    id: UUID
+    slug: str
+    name: str
+    description: Optional[str]
+    image: str
+    app_port: int
+    source_type: ComputeRuntimeSourceType
+    source_image: Optional[str]
+    has_dockerfile: bool = False
+    status: ComputeRuntimeStatus
+    owner_id: Optional[UUID]
+    owner_name: Optional[str] = None
+    active_version_id: Optional[UUID] = None
+    active_version_number: Optional[int] = None
+    active_image_tag: Optional[str] = None
+    version_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class DockerfileUpdateRequest(BaseModel):
+    dockerfile: str = Field(..., max_length=131072)
+    rebuild: bool = Field(
+        default=True,
+        description="If true, immediately triggers a new build with the saved Dockerfile.",
+    )
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+# ============================================================================
+# Builds
+# ============================================================================
+
+
+class ComputeBuild(BaseModel):
+    id: UUID
+    runtime_id: UUID
+    kaniko_job_name: str
+    status: ComputeBuildStatus
+    logs: Optional[str]
+    started_by: Optional[UUID]
+    started_at: datetime
+    finished_at: Optional[datetime]
+    version_number: Optional[int] = None
+    image_tag: Optional[str] = None
+    dockerfile: Optional[str] = None
+    note: Optional[str] = None
+    is_active: bool = False
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# Templates
+# ============================================================================
+
+
+class TemplateCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    runtime_id: UUID
+    package_id: Optional[UUID] = None
+    git_repo_id: Optional[UUID] = None
+    cpus: float = Field(default=1.0, gt=0, le=64)
+    memory_mb: int = Field(default=1024, ge=128, le=262144)
+    storage_gb: int = Field(default=5, ge=1, le=1024)
+
+
+class TemplateUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    runtime_id: Optional[UUID] = None
+    package_id: Optional[UUID] = None
+    git_repo_id: Optional[UUID] = None
+    cpus: Optional[float] = Field(default=None, gt=0, le=64)
+    memory_mb: Optional[int] = Field(default=None, ge=128, le=262144)
+    storage_gb: Optional[int] = Field(default=None, ge=1, le=1024)
+
+
+class Template(BaseModel):
+    id: UUID
+    name: str
+    description: Optional[str]
+    runtime_id: UUID
+    runtime_name: Optional[str] = None
+    package_id: Optional[UUID]
+    package_name: Optional[str] = None
+    git_repo_id: Optional[UUID]
+    git_repo_name: Optional[str] = None
+    cpus: float
+    memory_mb: int
+    storage_gb: int
+    owner_id: Optional[UUID]
+    owner_name: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ============================================================================
+# Workspaces
+# ============================================================================
+
+
+class WorkspaceCreate(BaseModel):
+    """Create a workspace either from explicit fields or from a template."""
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+
+    template_id: Optional[UUID] = Field(
+        default=None,
+        description="If set, fills defaults for runtime/package/git_repo/resources",
+    )
+    runtime_id: Optional[UUID] = None
+    runtime_version_id: Optional[UUID] = Field(
+        default=None,
+        description=(
+            "Optional build id to pin the workspace to a specific runtime "
+            "version. When omitted, the runtime's active version is used."
+        ),
+    )
+    package_id: Optional[UUID] = None
+    git_repo_id: Optional[UUID] = None
+
+    cpus: Optional[float] = Field(default=None, gt=0, le=64)
+    memory_mb: Optional[int] = Field(default=None, ge=128, le=262144)
+    storage_gb: Optional[int] = Field(default=None, ge=1, le=1024)
+
+    slug: Optional[str] = Field(
+        default=None, max_length=64,
+        pattern=r"^[a-z0-9][a-z0-9-]{1,62}$",
+        description="Subdomain slug. Autogenerated if omitted.",
+    )
+
+
+class WorkspaceUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    locked: Optional[bool] = None
+
+
+class WorkspaceGroupAccess(BaseModel):
+    group_id: UUID
+    group_name: Optional[str] = None
+    access_level: WorkspaceAccessLevel
+    granted_at: datetime
+    granted_by: Optional[UUID] = None
+
+
+class WorkspaceAccessUpdate(BaseModel):
+    grants: list[WorkspaceGroupAccess] = Field(
+        default_factory=list,
+        description="Replace the full set of group access grants",
+    )
+
+
+class InitProgress(BaseModel):
+    """Init-container progress snapshot (mirrors CribPOC's init_status)."""
+
+    total: int = 0
+    completed: int = 0
+    current: Optional[str] = None
+
+
+class WorkspaceMetrics(BaseModel):
+    cpu_millicores: Optional[float] = None
+    cpu_cores: Optional[float] = None
+    memory_mib: Optional[float] = None
+    disk_used_mib: Optional[float] = None
+    disk_total_mib: Optional[float] = None
+
+
+class Workspace(BaseModel):
+    id: UUID
+    slug: str
+    name: str
+    description: Optional[str]
+    status: WorkspaceStatus
+    status_message: Optional[str]
+    provision_phase: Optional[str] = None
+
+    runtime_id: UUID
+    runtime_name: Optional[str] = None
+    runtime_slug: Optional[str] = None
+    runtime_app_port: Optional[int] = None
+
+    package_id: Optional[UUID]
+    package_name: Optional[str] = None
+
+    git_repo_id: Optional[UUID]
+    git_repo_name: Optional[str] = None
+
+    template_id: Optional[UUID]
+
+    cpus: float
+    memory_mb: int
+    storage_gb: int
+
+    namespace: str
+    ingress_host: Optional[str]
+    workspace_url: Optional[str] = None
+    ssh_nodeport: Optional[int]
+    locked: bool
+
+    owner_id: UUID
+    owner_name: Optional[str] = None
+
+    # Caller's effective access level. Populated on list/get responses.
+    effective_access: Optional[WorkspaceAccessLevel] = None
+
+    init_progress: Optional[InitProgress] = None
+    metrics: Optional[WorkspaceMetrics] = None
+
+    created_at: datetime
+    updated_at: datetime
+    ready_at: Optional[datetime]
+    last_started_at: Optional[datetime]
+    last_stopped_at: Optional[datetime]
+    terminated_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class WorkspaceListResponse(BaseModel):
+    workspaces: list[Workspace]
+    total: int
+
+
+# ============================================================================
+# Cluster / metrics
+# ============================================================================
+
+
+class NodeInfo(BaseModel):
+    name: str
+    ready: bool
+    cpu_cores: float
+    memory_gib: float
+    used_cpu_cores: Optional[float] = None
+    used_memory_gib: Optional[float] = None
+
+
+class ClusterMetrics(BaseModel):
+    nodes: list[NodeInfo] = Field(default_factory=list)
+    nodes_ready: int = 0
+    nodes_total: int = 0
+    total_cpu_cores: float = 0.0
+    used_cpu_cores: float = 0.0
+    total_memory_gib: float = 0.0
+    used_memory_gib: float = 0.0
+    total_pods: int = 0
+    workspace_pods: int = 0
+
+
+# ============================================================================
+# Storage containers (PVC-backed workspace volumes)
+# ============================================================================
+
+
+class StorageContainer(BaseModel):
+    """One workspace PVC, with its backing PV and usage (if measurable).
+
+    Fields:
+      - ``workspace_*`` are populated when the PVC is still matched to a
+        workspace row; ``orphan`` is True when the workspace row no longer
+        exists (or is ``terminated``) — those PVCs are candidates for
+        cleanup.
+      - ``used_bytes`` / ``available_bytes`` are measured from inside the
+        running pod via ``df``. Only available when the workspace is
+        currently ``ready``; for stopped workspaces we return ``None``.
+      - ``utilization_percent`` is ``used / requested`` where both are
+        available.
+    """
+
+    pvc_name: str
+    namespace: str
+    storage_class: Optional[str] = None
+
+    workspace_id: Optional[UUID] = None
+    workspace_slug: Optional[str] = None
+    workspace_name: Optional[str] = None
+    workspace_status: Optional[str] = None
+    runtime_slug: Optional[str] = None
+
+    pvc_phase: str = "Unknown"
+    pv_name: Optional[str] = None
+    pv_capacity_bytes: Optional[int] = None
+    pv_phase: Optional[str] = None
+
+    requested_bytes: int = 0
+    used_bytes: Optional[int] = None
+    available_bytes: Optional[int] = None
+    utilization_percent: Optional[float] = None
+    usage_source: Optional[str] = None  # "df" | "unavailable"
+
+    orphan: bool = False
+    created_at: Optional[datetime] = None
+
+
+class StorageContainerSummary(BaseModel):
+    total_pvs: int = 0
+    total_requested_bytes: int = 0
+    total_used_bytes: int = 0              # sum of running workspaces' `df` usage
+    measured_usage_containers: int = 0     # how many PVCs contributed to total_used_bytes
+
+    running_count: int = 0
+    running_requested_bytes: int = 0
+    stopped_count: int = 0
+    stopped_requested_bytes: int = 0
+    errored_count: int = 0
+    errored_requested_bytes: int = 0
+    orphan_count: int = 0
+    orphan_requested_bytes: int = 0
+
+
+class StorageContainersResponse(BaseModel):
+    summary: StorageContainerSummary
+    containers: list[StorageContainer]
+
+
+# ============================================================================
+# Cluster dashboard (user-facing, shown above the Workspaces grid)
+# ============================================================================
+
+
+class DashboardPoint(BaseModel):
+    """A single time-series sample for a sparkline.
+
+    ``t`` is a unix timestamp (seconds). ``v`` is a 0-100 percentage for the
+    resource being tracked (CPU or memory utilization).
+    """
+
+    t: float
+    v: float
+
+
+class NodesDashboard(BaseModel):
+    ready: int
+    total: int
+
+
+class ResourceDashboard(BaseModel):
+    used: float
+    total: float
+    percent: float
+    unit: str                                 # "cores" | "GiB"
+    history: list[DashboardPoint] = Field(default_factory=list)
+
+
+class WorkspacesDashboard(BaseModel):
+    """Summary of workspaces visible to the caller (GBAC-scoped)."""
+
+    active: int                               # ready + starting + provisioning
+    ready: int
+    stopped: int
+    errored: int
+    # Each workspace has exactly one PVC, so ``pv_count`` == non-terminated
+    # workspace count visible to the caller. ``pv_provisioned_gib`` is the
+    # sum of their requested storage — the space Kubernetes has allocated,
+    # not the amount currently written to disk.
+    pv_count: int = 0
+    pv_provisioned_gib: float = 0.0
+
+
+class ClusterDashboard(BaseModel):
+    nodes: NodesDashboard
+    cpu: ResourceDashboard
+    memory: ResourceDashboard
+    workspaces: WorkspacesDashboard
+
+
+# ============================================================================
+# PyPI helper (used by admin UI when building package bundles)
+# ============================================================================
+
+
+class PyPiLookupResponse(BaseModel):
+    name: str
+    latest: str
+    versions: list[str]
+
+
+# ============================================================================
+# File browser (in-pod)
+# ============================================================================
+
+
+class WorkspaceFileEntry(BaseModel):
+    name: str
+    type: str                 # "dir" or "file"
+    size: int = 0
+    mtime: float = 0.0
+    perms: str = "----------"
+
+
+class WorkspaceFileListResponse(BaseModel):
+    path: str
+    entries: list[WorkspaceFileEntry]
+
+
+class WorkspaceFileReadResponse(BaseModel):
+    path: str
+    size: int
+    content: str

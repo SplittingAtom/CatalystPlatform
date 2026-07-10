@@ -1,16 +1,33 @@
 """Permission guards for FastAPI route protection."""
 
 import logging
+from typing import Iterable, Optional
 
 from fastapi import HTTPException, Request
 
 from config.settings import is_auth_enabled, get_app_db_uri
+from core.metrics import AUTH_AUDIT_WRITE_FAILURES
 from core.permissions import has_access
-from models.auth import AccessLevel, CurrentUser, Module
+from models.auth import AccessLevel, CurrentUser, Module, Permission
 
 from .auth import get_current_user
 
 logger = logging.getLogger(__name__)
+
+# Cached audit repository — rebuilt only if the connection string changes.
+_audit_repo = None
+_audit_repo_conn_string: str | None = None
+
+
+def _get_audit_repository(conn_string: str):
+    """Return a shared AuthRepository for audit writes."""
+    global _audit_repo, _audit_repo_conn_string
+    if _audit_repo is None or conn_string != _audit_repo_conn_string:
+        from core.auth_repository import AuthRepository
+
+        _audit_repo = AuthRepository(conn_string)
+        _audit_repo_conn_string = conn_string
+    return _audit_repo
 
 
 def require_auth(request: Request) -> CurrentUser:
@@ -33,15 +50,21 @@ def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
     """
     Dependency factory that requires a specific access level on a module.
 
+    Module keys are plain strings validated against the module registry;
+    a guard on an unregistered module logs a warning (once per process)
+    and denies everyone except super admins — fail-safe, never fail-open.
+
     Usage:
         @app.get("/catalog")
-        def catalog(user: CurrentUser = Depends(require_access(Module.CATALOG, AccessLevel.READER))):
+        def catalog(user: CurrentUser = Depends(require_access("catalog", AccessLevel.READER))):
             ...
     """
     def dependency(request: Request) -> CurrentUser:
         if not is_auth_enabled():
             from core.permissions import ANONYMOUS_USER
             return ANONYMOUS_USER
+
+        _warn_if_unregistered(module)
 
         user = get_current_user(request)
 
@@ -51,7 +74,7 @@ def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
 
             raise HTTPException(
                 status_code=403,
-                detail=f"Access denied: requires {level.value} access to {module.value}",
+                detail=f"Access denied: requires {level.value} access to {module}",
             )
 
         return user
@@ -69,74 +92,53 @@ def require_contributor(module: Module):
     return require_access(module, AccessLevel.CONTRIBUTOR)
 
 
-def require_catalog_reader(request: Request) -> CurrentUser:
-    """Requires reader access to catalog module."""
-    return require_access(Module.CATALOG, AccessLevel.READER)(request)
+_unregistered_warned: set[str] = set()
 
 
-def require_catalog_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to catalog module."""
-    return require_access(Module.CATALOG, AccessLevel.CONTRIBUTOR)(request)
+def _warn_if_unregistered(module: Module) -> None:
+    """Warn (once per module per process) when a guard references a module
+    key missing from the registry — usually a typo or a component that
+    forgot to register itself. Enforcement lives in
+    core.permissions.has_access, which denies unregistered modules for
+    non-super-admins; this only makes the misconfiguration visible."""
+    if module in _unregistered_warned:
+        return
+    try:
+        from core.module_registry import get_module_registry
+
+        if module not in get_module_registry().module_keys():
+            _unregistered_warned.add(module)
+            logger.warning(
+                f"Route guard references unregistered module {module!r}; "
+                "only super admins will have access until it is registered"
+            )
+    except Exception:
+        # Registry unavailable — permission checks still apply.
+        pass
 
 
-def require_ingestion_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to ingestion module."""
-    return require_access(Module.INGESTION, AccessLevel.CONTRIBUTOR)(request)
+def require_registered_modules(permissions: Optional[Iterable[Permission]]) -> None:
+    """Reject permission grants naming modules absent from the registry.
 
+    Pydantic validates only the key shape; this is the registry-membership
+    check at the API write boundary. Without it an unknown key dies on the
+    fk_*_module constraint as an unhandled 500. Call before any repository
+    work in role/group/service-account create and update handlers.
+    """
+    if not permissions:
+        return
+    from core.module_registry import get_module_registry
 
-def require_wrangling_reader(request: Request) -> CurrentUser:
-    """Requires reader access to wrangling module."""
-    return require_access(Module.WRANGLING, AccessLevel.READER)(request)
-
-
-def require_wrangling_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to wrangling module."""
-    return require_access(Module.WRANGLING, AccessLevel.CONTRIBUTOR)(request)
-
-
-def require_query_reader(request: Request) -> CurrentUser:
-    """Requires reader access to query module."""
-    return require_access(Module.QUERY, AccessLevel.READER)(request)
-
-
-def require_query_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to query module."""
-    return require_access(Module.QUERY, AccessLevel.CONTRIBUTOR)(request)
-
-
-def require_bi_reader(request: Request) -> CurrentUser:
-    """Requires reader access to BI module."""
-    return require_access(Module.BI, AccessLevel.READER)(request)
-
-
-def require_bi_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to BI module."""
-    return require_access(Module.BI, AccessLevel.CONTRIBUTOR)(request)
-
-
-def require_logs_reader(request: Request) -> CurrentUser:
-    """Requires reader access to logs module."""
-    return require_access(Module.LOGS, AccessLevel.READER)(request)
-
-
-def require_config_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to configurations module."""
-    return require_access(Module.CONFIGURATIONS, AccessLevel.CONTRIBUTOR)(request)
-
-
-def require_shield_reader(request: Request) -> CurrentUser:
-    """Requires reader access to shield module."""
-    return require_access(Module.SHIELD, AccessLevel.READER)(request)
-
-
-def require_shield_contributor(request: Request) -> CurrentUser:
-    """Requires contributor access to shield module."""
-    return require_access(Module.SHIELD, AccessLevel.CONTRIBUTOR)(request)
-
-
-def require_user_management(request: Request) -> CurrentUser:
-    """Requires contributor access to user management module."""
-    return require_access(Module.USER_MANAGEMENT, AccessLevel.CONTRIBUTOR)(request)
+    registered = get_module_registry().module_keys()
+    unknown = sorted({p.module for p in permissions} - registered)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unknown module keys: {', '.join(unknown)}. "
+                "Register the module first via POST /modules."
+            ),
+        )
 
 
 def require_super_admin(request: Request) -> CurrentUser:
@@ -169,13 +171,16 @@ def _log_permission_denied(
     required: AccessLevel,
     request: Request,
 ) -> None:
-    """Log a permission denied event to the audit log."""
+    """Log a permission denied event to the audit log.
+
+    Never raises — the denied request must still receive its 403 — but
+    dropped writes are counted in AUTH_AUDIT_WRITE_FAILURES and logged
+    as errors so they are visible in monitoring.
+    """
     try:
         conn_string = get_app_db_uri()
         if conn_string:
-            from core.auth_repository import AuthRepository
-
-            auth_repo = AuthRepository(conn_string)
+            auth_repo = _get_audit_repository(conn_string)
 
             # Get client IP
             ip_address = request.client.host if request.client else None
@@ -187,7 +192,8 @@ def _log_permission_denied(
                 ip_address=ip_address,
             )
     except Exception as e:
-        logger.warning(f"Failed to log permission denied event: {e}")
+        AUTH_AUDIT_WRITE_FAILURES.labels(event_type="permission_denied").inc()
+        logger.error(f"Dropped permission-denied audit event: {e}")
 
 
 def check_access(user: CurrentUser, module: Module, level: AccessLevel) -> bool:
@@ -213,7 +219,8 @@ def get_user_modules(user: CurrentUser, level: AccessLevel = AccessLevel.READER)
         List of accessible modules
     """
     if not is_auth_enabled():
-        return list(Module)
+        from core.module_registry import get_module_registry
+        return sorted(get_module_registry().module_keys())
 
     from core.permissions import get_accessible_modules
     return get_accessible_modules(user, level)

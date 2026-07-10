@@ -13,7 +13,7 @@ from pydantic import BaseModel, EmailStr
 from api.middleware.auth import get_current_user, get_optional_user
 from config.settings import get_settings, is_auth_enabled, get_app_db_uri
 from core.supabase_client import get_supabase_client
-from models.auth import AuthStatus, CurrentUser, PermissionMatrix
+from models.auth import AuthStatus, ChangePasswordRequest, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
 
@@ -667,6 +667,41 @@ async def logout(
                     )
             except Exception as e:
                 logger.warning(f"Failed to log logout event: {e}")
+
+    return {"success": True}
+
+
+@router.post("/change-password")
+async def change_own_password(
+    payload: ChangePasswordRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Change the caller's own password.
+
+    Requires the current password to be submitted alongside the new one —
+    GoTrue itself doesn't re-verify, so we do it here by attempting a fresh
+    login with the supplied current password before delegating the update
+    to the GoTrue admin API.
+    """
+    if not user.supabase_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Your account is not linked to Supabase; password cannot be changed here.",
+        )
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=400,
+            detail="New password must differ from current password.",
+        )
+
+    client = get_supabase_client()
+    verified = await client.verify_password(user.email, payload.current_password)
+    if not verified:
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+
+    ok, err = await client.update_user_password(user.supabase_id, payload.new_password)
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"Supabase rejected password: {err}")
 
     return {"success": True}
 

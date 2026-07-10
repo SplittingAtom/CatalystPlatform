@@ -1,0 +1,143 @@
+"""Environment-driven configuration for the Compute module."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+
+
+@dataclass(frozen=True)
+class ComputeSettings:
+    """Runtime configuration for workspace provisioning.
+
+    Values resolved from env vars at startup; never mutated at runtime.
+    """
+
+    # DNS domain for workspace ingress: ``ws-<slug>.<domain>``.
+    # Must match the wildcard cert in k8s/system/compute-wildcard-ingress.yaml.
+    ingress_domain: str
+
+    # Image pull registry (what pods reference) and Kaniko push target.
+    # These differ because in-cluster registries are often reachable at
+    # different hostnames from pod vs. node perspective.
+    image_registry: str
+    build_registry: str
+
+    # Kubernetes namespaces.
+    workspace_namespace_prefix: str        # e.g. "catalyst-ws-" → catalyst-ws-<slug>
+    build_namespace: str                   # Kaniko jobs live here
+    system_namespace: str                  # Catalyst system namespace
+
+    # Traefik entrypoint used for workspace ingress.
+    traefik_entrypoint: str
+
+    # Name of the TLS secret (in ``system_namespace``) that covers
+    # ``<anything>.<ingress_domain>``. The provisioner copies it into each
+    # workspace namespace so the per-workspace Ingress can reference it.
+    tls_secret_name: str
+
+    # StorageClass for PVCs.
+    storage_class: str
+
+    # Default resource bounds applied when the caller doesn't specify.
+    default_cpus: float
+    default_memory_mb: int
+    default_storage_gb: int
+
+    # Per-user concurrent workspace cap (0 = unlimited).
+    max_workspaces_per_user: int
+
+    # Dry-run mode: skip actual k8s calls. Used in tests / CI where we don't
+    # have a live cluster. Set via COMPUTE_DRY_RUN=1.
+    dry_run: bool
+
+    # Fernet key for encrypting workspace bootstrap tokens (Jupyter token,
+    # code-server password). If empty, tokens are stored plaintext with a
+    # warning — OK for self-hosted single-tenant, not OK for production.
+    token_encryption_key: str
+
+
+def _env_int(key: str, default: int) -> int:
+    raw = os.environ.get(key)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(key: str, default: float) -> float:
+    raw = os.environ.get(key)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _env_bool(key: str, default: bool) -> bool:
+    raw = os.environ.get(key, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+@lru_cache(maxsize=1)
+def get_compute_settings() -> ComputeSettings:
+    """Resolve compute settings from environment (cached)."""
+    return ComputeSettings(
+        ingress_domain=os.environ.get(
+            "COMPUTE_INGRESS_DOMAIN",
+            # Default matches the existing wildcard-atom-tls cert scope so
+            # workspaces get HTTPS automatically without a new DNS-01 cert.
+            "atom.splittingatom.io",
+        ),
+        image_registry=os.environ.get(
+            "COMPUTE_IMAGE_REGISTRY",
+            # What the pod spec puts in `image:` — must be a CRI-resolvable
+            # registry on every node (see /etc/rancher/k3s/registries.yaml).
+            "localhost:30500",
+        ),
+        build_registry=os.environ.get(
+            "COMPUTE_BUILD_REGISTRY",
+            # Where Kaniko pushes from inside a pod — uses cluster DNS since
+            # ``localhost`` from a pod refers to the pod itself.
+            "registry.catalyst.svc.cluster.local:5000",
+        ),
+        workspace_namespace_prefix=os.environ.get(
+            "COMPUTE_WORKSPACE_NS_PREFIX", "catalyst-ws-"
+        ),
+        build_namespace=os.environ.get(
+            "COMPUTE_BUILD_NAMESPACE", "catalyst-compute-builds"
+        ),
+        system_namespace=os.environ.get(
+            "COMPUTE_SYSTEM_NAMESPACE", "catalyst"
+        ),
+        traefik_entrypoint=os.environ.get(
+            "COMPUTE_TRAEFIK_ENTRYPOINT", "websecure"
+        ),
+        tls_secret_name=os.environ.get(
+            "COMPUTE_TLS_SECRET_NAME", "wildcard-atom-tls"
+        ),
+        storage_class=os.environ.get(
+            "COMPUTE_STORAGE_CLASS", "longhorn"
+        ),
+        default_cpus=_env_float("COMPUTE_DEFAULT_CPUS", 1.0),
+        default_memory_mb=_env_int("COMPUTE_DEFAULT_MEMORY_MB", 1024),
+        default_storage_gb=_env_int("COMPUTE_DEFAULT_STORAGE_GB", 5),
+        max_workspaces_per_user=_env_int("COMPUTE_MAX_WORKSPACES_PER_USER", 5),
+        dry_run=_env_bool("COMPUTE_DRY_RUN", False),
+        token_encryption_key=os.environ.get(
+            "COMPUTE_TOKEN_ENCRYPTION_KEY", ""
+        ),
+    )
+
+
+def reset_compute_settings_cache() -> None:
+    """Test helper: drop cached settings."""
+    get_compute_settings.cache_clear()

@@ -38,12 +38,6 @@ const JOB_TYPE_OPTIONS: Array<{
   icon: typeof GitBranch;
 }> = [
   {
-    value: "pipeline",
-    label: "Pipeline",
-    description: "Run a data transformation pipeline",
-    icon: GitBranch,
-  },
-  {
     value: "ingestion",
     label: "Ingestion",
     description: "Ingest data from files or APIs",
@@ -124,8 +118,6 @@ export function CreateJobDialog({
     switch (jobType) {
       case "query":
         return queryConfig;
-      case "pipeline":
-        return { pipeline: [] };
       case "ingestion":
         return ingestionConfig as Record<string, unknown>;
       case "script":
@@ -300,15 +292,6 @@ export function CreateJobDialog({
                   }
                 />
               </div>
-            </div>
-          )}
-
-          {jobType === "pipeline" && (
-            <div className="p-4 bg-muted rounded-md">
-              <p className="text-sm text-muted-foreground">
-                Pipeline operations can be configured after creating the job.
-                Use the Wrangling module to build your pipeline, then configure it here.
-              </p>
             </div>
           )}
 

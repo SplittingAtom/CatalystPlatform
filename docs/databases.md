@@ -15,9 +15,9 @@ Catalyst uses **two separate PostgreSQL databases** with distinct purposes. This
 │  │  • Table schemas              │    │  • Users, Roles, Groups           ││
 │  │  • Partition specs            │    │  • Storage bucket configs         ││
 │  │  • Snapshot metadata          │    │  • Feature flags & config         ││
-│  │  • Manifest lists             │    │  • BI dashboards & charts         ││
-│  │  • PyIceberg internal         │    │  • Gists & functions              ││
-│  │                               │    │  • Scheduler jobs & reactors      ││
+│  │  • Manifest lists             │    │  • Gists                          ││
+│  │  • PyIceberg internal         │    │  • Scheduler jobs & reactors      ││
+│  │                               │    │                                   ││
 │  └───────────────────────────────┘    └───────────────────────────────────┘│
 │              │                                        │                     │
 │              │ PyIceberg                              │ FastAPI             │
@@ -100,9 +100,7 @@ This is the **Supabase PostgreSQL** database that stores ALL datalake and applic
 | **API Access** | `service_accounts`, `personal_api_keys`, `auth_audit_log` | Service and personal API key management |
 | **Storage** | `storage_buckets`, `storage_bucket_history`, `namespace_bucket_overrides` | Multi-bucket S3 configuration |
 | **Configuration** | `app_config`, `feature_flags`, `config_audit_log` | Database-backed config with versioning |
-| **BI/Insights** | `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions` | Dashboard and chart definitions |
 | **Gists** | `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars` | Code snippet storage |
-| **Functions** | `functions`, `function_versions`, `function_executions`, `function_group_access` | Python function execution |
 | **Scheduler** | `scheduled_jobs`, `job_executions`, `worker_pools` | Cron-based job scheduling |
 | **Reactors** | `reactors`, `workloads` | Distributed workload processing |
 | **Security** | `endpoint_auth_policies` | Per-module authentication settings |
@@ -129,7 +127,7 @@ Application schemas are created by initialization scripts in:
 
 ```
 docker/supabase/init/
-├── 01-catalyst-app-schema.sql      # Core auth, config, BI, gists, functions
+├── 01-catalyst-app-schema.sql      # Core auth, config, gists
 ├── 02-storage-schema.sql           # Multi-bucket storage configuration
 ├── 03-endpoint-security-schema.sql # Per-module authentication policies
 ├── 04-scheduler-schema.sql         # Scheduled jobs and executions

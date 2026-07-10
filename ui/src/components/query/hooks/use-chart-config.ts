@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback } from "react";
-import type { ChartConfig } from "@/types/bi";
+import type { ChartConfig } from "@/types/charts";
 import type { InlineChartConfig, InlineChartType, XAxisSort } from "../query-tab-types";
 
 type ColumnCategory = "numeric" | "date" | "categorical";

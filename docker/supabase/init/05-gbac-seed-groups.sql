@@ -91,13 +91,6 @@ INSERT INTO groups (id, name, description, role_id, created_at, updated_at) VALU
  'Ingestion Operators',
  'Data loading team for batch ingestion operations. Viewer access plus ingestion capabilities.',
  'a0000001-0000-0000-0000-000000000004',
- NOW(), NOW()),
-
--- Query Power Users: Business Analyst + wrangling:reader
-('b0000001-0000-0000-0000-000000000014',
- 'Query Power Users',
- 'Analysts who need additional wrangling visibility. Business Analyst access plus wrangling viewing.',
- 'a0000001-0000-0000-0000-000000000002',
  NOW(), NOW())
 
 ON CONFLICT (id) DO UPDATE SET
@@ -129,11 +122,6 @@ ON CONFLICT (group_id, module) DO UPDATE SET access = EXCLUDED.access, updated_a
 -- Ingestion Operators: +ingestion:contributor
 INSERT INTO group_permissions (group_id, module, access, created_at, updated_at)
 VALUES ('b0000001-0000-0000-0000-000000000013', 'ingestion', 'contributor', NOW(), NOW())
-ON CONFLICT (group_id, module) DO UPDATE SET access = EXCLUDED.access, updated_at = NOW();
-
--- Query Power Users: +wrangling:reader
-INSERT INTO group_permissions (group_id, module, access, created_at, updated_at)
-VALUES ('b0000001-0000-0000-0000-000000000014', 'wrangling', 'reader', NOW(), NOW())
 ON CONFLICT (group_id, module) DO UPDATE SET access = EXCLUDED.access, updated_at = NOW();
 
 -- ============================================================================

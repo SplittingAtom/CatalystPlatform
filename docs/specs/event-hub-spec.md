@@ -176,7 +176,7 @@ Every event published to any stream follows this envelope structure:
 - `events:catalog` — Know when tables are created/dropped across all catalogs
 - `events:schema` — React to schema changes that may break pipelines
 - `events:ingestion` — Monitor ingestion success/failure rates
-- `events:scheduler` — Track pipeline job execution
+- `events:scheduler` — Track scheduled job execution
 - `events:workloads` — Monitor reactor health and workload distribution
 - `events:storage` — Compaction events, bucket changes
 

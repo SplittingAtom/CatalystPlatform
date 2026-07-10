@@ -1,5 +1,7 @@
 """FastAPI application for the Catalyst AI Datalake."""
 
+import logging
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -9,6 +11,22 @@ from starlette.middleware.gzip import GZipMiddleware
 
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+# Configure root logging so that `logger = logging.getLogger(__name__)` calls
+# from `api.*` and `core.*` modules emit through a real handler. Without this,
+# Python's lastResort handler swallows everything below WARNING and INFO logs
+# never reach the pod's stdout.
+#
+# Uvicorn maintains its own handlers on the `uvicorn*` loggers with
+# propagate=False, so this does not double-print uvicorn's access/error logs.
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+# Quiet a few extremely chatty third-party loggers regardless of root level.
+for noisy in ("urllib3", "botocore", "s3transfer", "httpx", "httpcore"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
 
 # Load environment variables from .env file
 def load_env_file():
@@ -35,24 +53,21 @@ def load_env_file():
 load_env_file()
 
 from api.routes import (
-    analytics,
     api_keys,
     arrow_export,
     audit,
     auth,
-    bi,
     catalog_health,
-    collections,
+    compute_admin,
+    compute_ws,
     config,
     config_backup,
     config_v2,
     data,
     data_policies,
     databases,
-    domains,
     endpoint_security,
     event_hub,
-    functions,
     health_monitor,
     fusion,
     gists,
@@ -60,10 +75,11 @@ from api.routes import (
     health,
     iceberg_rest,
     infrastructure,
+    infrastructure_k8s,
     ingestion,
     metrics,
+    modules,
     namespaces,
-    polars,
     query,
     query_history,
     reactors,
@@ -76,6 +92,7 @@ from api.routes import (
     terminal,
     users,
     views,
+    workspaces,
 )
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
@@ -150,8 +167,6 @@ def get_catalog() -> Catalog:
         query.set_catalog(_catalog)
         arrow_export.set_catalog(_catalog)
         data.set_catalog(_catalog)
-        polars.set_catalog(_catalog)
-        bi.set_catalog(_catalog)
         fusion.set_catalog(_catalog)
     return _catalog
 
@@ -163,6 +178,7 @@ app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)
+app.include_router(modules.router)
 app.include_router(service_accounts.router)
 app.include_router(api_keys.router)
 app.include_router(config.router)
@@ -175,29 +191,27 @@ app.include_router(ingestion.router)
 app.include_router(query.router)
 app.include_router(arrow_export.router)
 app.include_router(data.router)
-app.include_router(polars.router)
-app.include_router(bi.router)
 app.include_router(gists.router)
 app.include_router(views.router)
-app.include_router(domains.router)
-app.include_router(functions.router)
 app.include_router(storage.router)
 app.include_router(databases.router)
 app.include_router(scheduler.router)
 app.include_router(reactors.router)
-app.include_router(analytics.router)
-app.include_router(collections.router)
 app.include_router(audit.router)
 app.include_router(catalog_health.router)
 app.include_router(table_maintenance.router)
 app.include_router(terminal.router)
 app.include_router(infrastructure.router)
+app.include_router(infrastructure_k8s.router)
 app.include_router(query_history.router)
 app.include_router(data_policies.router)
 app.include_router(fusion.router)
 app.include_router(event_hub.router)
 app.include_router(health_monitor.router)
 app.include_router(iceberg_rest.router)
+app.include_router(workspaces.router)
+app.include_router(compute_admin.router)
+app.include_router(compute_ws.router)
 
 
 # Catalog endpoints at root level (for UI compatibility)
@@ -347,6 +361,25 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start Event Hub trimmer: {e}")
 
+    # Start Compute reconciler if workspaces are enabled.
+    # Catches dead pods, externally deleted namespaces, and orphan cleanup.
+    try:
+        if is_feature_enabled("workspaces_enabled"):
+            from core.compute.reconciler import start_background_reconciler
+            from api.routes.workspaces import get_repository as _get_compute_repo
+            start_background_reconciler(_get_compute_repo())
+    except Exception as e:
+        logger.warning(f"Failed to start compute reconciler: {e}")
+
+    # Start the scheduled storage-breakdown refresh task (1h default). The
+    # /storage/breakdown endpoint is served from the in-memory cache this
+    # populates, keeping it near-instant for the UI header + breakdown dialog.
+    try:
+        from api.routes.health import start_breakdown_refresh_task
+        start_breakdown_refresh_task()
+    except Exception as e:
+        logger.warning(f"Failed to start storage breakdown refresh task: {e}")
+
     # Start webhook delivery worker if Event Hub is enabled
     try:
         if is_feature_enabled("event_hub_enabled"):
@@ -436,6 +469,20 @@ async def shutdown_event():
         close_event_hub()
     except Exception as e:
         logger.warning(f"Error closing Event Hub: {e}")
+
+    # Stop Compute reconciler (best effort; if it wasn't started, this no-ops).
+    try:
+        from core.compute.reconciler import stop_background_reconciler
+        await stop_background_reconciler()
+    except Exception as e:
+        logger.warning(f"Error stopping compute reconciler: {e}")
+
+    # Stop the storage-breakdown refresh task.
+    try:
+        from api.routes.health import stop_breakdown_refresh_task
+        await stop_breakdown_refresh_task()
+    except Exception as e:
+        logger.warning(f"Error stopping storage breakdown task: {e}")
 
     # Close query thread pool executor
     logger.info("Closing query thread pool executor...")

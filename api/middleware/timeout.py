@@ -30,11 +30,24 @@ class TimeoutConfig:
         # Timeout for data ingestion operations
         self.ingestion_timeout = float(os.getenv("INGESTION_TIMEOUT", "300.0"))
 
-        # Timeout for function execution
+        # Timeout for scheduler job endpoints
         self.function_timeout = float(os.getenv("FUNCTION_TIMEOUT", "60.0"))
 
-        # Timeout for polars wrangling operations
-        self.wrangling_timeout = float(os.getenv("WRANGLING_TIMEOUT", "120.0"))
+        # Timeout for storage scan/adopt operations that paginate large buckets
+        self.storage_scan_timeout = float(os.getenv("STORAGE_SCAN_TIMEOUT", "1200.0"))
+
+        # Path suffixes (endpoint last segments) that need extended timeouts.
+        # Streaming endpoints are exempt — they return a StreamingResponse
+        # almost immediately and stream the body afterwards.
+        self.suffix_timeouts: dict[str, float] = {
+            "/scan-iceberg": self.storage_scan_timeout,
+            "/adopt-iceberg": self.storage_scan_timeout,
+        }
+        # Path suffixes that should never be wrapped in wait_for (streaming
+        # responses or long-lived connections).
+        self.suffix_exempt: set[str] = {
+            "/scan-iceberg/stream",
+        }
 
         # Endpoints that should never timeout (streaming, websockets, etc.)
         self.exempt_paths: set[str] = {
@@ -50,8 +63,6 @@ class TimeoutConfig:
             "/query/sql": self.query_timeout,
             "/query": self.query_timeout,
             "/ingest": self.ingestion_timeout,
-            "/functions": self.function_timeout,
-            "/polars": self.wrangling_timeout,
             "/scheduler/jobs": self.function_timeout,
         }
 
@@ -67,6 +78,17 @@ class TimeoutConfig:
         # Check exempt paths
         if path in self.exempt_paths:
             return None
+
+        # Streaming endpoints identified by a URL suffix are also exempt
+        for suffix in self.suffix_exempt:
+            if path.endswith(suffix):
+                return None
+
+        # Check path suffix timeouts (for specific operations embedded in
+        # resource URLs like /storage/buckets/{id}/scan-iceberg)
+        for suffix, timeout in self.suffix_timeouts.items():
+            if path.endswith(suffix):
+                return timeout
 
         # Check path prefix timeouts
         for prefix, timeout in self.path_timeouts.items():

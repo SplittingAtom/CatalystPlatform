@@ -11,13 +11,12 @@ from api.middleware.permissions import (
     check_access,
     require_access,
     require_auth,
-    require_bi_reader,
-    require_catalog_contributor,
-    require_catalog_reader,
+    require_contributor,
+    require_reader,
     require_super_admin,
 )
 from core.permissions import ANONYMOUS_USER
-from models.auth import AccessLevel, CurrentUser, Module, PermissionMatrix
+from models.auth import AccessLevel, CurrentUser, PermissionMatrix
 
 
 # ---------------------------------------------------------------------------
@@ -92,20 +91,20 @@ class TestRequireAccess:
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
     @patch("api.middleware.permissions._log_permission_denied")
     def test_sufficient_access_passes(self, _log, _auth):
-        perms = PermissionMatrix(catalog=AccessLevel.CONTRIBUTOR)
+        perms = PermissionMatrix({"catalog": AccessLevel.CONTRIBUTOR})
         user = _make_test_user(permissions=perms)
         request = _make_request_with_user(user)
-        dep = require_access(Module.CATALOG, AccessLevel.READER)
+        dep = require_access("catalog", AccessLevel.READER)
         result = dep(request)
         assert result.id == user.id
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
     @patch("api.middleware.permissions._log_permission_denied")
     def test_insufficient_access_raises_403(self, _log, _auth):
-        perms = PermissionMatrix(catalog=AccessLevel.READER)
+        perms = PermissionMatrix({"catalog": AccessLevel.READER})
         user = _make_test_user(permissions=perms)
         request = _make_request_with_user(user)
-        dep = require_access(Module.CATALOG, AccessLevel.CONTRIBUTOR)
+        dep = require_access("catalog", AccessLevel.CONTRIBUTOR)
         with pytest.raises(HTTPException) as exc_info:
             dep(request)
         assert exc_info.value.status_code == 403
@@ -114,57 +113,96 @@ class TestRequireAccess:
     def test_super_admin_always_passes(self, _auth):
         user = _make_test_user(is_super_admin=True)
         request = _make_request_with_user(user)
-        dep = require_access(Module.CATALOG, AccessLevel.CONTRIBUTOR)
+        dep = require_access("catalog", AccessLevel.CONTRIBUTOR)
         result = dep(request)
         assert result.id == user.id
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=False)
     def test_auth_disabled_returns_anonymous(self, _auth):
         request = _make_request_with_user()
-        dep = require_access(Module.CATALOG, AccessLevel.CONTRIBUTOR)
+        dep = require_access("catalog", AccessLevel.CONTRIBUTOR)
         result = dep(request)
         assert result.id == ANONYMOUS_USER.id
 
-
-# ===========================================================================
-# TestModuleShortcuts
-# ===========================================================================
-
-
-class TestModuleShortcuts:
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
-    def test_require_catalog_reader(self, _auth):
-        perms = PermissionMatrix(catalog=AccessLevel.READER)
+    @patch("api.middleware.permissions._log_permission_denied")
+    @patch(
+        "core.permissions._registry_module_keys",
+        return_value=frozenset({"demo"}),
+    )
+    def test_dynamically_registered_module_guard(self, _keys, _log, _auth):
+        # Guards work for any registered module key — no enum membership required.
+        perms = PermissionMatrix({"demo": AccessLevel.CONTRIBUTOR})
         user = _make_test_user(permissions=perms)
         request = _make_request_with_user(user)
-        result = require_catalog_reader(request)
+        dep = require_access("demo", AccessLevel.CONTRIBUTOR)
+        result = dep(request)
         assert result.id == user.id
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
     @patch("api.middleware.permissions._log_permission_denied")
-    def test_require_catalog_contributor_rejects_reader(self, _log, _auth):
-        perms = PermissionMatrix(catalog=AccessLevel.READER)
-        user = _make_test_user(permissions=perms)
+    def test_unregistered_module_denies_non_admin(self, _log, _auth):
+        # Fail-safe: a guard on an unknown module rejects users without grants.
+        user = _make_test_user(permissions=PermissionMatrix())
         request = _make_request_with_user(user)
+        dep = require_access("not_a_module", AccessLevel.READER)
         with pytest.raises(HTTPException) as exc_info:
-            require_catalog_contributor(request)
+            dep(request)
         assert exc_info.value.status_code == 403
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
-    def test_require_catalog_contributor_accepts_contributor(self, _auth):
-        perms = PermissionMatrix(catalog=AccessLevel.CONTRIBUTOR)
+    @patch("api.middleware.permissions._log_permission_denied")
+    def test_unregistered_module_denies_user_holding_stale_grant(self, _log, _auth):
+        # A leftover grant row for a module no longer in the registry must
+        # not satisfy the guard — only super admins retain access.
+        perms = PermissionMatrix({"not_a_module": AccessLevel.CONTRIBUTOR})
         user = _make_test_user(permissions=perms)
         request = _make_request_with_user(user)
-        result = require_catalog_contributor(request)
+        dep = require_access("not_a_module", AccessLevel.READER)
+        with pytest.raises(HTTPException) as exc_info:
+            dep(request)
+        assert exc_info.value.status_code == 403
+
+
+# ===========================================================================
+# TestRequireReaderContributorFactories
+# ===========================================================================
+
+
+class TestRequireReaderContributorFactories:
+    @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
+    def test_require_reader_accepts_reader(self, _auth):
+        perms = PermissionMatrix({"catalog": AccessLevel.READER})
+        user = _make_test_user(permissions=perms)
+        request = _make_request_with_user(user)
+        result = require_reader("catalog")(request)
         assert result.id == user.id
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
     @patch("api.middleware.permissions._log_permission_denied")
-    def test_require_bi_reader_rejects_none(self, _log, _auth):
+    def test_require_contributor_rejects_reader(self, _log, _auth):
+        perms = PermissionMatrix({"catalog": AccessLevel.READER})
+        user = _make_test_user(permissions=perms)
+        request = _make_request_with_user(user)
+        with pytest.raises(HTTPException) as exc_info:
+            require_contributor("catalog")(request)
+        assert exc_info.value.status_code == 403
+
+    @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
+    def test_require_contributor_accepts_contributor(self, _auth):
+        perms = PermissionMatrix({"catalog": AccessLevel.CONTRIBUTOR})
+        user = _make_test_user(permissions=perms)
+        request = _make_request_with_user(user)
+        result = require_contributor("catalog")(request)
+        assert result.id == user.id
+
+    @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
+    @patch("api.middleware.permissions._log_permission_denied")
+    def test_require_reader_rejects_none(self, _log, _auth):
         user = _make_test_user(permissions=PermissionMatrix())
         request = _make_request_with_user(user)
         with pytest.raises(HTTPException) as exc_info:
-            require_bi_reader(request)
+            require_reader("logs")(request)
         assert exc_info.value.status_code == 403
 
 
@@ -205,11 +243,11 @@ class TestCheckAccess:
     @patch("api.middleware.permissions.is_auth_enabled", return_value=False)
     def test_auth_disabled_always_true(self, _auth):
         user = _make_test_user(permissions=PermissionMatrix())
-        assert check_access(user, Module.CATALOG, AccessLevel.CONTRIBUTOR) is True
+        assert check_access(user, "catalog", AccessLevel.CONTRIBUTOR) is True
 
     @patch("api.middleware.permissions.is_auth_enabled", return_value=True)
     def test_auth_enabled_checks_permissions(self, _auth):
-        perms = PermissionMatrix(catalog=AccessLevel.READER)
+        perms = PermissionMatrix({"catalog": AccessLevel.READER})
         user = _make_test_user(permissions=perms)
-        assert check_access(user, Module.CATALOG, AccessLevel.READER) is True
-        assert check_access(user, Module.CATALOG, AccessLevel.CONTRIBUTOR) is False
+        assert check_access(user, "catalog", AccessLevel.READER) is True
+        assert check_access(user, "catalog", AccessLevel.CONTRIBUTOR) is False

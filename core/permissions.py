@@ -1,8 +1,17 @@
-"""Permission resolution and access control for Catalyst AI Datalake."""
+"""Permission resolution and access control for Catalyst AI Datalake.
 
-from typing import Optional
+Modules are dynamic: the set of known modules comes from the module registry
+(core/module_registry.py). Permission resolution itself only depends on the
+grants present, so a module registered after a user's permissions were stored
+simply resolves to NONE until granted. Enforcement (has_access) additionally
+requires the module to be in the registry: grants on unregistered modules are
+retained in the matrix but stay inert until the module is registered.
+"""
+
+from typing import Iterable, Optional
 from uuid import UUID
 
+from core.module_registry import SEED_MODULES
 from models.auth import (
     AccessLevel,
     CurrentUser,
@@ -13,7 +22,16 @@ from models.auth import (
 )
 
 
-# Anonymous user with full contributor access (used when auth is disabled)
+def _registry_module_keys() -> frozenset[str]:
+    """Module keys from the shared registry (lazy import — no DB at import time)."""
+    from core.module_registry import get_module_registry
+
+    return get_module_registry().module_keys()
+
+
+# Anonymous user with full contributor access (used when auth is disabled).
+# Built from the static seed list so importing this module never touches the
+# database; is_super_admin=True is what actually grants access everywhere.
 ANONYMOUS_USER = CurrentUser(
     id=UUID("00000000-0000-0000-0000-000000000000"),
     supabase_id=None,
@@ -23,16 +41,7 @@ ANONYMOUS_USER = CurrentUser(
     groups=[],
     is_super_admin=True,  # Full access when auth is disabled
     effective_permissions=PermissionMatrix(
-        catalog=AccessLevel.CONTRIBUTOR,
-        ingestion=AccessLevel.CONTRIBUTOR,
-        wrangling=AccessLevel.CONTRIBUTOR,
-        query=AccessLevel.CONTRIBUTOR,
-        bi=AccessLevel.CONTRIBUTOR,
-        logs=AccessLevel.CONTRIBUTOR,
-        scheduler=AccessLevel.CONTRIBUTOR,
-        configurations=AccessLevel.CONTRIBUTOR,
-        user_management=AccessLevel.CONTRIBUTOR,
-        shield=AccessLevel.CONTRIBUTOR,
+        {m.key: AccessLevel.CONTRIBUTOR for m in SEED_MODULES}
     ),
     is_service_account=False,
 )
@@ -43,6 +52,7 @@ def calculate_effective_permissions(
     group_roles: list[Optional[Role]],
     group_override_permissions: list[list[Permission]],
     is_super_admin: bool = False,
+    modules: Optional[Iterable[Module]] = None,
 ) -> PermissionMatrix:
     """
     Calculate effective permissions for a user using GBAC model.
@@ -58,57 +68,48 @@ def calculate_effective_permissions(
         group_roles: List of Role objects from each group (can contain None)
         group_override_permissions: List of override permission lists from each group
         is_super_admin: Whether the user is a super admin
+        modules: Module keys to include in the matrix; defaults to the
+            registry. Grants on modules outside this list are still recorded
+            in the matrix, but has_access() keeps them inert until the
+            module is registered.
 
     Returns:
         PermissionMatrix with effective access levels
     """
+    module_keys = frozenset(modules) if modules is not None else _registry_module_keys()
+
     if is_super_admin:
         return PermissionMatrix(
-            catalog=AccessLevel.CONTRIBUTOR,
-            ingestion=AccessLevel.CONTRIBUTOR,
-            wrangling=AccessLevel.CONTRIBUTOR,
-            query=AccessLevel.CONTRIBUTOR,
-            bi=AccessLevel.CONTRIBUTOR,
-            logs=AccessLevel.CONTRIBUTOR,
-            scheduler=AccessLevel.CONTRIBUTOR,
-            configurations=AccessLevel.CONTRIBUTOR,
-            user_management=AccessLevel.CONTRIBUTOR,
-            shield=AccessLevel.CONTRIBUTOR,
+            {module: AccessLevel.CONTRIBUTOR for module in sorted(module_keys)}
         )
 
-    # Initialize with no access
-    effective: dict[Module, AccessLevel] = {module: AccessLevel.NONE for module in Module}
+    # Initialize every known module with no access; grants below may add
+    # modules that are not (yet) in the registry — they are kept in the
+    # matrix but stay inert (see has_access) until the module is registered.
+    effective: dict[Module, AccessLevel] = {
+        module: AccessLevel.NONE for module in module_keys
+    }
+
+    def apply(perm: Permission) -> None:
+        if perm.access > effective.get(perm.module, AccessLevel.NONE):
+            effective[perm.module] = perm.access
 
     # 1. Apply user's direct role permissions (deprecated, backward compat)
     for perm in user_role_permissions:
-        if perm.access > effective[perm.module]:
-            effective[perm.module] = perm.access
+        apply(perm)
 
     # 2. Apply group roles (NEW - primary mechanism)
     for group_role in group_roles:
         if group_role:
             for perm in group_role.permissions:
-                if perm.access > effective[perm.module]:
-                    effective[perm.module] = perm.access
+                apply(perm)
 
     # 3. Apply group-specific permission overrides
     for group_perms in group_override_permissions:
         for perm in group_perms:
-            if perm.access > effective[perm.module]:
-                effective[perm.module] = perm.access
+            apply(perm)
 
-    return PermissionMatrix(
-        catalog=effective[Module.CATALOG],
-        ingestion=effective[Module.INGESTION],
-        wrangling=effective[Module.WRANGLING],
-        query=effective[Module.QUERY],
-        bi=effective[Module.BI],
-        logs=effective[Module.LOGS],
-        scheduler=effective[Module.SCHEDULER],
-        configurations=effective[Module.CONFIGURATIONS],
-        user_management=effective[Module.USER_MANAGEMENT],
-        shield=effective[Module.SHIELD],
-    )
+    return PermissionMatrix(dict(sorted(effective.items())))
 
 
 def calculate_effective_permissions_legacy(
@@ -133,9 +134,16 @@ def has_access(user: CurrentUser, module: Module, required: AccessLevel) -> bool
     """
     Check if user has at least the required access level on a module.
 
+    Non-super-admin access requires BOTH a sufficient grant in the user's
+    effective permissions AND the module being present in the module
+    registry. Grants on unregistered modules are kept in the matrix (see
+    calculate_effective_permissions) but stay inert until the module is
+    registered. If the registry is unavailable it serves the seed module
+    list, so core modules keep working while unknown modules fail closed.
+
     Args:
         user: Current authenticated user
-        module: Module to check access for
+        module: Module key to check access for
         required: Minimum required access level
 
     Returns:
@@ -143,6 +151,9 @@ def has_access(user: CurrentUser, module: Module, required: AccessLevel) -> bool
     """
     if user.is_super_admin:
         return True
+
+    if module not in _registry_module_keys():
+        return False
 
     return user.effective_permissions.has_access(module, required)
 
@@ -157,7 +168,9 @@ def can_write(user: CurrentUser, module: Module) -> bool:
     return has_access(user, module, AccessLevel.CONTRIBUTOR)
 
 
-def get_accessible_modules(user: CurrentUser, level: AccessLevel = AccessLevel.READER) -> list[Module]:
+def get_accessible_modules(
+    user: CurrentUser, level: AccessLevel = AccessLevel.READER
+) -> list[Module]:
     """
     Get list of modules the user can access at the specified level.
 
@@ -166,29 +179,33 @@ def get_accessible_modules(user: CurrentUser, level: AccessLevel = AccessLevel.R
         level: Required access level
 
     Returns:
-        List of accessible modules
+        List of accessible module keys (sorted)
     """
-    if user.is_super_admin:
-        return list(Module)
+    module_keys = sorted(_registry_module_keys())
 
-    accessible = []
-    for module in Module:
-        if user.effective_permissions.has_access(module, level):
-            accessible.append(module)
-    return accessible
+    if user.is_super_admin:
+        return module_keys
+
+    return [
+        module
+        for module in module_keys
+        if user.effective_permissions.has_access(module, level)
+    ]
 
 
 def permissions_to_list(matrix: PermissionMatrix) -> list[Permission]:
     """Convert a PermissionMatrix to a list of Permission objects."""
     return [
         Permission(module=module, access=matrix.get(module))
-        for module in Module
+        for module in sorted(_registry_module_keys())
     ]
 
 
 def list_to_permissions(permissions: list[Permission]) -> PermissionMatrix:
     """Convert a list of Permission objects to a PermissionMatrix."""
-    matrix_dict: dict[str, AccessLevel] = {module.value: AccessLevel.NONE for module in Module}
+    matrix: dict[str, AccessLevel] = {
+        module: AccessLevel.NONE for module in _registry_module_keys()
+    }
     for perm in permissions:
-        matrix_dict[perm.module.value] = perm.access
-    return PermissionMatrix(**matrix_dict)
+        matrix[perm.module] = perm.access
+    return PermissionMatrix(dict(sorted(matrix.items())))

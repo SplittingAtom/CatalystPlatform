@@ -113,7 +113,6 @@ Stores **ALL datalake and application data** (Supabase PostgreSQL):
 | **Configuration** | `app_config`, `feature_flags`, `config_audit_log` |
 | **Authentication** | `users`, `roles`, `groups`, `role_permissions`, `group_permissions`, `user_groups` |
 | **API Access** | `service_accounts`, `personal_api_keys`, `auth_audit_log` |
-| **BI/Insights** | `bi_dashboards`, `bi_charts`, `bi_templates`, `bi_dashboard_versions` |
 | **Gists** | `gists`, `gist_tags`, `gist_tag_associations`, `gist_versions`, `gist_stars` |
 | **Scheduler** | `scheduled_jobs`, `job_executions`, `worker_pools` |
 | **Reactors** | `reactors`, `workloads` |

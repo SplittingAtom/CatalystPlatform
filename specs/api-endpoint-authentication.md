@@ -150,12 +150,9 @@ $$ LANGUAGE plpgsql STABLE;
 INSERT INTO api_endpoint_policies (module, auth_mode, description) VALUES
     ('catalog', 'key_auth', 'Browse and manage Iceberg table metadata'),
     ('ingestion', 'key_auth', 'Load data into tables'),
-    ('wrangling', 'key_auth', 'Transform and wrangle data'),
     ('query', 'key_auth', 'Execute SQL queries'),
-    ('bi', 'key_auth', 'Insights dashboards and charts'),
     ('logs', 'key_auth', 'View system logs'),
     ('scheduler', 'key_auth', 'Job scheduling and execution'),
-    ('functions', 'key_auth', 'Python functions and playground'),
     ('gists', 'key_auth', 'Code snippets and sharing'),
     ('configurations', 'key_auth', 'System configuration'),
     ('user_management', 'key_auth', 'User, role, and group management')
@@ -275,20 +272,10 @@ export const MODULE_METADATA: Record<string, { label: string; description: strin
     description: 'Load data into tables',
     icon: 'Upload',
   },
-  wrangling: {
-    label: 'Wrangling',
-    description: 'Transform and wrangle data',
-    icon: 'Workflow',
-  },
   query: {
     label: 'Query',
     description: 'Execute SQL queries',
     icon: 'Terminal',
-  },
-  bi: {
-    label: 'Insights',
-    description: 'Dashboards and charts',
-    icon: 'BarChart3',
   },
   logs: {
     label: 'Logs',
@@ -299,11 +286,6 @@ export const MODULE_METADATA: Record<string, { label: string; description: strin
     label: 'Scheduler',
     description: 'Job scheduling and execution',
     icon: 'Clock',
-  },
-  functions: {
-    label: 'Functions',
-    description: 'Python functions and playground',
-    icon: 'Code2',
   },
   gists: {
     label: 'Gists',
@@ -400,7 +382,7 @@ Request:
   "updates": [
     {"module": "catalog", "auth_mode": "no_auth"},
     {"module": "query", "auth_mode": "no_auth"},
-    {"module": "bi", "auth_mode": "no_auth"}
+    {"module": "logs", "auth_mode": "no_auth"}
   ]
 }
 ```
@@ -429,16 +411,10 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/data": "catalog",
     "/ingestion": "ingestion",
     "/upload": "ingestion",
-    "/polars": "wrangling",
-    "/wrangling": "wrangling",
     "/query": "query",
-    "/bi": "bi",
-    "/dashboards": "bi",
-    "/charts": "bi",
     "/logs": "logs",
     "/scheduler": "scheduler",
     "/jobs": "scheduler",
-    "/functions": "functions",
     "/gists": "gists",
     "/config": "configurations",
     "/feature-flags": "configurations",
@@ -694,12 +670,9 @@ is enabled, these policies determine whether API keys are required.
 ├──────────────────┼─────────────────────────────┼─────────────────┼─────────┤
 │ 📊 Catalog       │ Browse Iceberg metadata     │ [🔓 No Auth ▾]  │ 2h ago  │
 │ ⬆️ Ingestion     │ Load data into tables       │ [🔒 Key Auth ▾] │ 5d ago  │
-│ 🔄 Wrangling     │ Transform data              │ [🔒 Key Auth ▾] │ 5d ago  │
 │ 💻 Query         │ Execute SQL queries         │ [🔓 No Auth ▾]  │ 1h ago  │
-│ 📈 Insights      │ Dashboards and charts       │ [🔓 No Auth ▾]  │ 1h ago  │
 │ 📜 Logs          │ View system logs            │ [🔒 Key Auth ▾] │ 5d ago  │
 │ ⏰ Scheduler     │ Job scheduling              │ [🔒 Key Auth ▾] │ 5d ago  │
-│ 🐍 Functions     │ Python functions            │ [🔒 Key Auth ▾] │ 5d ago  │
 │ 📝 Gists         │ Code snippets               │ [🔒 Key Auth ▾] │ 5d ago  │
 │ ⚙️ Config        │ System configuration        │ [🔒 Key Auth ▾] │ 5d ago  │
 │ 👥 Users         │ User management             │ [🔒 Key Auth ▾] │ 5d ago  │
