@@ -37,6 +37,7 @@ COPY core/ ./core/
 COPY config/ ./config/
 COPY models/ ./models/
 COPY reactor/ ./reactor/
+COPY mcp_server/ ./mcp_server/
 
 # Create non-root user
 RUN useradd -m -u 1000 catalyst
