@@ -45,6 +45,13 @@ DISABLED_WAIT_SECONDS = 30.0
 MAX_BUFFERED_BATCHES = 2
 # Warn when group lag exceeds this fraction of the firehose MAXLEN.
 LAG_WARN_FRACTION = 0.8
+# Restart check claims only entries idle at least this long. The API runs
+# multiple uvicorn workers, each hosting a drain; with min idle 0 every
+# worker would XAUTOCLAIM the same pending entries at startup and each
+# would persist them (harmless — dedupe at read — but needless
+# duplicates on every restart). A real crash's entries are long idle;
+# a concurrent worker's fresh claim is not.
+RESTART_CLAIM_MIN_IDLE_MS = 30_000
 
 
 def _entry_id_tuple(entry_id: str) -> tuple[int, int]:
@@ -68,8 +75,11 @@ class EventLogDrain:
             from config.settings import get_settings
             config = get_settings().event_log
         self._config = config
-        self._consumer = consumer_name or os.getenv(
-            "HOSTNAME", socket.gethostname()
+        # Suffix the pod name with the PID: uvicorn workers are separate
+        # processes and each hosts a drain — they must not share a
+        # consumer identity.
+        self._consumer = consumer_name or (
+            f"{os.getenv('HOSTNAME', socket.gethostname())}-{os.getpid()}"
         )
         self._catalog: Optional[Any] = None
         self._ready = False
@@ -236,7 +246,7 @@ class EventLogDrain:
                 FIREHOSE_STREAM,
                 self._config.consumer_group,
                 self._consumer,
-                min_idle_ms=0,
+                min_idle_ms=RESTART_CLAIM_MIN_IDLE_MS,
                 count=self._config.read_count,
             )
             if not batch:

@@ -248,3 +248,28 @@ class TestCycleGating:
         ):
             wait = drain.run_cycle()
         assert wait > 0
+
+
+class TestRestartClaimIdleThreshold:
+    def test_autoclaim_uses_min_idle_threshold(self):
+        from core.event_log_drain import RESTART_CLAIM_MIN_IDLE_MS
+
+        drain = _make_drain()
+        hub = MagicMock()
+        hub.autoclaim.return_value = []
+
+        drain._recover_pending(hub)
+
+        assert (
+            hub.autoclaim.call_args[1]["min_idle_ms"]
+            == RESTART_CLAIM_MIN_IDLE_MS
+        )
+        assert RESTART_CLAIM_MIN_IDLE_MS >= 30_000
+
+    def test_default_consumer_name_is_per_process(self):
+        import os
+        from core.event_log_drain import EventLogDrain
+        from config.settings import EventLogConfig
+
+        drain = EventLogDrain(config=EventLogConfig())
+        assert drain._consumer.endswith(f"-{os.getpid()}")
