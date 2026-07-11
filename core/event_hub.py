@@ -298,6 +298,105 @@ class EventHub:
             )
             return 0
 
+    def autoclaim(
+        self,
+        stream: str,
+        group: str,
+        consumer: str,
+        min_idle_ms: int = 0,
+        count: int = 100,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Claim pending (delivered but unacked) entries via XAUTOCLAIM.
+
+        Used by the drain's restart check: entries redelivered here may
+        already have been persisted by a crash between commit and ack.
+
+        Returns:
+            List of ``(entry_id, fields)`` tuples, or empty list.
+        """
+        client = self._valkey.client
+        if client is None:
+            return []
+
+        try:
+            result = client.xautoclaim(
+                stream, group, consumer,
+                min_idle_time=min_idle_ms,
+                start_id="0-0",
+                count=count,
+            )
+            # redis-py returns (next_start, entries) or
+            # (next_start, entries, deleted_ids) depending on version.
+            entries = result[1] if len(result) >= 2 else []
+            return [(eid, fields) for eid, fields in entries if fields]
+        except Exception as e:
+            logger.warning(
+                "Event Hub autoclaim error (%s/%s): %s", stream, group, e,
+            )
+            return []
+
+    def group_lag(self, stream: str, group: str) -> Optional[int]:
+        """Return the consumer group's lag (undelivered entries), if known."""
+        client = self._valkey.client
+        if client is None:
+            return None
+
+        try:
+            for info in client.xinfo_groups(stream):
+                if info.get("name") == group:
+                    return info.get("lag")
+            return None
+        except Exception as e:
+            logger.warning(
+                "Event Hub group_lag error (%s/%s): %s", stream, group, e,
+            )
+            return None
+
+    def destroy_consumer_group(self, stream: str, group: str) -> bool:
+        """Destroy a consumer group (XGROUP DESTROY)."""
+        client = self._valkey.client
+        if client is None:
+            return False
+
+        try:
+            client.xgroup_destroy(stream, group)
+            return True
+        except Exception as e:
+            logger.warning(
+                "Event Hub destroy_consumer_group error (%s/%s): %s",
+                stream, group, e,
+            )
+            return False
+
+    # -- backfill marker ---------------------------------------------------
+
+    def has_backfill_marker(self) -> bool:
+        """Whether the event-log drain's backfill pass has completed."""
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            return bool(client.exists(BACKFILL_COMPLETE_KEY))
+        except Exception as e:
+            logger.warning("Event Hub backfill-marker read error: %s", e)
+            return False
+
+    def set_backfill_marker(self) -> bool:
+        """Write the backfill-complete marker (arms age-based trimming)."""
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            from datetime import datetime, timezone
+            client.set(
+                BACKFILL_COMPLETE_KEY,
+                datetime.now(timezone.utc).isoformat(),
+            )
+            return True
+        except Exception as e:
+            logger.warning("Event Hub backfill-marker write error: %s", e)
+            return False
+
     # -- stream info -------------------------------------------------------
 
     def stream_info(self, stream: str) -> Optional[dict[str, Any]]:

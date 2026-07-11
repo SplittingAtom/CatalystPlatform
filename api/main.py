@@ -389,6 +389,15 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start webhook delivery worker: {e}")
 
+    # Start the event-log drain (events:all -> Iceberg) if enabled
+    try:
+        if is_feature_enabled("event_hub_enabled") and is_feature_enabled("event_log_enabled"):
+            from core.event_log_drain import start_event_log_drain
+            start_event_log_drain()
+            logger.info("Event-log drain started")
+    except Exception as e:
+        logger.warning(f"Failed to start event-log drain: {e}")
+
     # Start Arrow Flight server if enabled
     settings = get_settings()
     if settings.flight.enabled:
@@ -470,6 +479,14 @@ async def shutdown_event():
         stop_webhook_delivery_worker()
     except Exception as e:
         logger.warning(f"Error stopping webhook delivery worker: {e}")
+
+    # Stop the event-log drain
+    try:
+        from core.event_log_drain import stop_event_log_drain
+        logger.info("Stopping event-log drain...")
+        stop_event_log_drain()
+    except Exception as e:
+        logger.warning(f"Error stopping event-log drain: {e}")
 
     # Stop Event Hub trimmer and close hub
     try:

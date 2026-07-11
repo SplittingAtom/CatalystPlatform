@@ -95,6 +95,32 @@ class EventSubscriptionRepository(BaseRepository):
             )
             return cursor.rowcount > 0
 
+    def get_subscription_by_group(
+        self, stream: str, group: str
+    ) -> Optional[SubscriptionResponse]:
+        """Look up the consumer_group subscription owning ``group`` on ``stream``.
+
+        The subscription row is the authority for consumer-group
+        ownership: read/ack endpoints resolve group -> row -> owner.
+        """
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, user_id, delivery, streams, event_types, filters,
+                       webhook_url, consumer_group, is_active, created_at, updated_at
+                FROM event_subscriptions
+                WHERE delivery = 'consumer_group'
+                  AND consumer_group = %s
+                  AND %s = ANY(streams)
+                  AND is_active = true
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (group, stream),
+            )
+            row = cursor.fetchone()
+            return self._row_to_subscription(row) if row else None
+
     def get_webhook_subscriptions_for_stream(
         self, stream: str
     ) -> list[dict[str, Any]]:
