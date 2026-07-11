@@ -117,3 +117,40 @@ class TestEnqueueWebhooks:
 
         # Should return without error
         _enqueue_webhooks("events:catalog", "1-0", MagicMock())
+
+    @patch("core.event_subscription_repository.EventSubscriptionRepository")
+    @patch("config.settings.get_app_db_uri", return_value="postgresql://test")
+    def test_filters_by_subject_globs(self, mock_uri, mock_repo_cls):
+        from core.event_publisher import _enqueue_webhooks
+
+        repo = MagicMock()
+        mock_repo_cls.return_value = repo
+        repo.get_webhook_subscriptions_for_stream.return_value = [
+            {"id": "sub-baseball", "event_types": None,
+             "filters": {"subject_catalog": "baseball"},
+             "webhook_url": "https://example.com"},
+            {"id": "sub-football", "event_types": None,
+             "filters": {"subject_catalog": "football"},
+             "webhook_url": "https://example.com"},
+            {"id": "sub-all", "event_types": None, "filters": {},
+             "webhook_url": "https://example.com"},
+        ]
+
+        from models.events import EventEnvelope, Subject
+        event = EventEnvelope(
+            event_type="table.created",
+            subject=Subject(
+                type="table",
+                identifier="baseball.mlb.batting",
+                catalog="baseball",
+                namespace="mlb",
+            ),
+        )
+
+        _enqueue_webhooks("events:catalog", "1-0", event)
+
+        delivered = [
+            c[1]["subscription_id"]
+            for c in repo.create_webhook_delivery.call_args_list
+        ]
+        assert delivered == ["sub-baseball", "sub-all"]

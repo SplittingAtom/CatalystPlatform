@@ -196,11 +196,13 @@ All endpoints are gated by the `event_hub_enabled` feature flag and return 404 w
 | `GET /event-hub/health` | Valkey connectivity and per-stream status |
 | `GET /event-hub/streams` | Stream list with retention and current length |
 | `POST /event-hub/publish` | Publish an event to a stream |
-| `GET /event-hub/streams/{stream}/events` | Cursor-paginated polling with optional `event_type` filter |
-| `POST /event-hub/subscriptions` | Create an SSE, webhook, or consumer_group subscription |
+| `GET /event-hub/streams/{stream}/events` | Cursor-paginated polling with optional `event_type` and `subject_*` glob filters |
+| `POST /event-hub/streams/{stream}/groups/{group}/read` | Consumer-group read (poll-only; `block_ms` rejected) |
+| `POST /event-hub/streams/{stream}/groups/{group}/ack` | Acknowledge consumer-group entries |
+| `POST /event-hub/subscriptions` | Create an SSE, webhook, or consumer_group subscription (provisions the group) |
 | `GET /event-hub/subscriptions` | List the caller's subscriptions |
-| `DELETE /event-hub/subscriptions/{id}` | Delete a subscription |
-| `GET /event-hub/sse` | Server-Sent Events live stream (auth via `token` query param) |
+| `DELETE /event-hub/subscriptions/{id}` | Delete a subscription (tears down the group) |
+| `GET /event-hub/sse` | Server-Sent Events live stream (auth via `token` query param; `?streams=events:all` serves the firehose) |
 
 ### GET /event-hub/health
 
@@ -433,11 +435,13 @@ if hub is not None:
 - Webhook delivery worker with retry/backoff
 - Additional event producers (auth, query, ingestion, config)
 
-### Phase 3 -- AI Agent Integration (In Progress)
+### Phase 3 -- AI Agent Integration (Shipped)
 - Agent task streams (`agents:tasks`, `agents:results`, `agents:messages`, `agents:status`)
-- Agent-to-agent communication channels (logical topics)
-- `events:all` unified firehose stream
-- Durable event log in Iceberg (`catalyst.system.events`)
-- MCP server for agent-native access
-- Webhook delivery for external consumers
-- Event-driven automation triggers
+- Agent-to-agent communication via logical topics (subject filters + consumer groups)
+- `events:all` unified firehose stream (compositional GBAC)
+- Durable event log in Iceberg (`catalyst.system.events`, `event_log_enabled` flag)
+- Consumer-group REST endpoints (poll-only read + ack, subscription-row ownership)
+- MCP server for agent-native access (`/mcp`, `mcp_enabled` flag)
+- Subject-level subscription filters (fnmatch globs)
+
+See [event-hub-agent-development.md](event-hub-agent-development.md) §14-16 for the agent-facing walkthroughs.

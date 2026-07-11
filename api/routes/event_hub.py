@@ -150,10 +150,20 @@ def read_stream_events(
     cursor: str = Query("0", description="Cursor (last entry ID)"),
     limit: int = Query(100, ge=1, le=1000),
     event_type: Optional[str] = Query(None, description="Filter by event type"),
+    subject_type: Optional[str] = Query(None, description="Glob filter on subject.type"),
+    subject_identifier: Optional[str] = Query(None, description="Glob filter on subject.identifier"),
+    subject_catalog: Optional[str] = Query(None, description="Glob filter on subject.catalog"),
+    subject_namespace: Optional[str] = Query(None, description="Glob filter on subject.namespace"),
 ) -> dict[str, Any]:
-    """Read events from a stream with cursor pagination."""
+    """Read events from a stream with cursor pagination.
+
+    ``subject_*`` params are fnmatch-style globs evaluated server-side
+    against the event subject (e.g. ``subject_catalog=baseball``,
+    ``subject_identifier=reports.*``).
+    """
     _require_event_hub_enabled()
 
+    from core.event_filters import matches_subject_filters
     from core.event_hub import get_event_hub
     from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
     from models.events import EventEnvelope
@@ -166,6 +176,17 @@ def read_stream_events(
     hub = get_event_hub()
     if hub is None:
         raise HTTPException(status_code=503, detail="Event Hub unavailable")
+
+    subject_filters = {
+        key: value
+        for key, value in {
+            "subject_type": subject_type,
+            "subject_identifier": subject_identifier,
+            "subject_catalog": subject_catalog,
+            "subject_namespace": subject_namespace,
+        }.items()
+        if value
+    }
 
     entries = hub.read(stream_name, last_id=cursor, count=limit)
 
@@ -181,6 +202,9 @@ def read_stream_events(
             continue
         try:
             envelope = EventEnvelope.from_stream_dict(fields)
+            subject_dict = envelope.subject.model_dump()
+            if not matches_subject_filters(subject_filters, subject_dict):
+                continue
             events.append({
                 "entry_id": entry_id,
                 "event_type": envelope.event_type,
@@ -188,7 +212,7 @@ def read_stream_events(
                 "timestamp": envelope.timestamp,
                 "correlation_id": envelope.correlation_id,
                 "actor": envelope.actor.model_dump(),
-                "subject": envelope.subject.model_dump(),
+                "subject": subject_dict,
                 "data": envelope.data,
                 "metadata": envelope.metadata.model_dump(),
             })
@@ -386,39 +410,57 @@ def read_group(
             detail="block_ms is not supported: group reads are poll-only",
         )
 
-    _resolve_owned_group(stream_name, group, request)
+    sub = _resolve_owned_group(stream_name, group, request)
 
     hub = get_event_hub()
     if hub is None:
         raise HTTPException(status_code=503, detail="Event Hub unavailable")
 
+    from core.event_filters import matches_subject_filters
+
     entries = hub.subscribe(stream_name, group, consumer, count=count)
 
     events = []
+    filtered_acks: list[str] = []
     for entry_id, fields in entries:
         try:
             envelope = EventEnvelope.from_stream_dict(fields)
-            events.append({
-                "entry_id": entry_id,
-                "event_type": envelope.event_type,
-                "source": envelope.source,
-                "timestamp": envelope.timestamp,
-                "correlation_id": envelope.correlation_id,
-                "actor": envelope.actor.model_dump(),
-                "subject": envelope.subject.model_dump(),
-                "data": envelope.data,
-                "metadata": envelope.metadata.model_dump(),
-            })
         except Exception:
             # Unparseable entries are still delivered (with raw fields)
             # so the consumer can ack them and move on.
             events.append({"entry_id": entry_id, "raw": dict(fields)})
+            continue
+
+        subject_dict = envelope.subject.model_dump()
+        if (
+            sub.event_types and envelope.event_type not in sub.event_types
+        ) or not matches_subject_filters(sub.filters, subject_dict):
+            # The subscription never wants this entry — ack it on the
+            # caller's behalf so it doesn't rot in the pending list.
+            filtered_acks.append(entry_id)
+            continue
+
+        events.append({
+            "entry_id": entry_id,
+            "event_type": envelope.event_type,
+            "source": envelope.source,
+            "timestamp": envelope.timestamp,
+            "correlation_id": envelope.correlation_id,
+            "actor": envelope.actor.model_dump(),
+            "subject": subject_dict,
+            "data": envelope.data,
+            "metadata": envelope.metadata.model_dump(),
+        })
+
+    if filtered_acks:
+        hub.ack(stream_name, group, *filtered_acks)
 
     return {
         "events": events,
         "stream": stream_name,
         "group": group,
         "consumer": consumer,
+        "filtered": len(filtered_acks),
     }
 
 

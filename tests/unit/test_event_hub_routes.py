@@ -336,12 +336,14 @@ def regular_client(app):
         yield TestClient(app)
 
 
-def _group_sub(owner_id=None, group="my-group", streams=None):
+def _group_sub(owner_id=None, group="my-group", streams=None, filters=None, event_types=None):
     sub = MagicMock()
     sub.user_id = owner_id if owner_id is not None else _user_id
     sub.consumer_group = group
     sub.streams = streams or ["events:catalog"]
     sub.delivery.value = "consumer_group"
+    sub.filters = filters or {}
+    sub.event_types = event_types
     return sub
 
 

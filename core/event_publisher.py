@@ -62,10 +62,18 @@ def _enqueue_webhooks(stream: str, entry_id: str, event: Any) -> None:
     event_type = getattr(event, "event_type", "unknown")
     payload = event.model_dump() if hasattr(event, "model_dump") else {}
 
+    subject = getattr(event, "subject", None)
+    subject_dict = subject.model_dump() if hasattr(subject, "model_dump") else {}
+
     for sub in subscriptions:
         # Filter by event_types if specified
         sub_event_types = sub.get("event_types")
         if sub_event_types and event_type not in sub_event_types:
+            continue
+
+        # Subject-level glob filters (AND semantics; empty matches all)
+        from core.event_filters import matches_subject_filters
+        if not matches_subject_filters(sub.get("filters"), subject_dict):
             continue
 
         try:

@@ -213,6 +213,14 @@ app.include_router(workspaces.router)
 app.include_router(compute_admin.router)
 app.include_router(compute_ws.router)
 
+# MCP server (agent-native interface). Mounted unconditionally; each
+# request is gated by the mcp_enabled feature flag so toggling it takes
+# effect without a restart. Tools proxy back through this API with the
+# caller's forwarded credentials — auth middleware runs on every proxied
+# request (the /mcp mount itself is exempt; see api/middleware/auth.py).
+from mcp_server.asgi import FlagGatedMCPApp  # noqa: E402
+app.mount("/mcp", FlagGatedMCPApp())
+
 
 # Catalog endpoints at root level (for UI compatibility)
 @app.get("/catalog/tree", tags=["Catalog"])
@@ -412,6 +420,14 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Failed to start Arrow Flight server: {e}")
 
+    # Start the MCP session manager (the /mcp mount needs it running;
+    # requests are still gated per-call by the mcp_enabled flag)
+    try:
+        from mcp_server.asgi import start_mcp_session_manager
+        await start_mcp_session_manager()
+    except Exception as e:
+        logger.warning(f"Failed to start MCP session manager: {e}")
+
     # Announce startup on events:system
     try:
         from core import event_types
@@ -479,6 +495,14 @@ async def shutdown_event():
         stop_webhook_delivery_worker()
     except Exception as e:
         logger.warning(f"Error stopping webhook delivery worker: {e}")
+
+    # Stop the MCP session manager
+    try:
+        from mcp_server.asgi import stop_mcp_session_manager
+        logger.info("Stopping MCP session manager...")
+        await stop_mcp_session_manager()
+    except Exception as e:
+        logger.warning(f"Error stopping MCP session manager: {e}")
 
     # Stop the event-log drain
     try:
