@@ -40,6 +40,27 @@ class SubscriptionCreate(BaseModel):
     webhook_secret: Optional[str] = None
     consumer_group: Optional[str] = None
 
+    @field_validator("filters")
+    @classmethod
+    def validate_filters(cls, v: dict[str, Any]) -> dict[str, Any]:
+        """Filters are fnmatch globs on the event subject (AND semantics)."""
+        from core.event_filters import validate_subject_filters
+        return validate_subject_filters(v)
+
+    @field_validator("consumer_group")
+    @classmethod
+    def validate_consumer_group(cls, v: Optional[str]) -> Optional[str]:
+        """Consumer group names become Valkey group names — keep them tame."""
+        if v is None:
+            return v
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", v):
+            raise ValueError(
+                "consumer_group must be 1-100 characters of letters, digits, "
+                "dots, underscores, or hyphens, starting with a letter or digit"
+            )
+        return v
+
     @field_validator("webhook_url")
     @classmethod
     def validate_webhook_url(cls, v: Optional[str]) -> Optional[str]:
@@ -108,6 +129,14 @@ class PublishRequest(BaseModel):
         if len(json.dumps(v)) > 65536:
             raise ValueError("event data exceeds 64KB limit")
         return v
+
+
+# ---------------------------------------------------------------------------
+# Consumer-group models
+# ---------------------------------------------------------------------------
+
+class GroupAckRequest(BaseModel):
+    entry_ids: list[str] = Field(..., min_length=1, max_length=1000)
 
 
 # ---------------------------------------------------------------------------

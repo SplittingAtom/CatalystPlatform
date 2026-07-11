@@ -780,11 +780,13 @@ Returns per-stream length and consumer group count. Use this for agent liveness 
 | GET | `/event-hub/health` | Health status and per-stream info |
 | GET | `/event-hub/streams` | List streams with retention config |
 | POST | `/event-hub/publish` | Publish an event |
-| GET | `/event-hub/streams/{stream}/events` | Read events with cursor pagination |
-| GET | `/event-hub/sse` | SSE real-time stream |
-| POST | `/event-hub/subscriptions` | Create webhook/consumer_group subscription |
+| GET | `/event-hub/streams/{stream}/events` | Read events with cursor pagination; supports `event_type` and `subject_*` glob filters |
+| POST | `/event-hub/streams/{stream}/groups/{group}/read` | Read from a consumer group (poll-only; `block_ms` is rejected) |
+| POST | `/event-hub/streams/{stream}/groups/{group}/ack` | Acknowledge processed entries |
+| GET | `/event-hub/sse` | SSE real-time stream (also serves the firehose via `?streams=events:all`) |
+| POST | `/event-hub/subscriptions` | Create webhook/consumer_group subscription (provisions the Valkey group) |
 | GET | `/event-hub/subscriptions` | List your subscriptions |
-| DELETE | `/event-hub/subscriptions/{id}` | Delete a subscription |
+| DELETE | `/event-hub/subscriptions/{id}` | Delete a subscription (tears down the Valkey group) |
 
 ---
 
@@ -806,27 +808,179 @@ Returns per-stream length and consumer group count. Use this for agent liveness 
 
 | File | Purpose |
 |------|---------|
-| `core/event_hub.py` | EventHub class, singleton, stream retention config |
+| `core/event_hub.py` | EventHub class, singleton, stream retention config, firehose mirror |
 | `core/event_hub_trimmer.py` | Background daemon for stream trimming |
+| `core/event_types.py` | Canonical event-type constants by stream |
 | `core/event_type_mapping.py` | CatalogOperationType to stream/event_type mapping |
-| `core/event_stream_access.py` | GBAC stream access control |
-| `core/event_publisher.py` | Publish helper with Pub/Sub fanout |
+| `core/event_stream_access.py` | GBAC stream access control (incl. compositional firehose rule) |
+| `core/event_publisher.py` | Publish helper with Pub/Sub fanout and webhook filters |
+| `core/event_filters.py` | Subject-level glob filters |
+| `core/event_log.py` | Iceberg event-log schema and table management |
+| `core/event_log_drain.py` | events:all → Iceberg drain daemon |
 | `core/event_subscription_repository.py` | Subscription persistence |
 | `models/events.py` | EventEnvelope, Actor, Subject, EventMetadata |
 | `models/event_subscriptions.py` | Subscription and webhook models |
 | `api/routes/event_hub.py` | REST API endpoints |
+| `mcp_server/` | MCP server (agent-native interface, mounted at /mcp) |
 
 ---
 
-## 14. What's Next (Phase 3 Roadmap)
+## 14. Agent Coordination: Streams and Topics
 
-Phase 3 introduces dedicated agent coordination streams:
+Four static streams exist for agent coordination, all requiring the
+`agents` module (reader to consume, contributor to publish):
 
-| Stream | Purpose |
-|--------|---------|
-| `agents:tasks` | Task assignment via consumer group pattern |
-| `agents:results` | Task completion results and artifacts |
-| `agents:messages` | Agent-to-agent direct messaging |
-| `agents:status` | Heartbeats, registration, capability discovery |
+| Stream | Retention | Purpose |
+|--------|-----------|---------|
+| `agents:tasks` | 25K / 7d | Task assignment via consumer group pattern |
+| `agents:results` | 25K / 7d | Task completion results and artifacts |
+| `agents:messages` | 50K / 3d | Agent-to-agent messaging |
+| `agents:status` | 10K / 1d | Heartbeats, registration, capability discovery |
 
-These streams will enable multi-agent orchestration patterns: task distribution, result aggregation, health monitoring, and capability-based routing.
+### Topics
+
+**A topic is a logical channel, not a stream.** Messages carry the topic
+name in `subject.identifier` on one of the static `agents:*` streams,
+with open-convention event types (`agent.message.posted`,
+`agent.task.created`). Subscribing to a topic is a `consumer_group`
+subscription with a subject filter — glob filters give you topic
+wildcards for free.
+
+**1. Post to a topic** (conversation traffic → `agents:messages`):
+
+```bash
+curl -X POST "$API/event-hub/publish" -H "X-API-Key: $KEY" \
+  -H "Content-Type: application/json" -d '{
+    "stream": "agents:messages",
+    "event_type": "agent.message.posted",
+    "subject_type": "topic",
+    "subject_identifier": "reports.daily",
+    "data": {"text": "batting table refreshed", "from": "etl-agent"}
+  }'
+```
+
+**2. Subscribe to the topic** (durable, load-balanced across your workers):
+
+```bash
+curl -X POST "$API/event-hub/subscriptions" -H "X-API-Key: $KEY" \
+  -H "Content-Type: application/json" -d '{
+    "delivery": "consumer_group",
+    "streams": ["agents:messages"],
+    "consumer_group": "report-agent",
+    "filters": {"subject_identifier": "reports.*"}
+  }'
+```
+
+Filters are fnmatch globs over `subject_type`, `subject_identifier`,
+`subject_catalog`, `subject_namespace` (AND semantics). The glob
+`reports.*` is a topic wildcard: one subscription covers
+`reports.daily`, `reports.weekly`, etc. Entries that don't match your
+filters are acked automatically server-side — you only ever see your
+topic's traffic.
+
+**3. Consume and ack:**
+
+```bash
+curl -X POST "$API/event-hub/streams/agents:messages/groups/report-agent/read?consumer=worker-1&count=10" \
+  -H "X-API-Key: $KEY"
+# ... process events ...
+curl -X POST "$API/event-hub/streams/agents:messages/groups/report-agent/ack" \
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"entry_ids": ["1720000000000-0"]}'
+```
+
+Reads are **poll-only**: they return immediately (possibly empty), and
+`block_ms` is rejected. Poll on your own cadence, or pair the durable
+group with a filtered SSE connection for wake-ups.
+
+### Coordinator/worker pattern
+
+1. Coordinator publishes a task to `agents:tasks` with
+   `subject_identifier = "<work-queue-topic>"` and a `correlation_id`.
+2. Workers share one consumer group filtered to that topic; each task is
+   delivered to exactly one worker. XACK on completion.
+3. The worker posts the outcome to `agents:results` with the **same
+   `correlation_id`**; the coordinator's own filtered group (or an SSE
+   subscription) picks it up.
+
+Because every agents:* publish is mirrored onto `events:all` and drained
+into `catalyst.system.events`, **agent conversations are SQL-queryable
+history**:
+
+```sql
+SELECT ts, event_type, subject_identifier AS topic, actor_name, data
+FROM catalyst.system.events
+WHERE stream = 'agents:messages'
+  AND subject_identifier LIKE 'reports.%'
+ORDER BY ts DESC
+```
+
+---
+
+## 15. The Durable Event Log (`catalyst.system.events`)
+
+When the `event_log_enabled` flag is on, a drain persists the
+`events:all` firehose into an append-only Iceberg table — the lake's
+own history, queryable with plain SQL:
+
+```sql
+SELECT * FROM catalyst.system.events
+WHERE stream = 'events:catalog'
+  AND ts > now() - INTERVAL 1 DAY
+ORDER BY ts DESC
+```
+
+Details that matter to consumers:
+
+- **Schema**: flattened envelope — `entry_id`, `stream`, `event_type`,
+  `source`, `ts`, `correlation_id`, `actor_*`, `subject_*`, `data`
+  (JSON string), `module`, `ingested_at`. Partitioned by `day(ts)` +
+  `stream`.
+- **Freshness**: the drain flushes every 60s or 1,000 events. The hot
+  tier (REST polling / SSE) is the real-time path; the table is history.
+- **Duplicates**: writes are append-only; a drain crash between commit
+  and ack can (rarely) duplicate rows. Deduplicate defensively:
+
+```sql
+SELECT * FROM catalyst.system.events
+WHERE stream = 'events:query'
+QUALIFY ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY ingested_at) = 1
+```
+
+- **Exclusions**: `events:auth` is never persisted (it stays in the hot
+  tier behind `user_management` GBAC).
+
+---
+
+## 16. MCP Server (Agent-Native Interface)
+
+With the `mcp_enabled` flag on, the API serves an MCP server at
+`https://catalyst-api.atom.splittingatom.io/mcp` (streamable HTTP).
+Send your `X-API-Key` header on the MCP connection — every tool call is
+proxied back through the REST API with your credentials, so your key's
+permissions bound exactly what each tool can do.
+
+| Tool | Proxies |
+|------|---------|
+| `list_streams` | GET /event-hub/streams |
+| `poll_events` | GET /event-hub/streams/{stream}/events |
+| `read_group` / `ack_group` | consumer-group read/ack |
+| `subscribe_webhook` | POST /event-hub/subscriptions |
+| `list_namespaces` / `list_tables` / `describe_table` | catalog discovery |
+| `query_sql` | POST /query/sql |
+| `query_event_log` | query_sql pre-scoped to catalyst.system.events (dedupe built in) |
+| `publish_message` | POST /event-hub/publish (agent topics) |
+
+Example client config (Claude Code):
+
+```json
+{
+  "mcpServers": {
+    "catalyst": {
+      "type": "http",
+      "url": "https://catalyst-api.atom.splittingatom.io/mcp",
+      "headers": {"X-API-Key": "sk_live_..."}
+    }
+  }
+}
+```

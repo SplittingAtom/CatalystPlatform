@@ -149,6 +149,87 @@ def publish_config_event(
     _safe_publish("events:config", event)
 
 
+def publish_scheduler_event(
+    event_type: str,
+    job_id: str,
+    job_name: str,
+    execution_id: Optional[str] = None,
+    duration_ms: Optional[float] = None,
+    error: Optional[str] = None,
+) -> None:
+    """Publish to events:scheduler stream."""
+    data: dict[str, Any] = {"job_id": str(job_id), "job_name": job_name}
+    if execution_id is not None:
+        data["execution_id"] = str(execution_id)
+    if duration_ms is not None:
+        data["duration_ms"] = round(duration_ms, 2)
+    if error:
+        data["error"] = error[:500]
+
+    event = _build_envelope(
+        event_type=event_type,
+        source="scheduler-service",
+        subject_type="job",
+        subject_identifier=job_name,
+        module="scheduler",
+        data=data,
+    )
+    _safe_publish("events:scheduler", event)
+
+
+def publish_workload_event(
+    event_type: str,
+    workload_id: str,
+    job_type: str = "",
+    reactor_id: Optional[str] = None,
+    reactor_name: Optional[str] = None,
+    duration_ms: Optional[float] = None,
+    rows_processed: Optional[int] = None,
+    error: Optional[str] = None,
+) -> None:
+    """Publish to events:workloads stream."""
+    data: dict[str, Any] = {"workload_id": str(workload_id)}
+    if job_type:
+        data["job_type"] = job_type
+    if reactor_id:
+        data["reactor_id"] = str(reactor_id)
+    if reactor_name:
+        data["reactor_name"] = reactor_name
+    if duration_ms is not None:
+        data["duration_ms"] = round(duration_ms, 2)
+    if rows_processed is not None:
+        data["rows_processed"] = rows_processed
+    if error:
+        data["error"] = error[:500]
+
+    event = _build_envelope(
+        event_type=event_type,
+        source="dispatcher-service",
+        subject_type="workload",
+        subject_identifier=str(workload_id),
+        module="scheduler",
+        data=data,
+    )
+    _safe_publish("events:workloads", event)
+
+
+def publish_system_event(
+    event_type: str,
+    component: str = "api",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish to events:system stream (actor is always SYSTEM)."""
+    event = _build_envelope(
+        event_type=event_type,
+        source="catalyst-api",
+        subject_type="system",
+        subject_identifier=component,
+        module="configurations",
+        data=data or {},
+    )
+    _safe_publish("events:system", event)
+
+
 def publish_auth_event(
     event_type: str,
     user_id: str = "system",

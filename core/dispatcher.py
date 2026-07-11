@@ -8,6 +8,8 @@ from uuid import UUID
 import httpx
 
 from config.settings import get_app_db_uri
+from core import event_types
+from core.event_publishers import publish_workload_event
 from core.reactor_repository import ReactorRepository
 from models.reactor import (
     Reactor,
@@ -201,6 +203,12 @@ class WorkloadDispatcher:
         if reactor is None:
             reactor = self.select_reactor(workload, exclude_reactor_ids)
             if reactor is None:
+                publish_workload_event(
+                    event_types.WORKLOAD_DISPATCH_FAILED,
+                    workload_id=workload.workload_id,
+                    job_type=workload.job_type,
+                    error=f"No healthy reactor available for {workload.job_type} workload",
+                )
                 raise NoReactorAvailableError(
                     f"No healthy reactor available for {workload.job_type} workload"
                 )
@@ -249,14 +257,47 @@ class WorkloadDispatcher:
                 raise DispatchError(f"Failed to update workload status after dispatch")
 
             logger.info(f"Successfully dispatched workload {workload.workload_id} to {reactor.name}")
+            publish_workload_event(
+                event_types.WORKLOAD_DISPATCHED,
+                workload_id=workload.workload_id,
+                job_type=workload.job_type,
+                reactor_id=reactor.reactor_id,
+                reactor_name=reactor.name,
+            )
             return updated
 
         except httpx.HTTPStatusError as e:
             logger.error(f"Reactor {reactor.name} returned error: {e.response.status_code}")
+            publish_workload_event(
+                event_types.WORKLOAD_DISPATCH_FAILED,
+                workload_id=workload.workload_id,
+                job_type=workload.job_type,
+                reactor_id=reactor.reactor_id,
+                reactor_name=reactor.name,
+                error=f"Reactor returned HTTP {e.response.status_code}",
+            )
             raise DispatchError(f"Reactor returned HTTP {e.response.status_code}")
         except httpx.RequestError as e:
             logger.error(f"Failed to connect to reactor {reactor.name}: {e}")
+            publish_workload_event(
+                event_types.WORKLOAD_DISPATCH_FAILED,
+                workload_id=workload.workload_id,
+                job_type=workload.job_type,
+                reactor_id=reactor.reactor_id,
+                reactor_name=reactor.name,
+                error=f"Failed to connect to reactor: {e}",
+            )
             raise DispatchError(f"Failed to connect to reactor: {e}")
+        except DispatchError as e:
+            publish_workload_event(
+                event_types.WORKLOAD_DISPATCH_FAILED,
+                workload_id=workload.workload_id,
+                job_type=workload.job_type,
+                reactor_id=reactor.reactor_id,
+                reactor_name=reactor.name,
+                error=str(e),
+            )
+            raise
 
     async def dispatch_pending(self, max_dispatches: int = 10) -> list[Workload]:
         """Dispatch pending workloads to available reactors.

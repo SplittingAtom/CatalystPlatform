@@ -72,9 +72,61 @@ class TestFilterAccessibleStreams:
         assert result == []
 
     def test_all_streams_have_read_access_defined(self):
+        from core.event_hub import FIREHOSE_STREAM
+
         for stream in STREAM_RETENTION:
+            if stream == FIREHOSE_STREAM:
+                continue  # compositional rule, not a map entry
             assert stream in STREAM_READ_ACCESS, f"{stream} missing from STREAM_READ_ACCESS"
 
     def test_all_streams_have_publish_access_defined(self):
+        from core.event_hub import FIREHOSE_STREAM
+
         for stream in STREAM_RETENTION:
+            if stream == FIREHOSE_STREAM:
+                continue  # nobody publishes to the firehose directly
             assert stream in STREAM_PUBLISH_ACCESS, f"{stream} missing from STREAM_PUBLISH_ACCESS"
+
+    def test_agent_streams_require_agents_module(self):
+        for stream in ("agents:tasks", "agents:results", "agents:messages", "agents:status"):
+            assert STREAM_READ_ACCESS[stream] == ("agents", AccessLevel.READER)
+            assert STREAM_PUBLISH_ACCESS[stream] == ("agents", AccessLevel.CONTRIBUTOR)
+
+
+class TestFirehoseAccess:
+    """Compositional GBAC for events:all (decision D-4)."""
+
+    def _all_read_permissions(self):
+        """Permissions satisfying every entry in STREAM_READ_ACCESS."""
+        perms = {}
+        for module, level in STREAM_READ_ACCESS.values():
+            current = perms.get(module, AccessLevel.NONE)
+            perms[module] = max(current, level)
+        return perms
+
+    def test_super_admin_can_read_firehose(self):
+        user = _make_user(is_super_admin=True)
+        result = filter_accessible_streams(["events:all"], user, STREAM_READ_ACCESS)
+        assert result == ["events:all"]
+
+    def test_fully_privileged_user_can_read_firehose(self):
+        # The intended agent identity: a fully-privileged non-super-admin
+        # service account.
+        user = _make_user(permissions=self._all_read_permissions())
+        result = filter_accessible_streams(["events:all"], user, STREAM_READ_ACCESS)
+        assert result == ["events:all"]
+
+    def test_partially_privileged_user_cannot_read_firehose(self):
+        perms = self._all_read_permissions()
+        del perms["user_management"]  # missing events:auth access
+        user = _make_user(permissions=perms)
+        result = filter_accessible_streams(["events:all"], user, STREAM_READ_ACCESS)
+        assert result == []
+
+    def test_nobody_can_publish_to_firehose(self):
+        user = _make_user(permissions=self._all_read_permissions())
+        result = filter_accessible_streams(["events:all"], user, STREAM_PUBLISH_ACCESS)
+        assert result == []
+
+    def test_firehose_absent_from_publish_map(self):
+        assert "events:all" not in STREAM_PUBLISH_ACCESS

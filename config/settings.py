@@ -426,6 +426,43 @@ class FusionConfig:
 
 
 @dataclass
+class EventLogConfig:
+    """Durable Iceberg event log (drained from the events:all firehose)."""
+
+    # Target table: <namespace>.<table_name>. The namespace is two-level so
+    # the query engine's 3-part resolution works; the first segment must
+    # NOT be "system" (DuckDB reserves it as a built-in catalog name).
+    namespace: str = os.getenv("EVENT_LOG_NAMESPACE", "catalyst.system")
+    table_name: str = os.getenv("EVENT_LOG_TABLE", "events")
+
+    # Storage tier for bucket routing (append-only raw facts = bronze)
+    tier: str = os.getenv("EVENT_LOG_TIER", "bronze")
+
+    # Flush policy: whichever comes first; never flush empty
+    flush_interval_seconds: int = int(os.getenv("EVENT_LOG_FLUSH_INTERVAL_SECONDS", "60"))
+    flush_batch_size: int = int(os.getenv("EVENT_LOG_FLUSH_BATCH_SIZE", "1000"))
+
+    # Entries per XREADGROUP call
+    read_count: int = int(os.getenv("EVENT_LOG_READ_COUNT", "500"))
+
+    # Streams never persisted to the lake. The query engine has no
+    # per-table ACL yet, so the Iceberg log is as visible as query-module
+    # access; auth events stay in the hot tier behind proper GBAC.
+    excluded_streams: tuple[str, ...] = tuple(
+        s.strip()
+        for s in os.getenv("EVENT_LOG_EXCLUDED_STREAMS", "events:auth").split(",")
+        if s.strip()
+    )
+
+    # Consumer group on events:all (multi-replica safe)
+    consumer_group: str = os.getenv("EVENT_LOG_CONSUMER_GROUP", "event-log-drain")
+
+    @property
+    def table_identifier(self) -> str:
+        return f"{self.namespace}.{self.table_name}"
+
+
+@dataclass
 class Settings:
     """Main settings container."""
 
@@ -442,6 +479,7 @@ class Settings:
     flight: FlightConfig = field(default_factory=FlightConfig)
     rust_flight: RustFlightConfig = field(default_factory=RustFlightConfig)
     fusion: FusionConfig = field(default_factory=FusionConfig)
+    event_log: EventLogConfig = field(default_factory=EventLogConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":

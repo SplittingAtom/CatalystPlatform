@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from config.settings import get_app_db_uri, is_feature_enabled
-from models.event_subscriptions import PublishRequest, SubscriptionCreate
+from models.event_subscriptions import GroupAckRequest, PublishRequest, SubscriptionCreate
 
 logger = logging.getLogger(__name__)
 
@@ -150,10 +150,20 @@ def read_stream_events(
     cursor: str = Query("0", description="Cursor (last entry ID)"),
     limit: int = Query(100, ge=1, le=1000),
     event_type: Optional[str] = Query(None, description="Filter by event type"),
+    subject_type: Optional[str] = Query(None, description="Glob filter on subject.type"),
+    subject_identifier: Optional[str] = Query(None, description="Glob filter on subject.identifier"),
+    subject_catalog: Optional[str] = Query(None, description="Glob filter on subject.catalog"),
+    subject_namespace: Optional[str] = Query(None, description="Glob filter on subject.namespace"),
 ) -> dict[str, Any]:
-    """Read events from a stream with cursor pagination."""
+    """Read events from a stream with cursor pagination.
+
+    ``subject_*`` params are fnmatch-style globs evaluated server-side
+    against the event subject (e.g. ``subject_catalog=baseball``,
+    ``subject_identifier=reports.*``).
+    """
     _require_event_hub_enabled()
 
+    from core.event_filters import matches_subject_filters
     from core.event_hub import get_event_hub
     from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
     from models.events import EventEnvelope
@@ -167,15 +177,34 @@ def read_stream_events(
     if hub is None:
         raise HTTPException(status_code=503, detail="Event Hub unavailable")
 
+    subject_filters = {
+        key: value
+        for key, value in {
+            "subject_type": subject_type,
+            "subject_identifier": subject_identifier,
+            "subject_catalog": subject_catalog,
+            "subject_namespace": subject_namespace,
+        }.items()
+        if value
+    }
+
     entries = hub.read(stream_name, last_id=cursor, count=limit)
 
     events = []
     last_id = cursor
     for entry_id, fields in entries:
+        # Advance the cursor for every entry consumed from Valkey, even
+        # when the entry is filtered out or fails to parse — otherwise a
+        # batch with zero matches returns the input cursor unchanged and
+        # a polling client spins forever on the same window.
+        last_id = entry_id
         if event_type and fields.get("event_type") != event_type:
             continue
         try:
             envelope = EventEnvelope.from_stream_dict(fields)
+            subject_dict = envelope.subject.model_dump()
+            if not matches_subject_filters(subject_filters, subject_dict):
+                continue
             events.append({
                 "entry_id": entry_id,
                 "event_type": envelope.event_type,
@@ -183,13 +212,12 @@ def read_stream_events(
                 "timestamp": envelope.timestamp,
                 "correlation_id": envelope.correlation_id,
                 "actor": envelope.actor.model_dump(),
-                "subject": envelope.subject.model_dump(),
+                "subject": subject_dict,
                 "data": envelope.data,
                 "metadata": envelope.metadata.model_dump(),
             })
         except Exception:
             continue
-        last_id = entry_id
 
     return {
         "events": events,
@@ -206,7 +234,12 @@ def read_stream_events(
 
 @router.post("/subscriptions")
 def create_subscription(body: SubscriptionCreate, request: Request) -> dict[str, Any]:
-    """Create a webhook or consumer_group subscription."""
+    """Create an SSE, webhook, or consumer_group subscription.
+
+    ``delivery=consumer_group`` is the only way to provision a Valkey
+    consumer group: the subscription row records ownership, and the
+    group is created (XGROUP CREATE, mkstream) at create time.
+    """
     _require_event_hub_enabled()
 
     from models.event_subscriptions import SubscriptionCreate
@@ -224,7 +257,28 @@ def create_subscription(body: SubscriptionCreate, request: Request) -> dict[str,
     if body.delivery.value == "webhook" and not body.webhook_url:
         raise HTTPException(status_code=400, detail="webhook_url required for webhook delivery")
 
+    if body.delivery.value == "consumer_group" and not body.consumer_group:
+        raise HTTPException(
+            status_code=400,
+            detail="consumer_group required for consumer_group delivery",
+        )
+
     repo = _get_subscription_repo()
+
+    if body.delivery.value == "consumer_group":
+        # The subscription row is the authority: reject the name if any
+        # active subscription already holds it on one of these streams.
+        for stream in body.streams:
+            existing = repo.get_subscription_by_group(stream, body.consumer_group)
+            if existing is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Consumer group '{body.consumer_group}' already "
+                        f"exists on stream '{stream}'"
+                    ),
+                )
+
     sub = repo.create_subscription(
         user_id=user.id,
         delivery=body.delivery.value,
@@ -236,19 +290,48 @@ def create_subscription(body: SubscriptionCreate, request: Request) -> dict[str,
         consumer_group=body.consumer_group,
     )
 
+    if body.delivery.value == "consumer_group":
+        from core.event_hub import get_event_hub
+
+        hub = get_event_hub()
+        if hub is not None:
+            for stream in body.streams:
+                hub.create_consumer_group(stream, body.consumer_group, start_id="$")
+
     return sub.model_dump(mode="json")
 
 
 @router.delete("/subscriptions/{subscription_id}")
 def delete_subscription(subscription_id: UUID, request: Request) -> dict[str, str]:
-    """Delete a subscription (owner only)."""
+    """Delete a subscription (owner or super admin).
+
+    Deleting a consumer_group subscription tears down the Valkey group
+    (XGROUP DESTROY) on every subscribed stream.
+    """
     _require_event_hub_enabled()
 
     user = _get_user(request)
     repo = _get_subscription_repo()
-    deleted = repo.delete_subscription(subscription_id, user.id)
+
+    sub = repo.get_subscription(subscription_id)
+    if sub is None:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    if sub.user_id != user.id and not user.is_super_admin:
+        # 404, not 403 — don't reveal other users' subscription ids
+        raise HTTPException(status_code=404, detail="Subscription not found")
+
+    deleted = repo.delete_subscription(subscription_id, sub.user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Subscription not found")
+
+    if sub.delivery.value == "consumer_group" and sub.consumer_group:
+        from core.event_hub import get_event_hub
+
+        hub = get_event_hub()
+        if hub is not None:
+            for stream in sub.streams:
+                hub.destroy_consumer_group(stream, sub.consumer_group)
+
     return {"status": "deleted"}
 
 
@@ -263,6 +346,147 @@ def list_subscriptions(request: Request) -> dict[str, Any]:
     return {
         "subscriptions": [s.model_dump(mode="json") for s in subs],
         "total": len(subs),
+    }
+
+
+# ============================================================================
+# Consumer Groups
+# ============================================================================
+
+
+def _resolve_owned_group(stream: str, group: str, request: Request):
+    """Resolve a consumer group to its owning subscription row.
+
+    The ``event_subscriptions`` row is the authority: 404 when no active
+    consumer_group subscription holds the name on this stream, 403 unless
+    the caller is the owner or a super admin.
+    """
+    from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
+
+    user = _get_user(request)
+    accessible = filter_accessible_streams([stream], user, STREAM_READ_ACCESS)
+    if not accessible:
+        raise HTTPException(status_code=403, detail="Insufficient permissions for this stream")
+
+    repo = _get_subscription_repo()
+    sub = repo.get_subscription_by_group(stream, group)
+    if sub is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No consumer_group subscription for group '{group}' on "
+                f"stream '{stream}'. Provision one via POST /event-hub/subscriptions."
+            ),
+        )
+    if sub.user_id != user.id and not user.is_super_admin:
+        raise HTTPException(status_code=403, detail="Not the owner of this consumer group")
+    return sub
+
+
+@router.post("/streams/{stream_name}/groups/{group}/read")
+def read_group(
+    stream_name: str,
+    group: str,
+    request: Request,
+    consumer: str = Query("default", max_length=100, description="Consumer name within the group"),
+    count: int = Query(10, ge=1, le=100),
+    block_ms: Optional[int] = Query(None, description="NOT SUPPORTED — rejected if provided"),
+) -> dict[str, Any]:
+    """Read new entries from a consumer group (XREADGROUP), poll-only.
+
+    Returns immediately, possibly with zero events. ``block_ms`` is
+    rejected, not ignored: blocking long-poll would pin threadpool
+    threads (sync redis client on FastAPI's bounded threadpool). Poll
+    again for more; ack processed entries via the ack endpoint.
+    """
+    _require_event_hub_enabled()
+
+    from core.event_hub import get_event_hub
+    from models.events import EventEnvelope
+
+    if block_ms is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="block_ms is not supported: group reads are poll-only",
+        )
+
+    sub = _resolve_owned_group(stream_name, group, request)
+
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+
+    from core.event_filters import matches_subject_filters
+
+    entries = hub.subscribe(stream_name, group, consumer, count=count)
+
+    events = []
+    filtered_acks: list[str] = []
+    for entry_id, fields in entries:
+        try:
+            envelope = EventEnvelope.from_stream_dict(fields)
+        except Exception:
+            # Unparseable entries are still delivered (with raw fields)
+            # so the consumer can ack them and move on.
+            events.append({"entry_id": entry_id, "raw": dict(fields)})
+            continue
+
+        subject_dict = envelope.subject.model_dump()
+        if (
+            sub.event_types and envelope.event_type not in sub.event_types
+        ) or not matches_subject_filters(sub.filters, subject_dict):
+            # The subscription never wants this entry — ack it on the
+            # caller's behalf so it doesn't rot in the pending list.
+            filtered_acks.append(entry_id)
+            continue
+
+        events.append({
+            "entry_id": entry_id,
+            "event_type": envelope.event_type,
+            "source": envelope.source,
+            "timestamp": envelope.timestamp,
+            "correlation_id": envelope.correlation_id,
+            "actor": envelope.actor.model_dump(),
+            "subject": subject_dict,
+            "data": envelope.data,
+            "metadata": envelope.metadata.model_dump(),
+        })
+
+    if filtered_acks:
+        hub.ack(stream_name, group, *filtered_acks)
+
+    return {
+        "events": events,
+        "stream": stream_name,
+        "group": group,
+        "consumer": consumer,
+        "filtered": len(filtered_acks),
+    }
+
+
+@router.post("/streams/{stream_name}/groups/{group}/ack")
+def ack_group(
+    stream_name: str,
+    group: str,
+    body: "GroupAckRequest",
+    request: Request,
+) -> dict[str, Any]:
+    """Acknowledge processed entries in a consumer group (XACK)."""
+    _require_event_hub_enabled()
+
+    from core.event_hub import get_event_hub
+
+    _resolve_owned_group(stream_name, group, request)
+
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+
+    acknowledged = hub.ack(stream_name, group, *body.entry_ids)
+    return {
+        "acknowledged": acknowledged,
+        "stream": stream_name,
+        "group": group,
     }
 
 

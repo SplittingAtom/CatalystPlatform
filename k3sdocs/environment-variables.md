@@ -58,3 +58,27 @@ These are compiled into the Next.js client bundle during `docker build`:
 | NEXT_PUBLIC_SUPABASE_ANON_KEY | (from secrets) |
 
 Changing these requires rebuilding the UI image.
+
+## Event Hub Evolution Variables (API / drain / MCP)
+
+All optional — defaults shown. Set on the `api` Deployment (the drain
+and MCP server run in-process).
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `EVENT_LOG_NAMESPACE` | `catalyst.system` | Iceberg namespace for the event log (first segment must not be `system` — DuckDB reserved) |
+| `EVENT_LOG_TABLE` | `events` | Event-log table name |
+| `EVENT_LOG_TIER` | `bronze` | Storage tier for bucket routing |
+| `EVENT_LOG_FLUSH_INTERVAL_SECONDS` | `60` | Drain flush interval |
+| `EVENT_LOG_FLUSH_BATCH_SIZE` | `1000` | Drain flush batch size |
+| `EVENT_LOG_READ_COUNT` | `500` | Entries per XREADGROUP call |
+| `EVENT_LOG_EXCLUDED_STREAMS` | `events:auth` | Comma-separated streams never persisted to the lake |
+| `EVENT_LOG_CONSUMER_GROUP` | `event-log-drain` | Consumer group name on events:all |
+| `MCP_PROXY_BASE_URL` | `http://127.0.0.1:8000` | API base the MCP tools proxy to |
+| `MCP_PROXY_TIMEOUT_SECONDS` | `120` | Proxy request timeout |
+| `MCP_ALLOWED_HOSTS` | *(unset)* | Comma-separated Host allowlist; enables MCP DNS-rebinding protection when set |
+| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8819` | Standalone `python -m mcp_server.main` bind address |
+
+Related feature flags (app DB): `event_hub_enabled`, `event_log_enabled`,
+`event_hub_age_trim_enabled` (requires the drain's backfill marker before
+MINID trims run), `mcp_enabled`.

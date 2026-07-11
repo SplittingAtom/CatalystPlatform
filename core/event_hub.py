@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -37,6 +38,16 @@ class StreamRetention:
     max_age_days: int
 
 
+# Unified firehose: every publish to a domain stream is mirrored here.
+FIREHOSE_STREAM = "events:all"
+
+# Valkey key written by the event-log drain after its one-time backfill
+# pass. Age-based trimming (XTRIM MINID) is mechanically impossible until
+# this marker exists — the first MINID trim is destructive, and running
+# it before the drain has persisted pre-existing history would silently
+# discard months of events.
+BACKFILL_COMPLETE_KEY = "event_log:backfill_complete"
+
 STREAM_RETENTION: dict[str, StreamRetention] = {
     "events:catalog": StreamRetention(max_length=10_000, max_age_days=30),
     "events:schema": StreamRetention(max_length=10_000, max_age_days=30),
@@ -48,6 +59,16 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
     "events:workloads": StreamRetention(max_length=25_000, max_age_days=7),
     "events:storage": StreamRetention(max_length=5_000, max_age_days=30),
     "events:system": StreamRetention(max_length=10_000, max_age_days=7),
+    # Agent coordination streams (spec §4.2). Logical topics ride these
+    # via subject.identifier — see docs/event-hub-agent-development.md.
+    "agents:tasks": StreamRetention(max_length=25_000, max_age_days=7),
+    "agents:results": StreamRetention(max_length=25_000, max_age_days=7),
+    "agents:messages": StreamRetention(max_length=50_000, max_age_days=3),
+    "agents:status": StreamRetention(max_length=10_000, max_age_days=1),
+    # The firehose must hold at least as much history as its busiest
+    # constituent (events:query, 50K); 100K also buys days of buffer for
+    # a drain outage.
+    FIREHOSE_STREAM: StreamRetention(max_length=100_000, max_age_days=7),
 }
 
 
@@ -118,6 +139,42 @@ class EventHub:
                 client.publish(f"pubsub:{stream}", pubsub_payload)
             except Exception:
                 pass  # pub/sub is best-effort
+
+            # Mirror every event onto the unified firehose. One choke
+            # point catches every producer; failure never affects the
+            # primary publish.
+            if stream != FIREHOSE_STREAM:
+                try:
+                    firehose_fields = {**fields, "stream": stream}
+                    firehose_id: str = client.xadd(
+                        FIREHOSE_STREAM,
+                        firehose_fields,
+                        maxlen=STREAM_RETENTION[FIREHOSE_STREAM].max_length,
+                        approximate=True,
+                    )
+                    try:
+                        from core.metrics import EVENTS_PUBLISHED_TOTAL
+                        EVENTS_PUBLISHED_TOTAL.labels(
+                            stream=FIREHOSE_STREAM,
+                            event_type=fields.get("event_type", "unknown"),
+                        ).inc()
+                    except Exception:
+                        pass
+                    try:
+                        import json as _json
+                        client.publish(
+                            f"pubsub:{FIREHOSE_STREAM}",
+                            _json.dumps({
+                                "entry_id": firehose_id,
+                                **firehose_fields,
+                            }),
+                        )
+                    except Exception:
+                        pass  # pub/sub is best-effort
+                except Exception as e:
+                    logger.warning(
+                        "Event Hub firehose mirror error for %s: %s", stream, e
+                    )
 
             return entry_id
         except Exception as e:
@@ -241,6 +298,105 @@ class EventHub:
             )
             return 0
 
+    def autoclaim(
+        self,
+        stream: str,
+        group: str,
+        consumer: str,
+        min_idle_ms: int = 0,
+        count: int = 100,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Claim pending (delivered but unacked) entries via XAUTOCLAIM.
+
+        Used by the drain's restart check: entries redelivered here may
+        already have been persisted by a crash between commit and ack.
+
+        Returns:
+            List of ``(entry_id, fields)`` tuples, or empty list.
+        """
+        client = self._valkey.client
+        if client is None:
+            return []
+
+        try:
+            result = client.xautoclaim(
+                stream, group, consumer,
+                min_idle_time=min_idle_ms,
+                start_id="0-0",
+                count=count,
+            )
+            # redis-py returns (next_start, entries) or
+            # (next_start, entries, deleted_ids) depending on version.
+            entries = result[1] if len(result) >= 2 else []
+            return [(eid, fields) for eid, fields in entries if fields]
+        except Exception as e:
+            logger.warning(
+                "Event Hub autoclaim error (%s/%s): %s", stream, group, e,
+            )
+            return []
+
+    def group_lag(self, stream: str, group: str) -> Optional[int]:
+        """Return the consumer group's lag (undelivered entries), if known."""
+        client = self._valkey.client
+        if client is None:
+            return None
+
+        try:
+            for info in client.xinfo_groups(stream):
+                if info.get("name") == group:
+                    return info.get("lag")
+            return None
+        except Exception as e:
+            logger.warning(
+                "Event Hub group_lag error (%s/%s): %s", stream, group, e,
+            )
+            return None
+
+    def destroy_consumer_group(self, stream: str, group: str) -> bool:
+        """Destroy a consumer group (XGROUP DESTROY)."""
+        client = self._valkey.client
+        if client is None:
+            return False
+
+        try:
+            client.xgroup_destroy(stream, group)
+            return True
+        except Exception as e:
+            logger.warning(
+                "Event Hub destroy_consumer_group error (%s/%s): %s",
+                stream, group, e,
+            )
+            return False
+
+    # -- backfill marker ---------------------------------------------------
+
+    def has_backfill_marker(self) -> bool:
+        """Whether the event-log drain's backfill pass has completed."""
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            return bool(client.exists(BACKFILL_COMPLETE_KEY))
+        except Exception as e:
+            logger.warning("Event Hub backfill-marker read error: %s", e)
+            return False
+
+    def set_backfill_marker(self) -> bool:
+        """Write the backfill-complete marker (arms age-based trimming)."""
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            from datetime import datetime, timezone
+            client.set(
+                BACKFILL_COMPLETE_KEY,
+                datetime.now(timezone.utc).isoformat(),
+            )
+            return True
+        except Exception as e:
+            logger.warning("Event Hub backfill-marker write error: %s", e)
+            return False
+
     # -- stream info -------------------------------------------------------
 
     def stream_info(self, stream: str) -> Optional[dict[str, Any]]:
@@ -277,6 +433,18 @@ class EventHub:
     def trim_streams(self) -> dict[str, int]:
         """Trim all known streams per retention config.
 
+        Always enforces MAXLEN. Age-based trimming (XTRIM MINID against
+        each stream's ``max_age_days``) additionally requires BOTH:
+
+        1. the ``event_hub_age_trim_enabled`` feature flag (default off) —
+           the operator saying "I want age-trim", and
+        2. the ``event_log:backfill_complete`` marker written by the
+           event-log drain after its one-time backfill pass — the system
+           deciding it is safe. The first MINID trim is destructive
+           (e.g. events:query declares 3 days but 50K MAXLEN — months of
+           history on a quiet deployment would vanish in one cycle), so
+           the ordering is enforced in code, not in a runbook.
+
         Returns:
             Dict mapping stream key to number of entries trimmed.
         """
@@ -284,12 +452,20 @@ class EventHub:
         if client is None:
             return {}
 
+        age_trim = self._age_trim_active(client)
+
         results: dict[str, int] = {}
+        now_ms = int(time.time() * 1000)
         for stream, retention in STREAM_RETENTION.items():
             try:
                 trimmed = client.xtrim(
                     stream, maxlen=retention.max_length, approximate=True
                 )
+                if age_trim and retention.max_age_days > 0:
+                    min_id = now_ms - retention.max_age_days * 86_400_000
+                    trimmed += client.xtrim(
+                        stream, minid=min_id, approximate=True
+                    )
                 if trimmed > 0:
                     results[stream] = trimmed
             except Exception as e:
@@ -298,6 +474,30 @@ class EventHub:
         if results:
             logger.info("Event Hub trimmed streams: %s", results)
         return results
+
+    def _age_trim_active(self, client: Any) -> bool:
+        """Whether age-based (MINID) trimming may run this cycle."""
+        try:
+            from config.settings import is_feature_enabled
+            if not is_feature_enabled("event_hub_age_trim_enabled"):
+                return False
+        except Exception:
+            return False
+
+        try:
+            if bool(client.exists(BACKFILL_COMPLETE_KEY)):
+                return True
+        except Exception as e:
+            logger.warning("Event Hub backfill-marker check failed: %s", e)
+            return False
+
+        logger.info(
+            "Age-based trim is armed (event_hub_age_trim_enabled=true) but "
+            "waiting for the %s marker written by the event-log drain's "
+            "backfill pass; MINID trimming skipped this cycle.",
+            BACKFILL_COMPLETE_KEY,
+        )
+        return False
 
     # -- health ------------------------------------------------------------
 

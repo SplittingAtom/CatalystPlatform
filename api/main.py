@@ -213,6 +213,14 @@ app.include_router(workspaces.router)
 app.include_router(compute_admin.router)
 app.include_router(compute_ws.router)
 
+# MCP server (agent-native interface). Mounted unconditionally; each
+# request is gated by the mcp_enabled feature flag so toggling it takes
+# effect without a restart. Tools proxy back through this API with the
+# caller's forwarded credentials — auth middleware runs on every proxied
+# request (the /mcp mount itself is exempt; see api/middleware/auth.py).
+from mcp_server.asgi import FlagGatedMCPApp  # noqa: E402
+app.mount("/mcp", FlagGatedMCPApp())
+
 
 # Catalog endpoints at root level (for UI compatibility)
 @app.get("/catalog/tree", tags=["Catalog"])
@@ -389,6 +397,15 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start webhook delivery worker: {e}")
 
+    # Start the event-log drain (events:all -> Iceberg) if enabled
+    try:
+        if is_feature_enabled("event_hub_enabled") and is_feature_enabled("event_log_enabled"):
+            from core.event_log_drain import start_event_log_drain
+            start_event_log_drain()
+            logger.info("Event-log drain started")
+    except Exception as e:
+        logger.warning(f"Failed to start event-log drain: {e}")
+
     # Start Arrow Flight server if enabled
     settings = get_settings()
     if settings.flight.enabled:
@@ -403,6 +420,22 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Failed to start Arrow Flight server: {e}")
 
+    # Start the MCP session manager (the /mcp mount needs it running;
+    # requests are still gated per-call by the mcp_enabled flag)
+    try:
+        from mcp_server.asgi import start_mcp_session_manager
+        await start_mcp_session_manager()
+    except Exception as e:
+        logger.warning(f"Failed to start MCP session manager: {e}")
+
+    # Announce startup on events:system
+    try:
+        from core import event_types
+        from core.event_publishers import publish_system_event
+        publish_system_event(event_types.SYSTEM_STARTED, component="api")
+    except Exception as e:
+        logger.warning(f"Failed to publish system started event: {e}")
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -414,6 +447,14 @@ async def shutdown_event():
 
     logger = logging.getLogger(__name__)
     logger.info("Shutting down API server...")
+
+    # Announce shutdown on events:system (before workers stop)
+    try:
+        from core import event_types
+        from core.event_publishers import publish_system_event
+        publish_system_event(event_types.SYSTEM_STOPPED, component="api")
+    except Exception as e:
+        logger.warning(f"Failed to publish system stopped event: {e}")
 
     # Stop Arrow Flight server
     try:
@@ -454,6 +495,22 @@ async def shutdown_event():
         stop_webhook_delivery_worker()
     except Exception as e:
         logger.warning(f"Error stopping webhook delivery worker: {e}")
+
+    # Stop the MCP session manager
+    try:
+        from mcp_server.asgi import stop_mcp_session_manager
+        logger.info("Stopping MCP session manager...")
+        await stop_mcp_session_manager()
+    except Exception as e:
+        logger.warning(f"Error stopping MCP session manager: {e}")
+
+    # Stop the event-log drain
+    try:
+        from core.event_log_drain import stop_event_log_drain
+        logger.info("Stopping event-log drain...")
+        stop_event_log_drain()
+    except Exception as e:
+        logger.warning(f"Error stopping event-log drain: {e}")
 
     # Stop Event Hub trimmer and close hub
     try:

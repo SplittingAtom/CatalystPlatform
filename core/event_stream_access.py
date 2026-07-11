@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from core.event_hub import FIREHOSE_STREAM
 from core.permissions import has_access
 from models.auth import AccessLevel, Module
 
@@ -27,9 +28,15 @@ STREAM_READ_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "events:workloads": ("scheduler", AccessLevel.READER),
     "events:storage": ("catalog", AccessLevel.CONTRIBUTOR),
     "events:system": ("configurations", AccessLevel.READER),
+    "agents:tasks": ("agents", AccessLevel.READER),
+    "agents:results": ("agents", AccessLevel.READER),
+    "agents:messages": ("agents", AccessLevel.READER),
+    "agents:status": ("agents", AccessLevel.READER),
 }
 
-# Stream -> (Module, AccessLevel) for publishing
+# Stream -> (Module, AccessLevel) for publishing.
+# events:all is deliberately absent — nobody publishes to the firehose
+# directly; it is fed by the mirror inside EventHub.publish().
 STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "events:catalog": ("catalog", AccessLevel.CONTRIBUTOR),
     "events:schema": ("catalog", AccessLevel.CONTRIBUTOR),
@@ -41,6 +48,10 @@ STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "events:workloads": ("scheduler", AccessLevel.CONTRIBUTOR),
     "events:storage": ("catalog", AccessLevel.CONTRIBUTOR),
     "events:system": ("configurations", AccessLevel.CONTRIBUTOR),
+    "agents:tasks": ("agents", AccessLevel.CONTRIBUTOR),
+    "agents:results": ("agents", AccessLevel.CONTRIBUTOR),
+    "agents:messages": ("agents", AccessLevel.CONTRIBUTOR),
+    "agents:status": ("agents", AccessLevel.CONTRIBUTOR),
 }
 
 
@@ -66,6 +77,17 @@ def filter_accessible_streams(
 
     accessible = []
     for stream in streams:
+        if stream == FIREHOSE_STREAM:
+            # Compositional rule: the firehose carries every stream, so
+            # it is readable only by callers who pass EVERY entry in the
+            # read map (e.g. a fully-privileged agent service account).
+            # It is never publishable — absent from STREAM_PUBLISH_ACCESS.
+            if access_map is STREAM_READ_ACCESS and all(
+                has_access(user, module, level)
+                for module, level in STREAM_READ_ACCESS.values()
+            ):
+                accessible.append(stream)
+            continue
         requirement = access_map.get(stream)
         if requirement is None:
             continue

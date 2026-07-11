@@ -19,6 +19,8 @@ def _get_default_callback_url() -> str:
     """Get the default callback URL based on PLATFORM_URL."""
     platform_url = os.getenv("PLATFORM_URL", "localhost")
     return f"http://{platform_url}:8000"
+from core import event_types
+from core.event_publishers import publish_scheduler_event
 from core.scheduler.broker import get_broker
 from core.scheduler.executors import execute_job_by_type
 from core.scheduler_repository import SchedulerRepository
@@ -94,6 +96,12 @@ def _execute_locally(job, execution, repo) -> dict:
 
     # Mark as running
     execution = repo.start_execution(execution.id)
+    publish_scheduler_event(
+        event_types.JOB_STARTED,
+        job_id=str(job.id),
+        job_name=job.name,
+        execution_id=str(execution.id),
+    )
 
     timeout = getattr(job, "timeout_seconds", None) or 3600
     start_time = time.monotonic()
@@ -119,6 +127,13 @@ def _execute_locally(job, execution, repo) -> dict:
                 ExecutionStatus.TIMEOUT,
                 error_message=f"Job timed out after {timeout} seconds",
             )
+            publish_scheduler_event(
+                event_types.JOB_TIMED_OUT,
+                job_id=str(job.id),
+                job_name=job.name,
+                execution_id=str(execution.id),
+                error=f"Job timed out after {timeout} seconds",
+            )
             return {
                 "success": False,
                 "job_id": str(job.id),
@@ -136,6 +151,13 @@ def _execute_locally(job, execution, repo) -> dict:
                 output=result.output,
             )
             logger.info(f"Job {job.name} completed successfully")
+            publish_scheduler_event(
+                event_types.JOB_COMPLETED,
+                job_id=str(job.id),
+                job_name=job.name,
+                execution_id=str(execution.id),
+                duration_ms=result.duration_ms,
+            )
         else:
             final_status = "failed"
             execution = repo.complete_execution(
@@ -145,6 +167,14 @@ def _execute_locally(job, execution, repo) -> dict:
                 error_message=result.error,
             )
             logger.warning(f"Job {job.name} failed: {result.error}")
+            publish_scheduler_event(
+                event_types.JOB_FAILED,
+                job_id=str(job.id),
+                job_name=job.name,
+                execution_id=str(execution.id),
+                duration_ms=result.duration_ms,
+                error=result.error,
+            )
 
         return {
             "success": result.success,
@@ -164,6 +194,13 @@ def _execute_locally(job, execution, repo) -> dict:
             execution.id,
             ExecutionStatus.FAILED,
             error_message=str(e),
+        )
+        publish_scheduler_event(
+            event_types.JOB_FAILED,
+            job_id=str(job.id),
+            job_name=job.name,
+            execution_id=str(execution.id),
+            error=str(e),
         )
         return {
             "success": False,

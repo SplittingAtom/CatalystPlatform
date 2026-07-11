@@ -971,7 +971,11 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('gists_enabled', FALSE, 'Enable the Gists module'),
     ('scheduler_enabled', TRUE, 'Enable the Scheduler module'),
     ('terminal_enabled', FALSE, 'Enable the Terminal module (browser-based shell with Claude CLI)'),
-    ('arrow_export_enabled', FALSE, 'Export datasets to Arrow format')
+    ('arrow_export_enabled', FALSE, 'Export datasets to Arrow format'),
+    ('event_hub_enabled', FALSE, 'Enable the Event Hub for real-time event streaming'),
+    ('event_hub_age_trim_enabled', FALSE, 'Enable age-based (MINID) Event Hub stream trimming; waits for the event-log backfill marker'),
+    ('event_log_enabled', FALSE, 'Drain Event Hub events into the durable Iceberg log (catalyst.system.events)'),
+    ('mcp_enabled', FALSE, 'Mount the MCP server at /mcp for agent-native access')
 ON CONFLICT (flag_key) DO NOTHING;
 
 -- Infrastructure module mode: 'disabled' | 'docker' | 'k8s'

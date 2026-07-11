@@ -137,6 +137,7 @@ PUBLIC_ENDPOINTS = {
     "/terminal/status",
     "/terminal/ws",
     "/infrastructure/status",  # Status check is public (no auth required)
+    "/mcp",  # MCP mount root (see PUBLIC_PREFIXES note)
 }
 
 # Prefixes for public share links
@@ -146,6 +147,12 @@ PUBLIC_SHARE_PREFIXES: list[str] = []
 PUBLIC_PREFIXES = [
     "/docs/",
     "/openapi",
+    # The MCP mount handles the protocol handshake; it is not an
+    # authenticated Catalyst route. Every MCP tool call is proxied back
+    # through the REST API with the caller's forwarded credentials, so
+    # authorization happens there (and the mount itself 404s unless the
+    # mcp_enabled feature flag is on).
+    "/mcp/",
 ]
 
 
