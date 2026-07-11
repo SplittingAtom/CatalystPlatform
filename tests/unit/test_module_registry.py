@@ -52,11 +52,12 @@ DEMO = ModuleDef(key="demo", display_name="Demo", description="A demo module")
 
 
 class TestSeedModules:
-    def test_contains_all_ten_current_modules(self):
+    def test_contains_all_current_modules(self):
         keys = {m.key for m in SEED_MODULES}
         assert keys == {
             "catalog", "ingestion", "query", "logs", "scheduler",
-            "configurations", "user_management", "shield", "workspaces", "compute",
+            "configurations", "user_management", "shield", "workspaces",
+            "compute", "agents",
         }
 
     def test_seed_modules_are_protected(self):
@@ -82,7 +83,7 @@ class TestModuleRegistry:
         repo = FakeRepository(modules=[*SEED_MODULES, DEMO])
         registry = ModuleRegistry(repository=repo)
         assert "demo" in registry.module_keys()
-        assert len(registry.list_modules()) == 11
+        assert len(registry.list_modules()) == len(SEED_MODULES) + 1
 
     def test_falls_back_to_seeds_without_repository(self):
         registry = ModuleRegistry(repository=None)

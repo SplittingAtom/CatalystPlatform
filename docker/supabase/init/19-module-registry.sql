@@ -55,7 +55,8 @@ INSERT INTO public.modules (key, display_name, description, is_protected) VALUES
     ('user_management', 'User Management', 'Users, groups, roles, and API keys',           TRUE),
     ('shield',          'Data Policies',   'Row filters, masking, and data policies',      TRUE),
     ('workspaces',      'Workspaces',      'User workspaces and saved work',               TRUE),
-    ('compute',         'Compute',         'Kubernetes workspace provisioning',            TRUE)
+    ('compute',         'Compute',         'Kubernetes workspace provisioning',            TRUE),
+    ('agents',          'Agents',          'Agent coordination streams and event access',  TRUE)
 ON CONFLICT (key) DO NOTHING;
 
 -- ============================================================================

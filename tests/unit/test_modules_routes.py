@@ -47,12 +47,15 @@ def client():
 
 class TestListModules:
     def test_returns_seeded_modules(self, client):
+        from core.module_registry import SEED_MODULES
+
         resp = client.get("/modules")
         assert resp.status_code == 200
         body = resp.json()
-        assert body["total"] == 10
+        assert body["total"] == len(SEED_MODULES)
         keys = {m["key"] for m in body["modules"]}
         assert "catalog" in keys and "user_management" in keys
+        assert "agents" in keys
 
     def test_module_shape(self, client):
         resp = client.get("/modules")

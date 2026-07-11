@@ -115,10 +115,11 @@ class TestEventHub:
         result = hub.publish("events:catalog", env)
 
         assert result == "1234567890-0"
-        mock_client.xadd.assert_called_once()
-        call_args = mock_client.xadd.call_args
-        assert call_args[0][0] == "events:catalog"
-        assert "event_type" in call_args[0][1]
+        # Primary XADD plus the events:all firehose mirror
+        assert mock_client.xadd.call_count == 2
+        primary = mock_client.xadd.call_args_list[0]
+        assert primary[0][0] == "events:catalog"
+        assert "event_type" in primary[0][1]
 
     def test_publish_uses_configured_maxlen(self):
         hub, mock_client = self._make_hub()
@@ -130,7 +131,7 @@ class TestEventHub:
         )
         hub.publish("events:catalog", env)
 
-        call_kwargs = mock_client.xadd.call_args[1]
+        call_kwargs = mock_client.xadd.call_args_list[0][1]
         assert call_kwargs["maxlen"] == 10_000
         assert call_kwargs["approximate"] is True
 
@@ -144,7 +145,7 @@ class TestEventHub:
         )
         hub.publish("events:catalog", env, max_len=500)
 
-        call_kwargs = mock_client.xadd.call_args[1]
+        call_kwargs = mock_client.xadd.call_args_list[0][1]
         assert call_kwargs["maxlen"] == 500
 
     def test_publish_error_returns_none(self):
@@ -235,11 +236,13 @@ class TestEventHub:
         assert hub.stream_info("events:nonexistent") is None
 
     def test_trim_streams(self):
+        from core.event_hub import STREAM_RETENTION
+
         hub, mock_client = self._make_hub()
         mock_client.xtrim.return_value = 5
         result = hub.trim_streams()
-        # All 10 streams should be trimmed
-        assert len(result) == 10
+        # Every declared stream should be trimmed
+        assert len(result) == len(STREAM_RETENTION)
         assert all(v == 5 for v in result.values())
 
     def test_trim_streams_no_trims(self):
@@ -326,3 +329,154 @@ class TestEventTypeMapping:
 
         # Exactly one mapping per audited operation — no extras, no gaps.
         assert len(CATALOG_EVENT_MAP) == len(CatalogOperationType)
+
+
+# =========================================================================
+# Firehose mirror (events:all)
+# =========================================================================
+
+class TestFirehoseMirror:
+    """Every publish is mirrored onto events:all with an origin marker."""
+
+    def _make_hub(self):
+        from core.event_hub import EventHub
+
+        mock_valkey = MagicMock()
+        mock_client = MagicMock()
+        mock_valkey.client = mock_client
+        mock_valkey.is_available.return_value = True
+        return EventHub(mock_valkey), mock_client
+
+    def _env(self, event_type="table.created"):
+        return EventEnvelope(
+            event_type=event_type,
+            subject=Subject(type="table", identifier="t"),
+        )
+
+    def test_dual_xadd_with_origin_stream_field(self):
+        from core.event_hub import FIREHOSE_STREAM, STREAM_RETENTION
+
+        hub, mock_client = self._make_hub()
+        mock_client.xadd.return_value = "1-0"
+
+        hub.publish("events:catalog", self._env())
+
+        assert mock_client.xadd.call_count == 2
+        firehose_call = mock_client.xadd.call_args_list[1]
+        assert firehose_call[0][0] == FIREHOSE_STREAM
+        fields = firehose_call[0][1]
+        assert fields["stream"] == "events:catalog"
+        assert fields["event_type"] == "table.created"
+        assert firehose_call[1]["maxlen"] == STREAM_RETENTION[FIREHOSE_STREAM].max_length
+
+    def test_firehose_failure_does_not_fail_primary_publish(self):
+        hub, mock_client = self._make_hub()
+
+        def xadd_side_effect(stream, *args, **kwargs):
+            if stream == "events:all":
+                raise Exception("firehose down")
+            return "1-0"
+
+        mock_client.xadd.side_effect = xadd_side_effect
+        result = hub.publish("events:catalog", self._env())
+        assert result == "1-0"
+
+    def test_direct_publish_to_firehose_is_not_mirrored(self):
+        from core.event_hub import FIREHOSE_STREAM
+
+        hub, mock_client = self._make_hub()
+        mock_client.xadd.return_value = "1-0"
+
+        hub.publish(FIREHOSE_STREAM, self._env())
+        assert mock_client.xadd.call_count == 1
+
+    def test_firehose_pubsub_echo(self):
+        hub, mock_client = self._make_hub()
+        mock_client.xadd.return_value = "1-0"
+
+        hub.publish("events:catalog", self._env())
+
+        channels = [c[0][0] for c in mock_client.publish.call_args_list]
+        assert "pubsub:events:catalog" in channels
+        assert "pubsub:events:all" in channels
+
+
+# =========================================================================
+# Age-based trimming interlock
+# =========================================================================
+
+class TestAgeTrim:
+    """MINID trimming requires the feature flag AND the backfill marker."""
+
+    def _make_hub(self):
+        from core.event_hub import EventHub
+
+        mock_valkey = MagicMock()
+        mock_client = MagicMock()
+        mock_valkey.client = mock_client
+        mock_valkey.is_available.return_value = True
+        return EventHub(mock_valkey), mock_client
+
+    def _minid_calls(self, mock_client):
+        return [
+            c for c in mock_client.xtrim.call_args_list
+            if "minid" in c[1]
+        ]
+
+    def test_age_trim_off_by_default(self):
+        hub, mock_client = self._make_hub()
+        mock_client.xtrim.return_value = 0
+
+        with patch("config.settings.is_feature_enabled", return_value=False):
+            hub.trim_streams()
+
+        assert self._minid_calls(mock_client) == []
+        mock_client.exists.assert_not_called()
+
+    def test_flag_on_without_marker_never_issues_minid(self):
+        hub, mock_client = self._make_hub()
+        mock_client.xtrim.return_value = 0
+        mock_client.exists.return_value = 0  # marker absent
+
+        with patch("config.settings.is_feature_enabled", return_value=True):
+            hub.trim_streams()
+
+        assert self._minid_calls(mock_client) == []
+
+    def test_flag_on_with_marker_issues_minid(self):
+        import time as _time
+
+        from core.event_hub import STREAM_RETENTION
+
+        hub, mock_client = self._make_hub()
+        mock_client.xtrim.return_value = 0
+        mock_client.exists.return_value = 1  # marker present
+
+        before_ms = int(_time.time() * 1000)
+        with patch("config.settings.is_feature_enabled", return_value=True):
+            hub.trim_streams()
+        after_ms = int(_time.time() * 1000)
+
+        minid_calls = self._minid_calls(mock_client)
+        aged_streams = [
+            s for s, r in STREAM_RETENTION.items() if r.max_age_days > 0
+        ]
+        assert len(minid_calls) == len(aged_streams)
+
+        # MINID math: now - max_age_days for the first aged stream
+        first_stream = minid_calls[0][0][0]
+        retention = STREAM_RETENTION[first_stream]
+        minid = minid_calls[0][1]["minid"]
+        expected_low = before_ms - retention.max_age_days * 86_400_000
+        expected_high = after_ms - retention.max_age_days * 86_400_000
+        assert expected_low <= minid <= expected_high
+
+    def test_marker_check_error_disables_age_trim(self):
+        hub, mock_client = self._make_hub()
+        mock_client.xtrim.return_value = 0
+        mock_client.exists.side_effect = Exception("valkey error")
+
+        with patch("config.settings.is_feature_enabled", return_value=True):
+            hub.trim_streams()
+
+        assert self._minid_calls(mock_client) == []

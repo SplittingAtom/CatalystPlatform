@@ -217,3 +217,95 @@ class TestSafePublish:
         with caplog.at_level(logging.WARNING):
             _safe_publish("events:catalog", MagicMock())
         assert "Event publish error" in caplog.text
+
+
+# ===========================================================================
+# publish_scheduler_event
+# ===========================================================================
+
+
+class TestPublishSchedulerEvent:
+    @patch("core.event_publisher.publish_and_fanout")
+    def test_publishes_to_scheduler_stream(self, mock_publish):
+        from core.event_publishers import publish_scheduler_event
+
+        publish_scheduler_event(
+            "job.completed",
+            job_id="job-1",
+            job_name="nightly-etl",
+            execution_id="exec-1",
+            duration_ms=1234.567,
+        )
+        assert mock_publish.call_args[0][0] == "events:scheduler"
+        envelope = mock_publish.call_args[0][1]
+        assert envelope.event_type == "job.completed"
+        assert envelope.subject.type == "job"
+        assert envelope.subject.identifier == "nightly-etl"
+        assert envelope.metadata.module == "scheduler"
+        assert envelope.data["job_id"] == "job-1"
+        assert envelope.data["execution_id"] == "exec-1"
+        assert envelope.data["duration_ms"] == 1234.57
+
+    @patch("core.event_publisher.publish_and_fanout")
+    def test_error_truncated(self, mock_publish):
+        from core.event_publishers import publish_scheduler_event
+
+        publish_scheduler_event(
+            "job.failed", job_id="j", job_name="n", error="x" * 1000,
+        )
+        envelope = mock_publish.call_args[0][1]
+        assert len(envelope.data["error"]) == 500
+
+
+# ===========================================================================
+# publish_workload_event
+# ===========================================================================
+
+
+class TestPublishWorkloadEvent:
+    @patch("core.event_publisher.publish_and_fanout")
+    def test_publishes_to_workloads_stream(self, mock_publish):
+        from core.event_publishers import publish_workload_event
+
+        publish_workload_event(
+            "workload.dispatched",
+            workload_id="wl-1",
+            job_type="query",
+            reactor_id="r-1",
+            reactor_name="reactor-east",
+        )
+        assert mock_publish.call_args[0][0] == "events:workloads"
+        envelope = mock_publish.call_args[0][1]
+        assert envelope.event_type == "workload.dispatched"
+        assert envelope.subject.type == "workload"
+        assert envelope.subject.identifier == "wl-1"
+        assert envelope.metadata.module == "scheduler"
+        assert envelope.data["reactor_name"] == "reactor-east"
+
+    @patch("core.event_publisher.publish_and_fanout")
+    def test_optional_fields_omitted(self, mock_publish):
+        from core.event_publishers import publish_workload_event
+
+        publish_workload_event("workload.dispatch_failed", workload_id="wl-2")
+        envelope = mock_publish.call_args[0][1]
+        assert envelope.data == {"workload_id": "wl-2"}
+
+
+# ===========================================================================
+# publish_system_event
+# ===========================================================================
+
+
+class TestPublishSystemEvent:
+    @patch("core.event_publisher.publish_and_fanout")
+    def test_publishes_to_system_stream_as_system_actor(self, mock_publish):
+        from core.event_publishers import publish_system_event
+
+        publish_system_event("system.started", component="api")
+        assert mock_publish.call_args[0][0] == "events:system"
+        envelope = mock_publish.call_args[0][1]
+        assert envelope.event_type == "system.started"
+        assert envelope.actor.type == ActorType.SYSTEM
+        assert envelope.subject.type == "system"
+        assert envelope.subject.identifier == "api"
+        assert envelope.metadata.module == "configurations"

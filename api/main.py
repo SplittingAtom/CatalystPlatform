@@ -403,6 +403,14 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Failed to start Arrow Flight server: {e}")
 
+    # Announce startup on events:system
+    try:
+        from core import event_types
+        from core.event_publishers import publish_system_event
+        publish_system_event(event_types.SYSTEM_STARTED, component="api")
+    except Exception as e:
+        logger.warning(f"Failed to publish system started event: {e}")
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -414,6 +422,14 @@ async def shutdown_event():
 
     logger = logging.getLogger(__name__)
     logger.info("Shutting down API server...")
+
+    # Announce shutdown on events:system (before workers stop)
+    try:
+        from core import event_types
+        from core.event_publishers import publish_system_event
+        publish_system_event(event_types.SYSTEM_STOPPED, component="api")
+    except Exception as e:
+        logger.warning(f"Failed to publish system stopped event: {e}")
 
     # Stop Arrow Flight server
     try:

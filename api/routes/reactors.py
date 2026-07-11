@@ -8,7 +8,9 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
 from config.settings import get_app_db_uri
+from core import event_types
 from core.dispatcher import DispatchError, NoReactorAvailableError, get_dispatcher
+from core.event_publishers import publish_workload_event
 from core.reactor_repository import ReactorRepository
 from core.workload_log_repository import WorkloadLogRepository
 from core.workload_log_service import WorkloadLogService
@@ -518,10 +520,25 @@ def workload_complete_callback(
             rows_processed=callback.result.rows_processed if callback.result else None,
             metrics=callback.metrics.model_dump() if callback.metrics else None,
         )
+        publish_workload_event(
+            event_types.WORKLOAD_COMPLETED,
+            workload_id=callback.workload_id,
+            job_type=existing.job_type,
+            reactor_id=callback.reactor_id,
+            duration_ms=callback.duration_ms,
+            rows_processed=callback.result.rows_processed if callback.result else None,
+        )
     elif callback.status == WorkloadStatus.TIMEOUT:
         log_service.log_timeout(
             workload_id=existing.id,
             timeout_seconds=3600,  # TODO: Get actual timeout from workload
+        )
+        publish_workload_event(
+            event_types.WORKLOAD_TIMED_OUT,
+            workload_id=callback.workload_id,
+            job_type=existing.job_type,
+            reactor_id=callback.reactor_id,
+            duration_ms=callback.duration_ms,
         )
     elif callback.status == WorkloadStatus.FAILED:
         log_service.log_failed(
@@ -530,6 +547,14 @@ def workload_complete_callback(
             error_code=callback.error.code if callback.error else None,
             retry_count=existing.retry_count,
             max_retries=existing.max_retries,
+        )
+        publish_workload_event(
+            event_types.WORKLOAD_FAILED,
+            workload_id=callback.workload_id,
+            job_type=existing.job_type,
+            reactor_id=callback.reactor_id,
+            duration_ms=callback.duration_ms,
+            error=callback.error.message if callback.error else "Unknown error",
         )
 
     # Update scheduler execution if this workload is tied to one
