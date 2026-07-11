@@ -6,9 +6,14 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc libpq-dev && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt && \
-    pip install --no-cache-dir --prefix=/install \
+# constraints.txt fully pins the resolved dependency set (regenerate with:
+# uv pip compile requirements.txt --python-version 3.11
+#   --python-platform x86_64-unknown-linux-gnu -o constraints.txt
+# after editing requirements.txt) — without it, pip's resolver backtracks
+# for an hour against the loose >= pins.
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt -c constraints.txt && \
+    pip install --no-cache-dir --prefix=/install -c constraints.txt \
       email-validator \
       cryptography \
       websockets \
