@@ -2,8 +2,8 @@
 
 Real-time event publishing and consumption for the Catalyst AI Datalake using Valkey Streams.
 
-**Status:** Phase 1 (Foundation)
-**Last Updated:** 2026-02-15
+**Status:** Phase 2 (Consumer Infrastructure) shipped
+**Last Updated:** 2026-07-11
 
 ---
 
@@ -11,7 +11,7 @@ Real-time event publishing and consumption for the Catalyst AI Datalake using Va
 
 The Event Hub provides a centralized publish/subscribe system built on Valkey Streams. It enables real-time event publishing when things happen in Catalyst -- tables created, schemas changed, data ingested, jobs completed, and more.
 
-Phase 1 delivers the foundational infrastructure:
+Shipped functionality (Phases 1 and 2):
 - Valkey Streams wrapper with fail-safe publishing
 - Standardized event envelope format
 - 10 streams with configurable retention
@@ -19,6 +19,15 @@ Phase 1 delivers the foundational infrastructure:
 - Prometheus metrics for observability
 - Catalog event integration (automatic publishing on catalog operations)
 - Health and stream info API endpoints
+- GBAC stream access control (per-stream module/level requirements)
+- REST publish endpoint (`POST /event-hub/publish`)
+- Cursor-based event polling (`GET /event-hub/streams/{stream}/events`)
+- Server-Sent Events endpoint fed by Valkey Pub/Sub fanout (`GET /event-hub/sse`)
+- Subscriptions API (SSE, webhook, consumer_group deliveries)
+- Webhook delivery worker with retry/backoff
+- Additional producers: query, ingestion, config, and auth events
+
+See [event-hub-agent-development.md](event-hub-agent-development.md) for the agent-facing development guide.
 
 ### Design Principles
 
@@ -180,7 +189,18 @@ The `CatalogManager._publish_event()` method is called after each catalog audit 
 
 ## 6. API Endpoints
 
-Both endpoints are gated by the `event_hub_enabled` feature flag. They return 404 when the flag is disabled.
+All endpoints are gated by the `event_hub_enabled` feature flag and return 404 when the flag is disabled. Stream-level access is enforced via GBAC (`core/event_stream_access.py`): reading a stream requires reader access to its module, publishing requires contributor access.
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /event-hub/health` | Valkey connectivity and per-stream status |
+| `GET /event-hub/streams` | Stream list with retention and current length |
+| `POST /event-hub/publish` | Publish an event to a stream |
+| `GET /event-hub/streams/{stream}/events` | Cursor-paginated polling with optional `event_type` filter |
+| `POST /event-hub/subscriptions` | Create an SSE, webhook, or consumer_group subscription |
+| `GET /event-hub/subscriptions` | List the caller's subscriptions |
+| `DELETE /event-hub/subscriptions/{id}` | Delete a subscription |
+| `GET /event-hub/sse` | Server-Sent Events live stream (auth via `token` query param) |
 
 ### GET /event-hub/health
 
@@ -397,7 +417,7 @@ if hub is not None:
 
 ## 13. Phase Roadmap
 
-### Phase 1 -- Foundation (Current)
+### Phase 1 -- Foundation (Shipped)
 - Valkey Streams wrapper with fail-safe publishing
 - Standardized event envelope format
 - 10 streams with retention policies
@@ -406,16 +426,18 @@ if hub is not None:
 - Catalog event integration
 - Health and stream info endpoints
 
-### Phase 2 -- Consumer Infrastructure (Future)
-- SSE/WebSocket real-time delivery to UI
-- Valkey Pub/Sub fanout for connected clients
-- Consumer group management API
-- Event replay and filtering endpoints
+### Phase 2 -- Consumer Infrastructure (Shipped)
+- SSE real-time delivery fed by Valkey Pub/Sub fanout
+- REST publish and cursor-based polling endpoints
+- Subscriptions API with GBAC stream access control
+- Webhook delivery worker with retry/backoff
 - Additional event producers (auth, query, ingestion, config)
 
-### Phase 3 -- AI Agent Integration (Future)
-- Agent task streams (`agents:tasks`, `agents:status`, `agents:messages`)
-- Agent-to-agent communication channels
-- Persona-based subscriptions (Data Engineer, Data Shepherd, Data Scientist)
+### Phase 3 -- AI Agent Integration (In Progress)
+- Agent task streams (`agents:tasks`, `agents:results`, `agents:messages`, `agents:status`)
+- Agent-to-agent communication channels (logical topics)
+- `events:all` unified firehose stream
+- Durable event log in Iceberg (`catalyst.system.events`)
+- MCP server for agent-native access
 - Webhook delivery for external consumers
 - Event-driven automation triggers

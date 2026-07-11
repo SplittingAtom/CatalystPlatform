@@ -175,9 +175,57 @@ class TestReadEvents:
 
         resp = client.get("/event-hub/streams/events:catalog/events?event_type=table.created")
         assert resp.status_code == 200
-        events = resp.json()["events"]
+        data = resp.json()
+        events = data["events"]
         assert len(events) == 1
         assert events[0]["event_type"] == "table.created"
+        # Cursor must advance past the whole batch, including the trailing
+        # entry that did not match the filter.
+        assert data["cursor"] == "2-0"
+
+    @patch("core.event_hub.get_event_hub")
+    @patch("core.event_stream_access.filter_accessible_streams", return_value=["events:catalog"])
+    def test_cursor_advances_when_no_entries_match(self, mock_filter, mock_get_hub, client):
+        """A batch with zero matches must still advance the cursor."""
+        from models.events import EventEnvelope, Subject
+
+        env = EventEnvelope(
+            event_type="table.deleted",
+            source="catalog-service",
+            subject=Subject(type="table", identifier="t1"),
+        )
+
+        mock_hub = MagicMock()
+        mock_hub.read.return_value = [
+            ("1-0", env.to_stream_dict()),
+            ("2-0", env.to_stream_dict()),
+        ]
+        mock_get_hub.return_value = mock_hub
+
+        resp = client.get(
+            "/event-hub/streams/events:catalog/events"
+            "?event_type=table.created&cursor=0"
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["events"] == []
+        assert data["cursor"] == "2-0"
+
+    @patch("core.event_hub.get_event_hub")
+    @patch("core.event_stream_access.filter_accessible_streams", return_value=["events:catalog"])
+    def test_cursor_advances_past_unparseable_entries(self, mock_filter, mock_get_hub, client):
+        """Entries that fail to parse still advance the cursor."""
+        mock_hub = MagicMock()
+        mock_hub.read.return_value = [
+            ("1-0", {"garbage": "not-an-envelope"}),
+        ]
+        mock_get_hub.return_value = mock_hub
+
+        resp = client.get("/event-hub/streams/events:catalog/events?cursor=0")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["events"] == []
+        assert data["cursor"] == "1-0"
 
 
 # ===========================================================================

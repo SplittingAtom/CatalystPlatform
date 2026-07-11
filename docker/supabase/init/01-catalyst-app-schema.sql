@@ -971,7 +971,8 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('gists_enabled', FALSE, 'Enable the Gists module'),
     ('scheduler_enabled', TRUE, 'Enable the Scheduler module'),
     ('terminal_enabled', FALSE, 'Enable the Terminal module (browser-based shell with Claude CLI)'),
-    ('arrow_export_enabled', FALSE, 'Export datasets to Arrow format')
+    ('arrow_export_enabled', FALSE, 'Export datasets to Arrow format'),
+    ('event_hub_enabled', FALSE, 'Enable the Event Hub for real-time event streaming')
 ON CONFLICT (flag_key) DO NOTHING;
 
 -- Infrastructure module mode: 'disabled' | 'docker' | 'k8s'

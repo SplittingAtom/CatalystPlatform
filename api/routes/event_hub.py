@@ -172,6 +172,11 @@ def read_stream_events(
     events = []
     last_id = cursor
     for entry_id, fields in entries:
+        # Advance the cursor for every entry consumed from Valkey, even
+        # when the entry is filtered out or fails to parse — otherwise a
+        # batch with zero matches returns the input cursor unchanged and
+        # a polling client spins forever on the same window.
+        last_id = entry_id
         if event_type and fields.get("event_type") != event_type:
             continue
         try:
@@ -189,7 +194,6 @@ def read_stream_events(
             })
         except Exception:
             continue
-        last_id = entry_id
 
     return {
         "events": events,
