@@ -67,14 +67,19 @@ def sql_catalog(warehouse_root):
 
 
 @pytest.fixture(scope="session")
-def conformance_app(sql_catalog, warehouse_root):
+def catalyst_catalog(sql_catalog):
+    """The Catalyst Catalog wrapper (native-API surface) over the sqlite catalog."""
+    catalog = Catalog()
+    catalog._catalog = sql_catalog
+    catalog._storage_repo = _NoBuckets()
+    catalog._auditor = MagicMock()
+    return catalog
+
+
+@pytest.fixture(scope="session")
+def conformance_app(catalyst_catalog, warehouse_root):
     """The real /v1 wire surface wired exactly like production."""
     from unittest.mock import patch
-
-    catalyst_catalog = Catalog()
-    catalyst_catalog._catalog = sql_catalog
-    catalyst_catalog._storage_repo = _NoBuckets()
-    catalyst_catalog._auditor = MagicMock()
 
     adapter = IcebergRestAdapter(catalog=catalyst_catalog)
     adapter._storage_repo = _NoBuckets()

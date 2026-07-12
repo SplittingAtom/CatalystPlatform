@@ -362,17 +362,21 @@ class Catalog:
         return self.catalog
 
     def _build_schema(self, table: Table) -> Schema:
-        """Convert our Table model to an Iceberg Schema."""
+        """Convert our Table model to an Iceberg Schema.
+
+        Types parse through PyIceberg (core/iceberg_types.py), so complex
+        and parameterized types — decimal(p, s), fixed[n], struct/list/map —
+        work on the native path, not just the REST surface.
+        """
+        from core.iceberg_types import parse_iceberg_type
+
         fields = []
         for i, f in enumerate(table.fields, start=1):
-            iceberg_type = TYPE_MAP.get(f.data_type.lower())
-            if iceberg_type is None:
-                raise ValueError(f"Unknown data type: {f.data_type}")
             fields.append(
                 NestedField(
                     field_id=i,
                     name=f.name,
-                    field_type=iceberg_type,
+                    field_type=parse_iceberg_type(f.data_type),
                     required=not f.nullable,
                 )
             )
@@ -1395,10 +1399,10 @@ class Catalog:
 
         table = self.get_table(table_identifier)
 
-        # Validate data type
-        iceberg_type = TYPE_MAP.get(data_type.lower())
-        if iceberg_type is None:
-            raise ValueError(f"Unknown data type: {data_type}")
+        # Validate data type (full PyIceberg type coverage incl. complex types)
+        from core.iceberg_types import parse_iceberg_type
+
+        iceberg_type = parse_iceberg_type(data_type)
 
         # Check column doesn't already exist
         existing_names = {f.name for f in table.schema().fields}

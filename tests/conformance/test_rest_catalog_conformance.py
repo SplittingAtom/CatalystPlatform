@@ -447,6 +447,37 @@ class TestWireShapes:
         assert refs_ids <= all_ids
 
 
+class TestNativeRestParity:
+    """CAT-79: complex types work identically on the native and REST paths."""
+
+    def test_rest_created_complex_table_reads_via_native_path(
+        self, catalyst_catalog, client_catalog
+    ):
+        """The UI's native schema view renders the REST-created complex table."""
+        client_catalog.load_table((*NS, "lifecycle_tbl"))  # ensure it exists
+        schema = catalyst_catalog.get_table_schema(f"{NS_PATH}.lifecycle_tbl")
+        by_name = {f["name"]: f["type"] for f in schema}
+
+        assert by_name["price"] == "decimal(10, 2)"
+        assert by_name["tags"].startswith("list<")
+        assert by_name["attrs"].startswith("map<")
+        assert by_name["point"].startswith("struct<")
+
+    def test_native_add_column_with_expanded_types_round_trips_to_rest(
+        self, catalyst_catalog, client_catalog
+    ):
+        """The UI's add-column path (native API) creates types REST clients see."""
+        catalyst_catalog.add_column(
+            f"{NS_PATH}.lifecycle_tbl", "revenue", "decimal(38, 10)"
+        )
+        catalyst_catalog.add_column(f"{NS_PATH}.lifecycle_tbl", "event_t", "time")
+
+        loaded = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        by_name = {f.name: str(f.field_type) for f in loaded.schema().fields}
+        assert by_name["revenue"] == "decimal(38, 10)"
+        assert by_name["event_t"] == "time"
+
+
 class TestFormatVersion:
     """CAT-78: format-version selection at create + v3 gating."""
 

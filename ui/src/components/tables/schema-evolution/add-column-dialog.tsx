@@ -27,7 +27,9 @@ import { addColumn } from "@/lib/api";
 import {
   ICEBERG_DATA_TYPES,
   isValidColumnName,
+  serializeIcebergType,
   type ColumnDefinition,
+  type IcebergDataType,
 } from "@/types/tables";
 
 interface AddColumnDialogProps {
@@ -49,6 +51,9 @@ export function AddColumnDialog({
 }: AddColumnDialogProps) {
   const [name, setName] = useState("");
   const [dataType, setDataType] = useState<string>("string");
+  const [decimalPrecision, setDecimalPrecision] = useState(10);
+  const [decimalScale, setDecimalScale] = useState(2);
+  const [fixedLength, setFixedLength] = useState(16);
   const [nullable, setNullable] = useState(true);
   const [doc, setDoc] = useState("");
   const [afterColumn, setAfterColumn] = useState<string>("");
@@ -60,6 +65,9 @@ export function AddColumnDialog({
     if (open) {
       setName("");
       setDataType("string");
+      setDecimalPrecision(10);
+      setDecimalScale(2);
+      setFixedLength(16);
       setNullable(true);
       setDoc("");
       setAfterColumn("");
@@ -85,7 +93,11 @@ export function AddColumnDialog({
 
     const result = await addColumn(namespace, tableName, {
       name,
-      data_type: dataType,
+      data_type: serializeIcebergType(dataType as IcebergDataType, {
+        precision: decimalPrecision,
+        scale: decimalScale,
+        length: fixedLength,
+      }),
       nullable,
       doc: doc || undefined,
       after: afterColumn || undefined,
@@ -154,6 +166,50 @@ export function AddColumnDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {/* decimal(precision, scale) parameters */}
+          {dataType === "decimal" && (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="grid gap-2">
+                <Label htmlFor="decimal_precision">Precision</Label>
+                <Input
+                  id="decimal_precision"
+                  type="number"
+                  min={1}
+                  max={38}
+                  value={decimalPrecision}
+                  onChange={(e) =>
+                    setDecimalPrecision(Number(e.target.value) || 1)
+                  }
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="decimal_scale">Scale</Label>
+                <Input
+                  id="decimal_scale"
+                  type="number"
+                  min={0}
+                  max={decimalPrecision}
+                  value={decimalScale}
+                  onChange={(e) => setDecimalScale(Number(e.target.value) || 0)}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* fixed[length] parameter */}
+          {dataType === "fixed" && (
+            <div className="grid gap-2">
+              <Label htmlFor="fixed_length">Length (bytes)</Label>
+              <Input
+                id="fixed_length"
+                type="number"
+                min={1}
+                value={fixedLength}
+                onChange={(e) => setFixedLength(Number(e.target.value) || 1)}
+              />
+            </div>
+          )}
 
           {/* Nullable */}
           <div className="flex items-center justify-between">

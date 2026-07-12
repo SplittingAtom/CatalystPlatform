@@ -380,6 +380,8 @@ export function isValidColumnName(name: string): boolean {
 
 /**
  * Data types available for new columns.
+ * "decimal" and "fixed" take parameters (precision/scale, length) collected
+ * separately and serialized as decimal(p, s) / fixed[n].
  */
 export const ICEBERG_DATA_TYPES = [
   "boolean",
@@ -387,12 +389,34 @@ export const ICEBERG_DATA_TYPES = [
   "long",
   "float",
   "double",
+  "decimal",
   "string",
   "date",
+  "time",
   "timestamp",
   "timestamptz",
   "binary",
+  "fixed",
   "uuid",
 ] as const;
 
 export type IcebergDataType = (typeof ICEBERG_DATA_TYPES)[number];
+
+/**
+ * Serialize a picked type + parameters into the Iceberg type string the
+ * API accepts (e.g. decimal(10, 2), fixed[16]).
+ */
+export function serializeIcebergType(
+  type: IcebergDataType,
+  params?: { precision?: number; scale?: number; length?: number }
+): string {
+  if (type === "decimal") {
+    const precision = params?.precision ?? 38;
+    const scale = params?.scale ?? 10;
+    return `decimal(${precision}, ${scale})`;
+  }
+  if (type === "fixed") {
+    return `fixed[${params?.length ?? 16}]`;
+  }
+  return type;
+}
