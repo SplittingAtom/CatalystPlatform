@@ -1704,4 +1704,4 @@ async def test_schema_evolution_e2e():
 - [PyIceberg Documentation](https://py.iceberg.apache.org/)
 - [PyIceberg Schema Evolution](https://py.iceberg.apache.org/api/#schema-evolution)
 - [PyIceberg Partitioning](https://py.iceberg.apache.org/api/#partitioning)
-- [Catalyst Gap Analysis](./iceberg-gap-analysis.md)
+- Catalyst gap analysis: retired 2026-07 — see docs/neutron.md "Open Iceberg REST Catalog" for the current supported surface

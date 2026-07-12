@@ -59,8 +59,18 @@ Catalyst is built against Iceberg Table Format v2 (PyIceberg `>=0.6.0`, iceberg-
 
 ### 1.1 Upgrade PyIceberg
 
+> **Correction (2026-07, CAT-69):** PyIceberg has no 1.x release — the
+> `>=1.8` figures in this document conflated Apache Iceberg (Java)
+> release numbers with PyIceberg's own versioning. The actual pin is
+> `pyiceberg>=0.11.1,<0.12.0` (locked in `constraints.txt`). References
+> below to "PyIceberg 1.8+" capabilities should be read as "a future
+> PyIceberg release" — notably, 0.11.x cannot yet WRITE v3 tables
+> (apache/iceberg-python#1551), though it models `TableMetadataV3` for
+> reads.
+
 **File**: `requirements.txt`
-- Change `pyiceberg[s3fs,sql-sqlite,sql-postgres,pyarrow]>=0.6.0` to `>=1.8.0,<2.0.0`
+- ~~Change `pyiceberg[...]>=0.6.0` to `>=1.8.0,<2.0.0`~~ **Done as
+  `>=0.11.1,<0.12.0`** (CAT-69; see correction above)
 - Resolve transitive dependency conflicts (pyarrow version alignment)
 
 ### 1.2 Add `iceberg_v3_writes` feature flag

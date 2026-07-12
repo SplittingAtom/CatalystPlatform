@@ -780,5 +780,5 @@ def table_with_snapshots():
 - [PyIceberg Documentation](https://py.iceberg.apache.org/)
 - [PyIceberg Schema Evolution](https://py.iceberg.apache.org/api/#schema-evolution)
 - [PyIceberg Partitioning](https://py.iceberg.apache.org/api/#partitioning)
-- [Catalyst Gap Analysis](./iceberg-gap-analysis.md)
+- Catalyst gap analysis: retired 2026-07 — see docs/neutron.md "Open Iceberg REST Catalog" for the current supported surface
 - [Catalyst Features Spec](./iceberg-features-spec.md)

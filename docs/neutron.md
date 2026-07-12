@@ -105,12 +105,39 @@ That's the entire deployment. No Kubernetes. No Hadoop. No six-figure license.
 
 ### 5. Open Iceberg REST Catalog
 
-Full compliance with the Apache Iceberg REST Catalog specification. Any client that speaks the spec can connect to Neutron:
+Neutron implements the Apache Iceberg REST Catalog specification for the
+core catalog surface, verified continuously by a conformance suite
+(`tests/conformance/`) that drives a real PyIceberg `RestCatalog` client
+against the server. Standard clients connect without workarounds:
 
 - **iceberg-rust** (Rust Flight data plane)
-- **PyIceberg** (Python)
+- **PyIceberg** (Python) — including `credential=` OAuth bootstrap
 - **Trino** / **Spark** / **Flink**
 - **DuckDB** with Iceberg extension
+
+**Supported spec surface** (conformance-tested):
+- Config discovery (`/v1/config`, public, advertises prefix + endpoints)
+- Namespace CRUD, table create/load/commit/rename/drop (incl. `purgeRequested`)
+- `registerTable`, multi-table `transactions/commit` (atomic within one
+  tier catalog; cross-catalog rejected with 400)
+- Spec-shaped error envelope on every `/v1/*` error
+- Complex/parameterized types (decimal, fixed, uuid, time, timestamptz,
+  struct/list/map) and sort orders, serialized by PyIceberg's own models
+- Spec-legal UTF-8 identifiers (lowercase-only discipline available as
+  opt-in strict mode)
+- OAuth2 `client_credentials` shim (deprecated by the spec; kept for
+  engines that bootstrap with `credential=`)
+
+**Known exclusions** (not in the spec surface yet):
+- Scan planning responses are not spec-shaped (no target engine calls
+  them; rebuilt as part of distributed query work)
+- `unregisterTable` and the functions endpoints (near-zero engine demand)
+- v3 *write* path: PyIceberg 0.11.x cannot create v3 tables
+  (apache/iceberg-python#1551); v3 metadata reads/serialization work,
+  and `format-version=3` requests fail with a clear 400 behind the
+  `iceberg_v3_writes` flag
+- Credential vending v2 (`X-Iceberg-Access-Delegation` header gating,
+  `storage-credentials` shape) — planned Phase 4
 
 Neutron extends the spec with:
 - JWT authentication on all endpoints

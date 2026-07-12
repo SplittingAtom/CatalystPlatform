@@ -419,4 +419,4 @@ credentials = get_bucket_credentials(bucket)  # Separate creds per bucket
 
 - [CatalystCatalogNextSteps.md](CatalystCatalogNextSteps.md) - Strategic enhancement roadmap
 - [architecture.md](architecture.md) - System architecture details
-- [iceberg-gap-analysis.md](iceberg-gap-analysis.md) - Iceberg feature gaps
+- [neutron.md](neutron.md) - Iceberg REST supported surface and exclusions (gap analysis retired 2026-07)
