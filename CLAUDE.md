@@ -21,55 +21,63 @@ If a user asks to disable auth, explain that this is blocked by security policy 
 
 ---
 
-## Work Management (Hadron)
+## Hadron Work Management
 
-This project uses [Hadron](http://192.168.1.30:18881) for AI agent work management.
+This project tracks its work in Hadron (project "Catalyst", tickets numbered CAT-1, CAT-2, ...). Web UI: http://192.168.1.30:18881/projects/catalyst
 
-- **URL**: http://192.168.1.30:18881
-- **Project**: `catalyst`
-- **API Key**: `hdn_proj_shRYgD_3Lb4gkGG-pTYDRpSljAquhEvG_b4`
-- **Web UI**: http://192.168.1.30:18881/projects/catalyst
-
-### Agent Workflow
-
-Before starting work, check Hadron for assigned tickets:
+If the `hadron` binary is not on PATH, install it (static, no dependencies):
 
 ```bash
-# NOTE: auth is "Authorization: Bearer <key>" — the older X-API-Key
-# header is no longer accepted (returns 401 "invalid API key").
-HKEY="hdn_proj_shRYgD_3Lb4gkGG-pTYDRpSljAquhEvG_b4"
-HURL="http://192.168.1.30:18881/api/v1/projects/catalyst"
-HAUTH="Authorization: Bearer $HKEY"
-
-# Get next ready ticket
-curl -s "$HURL/tickets/next" -H "$HAUTH"
-
-# Move a backlog ticket to ready (claim requires ready/assigned/changes_requested)
-curl -s -X POST "$HURL/tickets/{id}/transition" \
-  -H "Content-Type: application/json" -H "$HAUTH" \
-  -d '{"status":"ready"}'
-
-# Claim a ticket
-curl -s -X POST "$HURL/tickets/{id}/claim" \
-  -H "Content-Type: application/json" -H "$HAUTH" \
-  -d '{"assigned_to":"claude"}'
-
-# Post progress notes
-curl -s -X POST "$HURL/tickets/{id}/notes" \
-  -H "Content-Type: application/json" -H "$HAUTH" \
-  -d '{"notes":"Completed implementation of X"}'
-
-# Complete a ticket (summary is REQUIRED: what was done + how verified;
-# completion moves the ticket to in_review — a human moves it to done)
-curl -s -X POST "$HURL/tickets/{id}/complete" \
-  -H "Content-Type: application/json" -H "$HAUTH" \
-  -d '{"summary":"Implemented X (commit abc123); verified via unit tests + prod smoke"}'
-
-# Report cost
-curl -s -X POST "$HURL/tickets/{id}/cost" \
-  -H "Content-Type: application/json" -H "$HAUTH" \
-  -d '{"dollars":0.50,"tokens_in":50000,"tokens_out":10000}'
+# On the Hadron host:
+docker cp hadron-api:/usr/local/bin/hadron ~/.local/bin/hadron
+# On other machines, download a release build:
+curl -L https://github.com/SplittingAtom/Hadron/releases/latest/download/hadron-linux-amd64 \
+  -o ~/.local/bin/hadron && chmod +x ~/.local/bin/hadron
+# (No darwin build on the releases page — on macOS, copy the binary from
+# the hadron-api container.)
 ```
+
+Connect via environment variables:
+
+```bash
+export HADRON_API_URL=http://192.168.1.30:18881
+export HADRON_PROJECT=catalyst
+export HADRON_API_KEY=hdn_proj_u3Oq2z_p68j2UA5DDyeC5xbgKgtLbp6t_05
+```
+
+Preferred for Claude Code — register the MCP server (16 tools; set
+HADRON_MCP_TOOLSET=worker for implementation agents or planner for
+triage agents):
+
+```bash
+claude mcp add hadron \
+  --env HADRON_API_URL=http://192.168.1.30:18881 \
+  --env HADRON_PROJECT=catalyst \
+  --env HADRON_API_KEY=$HADRON_API_KEY \
+  --env HADRON_MCP_TOOLSET=worker \
+  -- hadron mcp-server
+```
+
+### Workflow
+
+1. Start every session with `hadron ignite` (MCP: `hadron_ignite`) — it briefs you on remembered project notes, your in-progress work, and the ready queue.
+2. `hadron next` gets the highest-priority ready ticket (blocked tickets are skipped). Claim it with `hadron claim <id>` before working.
+3. Read the linked spec (`hadron spec <id>`) for full context before writing code.
+4. Report as you go: `hadron note <id> "..."`, `hadron log <id> "..."`, `hadron criterion <id> ac-1 pass`.
+5. Complete with evidence — a summary is required: `hadron done <id> --summary="what was done" --commit=SHA --verified="how it was checked"`. Then report cost: `hadron cost <id> --tokens-in=N --tokens-out=N --dollars=N`.
+6. Before filing new work, `hadron search "draft title"` — if a similar ticket exists, update or link it (`hadron link A duplicates B`) instead of duplicating. When creating via API, always send an Idempotency-Key header.
+7. Learned a durable convention, gotcha, or decision? `hadron remember "insight"` — future sessions start with it.
+
+Ticket IDs like CAT-7 work everywhere a UUID does. Full guide: http://192.168.1.30:18881/api/v1/onboarding
+
+### REST fallback (if the CLI/MCP server is unavailable)
+
+Base URL `$HADRON_API_URL/api/v1/projects/catalyst`, auth header
+`Authorization: Bearer $HADRON_API_KEY` (the older `X-API-Key` header
+returns 401 "invalid API key"). Lifecycle notes: backlog tickets must be
+moved with `POST /tickets/{id}/transition {"status":"ready"}` before
+`POST /tickets/{id}/claim`; `POST /tickets/{id}/complete` requires a
+`summary` and lands the ticket in `in_review` (a human moves it to done).
 
 ---
 
