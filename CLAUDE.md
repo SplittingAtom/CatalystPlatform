@@ -35,28 +35,39 @@ This project uses [Hadron](http://192.168.1.30:18881) for AI agent work manageme
 Before starting work, check Hadron for assigned tickets:
 
 ```bash
+# NOTE: auth is "Authorization: Bearer <key>" — the older X-API-Key
+# header is no longer accepted (returns 401 "invalid API key").
 HKEY="hdn_proj_shRYgD_3Lb4gkGG-pTYDRpSljAquhEvG_b4"
 HURL="http://192.168.1.30:18881/api/v1/projects/catalyst"
+HAUTH="Authorization: Bearer $HKEY"
 
 # Get next ready ticket
-curl -s "$HURL/tickets/next" -H "X-API-Key: $HKEY"
+curl -s "$HURL/tickets/next" -H "$HAUTH"
+
+# Move a backlog ticket to ready (claim requires ready/assigned/changes_requested)
+curl -s -X POST "$HURL/tickets/{id}/transition" \
+  -H "Content-Type: application/json" -H "$HAUTH" \
+  -d '{"status":"ready"}'
 
 # Claim a ticket
 curl -s -X POST "$HURL/tickets/{id}/claim" \
-  -H "Content-Type: application/json" -H "X-API-Key: $HKEY" \
+  -H "Content-Type: application/json" -H "$HAUTH" \
   -d '{"assigned_to":"claude"}'
 
 # Post progress notes
 curl -s -X POST "$HURL/tickets/{id}/notes" \
-  -H "Content-Type: application/json" -H "X-API-Key: $HKEY" \
+  -H "Content-Type: application/json" -H "$HAUTH" \
   -d '{"notes":"Completed implementation of X"}'
 
-# Complete a ticket
-curl -s -X POST "$HURL/tickets/{id}/complete" -H "X-API-Key: $HKEY"
+# Complete a ticket (summary is REQUIRED: what was done + how verified;
+# completion moves the ticket to in_review — a human moves it to done)
+curl -s -X POST "$HURL/tickets/{id}/complete" \
+  -H "Content-Type: application/json" -H "$HAUTH" \
+  -d '{"summary":"Implemented X (commit abc123); verified via unit tests + prod smoke"}'
 
 # Report cost
 curl -s -X POST "$HURL/tickets/{id}/cost" \
-  -H "Content-Type: application/json" -H "X-API-Key: $HKEY" \
+  -H "Content-Type: application/json" -H "$HAUTH" \
   -d '{"dollars":0.50,"tokens_in":50000,"tokens_out":10000}'
 ```
 
