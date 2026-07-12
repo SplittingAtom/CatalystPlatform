@@ -17,9 +17,15 @@ import uvicorn
 from fastapi import FastAPI
 
 from api.error_handlers import register_error_handlers
-from api.routes import iceberg_rest
+from api.routes import iceberg_oauth, iceberg_rest
 from core.catalog import Catalog
 from core.iceberg_rest_adapter import IcebergRestAdapter
+
+# Credentials the conformance OAuth shim accepts (validation is patched in —
+# there is no app DB in this fixture; token mint/decode paths stay real).
+CONFORMANCE_CLIENT_ID = "conformance-client"
+CONFORMANCE_CLIENT_SECRET = "sk_live_conformance"
+CONFORMANCE_JWT_SECRET = "conformance-jwt-secret"
 
 
 class _NoBuckets:
@@ -94,8 +100,25 @@ def conformance_app(sql_catalog, warehouse_root):
     )
     settings_patch.start()
 
+    def _validate_conformance_credentials(client_id, client_secret):
+        if client_secret == CONFORMANCE_CLIENT_SECRET:
+            return "conformance-service-account"
+        return None
+
+    oauth_cred_patch = patch(
+        "api.routes.iceberg_oauth.validate_client_credentials",
+        side_effect=_validate_conformance_credentials,
+    )
+    oauth_secret_patch = patch(
+        "api.routes.iceberg_oauth._jwt_secret",
+        return_value=CONFORMANCE_JWT_SECRET,
+    )
+    oauth_cred_patch.start()
+    oauth_secret_patch.start()
+
     app = FastAPI()
     register_error_handlers(app)
+    app.include_router(iceberg_oauth.router)
     app.include_router(iceberg_rest.router)
 
     # Conformance targets the catalog protocol, not auth: run unauthenticated
@@ -107,6 +130,8 @@ def conformance_app(sql_catalog, warehouse_root):
 
     yield app
     settings_patch.stop()
+    oauth_cred_patch.stop()
+    oauth_secret_patch.stop()
     iceberg_rest.set_adapter(None)
 
 

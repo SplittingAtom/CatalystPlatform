@@ -447,6 +447,59 @@ class TestWireShapes:
         assert refs_ids <= all_ids
 
 
+class TestOAuthBootstrap:
+    """CAT-76: an engine configured with credential= bootstraps end-to-end."""
+
+    def test_credential_bootstrap(self, server_url):
+        import jwt as pyjwt
+        from pyiceberg.catalog import load_catalog
+
+        from tests.conformance.conftest import (
+            CONFORMANCE_CLIENT_ID,
+            CONFORMANCE_CLIENT_SECRET,
+            CONFORMANCE_JWT_SECRET,
+        )
+
+        catalog = load_catalog(
+            "oauth-conformance",
+            **{
+                "type": "rest",
+                "uri": server_url,
+                "credential": f"{CONFORMANCE_CLIENT_ID}:{CONFORMANCE_CLIENT_SECRET}",
+            },
+        )
+
+        # The client fetched a real token from /v1/oauth/tokens; PyIceberg
+        # attaches it via an AuthManager on the session
+        auth_header = catalog._session.auth.auth_manager.auth_header() or ""
+        assert auth_header.startswith("Bearer ")
+        payload = pyjwt.decode(
+            auth_header.removeprefix("Bearer "),
+            CONFORMANCE_JWT_SECRET,
+            algorithms=["HS256"],
+            audience="authenticated",
+        )
+        assert payload["sub"] == "conformance-service-account"
+        assert payload["exp"] - payload["iat"] == 3600
+
+        # ...and normal catalog operations work with that session
+        assert isinstance(catalog.list_namespaces(), list)
+
+    def test_invalid_credential_is_oauth_error(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/oauth/tokens",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": "nobody",
+                "client_secret": "sk_live_wrong",
+            },
+        )
+        assert resp.status_code == 401
+        body = resp.json()
+        assert body["error"] == "invalid_client"
+        assert "error_description" in body
+
+
 # =============================================================================
 # Error envelope per class (Phase 1.1 guard: never detail-wrapped)
 # =============================================================================

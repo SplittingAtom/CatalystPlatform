@@ -73,6 +73,7 @@ from api.routes import (
     gists,
     groups,
     health,
+    iceberg_oauth,
     iceberg_rest,
     infrastructure,
     infrastructure_k8s,
@@ -213,6 +214,7 @@ app.include_router(data_policies.router)
 app.include_router(fusion.router)
 app.include_router(event_hub.router)
 app.include_router(health_monitor.router)
+app.include_router(iceberg_oauth.router)
 app.include_router(iceberg_rest.router)
 app.include_router(workspaces.router)
 app.include_router(compute_admin.router)

@@ -163,14 +163,27 @@ class TestLocationValidation:
             adapter.create_table(["baseball", "mlb"], request)
 
     def test_no_bucket_falls_back_to_default_warehouse(self, adapter):
-        from config.settings import get_settings
+        from types import SimpleNamespace
+        from unittest.mock import patch
 
         target = _accepting_catalog(adapter)
         adapter.catalog.resolve_bucket_for_tier.return_value = None
-        root = get_settings().s3.warehouse_path.rstrip("/")
+        root = "s3://fallback-bucket/warehouse"
+        fake_settings = SimpleNamespace(
+            s3=SimpleNamespace(
+                warehouse_path=root,
+                endpoint="http://minio:9000",
+                region="us-east-1",
+                access_key="test-key",
+                secret_key="test-secret",
+            )
+        )
         request = _request(location=f"{root}/tbl")
 
-        adapter.create_table(["baseball", "mlb"], request)
+        with patch(
+            "core.iceberg_rest_adapter.get_settings", return_value=fake_settings
+        ):
+            adapter.create_table(["baseball", "mlb"], request)
 
         assert target.create_table.call_args.kwargs["location"] == f"{root}/tbl"
 

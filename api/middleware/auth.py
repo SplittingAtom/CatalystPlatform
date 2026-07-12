@@ -138,6 +138,11 @@ PUBLIC_ENDPOINTS = {
     "/terminal/ws",
     "/infrastructure/status",  # Status check is public (no auth required)
     "/mcp",  # MCP mount root (see PUBLIC_PREFIXES note)
+    # Iceberg REST: config discovery is the endpoint clients hit before
+    # they authenticate (decision Q5), and the OAuth token endpoint must
+    # be reachable to obtain credentials at all.
+    "/v1/config",
+    "/v1/oauth/tokens",
 }
 
 # Prefixes for public share links

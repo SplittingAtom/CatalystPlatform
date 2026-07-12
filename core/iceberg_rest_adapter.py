@@ -378,8 +378,13 @@ class IcebergRestAdapter:
                 "s3.region": settings.s3.region,
             },
             # prefix tells spec clients (PyIceberg RestCatalog, Trino, ...)
-            # to route requests to /v1/catalyst/* without manual config
-            overrides={"prefix": settings.catalog.name},
+            # to route requests to /v1/catalyst/* without manual config.
+            # The OAuth shim exists for engines bootstrapping with
+            # credential=, but the spec deprecates it — advertise that.
+            overrides={
+                "prefix": settings.catalog.name,
+                "oauth2-token-endpoint-deprecated": "true",
+            },
             endpoints=[
                 "GET /v1/{prefix}/namespaces",
                 "POST /v1/{prefix}/namespaces",
@@ -397,6 +402,7 @@ class IcebergRestAdapter:
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
                 "POST /v1/{prefix}/tables/rename",
                 "POST /v1/{prefix}/transactions/commit",
+                "POST /v1/oauth/tokens",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan",
                 "GET /v1/{prefix}/namespaces/{namespace}/views",
                 "POST /v1/{prefix}/namespaces/{namespace}/views",
