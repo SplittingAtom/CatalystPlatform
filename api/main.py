@@ -94,6 +94,7 @@ from api.routes import (
     views,
     workspaces,
 )
+from api.error_handlers import register_error_handlers
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
 from api.middleware.rate_limit import RateLimitMiddleware
@@ -108,6 +109,10 @@ app = FastAPI(
     description="Self-service AI datalake for Apache Iceberg tables on S3",
     version="0.1.0",
 )
+
+# Iceberg REST spec error envelope, path-scoped to /v1/* (non-Iceberg routes
+# keep FastAPI's default {"detail": ...} shape)
+register_error_handlers(app)
 
 # Configure CORS from settings
 # CorsConfig.origins_list enforces that wildcard is rejected when credentials are enabled

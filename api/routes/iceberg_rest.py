@@ -307,7 +307,11 @@ async def create_namespace(
                     f"Namespace already exists: {'.'.join(request.namespace)}",
                 ),
             )
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Iceberg REST internal error: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=_error_response(500, "InternalServerError", str(e)),
+        )
 
 
 @router.get("/{prefix}/namespaces/{namespace}", response_model=NamespaceResponse)
@@ -390,7 +394,11 @@ async def drop_namespace(
                 status_code=409,
                 detail=_error_response(409, "NamespaceNotEmptyException", str(e)),
             )
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Iceberg REST internal error: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=_error_response(500, "InternalServerError", str(e)),
+        )
 
 
 @router.post(
@@ -694,7 +702,11 @@ async def rename_table(
                 status_code=409,
                 detail=_error_response(409, "AlreadyExistsException", str(e)),
             )
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Iceberg REST internal error: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=_error_response(500, "InternalServerError", str(e)),
+        )
 
 
 # ============================================================================
@@ -1116,7 +1128,11 @@ async def rename_view(
                 status_code=409,
                 detail=_error_response(409, "AlreadyExistsException", msg),
             )
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Iceberg REST internal error: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=_error_response(500, "InternalServerError", str(e)),
+        )
 
 
 @router.post(
