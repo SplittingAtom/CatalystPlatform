@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from core.iceberg_rest_adapter import IcebergRestAdapter
+from tests.unit.iceberg_metadata_helpers import MetadataTable
 from models.iceberg_rest import (
     CreateTableRequest,
     IcebergNestedField,
@@ -30,109 +31,6 @@ from models.iceberg_rest import (
 # =============================================================================
 # Fixtures
 # =============================================================================
-
-
-class FakeField:
-    def __init__(self, field_id, name, required, field_type, doc=None):
-        self.field_id = field_id
-        self.name = name
-        self.required = required
-        self.field_type = field_type
-        self.doc = doc
-
-
-class FakeSchema:
-    def __init__(self, schema_id, fields, identifier_field_ids=None):
-        self.schema_id = schema_id
-        self.fields = fields
-        self.identifier_field_ids = identifier_field_ids or []
-
-
-class FakeTransform:
-    pass
-
-
-class FakePartitionSpec:
-    def __init__(self, spec_id, fields):
-        self.spec_id = spec_id
-        self.fields = fields
-
-
-class FakeSortOrder:
-    def __init__(self, order_id):
-        self.order_id = order_id
-
-
-class FakeSnapshotRefType:
-    def __init__(self, value):
-        self.value = value
-
-
-class FakeSnapshotRef:
-    def __init__(self, snapshot_id, ref_type="branch"):
-        self.snapshot_id = snapshot_id
-        self.snapshot_ref_type = FakeSnapshotRefType(ref_type)
-
-
-class FakeSnapshotSummary:
-    def __init__(self, operation="append"):
-        self.operation = operation
-
-
-class FakeSnapshot:
-    def __init__(self, snapshot_id, timestamp_ms, **kwargs):
-        self.snapshot_id = snapshot_id
-        self.timestamp_ms = timestamp_ms
-        self.parent_snapshot_id = kwargs.get("parent_snapshot_id")
-        self.sequence_number = kwargs.get("sequence_number")
-        self.manifest_list = kwargs.get("manifest_list")
-        self.summary = kwargs.get("summary", FakeSnapshotSummary())
-        self.schema_id = kwargs.get("schema_id")
-
-
-class FakeMetadata:
-    def __init__(self):
-        self.format_version = 2
-        self.table_uuid = "12345678-1234-1234-1234-123456789abc"
-        self.location = "s3://catalyst/warehouse/ns/test_table"
-        self.last_sequence_number = 1
-        self.last_updated_ms = 1700000000000
-        self.last_column_id = 3
-        self.current_schema_id = 0
-        self.default_spec_id = 0
-        self.last_partition_id = 999
-        self.default_sort_order_id = 0
-        self.properties = {}
-        self.current_snapshot_id = None
-        self.sort_orders = [FakeSortOrder(0)]
-        self._schemas = [
-            FakeSchema(0, [
-                FakeField(1, "id", True, "long"),
-                FakeField(2, "name", False, "string"),
-            ])
-        ]
-        self._specs = {0: FakePartitionSpec(0, [])}
-        self._snapshots = []
-        self.refs = None
-
-    @property
-    def schemas(self):
-        return self._schemas
-
-    def specs(self):
-        return self._specs
-
-
-class FakeIcebergTable:
-    def __init__(self, metadata=None):
-        self.metadata = metadata or FakeMetadata()
-        self.metadata_location = "s3://catalyst/warehouse/ns/test_table/metadata/v1.metadata.json"
-
-    def location(self):
-        return self.metadata.location
-
-    def snapshots(self):
-        return self.metadata._snapshots
 
 
 @pytest.fixture
@@ -210,7 +108,7 @@ class TestCreateTableNameValidation:
         adapter.catalog.table_exists.return_value = False
         adapter.catalog.get_namespace_properties.return_value = {"quality": "bronze"}
 
-        fake_table = FakeIcebergTable()
+        fake_table = MetadataTable()
         mock_target = MagicMock()
         adapter.catalog.get_catalog_for_tier.return_value = mock_target
         adapter.catalog.get_table.return_value = fake_table
@@ -258,7 +156,7 @@ class TestCreateTableErrors:
 
 
 class TestSchemaConversion:
-    """Tests for _parse_iceberg_schema_to_pyiceberg."""
+    """Tests for _parse_request_schema (PyIceberg Schema validation)."""
 
     def test_primitive_types(self, adapter):
         fields = [
@@ -273,7 +171,7 @@ class TestSchemaConversion:
         ]
         schema = IcebergSchema(schema_id=0, fields=fields)
 
-        result = adapter._parse_iceberg_schema_to_pyiceberg(schema)
+        result = adapter._parse_request_schema(schema)
 
         assert len(result.fields) == 8
         assert result.fields[0].name == "str_col"
@@ -281,14 +179,123 @@ class TestSchemaConversion:
         assert result.fields[1].name == "long_col"
         assert result.fields[1].required is False
 
+    def test_parameterized_and_extended_primitives(self, adapter):
+        """decimal/uuid/time/timestamptz/fixed — rejected by the old TYPE_MAP."""
+        fields = [
+            IcebergNestedField(id=1, name="price", required=False, type="decimal(10, 2)"),
+            IcebergNestedField(id=2, name="uid", required=False, type="uuid"),
+            IcebergNestedField(id=3, name="t", required=False, type="time"),
+            IcebergNestedField(id=4, name="ts_tz", required=False, type="timestamptz"),
+            IcebergNestedField(id=5, name="hash", required=False, type="fixed[16]"),
+        ]
+        schema = IcebergSchema(schema_id=0, fields=fields)
+
+        result = adapter._parse_request_schema(schema)
+
+        assert len(result.fields) == 5
+        assert str(result.fields[0].field_type) == "decimal(10, 2)"
+
+    def test_nested_complex_types(self, adapter):
+        """struct/list/map as spec JSON type objects."""
+        schema = IcebergSchema.model_validate(
+            {
+                "type": "struct",
+                "schema-id": 0,
+                "fields": [
+                    {
+                        "id": 1,
+                        "name": "tags",
+                        "required": False,
+                        "type": {
+                            "type": "list",
+                            "element-id": 2,
+                            "element": "string",
+                            "element-required": False,
+                        },
+                    },
+                    {
+                        "id": 3,
+                        "name": "attrs",
+                        "required": False,
+                        "type": {
+                            "type": "map",
+                            "key-id": 4,
+                            "key": "string",
+                            "value-id": 5,
+                            "value": "double",
+                            "value-required": False,
+                        },
+                    },
+                    {
+                        "id": 6,
+                        "name": "point",
+                        "required": False,
+                        "type": {
+                            "type": "struct",
+                            "fields": [
+                                {"id": 7, "name": "x", "required": True, "type": "double"},
+                                {"id": 8, "name": "y", "required": True, "type": "double"},
+                            ],
+                        },
+                    },
+                ],
+            }
+        )
+
+        result = adapter._parse_request_schema(schema)
+
+        assert len(result.fields) == 3
+        assert result.fields[0].field_type.__class__.__name__ == "ListType"
+        assert result.fields[1].field_type.__class__.__name__ == "MapType"
+        assert result.fields[2].field_type.__class__.__name__ == "StructType"
+
     def test_unsupported_type_raises(self, adapter):
         fields = [
             IcebergNestedField(id=1, name="bad", required=True, type="unsupported_type"),
         ]
         schema = IcebergSchema(schema_id=0, fields=fields)
 
-        with pytest.raises(ValueError, match="Unsupported field type"):
-            adapter._parse_iceberg_schema_to_pyiceberg(schema)
+        with pytest.raises(ValueError, match="Invalid table schema"):
+            adapter._parse_request_schema(schema)
+
+
+# =============================================================================
+# Write-Order Parsing Tests
+# =============================================================================
+
+
+class TestWriteOrderParsing:
+    """Tests for _parse_request_sort_order (PyIceberg SortOrder validation)."""
+
+    def test_valid_write_order_parses(self, adapter):
+        from models.iceberg_rest import IcebergSortField, IcebergSortOrder
+
+        order = IcebergSortOrder(
+            order_id=1,
+            fields=[
+                IcebergSortField(
+                    source_id=1,
+                    transform="identity",
+                    direction="asc",
+                    null_order="nulls-first",
+                )
+            ],
+        )
+
+        result = adapter._parse_request_sort_order(order)
+
+        assert result.order_id == 1
+        assert len(result.fields) == 1
+
+    def test_invalid_write_order_raises(self, adapter):
+        class _BadOrder:
+            """Stub whose dump violates PyIceberg's SortOrder model."""
+
+            def model_dump(self, **kwargs):
+                return {"order-id": "not-an-int", "fields": "nope"}
+
+        with pytest.raises(ValueError, match="Invalid write-order"):
+            adapter._parse_request_sort_order(_BadOrder())
 
 
 # =============================================================================
@@ -306,7 +313,7 @@ class TestPartitionSpecParsing:
             IcebergNestedField(id=3, name="category", required=False, type="string"),
         ]
         schema = IcebergSchema(schema_id=0, fields=fields)
-        return adapter._parse_iceberg_schema_to_pyiceberg(schema)
+        return adapter._parse_request_schema(schema)
 
     def test_identity_transform(self, adapter):
         pyschema = self._make_schema(adapter)
@@ -414,7 +421,7 @@ class TestCreateTableSuccess:
         mock_target = MagicMock()
         adapter.catalog.get_catalog_for_tier.return_value = mock_target
 
-        fake_table = FakeIcebergTable()
+        fake_table = MetadataTable()
         adapter.catalog.get_table.return_value = fake_table
 
         result = adapter.create_table(["baseball", "mlb"], request)
@@ -432,7 +439,7 @@ class TestCreateTableSuccess:
         mock_target = MagicMock()
         adapter.catalog.get_catalog_for_tier.return_value = mock_target
 
-        fake_table = FakeIcebergTable()
+        fake_table = MetadataTable()
         adapter.catalog.get_table.return_value = fake_table
 
         result = adapter.create_table(["baseball", "mlb"], request)
@@ -449,7 +456,7 @@ class TestCreateTableSuccess:
         mock_target = MagicMock()
         adapter.catalog.get_catalog_for_tier.return_value = mock_target
 
-        fake_table = FakeIcebergTable()
+        fake_table = MetadataTable()
         adapter.catalog.get_table.return_value = fake_table
 
         adapter.create_table(["baseball", "mlb"], request)
@@ -467,7 +474,7 @@ class TestCreateTableSuccess:
         mock_target = MagicMock()
         adapter.catalog.get_catalog_for_tier.return_value = mock_target
 
-        fake_table = FakeIcebergTable()
+        fake_table = MetadataTable()
         adapter.catalog.get_table.return_value = fake_table
 
         adapter.create_table(["baseball", "mlb"], request)

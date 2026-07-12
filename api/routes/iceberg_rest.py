@@ -54,8 +54,10 @@ _adapter_lock = threading.Lock()
 # Namespace component validation pattern
 NAMESPACE_PATTERN = re.compile(r'^[a-z][a-z0-9_]*$')
 
-# Valkey cache settings for loadTable responses
-TABLE_CACHE_PREFIX = "iceberg:table"
+# Valkey cache settings for loadTable responses. The v2 prefix marks the
+# PyIceberg-model serialization (CAT-70) — bumping it prevents serving
+# cached responses in the old hand-rolled shape.
+TABLE_CACHE_PREFIX = "iceberg:table:v2"
 TABLE_CACHE_TTL = 30  # seconds
 
 

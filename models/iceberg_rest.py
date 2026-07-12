@@ -72,16 +72,17 @@ class IcebergFieldType(BaseModel):
     # For struct types
     fields: Optional[list["IcebergNestedField"]] = None
 
-    # For list types
+    # For list types. Per the spec, element/key/value types are either a
+    # primitive type string ("string") or a nested type object.
     element_id: Optional[int] = Field(default=None, alias="element-id")
-    element: Optional["IcebergFieldType"] = None
+    element: Optional[Union[str, "IcebergFieldType"]] = None
     element_required: Optional[bool] = Field(default=None, alias="element-required")
 
     # For map types
     key_id: Optional[int] = Field(default=None, alias="key-id")
-    key: Optional["IcebergFieldType"] = None
+    key: Optional[Union[str, "IcebergFieldType"]] = None
     value_id: Optional[int] = Field(default=None, alias="value-id")
-    value: Optional["IcebergFieldType"] = None
+    value: Optional[Union[str, "IcebergFieldType"]] = None
     value_required: Optional[bool] = Field(default=None, alias="value-required")
 
     class Config:

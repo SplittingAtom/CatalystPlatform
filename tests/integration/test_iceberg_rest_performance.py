@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 # We test the route-level behavior via TestClient
 from api.main import app
 from api.routes.iceberg_rest import verify_iceberg_auth
+from tests.unit.iceberg_metadata_helpers import MetadataTable, metadata_dict
 
 
 async def _no_auth():
@@ -38,118 +39,15 @@ def client():
     app.dependency_overrides.clear()
 
 
-class FakeField:
-    def __init__(self, field_id, name, required, field_type, doc=None):
-        self.field_id = field_id
-        self.name = name
-        self.required = required
-        self.field_type = field_type
-        self.doc = doc
-
-
-class FakeSchema:
-    def __init__(self, schema_id, fields, identifier_field_ids=None):
-        self.schema_id = schema_id
-        self.fields = fields
-        self.identifier_field_ids = identifier_field_ids or []
-
-
-class FakeTransform:
-    pass
-
-
-class FakePartitionSpec:
-    def __init__(self, spec_id, fields):
-        self.spec_id = spec_id
-        self.fields = fields
-
-
-class FakeSortOrder:
-    def __init__(self, order_id):
-        self.order_id = order_id
-
-
-class FakeSnapshotSummary:
-    def __init__(self, operation="append"):
-        self.operation = operation
-
-
-class FakeSnapshot:
-    def __init__(self, snapshot_id, timestamp_ms, parent_snapshot_id=None,
-                 sequence_number=None, manifest_list=None, summary=None, schema_id=None):
-        self.snapshot_id = snapshot_id
-        self.timestamp_ms = timestamp_ms
-        self.parent_snapshot_id = parent_snapshot_id
-        self.sequence_number = sequence_number
-        self.manifest_list = manifest_list
-        self.summary = summary or FakeSnapshotSummary()
-        self.schema_id = schema_id
-
-
-class FakeSnapshotRefType:
-    def __init__(self, value):
-        self.value = value
-
-
-class FakeSnapshotRef:
-    def __init__(self, snapshot_id, ref_type="branch"):
-        self.snapshot_id = snapshot_id
-        self.snapshot_ref_type = FakeSnapshotRefType(ref_type)
-
-
-class FakeMetadata:
-    def __init__(self):
-        self.format_version = 2
-        self.table_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-        self.location = "s3://catalyst/warehouse/test_ns/test_table"
-        self.last_sequence_number = 10
-        self.last_updated_ms = 1700000000000
-        self.last_column_id = 2
-        self.current_schema_id = 0
-        self.default_spec_id = 0
-        self.last_partition_id = 999
-        self.default_sort_order_id = 0
-        self.properties = {}
-        self.current_snapshot_id = 300
-        self.sort_orders = [FakeSortOrder(0)]
-        self._schemas = [
-            FakeSchema(0, [
-                FakeField(1, "id", True, "long"),
-                FakeField(2, "name", False, "string"),
-            ])
-        ]
-        self._specs = {0: FakePartitionSpec(0, [])}
-        self._snapshots = [
-            FakeSnapshot(100, 1700000000000, sequence_number=1, schema_id=0),
-            FakeSnapshot(200, 1700000001000, parent_snapshot_id=100, sequence_number=2, schema_id=0),
-            FakeSnapshot(300, 1700000002000, parent_snapshot_id=200, sequence_number=3, schema_id=0),
-        ]
-        self.refs = {"main": FakeSnapshotRef(300, "branch")}
-
-    @property
-    def schemas(self):
-        return self._schemas
-
-    def specs(self):
-        return self._specs
-
-
-class FakeIcebergTable:
-    def __init__(self):
-        self.metadata = FakeMetadata()
-        self.metadata_location = "s3://catalyst/warehouse/test_ns/test_table/metadata/v10.metadata.json"
-
-    def location(self):
-        return self.metadata.location
-
-    def snapshots(self):
-        return self.metadata._snapshots
+def _fake_table():
+    """Table double with real PyIceberg metadata: 3 snapshots, main -> 300."""
+    return MetadataTable(metadata_dict("snapshotted"))
 
 
 def _mock_adapter():
     """Create a mock adapter that returns a fake table."""
     adapter = MagicMock()
-    fake_table = FakeIcebergTable()
+    fake_table = _fake_table()
 
     # Import the real adapter class to delegate dict building
     from core.iceberg_rest_adapter import IcebergRestAdapter

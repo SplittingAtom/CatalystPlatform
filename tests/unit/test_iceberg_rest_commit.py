@@ -19,111 +19,12 @@ import pytest
 from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
 
 from core.iceberg_rest_adapter import IcebergRestAdapter
+from tests.unit.iceberg_metadata_helpers import MetadataTable
 
 
 # =============================================================================
 # Fixtures (reuse same fakes as test_iceberg_rest_create_table)
 # =============================================================================
-
-
-class FakeField:
-    def __init__(self, field_id, name, required, field_type, doc=None):
-        self.field_id = field_id
-        self.name = name
-        self.required = required
-        self.field_type = field_type
-        self.doc = doc
-
-
-class FakeSchema:
-    def __init__(self, schema_id, fields, identifier_field_ids=None):
-        self.schema_id = schema_id
-        self.fields = fields
-        self.identifier_field_ids = identifier_field_ids or []
-
-
-class FakePartitionSpec:
-    def __init__(self, spec_id, fields):
-        self.spec_id = spec_id
-        self.fields = fields
-
-
-class FakeSortOrder:
-    def __init__(self, order_id):
-        self.order_id = order_id
-
-
-class FakeSnapshotSummary:
-    def __init__(self, operation="append"):
-        self.operation = operation
-
-
-class FakeSnapshot:
-    def __init__(self, snapshot_id, timestamp_ms, **kwargs):
-        self.snapshot_id = snapshot_id
-        self.timestamp_ms = timestamp_ms
-        self.parent_snapshot_id = kwargs.get("parent_snapshot_id")
-        self.sequence_number = kwargs.get("sequence_number")
-        self.manifest_list = kwargs.get("manifest_list")
-        self.summary = kwargs.get("summary", FakeSnapshotSummary())
-        self.schema_id = kwargs.get("schema_id")
-
-
-class FakeSnapshotRefType:
-    def __init__(self, value):
-        self.value = value
-
-
-class FakeSnapshotRef:
-    def __init__(self, snapshot_id, ref_type="branch"):
-        self.snapshot_id = snapshot_id
-        self.snapshot_ref_type = FakeSnapshotRefType(ref_type)
-
-
-class FakeMetadata:
-    def __init__(self):
-        self.format_version = 2
-        self.table_uuid = "12345678-1234-1234-1234-123456789abc"
-        self.location = "s3://catalyst/warehouse/ns/test_table"
-        self.last_sequence_number = 1
-        self.last_updated_ms = 1700000000000
-        self.last_column_id = 3
-        self.current_schema_id = 0
-        self.default_spec_id = 0
-        self.last_partition_id = 999
-        self.default_sort_order_id = 0
-        self.properties = {"existing-key": "existing-value"}
-        self.current_snapshot_id = None
-        self.sort_orders = [FakeSortOrder(0)]
-        self._schemas = [
-            FakeSchema(0, [
-                FakeField(1, "id", True, "long"),
-                FakeField(2, "name", False, "string"),
-            ])
-        ]
-        self._specs = {0: FakePartitionSpec(0, [])}
-        self._snapshots = []
-        self.refs = None
-
-    @property
-    def schemas(self):
-        return self._schemas
-
-    def specs(self):
-        return self._specs
-
-
-class FakeIcebergTable:
-    def __init__(self, metadata=None, catalog=None):
-        self.metadata = metadata or FakeMetadata()
-        self.metadata_location = "s3://catalyst/warehouse/ns/test_table/metadata/v1.metadata.json"
-        self.catalog = catalog or MagicMock()
-
-    def location(self):
-        return self.metadata.location
-
-    def snapshots(self):
-        return self.metadata._snapshots
 
 
 @pytest.fixture
@@ -142,7 +43,7 @@ def adapter():
 def _setup_adapter_for_commit(adapter, fake_table=None):
     """Configure adapter mocks for a successful commit_table flow."""
     if fake_table is None:
-        fake_table = FakeIcebergTable()
+        fake_table = MetadataTable()
     adapter.catalog.get_table.return_value = fake_table
     adapter.catalog.get_namespace_properties.return_value = {"quality": "bronze"}
     return fake_table

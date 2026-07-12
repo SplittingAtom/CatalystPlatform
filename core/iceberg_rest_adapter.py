@@ -27,18 +27,9 @@ from models.iceberg_rest import (
     CreateNamespaceRequest,
     CreateTableRequest,
     CreateViewRequest,
-    IcebergNestedField,
-    IcebergPartitionField,
-    IcebergPartitionSpec,
     IcebergSchema,
-    IcebergSnapshot,
-    IcebergSnapshotRef,
-    IcebergSnapshotSummary,
-    IcebergSortOrder,
-    IcebergTableMetadata,
     ListNamespacesResponse,
     ListTablesResponse,
-    LoadTableResponse,
     NamespaceResponse,
     PlanTableScanRequest,
     RenameTableRequest,
@@ -670,8 +661,15 @@ class IcebergRestAdapter:
         if request.stage_create:
             raise ValueError("stage-create")
 
-        # Convert Iceberg REST schema to PyIceberg Schema
-        schema = self._parse_iceberg_schema_to_pyiceberg(request.schema_)
+        # Validate the request schema through PyIceberg's own model — full
+        # spec type coverage (decimal, struct, list, map, fixed, uuid, ...)
+        schema = self._parse_request_schema(request.schema_)
+
+        # Validate write-order against PyIceberg's SortOrder model. Not yet
+        # passed to create_table — that lands with Phase 2.2 (write-order
+        # honoring); until then an invalid write-order is still a 400.
+        if request.write_order is not None:
+            self._parse_request_sort_order(request.write_order)
 
         # Parse partition spec if provided
         partition_spec = None
@@ -713,34 +711,55 @@ class IcebergRestAdapter:
         # Return the full table metadata (same format as loadTable)
         return self.load_table_as_dict(namespace, table_name)
 
-    def _parse_iceberg_schema_to_pyiceberg(self, iceberg_schema: IcebergSchema):
-        """Convert an Iceberg REST Schema to a PyIceberg Schema.
+    def _parse_request_schema(self, iceberg_schema: IcebergSchema):
+        """Validate a REST request schema through PyIceberg's Schema model.
+
+        Covers every spec type in both primitive string form ("long",
+        "decimal(10, 2)") and nested JSON-object form (struct/list/map),
+        replacing the old TYPE_MAP lookup that rejected anything complex.
 
         Args:
             iceberg_schema: IcebergSchema from the REST request
 
         Returns:
             PyIceberg Schema instance
-        """
-        from pyiceberg.schema import Schema
-        from pyiceberg.types import NestedField
-        from core.catalog import TYPE_MAP
 
-        fields = []
-        for field in iceberg_schema.fields:
-            type_str = field.type if isinstance(field.type, str) else field.type.type
-            iceberg_type = TYPE_MAP.get(type_str.lower())
-            if iceberg_type is None:
-                raise ValueError(f"Unsupported field type: {type_str}")
-            fields.append(
-                NestedField(
-                    field_id=field.id,
-                    name=field.name,
-                    field_type=iceberg_type,
-                    required=field.required,
-                )
-            )
-        return Schema(*fields)
+        Raises:
+            ValueError: If the schema is not a valid Iceberg schema
+        """
+        from pydantic import ValidationError
+        from pyiceberg.schema import Schema
+
+        schema_dict = iceberg_schema.model_dump(
+            mode="json", by_alias=True, exclude_none=True
+        )
+        try:
+            return Schema.model_validate(schema_dict)
+        except ValidationError as e:
+            raise ValueError(f"Invalid table schema: {e}") from e
+
+    def _parse_request_sort_order(self, sort_order):
+        """Validate a REST write-order through PyIceberg's SortOrder model.
+
+        Args:
+            sort_order: IcebergSortOrder from the REST request
+
+        Returns:
+            PyIceberg SortOrder instance
+
+        Raises:
+            ValueError: If the write-order is not a valid Iceberg sort order
+        """
+        from pydantic import ValidationError
+        from pyiceberg.table.sorting import SortOrder
+
+        order_dict = sort_order.model_dump(
+            mode="json", by_alias=True, exclude_none=True
+        )
+        try:
+            return SortOrder.model_validate(order_dict)
+        except ValidationError as e:
+            raise ValueError(f"Invalid write-order: {e}") from e
 
     def _parse_partition_spec(self, spec, schema):
         """Convert Iceberg REST partition spec to PyIceberg PartitionSpec.
@@ -806,70 +825,22 @@ class IcebergRestAdapter:
 
         return PartitionSpec(*partition_fields)
 
-    def load_table(self, namespace: list[str], table: str) -> LoadTableResponse:
-        """Load table metadata including S3 credentials.
-
-        This is the CRITICAL endpoint for iceberg-rust integration.
-        The response includes:
-        1. metadata-location: Path to the metadata JSON file
-        2. metadata: Full table metadata
-        3. config: S3 credentials for reading data files
-
-        Args:
-            namespace: Namespace as list of strings
-            table: Table name
-
-        Returns:
-            Table metadata with S3 credentials in config
-
-        Raises:
-            ValueError: If table doesn't exist
-        """
-        namespace_name = ".".join(namespace)
-        table_identifier = f"{namespace_name}.{table}"
-
-        # Load the PyIceberg table
-        try:
-            iceberg_table = self.catalog.get_table(table_identifier)
-        except Exception as e:
-            raise ValueError(f"Table not found: {table_identifier}") from e
-
-        # Get table metadata
-        metadata = iceberg_table.metadata
-
-        # Build metadata-location (this is the path to the metadata JSON file)
-        # In PyIceberg, this is typically at {table_location}/metadata/v{version}.metadata.json
-        metadata_location = iceberg_table.metadata_location
-
-        # Convert PyIceberg metadata to REST format
-        rest_metadata = self._convert_table_metadata(iceberg_table)
-
-        # Resolve S3 credentials for this table
-        s3_config = self.resolve_s3_credentials(
-            namespace_name, iceberg_table.location()
-        )
-
-        logger.info(
-            f"Loaded table {table_identifier} with metadata at {metadata_location}"
-        )
-
-        return LoadTableResponse(
-            metadata_location=metadata_location,
-            metadata=rest_metadata,
-            config=s3_config,
-        )
-
     def load_table_as_dict(
         self,
         namespace: list[str],
         table: str,
         snapshot_mode: str = "all",
     ) -> dict:
-        """Load table metadata as a plain dict with hyphenated keys.
+        """Load table metadata as a plain dict with hyphenated spec keys.
 
-        Builds the response directly as dicts instead of constructing Pydantic
-        models, avoiding ~140 model instantiations and jsonable_encoder overhead.
-        The output is JSON-serializable and wire-compatible with LoadTableResponse.
+        This is the CRITICAL response for external engines (iceberg-rust,
+        PyIceberg RestCatalog, Trino): metadata-location, full spec-shaped
+        metadata, and S3 credentials in config.
+
+        The metadata body is PyIceberg's own serialization of TableMetadata —
+        the same models that write metadata.json — so complex types, sort
+        orders, snapshot summaries, snapshot-log, metadata-log, statistics,
+        and future v3 fields all serialize to spec without hand-rolled code.
 
         Args:
             namespace: Namespace as list of strings
@@ -891,11 +862,15 @@ class IcebergRestAdapter:
         except Exception as e:
             raise ValueError(f"Table not found: {table_identifier}") from e
 
-        metadata = iceberg_table.metadata
         metadata_location = iceberg_table.metadata_location
 
-        # Build metadata dict with hyphenated keys
-        metadata_dict = self._build_metadata_dict(iceberg_table, snapshot_mode)
+        metadata_dict = iceberg_table.metadata.model_dump(
+            mode="json", by_alias=True, exclude_none=True
+        )
+        if snapshot_mode == "refs":
+            metadata_dict["snapshots"] = self._filter_snapshots_to_refs(
+                metadata_dict
+            )
 
         # Resolve S3 credentials
         s3_config = self.resolve_s3_credentials(
@@ -903,7 +878,7 @@ class IcebergRestAdapter:
         )
 
         logger.info(
-            f"Loaded table {table_identifier} (dict path, snapshots={snapshot_mode})"
+            f"Loaded table {table_identifier} (snapshots={snapshot_mode})"
         )
 
         return {
@@ -912,291 +887,26 @@ class IcebergRestAdapter:
             "config": s3_config,
         }
 
-    def _build_metadata_dict(self, iceberg_table, snapshot_mode: str = "all") -> dict:
-        """Build table metadata as a plain dict with hyphenated keys.
+    @staticmethod
+    def _filter_snapshots_to_refs(metadata_dict: dict) -> list[dict]:
+        """Filter a dumped metadata dict's snapshots to ref'd ones only.
 
-        Args:
-            iceberg_table: PyIceberg Table instance
-            snapshot_mode: "all" or "refs"
-
-        Returns:
-            Dict matching IcebergTableMetadata JSON structure
+        Keeps snapshots referenced by a branch/tag or by current-snapshot-id,
+        preserving the pre-existing snapshot_mode="refs" behavior as a
+        post-step on PyIceberg's serialized output.
         """
-        metadata = iceberg_table.metadata
+        ref_ids = set()
+        current_id = metadata_dict.get("current-snapshot-id")
+        if current_id is not None:
+            ref_ids.add(current_id)
+        for ref in (metadata_dict.get("refs") or {}).values():
+            ref_ids.add(ref["snapshot-id"])
 
-        # Schemas
-        schemas = []
-        for schema in metadata.schemas:
-            fields = [
-                {
-                    "id": field.field_id,
-                    "name": field.name,
-                    "required": field.required,
-                    "type": str(field.field_type),
-                    **({"doc": field.doc} if field.doc else {}),
-                }
-                for field in schema.fields
-            ]
-            schema_dict = {
-                "type": "struct",
-                "schema-id": schema.schema_id,
-                "fields": fields,
-            }
-            if schema.identifier_field_ids:
-                schema_dict["identifier-field-ids"] = list(schema.identifier_field_ids)
-            schemas.append(schema_dict)
-
-        # Partition specs
-        partition_specs = []
-        for spec in metadata.specs().values():
-            part_fields = [
-                {
-                    "field-id": field.field_id,
-                    "source-id": field.source_id,
-                    "name": field.name,
-                    "transform": self._transform_to_string(field.transform),
-                }
-                for field in spec.fields
-            ]
-            partition_specs.append({
-                "spec-id": spec.spec_id,
-                "fields": part_fields,
-            })
-
-        # Sort orders
-        sort_orders = [
-            {"order-id": order.order_id, "fields": []}
-            for order in metadata.sort_orders
+        return [
+            snap
+            for snap in metadata_dict.get("snapshots") or []
+            if snap["snapshot-id"] in ref_ids
         ]
-
-        # Snapshots (with filtering)
-        snapshots = self._build_snapshots_dict(iceberg_table, snapshot_mode)
-
-        # Refs
-        refs = None
-        if metadata.refs:
-            refs = {}
-            for name, ref in metadata.refs.items():
-                ref_type = (
-                    ref.snapshot_ref_type.value
-                    if hasattr(ref.snapshot_ref_type, "value")
-                    else str(ref.snapshot_ref_type)
-                )
-                refs[name] = {
-                    "snapshot-id": ref.snapshot_id,
-                    "type": ref_type,
-                }
-
-        result = {
-            "format-version": metadata.format_version,
-            "table-uuid": str(metadata.table_uuid),
-            "location": metadata.location,
-            "last-updated-ms": metadata.last_updated_ms,
-            "last-column-id": metadata.last_column_id,
-            "current-schema-id": metadata.current_schema_id,
-            "schemas": schemas,
-            "default-spec-id": metadata.default_spec_id,
-            "partition-specs": partition_specs,
-            "last-partition-id": metadata.last_partition_id,
-            "default-sort-order-id": metadata.default_sort_order_id,
-            "sort-orders": sort_orders,
-            "properties": dict(metadata.properties) if metadata.properties else {},
-        }
-
-        if metadata.last_sequence_number is not None:
-            result["last-sequence-number"] = metadata.last_sequence_number
-
-        if metadata.current_snapshot_id is not None:
-            result["current-snapshot-id"] = metadata.current_snapshot_id
-
-        if snapshots:
-            result["snapshots"] = snapshots
-
-        if refs:
-            result["refs"] = refs
-
-        return result
-
-    def _build_snapshots_dict(self, iceberg_table, snapshot_mode: str) -> list[dict]:
-        """Build snapshot list as dicts, optionally filtering to refs only.
-
-        Args:
-            iceberg_table: PyIceberg Table instance
-            snapshot_mode: "all" returns every snapshot, "refs" returns only
-                          snapshots referenced by branches/tags or current
-
-        Returns:
-            List of snapshot dicts with hyphenated keys
-        """
-        metadata = iceberg_table.metadata
-
-        # Determine which snapshot IDs to include
-        if snapshot_mode == "refs":
-            ref_ids = set()
-            if metadata.current_snapshot_id is not None:
-                ref_ids.add(metadata.current_snapshot_id)
-            if metadata.refs:
-                for ref in metadata.refs.values():
-                    ref_ids.add(ref.snapshot_id)
-        else:
-            ref_ids = None  # include all
-
-        snapshots = []
-        for snap in iceberg_table.snapshots():
-            if ref_ids is not None and snap.snapshot_id not in ref_ids:
-                continue
-
-            snap_dict: dict = {
-                "snapshot-id": snap.snapshot_id,
-                "timestamp-ms": snap.timestamp_ms,
-            }
-            if snap.parent_snapshot_id is not None:
-                snap_dict["parent-snapshot-id"] = snap.parent_snapshot_id
-            if snap.sequence_number is not None:
-                snap_dict["sequence-number"] = snap.sequence_number
-            if snap.manifest_list:
-                snap_dict["manifest-list"] = snap.manifest_list
-            if snap.summary:
-                operation = snap.summary.operation
-                snap_dict["summary"] = {
-                    "operation": operation.value if hasattr(operation, "value") else str(operation),
-                }
-            if snap.schema_id is not None:
-                snap_dict["schema-id"] = snap.schema_id
-
-            snapshots.append(snap_dict)
-
-        return snapshots
-
-    def _convert_table_metadata(self, iceberg_table) -> IcebergTableMetadata:
-        """Convert PyIceberg table metadata to REST API format.
-
-        Args:
-            iceberg_table: PyIceberg Table instance
-
-        Returns:
-            IcebergTableMetadata in REST format
-        """
-        metadata = iceberg_table.metadata
-
-        # Convert schemas
-        schemas = []
-        for schema in metadata.schemas:
-            fields = []
-            for field in schema.fields:
-                fields.append(
-                    IcebergNestedField(
-                        id=field.field_id,
-                        name=field.name,
-                        required=field.required,
-                        type=str(field.field_type),
-                        doc=field.doc,
-                    )
-                )
-            schemas.append(
-                IcebergSchema(
-                    schema_id=schema.schema_id,
-                    fields=fields,
-                    identifier_field_ids=list(schema.identifier_field_ids)
-                    if schema.identifier_field_ids
-                    else None,
-                )
-            )
-
-        # Convert partition specs
-        # Note: metadata.specs() returns a dict {spec_id: PartitionSpec}
-        partition_specs = []
-        for spec in metadata.specs().values():
-            part_fields = []
-            for field in spec.fields:
-                transform_str = self._transform_to_string(field.transform)
-                part_fields.append(
-                    IcebergPartitionField(
-                        field_id=field.field_id,
-                        source_id=field.source_id,
-                        name=field.name,
-                        transform=transform_str,
-                    )
-                )
-            partition_specs.append(
-                IcebergPartitionSpec(spec_id=spec.spec_id, fields=part_fields)
-            )
-
-        # Convert sort orders
-        sort_orders = []
-        for order in metadata.sort_orders:
-            # Simplified - sort orders need more detailed conversion
-            sort_orders.append(IcebergSortOrder(order_id=order.order_id, fields=[]))
-
-        # Convert snapshots
-        snapshots = []
-        for snap in iceberg_table.snapshots():
-            summary = None
-            if snap.summary:
-                summary = IcebergSnapshotSummary(
-                    operation=snap.summary.operation,
-                )
-            snapshots.append(
-                IcebergSnapshot(
-                    snapshot_id=snap.snapshot_id,
-                    parent_snapshot_id=snap.parent_snapshot_id,
-                    sequence_number=snap.sequence_number,
-                    timestamp_ms=snap.timestamp_ms,
-                    manifest_list=snap.manifest_list,
-                    summary=summary,
-                    schema_id=snap.schema_id,
-                )
-            )
-
-        # Convert refs (branches and tags)
-        refs: dict[str, IcebergSnapshotRef] = {}
-        if metadata.refs:
-            for name, ref in metadata.refs.items():
-                refs[name] = IcebergSnapshotRef(
-                    snapshot_id=ref.snapshot_id,
-                    type=ref.snapshot_ref_type.value
-                    if hasattr(ref.snapshot_ref_type, "value")
-                    else str(ref.snapshot_ref_type),
-                )
-
-        return IcebergTableMetadata(
-            format_version=metadata.format_version,
-            table_uuid=str(metadata.table_uuid),
-            location=metadata.location,
-            last_sequence_number=metadata.last_sequence_number,
-            last_updated_ms=metadata.last_updated_ms,
-            last_column_id=metadata.last_column_id,
-            current_schema_id=metadata.current_schema_id,
-            schemas=schemas,
-            default_spec_id=metadata.default_spec_id,
-            partition_specs=partition_specs,
-            last_partition_id=metadata.last_partition_id,
-            default_sort_order_id=metadata.default_sort_order_id,
-            sort_orders=sort_orders,
-            properties=dict(metadata.properties) if metadata.properties else {},
-            current_snapshot_id=metadata.current_snapshot_id,
-            snapshots=snapshots if snapshots else None,
-            refs=refs if refs else None,
-        )
-
-    def _transform_to_string(self, transform) -> str:
-        """Convert a PyIceberg transform to string representation.
-
-        Args:
-            transform: PyIceberg transform object
-
-        Returns:
-            String representation (e.g., "identity", "bucket[16]", "year")
-        """
-        transform_name = type(transform).__name__.replace("Transform", "").lower()
-
-        # Handle transforms with parameters
-        if hasattr(transform, "num_buckets"):
-            return f"bucket[{transform.num_buckets}]"
-        elif hasattr(transform, "width"):
-            return f"truncate[{transform.width}]"
-        else:
-            return transform_name
 
     def drop_table(self, namespace: list[str], table: str, purge: bool = False) -> None:
         """Drop a table from the catalog.
