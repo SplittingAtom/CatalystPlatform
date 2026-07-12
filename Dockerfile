@@ -7,18 +7,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc libpq-dev && rm -rf /var/lib/apt/lists/*
 
 # constraints.txt fully pins the resolved dependency set (regenerate with:
-# uv pip compile requirements.txt --python-version 3.11
+# uv pip compile requirements.txt docker-extras.txt --python-version 3.11
 #   --python-platform x86_64-unknown-linux-gnu -o constraints.txt
-# after editing requirements.txt) — without it, pip's resolver backtracks
-# for an hour against the loose >= pins.
-COPY requirements.txt constraints.txt ./
+# after editing requirements.txt or docker-extras.txt) — without it, pip's
+# resolver backtracks for an hour against the loose >= pins.
+COPY requirements.txt constraints.txt docker-extras.txt ./
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt -c constraints.txt && \
-    pip install --no-cache-dir --prefix=/install -c constraints.txt \
-      email-validator \
-      cryptography \
-      websockets \
-      numpy \
-      pandas
+    pip install --no-cache-dir --prefix=/install -r docker-extras.txt -c constraints.txt
 
 FROM python:3.11-slim-bookworm
 
