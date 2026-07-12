@@ -22,6 +22,7 @@ from pyiceberg.table import TableRequirement, TableUpdate
 
 from config.settings import get_app_db_uri, get_settings
 from core.catalog import Catalog
+from core.iceberg_identifiers import identifier_error
 from models.iceberg_rest import (
     CatalogConfigResponse,
     CreateNamespaceRequest,
@@ -653,11 +654,11 @@ class IcebergRestAdapter:
         table_name = request.name
 
         # Validate table name
-        if not re.match(r"^[a-z][a-z0-9_]*$", table_name):
-            raise ValueError(
-                f"Invalid table name '{table_name}': must be lowercase, "
-                "start with a letter, and contain only letters, numbers, underscores"
-            )
+        # Spec allows arbitrary UTF-8; the lowercase gate is opt-in strict
+        # mode (ICEBERG_STRICT_IDENTIFIERS). Baseline rules always apply.
+        name_error = identifier_error(table_name, "Table name")
+        if name_error:
+            raise ValueError(name_error)
 
         # Check namespace exists
         if not self.namespace_exists(namespace):

@@ -111,7 +111,8 @@ class TestSpecShapedErrors:
         assert_spec_error(resp, 409, "NamespaceNotEmptyException")
 
     def test_400_invalid_namespace_component(self, client, mock_adapter):
-        resp = client.delete("/v1/catalyst/namespaces/Bad-Name")
+        # empty component ("bad..name") violates baseline validation in any mode
+        resp = client.delete("/v1/catalyst/namespaces/bad..name")
         assert_spec_error(resp, 400, "BadRequestException")
 
     def test_401_missing_auth_header(self, mock_adapter):

@@ -32,6 +32,14 @@ MinIO remains external at 192.168.1.5. Pods in k3s with flannel networking can r
 ### FLIGHT_RUST_* Variables
 **Critical:** Kubernetes auto-injects env vars for every Service in the namespace. The `flight-rust` service generates `FLIGHT_RUST_PORT=tcp://...` which collides with the app expecting an integer. The API and scheduler-worker deployments explicitly set `FLIGHT_RUST_PORT=8816` to override.
 
+### ICEBERG_STRICT_IDENTIFIERS (optional, default off)
+The Iceberg REST surface accepts arbitrary UTF-8 identifiers per the spec.
+Set `ICEBERG_STRICT_IDENTIFIERS=true` on the `api` deployment to opt in to
+Catalyst's legacy naming discipline (lowercase, letter-first, `[a-z0-9_]`)
+as a governance policy for namespaces and tables created via `/v1/*`.
+Baseline safety rules (non-empty, ≤255 chars, no control characters, no
+dots inside a component) apply in both modes.
+
 ## Secrets (via secretKeyRef)
 
 These values are stored in the `catalyst-secrets` Kubernetes Secret and injected via `valueFrom.secretKeyRef`:

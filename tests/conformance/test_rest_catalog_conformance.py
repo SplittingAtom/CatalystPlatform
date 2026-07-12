@@ -183,6 +183,27 @@ class TestLifecycle:
         assert not client_catalog.table_exists((*NS, "rename_dst"))
 
 
+class TestMixedCaseIdentifiers:
+    """Spec identifiers (CAT-72): mixed case round-trips in default mode."""
+
+    def test_mixed_case_lifecycle(self, client_catalog):
+        ns = ("Conformance", "MixedCase")
+        client_catalog.create_namespace(ns)
+        assert ns in client_catalog.list_namespaces()
+
+        table = client_catalog.create_table(
+            (*ns, "Sales2024"),
+            schema=Schema(NestedField(1, "id", LongType(), required=True)),
+        )
+        assert table.name() == (*ns, "Sales2024")
+
+        loaded = client_catalog.load_table((*ns, "Sales2024"))
+        assert loaded.schema().fields[0].name == "id"
+
+        client_catalog.drop_table((*ns, "Sales2024"))
+        assert not client_catalog.table_exists((*ns, "Sales2024"))
+
+
 # =============================================================================
 # Wire shapes (raw httpx — the client is lenient, the spec is not)
 # =============================================================================
@@ -280,7 +301,8 @@ class TestErrorEnvelope:
         _assert_spec_error(resp, 409, "AlreadyExistsException")
 
     def test_400_invalid_namespace_component(self, server_url):
-        resp = httpx.delete(f"{server_url}/v1/catalyst/namespaces/Bad-Name")
+        # empty component violates baseline validation regardless of strict mode
+        resp = httpx.delete(f"{server_url}/v1/catalyst/namespaces/bad..name")
         _assert_spec_error(resp, 400, "BadRequestException")
 
     def test_400_validation_error_not_422(self, server_url):

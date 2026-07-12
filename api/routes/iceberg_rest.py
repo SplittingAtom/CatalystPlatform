@@ -16,7 +16,6 @@ auth_enabled feature flag is true.
 
 import json
 import logging
-import re
 import threading
 from typing import Any, Optional
 
@@ -24,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import Response
 
 from config.settings import is_auth_enabled
+from core.iceberg_identifiers import identifier_error
 from core.iceberg_rest_adapter import IcebergRestAdapter
 from core.valkey_client import get_valkey_client
 from models.iceberg_rest import (
@@ -50,9 +50,6 @@ router = APIRouter(prefix="/v1", tags=["Iceberg REST Catalog"])
 # Thread-safe singleton adapter
 _adapter: Optional[IcebergRestAdapter] = None
 _adapter_lock = threading.Lock()
-
-# Namespace component validation pattern
-NAMESPACE_PATTERN = re.compile(r'^[a-z][a-z0-9_]*$')
 
 # Valkey cache settings for loadTable responses. The v2 prefix marks the
 # PyIceberg-model serialization (CAT-70) — bumping it prevents serving
@@ -193,26 +190,15 @@ def _parse_namespace(namespace_str: str) -> list[str]:
     else:
         parts = namespace_str.split(".")
 
-    # Validate each component
+    # Baseline validation always applies; the legacy lowercase-only gate is
+    # opt-in strict mode (ICEBERG_STRICT_IDENTIFIERS, default off — the spec
+    # allows arbitrary UTF-8 identifiers).
     for part in parts:
-        if not part:
+        error = identifier_error(part, "Namespace component")
+        if error:
             raise HTTPException(
                 status_code=400,
-                detail=_error_response(
-                    400,
-                    "BadRequestException",
-                    "Namespace component cannot be empty",
-                ),
-            )
-        if not NAMESPACE_PATTERN.match(part):
-            raise HTTPException(
-                status_code=400,
-                detail=_error_response(
-                    400,
-                    "BadRequestException",
-                    f"Invalid namespace component '{part}': must be lowercase, "
-                    "start with a letter, and contain only letters, numbers, and underscores",
-                ),
+                detail=_error_response(400, "BadRequestException", error),
             )
 
     return parts

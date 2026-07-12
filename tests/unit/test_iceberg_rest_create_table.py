@@ -78,27 +78,44 @@ def _make_create_request(
 
 
 class TestCreateTableNameValidation:
-    """Tests for table name validation in createTable."""
+    """Tests for table name validation in createTable (CAT-72).
 
-    def test_reject_uppercase(self, adapter):
-        request = _make_create_request(name="MyTable")
+    Default mode follows the spec (arbitrary UTF-8); the legacy lowercase
+    gate only applies with ICEBERG_STRICT_IDENTIFIERS=true.
+    """
+
+    @staticmethod
+    def _accepting_catalog(adapter):
+        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
+        adapter.catalog.table_exists.return_value = False
+        adapter.catalog.get_namespace_properties.return_value = {"quality": "bronze"}
+        adapter.catalog.get_catalog_for_tier.return_value = MagicMock()
+        adapter.catalog.get_table.return_value = MetadataTable()
+
+    @pytest.mark.parametrize("name", ["MyTable", "Sales2024", "1table"])
+    def test_default_mode_accepts_spec_identifiers(self, adapter, name):
+        self._accepting_catalog(adapter)
+        request = _make_create_request(name=name)
+
+        result = adapter.create_table(["baseball", "mlb"], request)
+        assert "metadata-location" in result
+
+    @pytest.mark.parametrize("name", ["MyTable", "my table", "1table"])
+    def test_strict_mode_rejects_legacy_invalid(self, adapter, name):
+        request = _make_create_request(name=name)
         adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
 
-        with pytest.raises(ValueError, match="Invalid table name"):
-            adapter.create_table(["baseball", "mlb"], request)
+        with patch.dict(
+            "os.environ", {"ICEBERG_STRICT_IDENTIFIERS": "true"}
+        ):
+            with pytest.raises(ValueError, match="strict identifier mode"):
+                adapter.create_table(["baseball", "mlb"], request)
 
-    def test_reject_spaces(self, adapter):
-        request = _make_create_request(name="my table")
+    def test_control_characters_rejected_in_any_mode(self, adapter):
+        request = _make_create_request(name="bad\x00name")
         adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
 
-        with pytest.raises(ValueError, match="Invalid table name"):
-            adapter.create_table(["baseball", "mlb"], request)
-
-    def test_reject_number_at_start(self, adapter):
-        request = _make_create_request(name="1table")
-        adapter.catalog.list_namespaces.return_value = ["baseball.mlb"]
-
-        with pytest.raises(ValueError, match="Invalid table name"):
+        with pytest.raises(ValueError, match="control characters"):
             adapter.create_table(["baseball", "mlb"], request)
 
     def test_accept_valid_name(self, adapter):
