@@ -309,3 +309,88 @@ class TestPublishSystemEvent:
         assert envelope.subject.type == "system"
         assert envelope.subject.identifier == "api"
         assert envelope.metadata.module == "configurations"
+
+
+# ===========================================================================
+# Producer call sites (scheduler / dispatcher / reactors)
+# ===========================================================================
+
+
+class TestSchedulerCallSites:
+    def _run_job(self, mock_publish, result=None, raises=None, timeout=False):
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        from core.scheduler.tasks import _execute_locally
+
+        job = SimpleNamespace(id=uuid4(), name="nightly-etl", timeout_seconds=1 if timeout else 3600)
+        execution = SimpleNamespace(id=uuid4())
+        repo = MagicMock()
+        repo.start_execution.return_value = execution
+        repo.complete_execution.return_value = execution
+
+        if raises is not None:
+            with patch("core.scheduler.tasks.execute_job_by_type", side_effect=raises):
+                return _execute_locally(job, execution, repo)
+        if timeout:
+            import time as _time
+            with patch("core.scheduler.tasks.execute_job_by_type", side_effect=lambda j: _time.sleep(5)):
+                return _execute_locally(job, execution, repo)
+        with patch("core.scheduler.tasks.execute_job_by_type", return_value=result):
+            return _execute_locally(job, execution, repo)
+
+    @patch("core.scheduler.tasks.publish_scheduler_event")
+    def test_success_emits_started_and_completed(self, mock_publish):
+        from types import SimpleNamespace
+
+        result = SimpleNamespace(success=True, output="ok", error=None, duration_ms=12.5)
+        self._run_job(mock_publish, result=result)
+
+        emitted = [c[0][0] for c in mock_publish.call_args_list]
+        assert emitted == ["job.started", "job.completed"]
+
+    @patch("core.scheduler.tasks.publish_scheduler_event")
+    def test_failure_emits_failed(self, mock_publish):
+        from types import SimpleNamespace
+
+        result = SimpleNamespace(success=False, output=None, error="boom", duration_ms=3.0)
+        self._run_job(mock_publish, result=result)
+
+        emitted = [c[0][0] for c in mock_publish.call_args_list]
+        assert emitted == ["job.started", "job.failed"]
+
+    @patch("core.scheduler.tasks.publish_scheduler_event")
+    def test_exception_emits_failed(self, mock_publish):
+        self._run_job(mock_publish, raises=RuntimeError("explode"))
+
+        emitted = [c[0][0] for c in mock_publish.call_args_list]
+        assert emitted == ["job.started", "job.failed"]
+
+    @patch("core.scheduler.tasks.publish_scheduler_event")
+    def test_timeout_emits_timed_out(self, mock_publish):
+        self._run_job(mock_publish, timeout=True)
+
+        emitted = [c[0][0] for c in mock_publish.call_args_list]
+        assert emitted == ["job.started", "job.timed_out"]
+
+
+class TestDispatcherCallSites:
+    def _make_workload(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(workload_id="wl-1", job_type="query", execution_id=None)
+
+    @patch("core.dispatcher.publish_workload_event")
+    def test_no_reactor_emits_dispatch_failed(self, mock_publish):
+        import asyncio
+
+        from core.dispatcher import NoReactorAvailableError, WorkloadDispatcher
+
+        dispatcher = WorkloadDispatcher(repository=MagicMock())
+        with patch.object(dispatcher, "select_reactor", return_value=None):
+            with pytest.raises(NoReactorAvailableError):
+                asyncio.get_event_loop().run_until_complete(
+                    dispatcher.dispatch(self._make_workload())
+                )
+
+        assert mock_publish.call_args[0][0] == "workload.dispatch_failed"

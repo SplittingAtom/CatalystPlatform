@@ -394,6 +394,14 @@ Webhook URL validation prevents SSRF: private IPs, localhost, and internal hostn
 
 Agents can publish their own events back to the Event Hub, creating an event-driven feedback loop.
 
+**Event-type naming convention:** `<noun>.<verb-past-tense>` in lowercase
+dot notation — `job.completed`, `job.timed_out`, `workload.dispatched`,
+`agent.baseball_stats.loaded`. The type is a free string (no closed enum),
+but these strings are queryable forever in the durable Iceberg log
+(`catalyst.system.events`), so treat your types as append-only and never
+rename one. Internal producers import canonical constants from
+`core/event_types.py`.
+
 ### 6.1 REST API
 
 ```bash

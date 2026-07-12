@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.middleware.permissions import require_auth, require_contributor
 from config.settings import get_app_db_uri
+from core import event_types
 from models.auth import (
     CurrentUser,
     SetPasswordRequest,
@@ -127,7 +128,7 @@ def create_user(
     try:
         from core.event_publishers import publish_auth_event
         publish_auth_event(
-            "user.created",
+            event_types.USER_CREATED,
             user_id=str(current_user.id),
             user_email=current_user.email,
             target_user_id=str(user.id),
@@ -291,7 +292,7 @@ async def admin_set_user_password(
     try:
         from core.event_publishers import publish_auth_event
         publish_auth_event(
-            "user.password_reset",
+            event_types.USER_PASSWORD_RESET,
             user_id=str(current_user.id),
             user_email=current_user.email,
             target_user_id=str(target.id),
@@ -351,7 +352,7 @@ async def delete_user(
     try:
         from core.event_publishers import publish_auth_event
         publish_auth_event(
-            "user.deleted",
+            event_types.USER_DELETED,
             user_id=str(current_user.id),
             user_email=current_user.email,
             target_user_id=str(user_id),

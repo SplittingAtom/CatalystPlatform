@@ -431,9 +431,10 @@ async def login(request: LoginRequest, http_request: Request):
                 )
                 # Publish auth event
                 try:
+                    from core import event_types
                     from core.event_publishers import publish_auth_event
                     publish_auth_event(
-                        "user.login",
+                        event_types.USER_LOGIN,
                         user_id=str(user_id),
                         user_email=email,
                     )

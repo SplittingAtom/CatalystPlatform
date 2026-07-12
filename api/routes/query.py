@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
+from core import event_types
 from core.ingestion import ingest_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
 from core.query import (
@@ -544,7 +545,7 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             from core.event_publishers import publish_query_event
             user = getattr(getattr(request, "state", None), "user", None)
             publish_query_event(
-                "query.executed", body.sql,
+                event_types.QUERY_EXECUTED, body.sql,
                 user_id=str(getattr(user, "id", "system")),
                 user_email=getattr(user, "email", "system"),
                 duration_ms=result.get("execution_time_ms"),
@@ -570,7 +571,7 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             from core.event_publishers import publish_query_event
             user = getattr(getattr(request, "state", None), "user", None)
             publish_query_event(
-                "query.failed", body.sql,
+                event_types.QUERY_FAILED, body.sql,
                 user_id=str(getattr(user, "id", "system")),
                 user_email=getattr(user, "email", "system"),
                 error=str(e)[:500],

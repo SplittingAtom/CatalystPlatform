@@ -47,6 +47,7 @@ from core.ingestion import (
     normalize_column_name,
 )
 from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
+from core import event_types
 from core.query import sanitize_for_json
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Quality, Table
 from models.storage import BucketResolution, StorageTier
@@ -336,7 +337,7 @@ async def ingest_csv(
 
         try:
             from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event("ingestion.completed", table_identifier, source_type="csv", rows=rows)
+            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="csv", rows=rows)
         except Exception as e:
             logger.warning("Failed to publish ingestion event: %s", e)
 
@@ -346,7 +347,7 @@ async def ingest_csv(
 
         try:
             from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event("ingestion.failed", table_identifier, source_type="csv", error=str(e))
+            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="csv", error=str(e))
         except Exception as e:
             logger.warning("Failed to publish ingestion event: %s", e)
 
@@ -374,7 +375,7 @@ async def ingest_json(
 
         try:
             from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event("ingestion.completed", table_identifier, source_type="json", rows=rows)
+            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="json", rows=rows)
         except Exception as e:
             logger.warning("Failed to publish ingestion event: %s", e)
 
@@ -384,7 +385,7 @@ async def ingest_json(
 
         try:
             from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event("ingestion.failed", table_identifier, source_type="json", error=str(e))
+            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="json", error=str(e))
         except Exception as e:
             logger.warning("Failed to publish ingestion event: %s", e)
 
@@ -412,7 +413,7 @@ async def ingest_parquet(
 
         try:
             from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event("ingestion.completed", table_identifier, source_type="parquet", rows=rows)
+            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="parquet", rows=rows)
         except Exception as e:
             logger.warning("Failed to publish ingestion event: %s", e)
 
@@ -422,7 +423,7 @@ async def ingest_parquet(
 
         try:
             from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event("ingestion.failed", table_identifier, source_type="parquet", error=str(e))
+            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="parquet", error=str(e))
         except Exception as e:
             logger.warning("Failed to publish ingestion event: %s", e)
 

@@ -11,6 +11,7 @@ from config.settings import (
     get_hybrid_loader,
 )
 from core.config_repository import ConfigRepository
+from core import event_types
 from models.config import (
     AuditLogListResponse,
     ConfigCreate,
@@ -298,7 +299,7 @@ def toggle_feature_flag(key: str, request: Request):
             from core.event_publishers import publish_config_event
             user = getattr(getattr(request, "state", None), "user", None)
             publish_config_event(
-                "flag.toggled", key,
+                event_types.FLAG_TOGGLED, key,
                 user_id=str(getattr(user, "id", "system")),
                 user_email=getattr(user, "email", "system"),
                 new_value=str(result.enabled),
