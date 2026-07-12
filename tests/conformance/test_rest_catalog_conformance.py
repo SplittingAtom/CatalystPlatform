@@ -1,0 +1,295 @@
+"""Iceberg REST catalog conformance: real RestCatalog round-trips (CAT-71).
+
+A real PyIceberg RestCatalog client — the same client Trino/Spark-adjacent
+tooling embeds — connects to the app over HTTP and drives the full table
+lifecycle. Raw httpx assertions pin the wire shapes where the client is
+lenient: the error envelope (guarding the Phase 1.1 exception handlers),
+sort-orders, and snapshot-log (guarding the Phase 1.3 serializer).
+"""
+
+import httpx
+import pyarrow as pa
+import pytest
+from pyiceberg.schema import Schema
+from pyiceberg.table.sorting import SortField, SortOrder
+from pyiceberg.transforms import IdentityTransform
+from pyiceberg.types import (
+    DecimalType,
+    DoubleType,
+    ListType,
+    LongType,
+    MapType,
+    NestedField,
+    StringType,
+    StructType,
+)
+
+# Catalyst namespaces are two-level: catalog.namespace
+NS = ("conformance", "cat71")
+NS_PATH = ".".join(NS)
+
+COMPLEX_SCHEMA = Schema(
+    NestedField(1, "id", LongType(), required=True),
+    NestedField(2, "price", DecimalType(10, 2), required=False),
+    NestedField(
+        3,
+        "tags",
+        ListType(element_id=4, element_type=StringType(), element_required=False),
+        required=False,
+    ),
+    NestedField(
+        5,
+        "attrs",
+        MapType(
+            key_id=6,
+            key_type=StringType(),
+            value_id=7,
+            value_type=DoubleType(),
+            value_required=False,
+        ),
+        required=False,
+    ),
+    NestedField(
+        8,
+        "point",
+        StructType(
+            NestedField(9, "x", DoubleType(), required=True),
+            NestedField(10, "y", DoubleType(), required=True),
+        ),
+        required=False,
+    ),
+)
+
+
+def _assert_spec_error(response: httpx.Response, code: int, error_type: str):
+    """The spec error envelope: top-level error object, no FastAPI wrapping."""
+    assert response.status_code == code
+    body = response.json()
+    assert "detail" not in body, (
+        f"error regressed to FastAPI detail-wrapping: {body}"
+    )
+    assert set(body.keys()) == {"error"}
+    assert body["error"]["code"] == code
+    assert body["error"]["type"] == error_type
+    assert isinstance(body["error"]["message"], str)
+
+
+# =============================================================================
+# Discovery
+# =============================================================================
+
+
+class TestDiscovery:
+    def test_config_advertises_prefix_and_endpoints(self, server_url):
+        resp = httpx.get(f"{server_url}/v1/config")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["overrides"]["prefix"] == "catalyst"
+        assert "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}" in body[
+            "endpoints"
+        ]
+
+    def test_client_connects_via_discovery(self, client_catalog):
+        # load_catalog succeeded means /v1/config parsed and prefix resolved
+        assert client_catalog.properties["prefix"] == "catalyst"
+
+
+# =============================================================================
+# Lifecycle: namespace -> create (complex types + sort order) -> load ->
+#            append/commit -> rename -> register -> drop
+# =============================================================================
+
+
+class TestLifecycle:
+    def test_namespace_create_and_list(self, client_catalog):
+        client_catalog.create_namespace(NS)
+        assert NS in client_catalog.list_namespaces()
+
+    def test_create_table_with_complex_types_and_sort_order(self, client_catalog):
+        table = client_catalog.create_table(
+            (*NS, "lifecycle_tbl"),
+            schema=COMPLEX_SCHEMA,
+            sort_order=SortOrder(
+                SortField(source_id=1, transform=IdentityTransform())
+            ),
+        )
+        assert table.name() == (*NS, "lifecycle_tbl")
+
+    def test_load_round_trips_complex_types(self, client_catalog):
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        by_name = {f.name: f for f in table.schema().fields}
+
+        assert str(by_name["price"].field_type) == "decimal(10, 2)"
+        assert isinstance(by_name["tags"].field_type, ListType)
+        assert isinstance(by_name["attrs"].field_type, MapType)
+        assert isinstance(by_name["point"].field_type, StructType)
+        assert by_name["id"].required is True
+
+    def test_append_and_scan_back(self, client_catalog):
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        arrow_schema = table.schema().as_arrow()
+        data = pa.Table.from_pylist(
+            [
+                {
+                    "id": 1,
+                    "price": None,
+                    "tags": ["a", "b"],
+                    "attrs": [("k", 1.5)],
+                    "point": {"x": 1.0, "y": 2.0},
+                },
+                {
+                    "id": 2,
+                    "price": None,
+                    "tags": [],
+                    "attrs": [],
+                    "point": None,
+                },
+            ],
+            schema=arrow_schema,
+        )
+
+        table.append(data)  # client-side write + REST commit
+
+        refreshed = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        assert refreshed.current_snapshot() is not None
+        scanned = refreshed.scan().to_arrow()
+        assert scanned.num_rows == 2
+        assert sorted(scanned.column("id").to_pylist()) == [1, 2]
+
+    def test_rename_table(self, client_catalog):
+        client_catalog.create_table(
+            (*NS, "rename_src"),
+            schema=Schema(NestedField(1, "id", LongType(), required=True)),
+        )
+        client_catalog.rename_table((*NS, "rename_src"), (*NS, "rename_dst"))
+
+        assert client_catalog.table_exists((*NS, "rename_dst"))
+        assert not client_catalog.table_exists((*NS, "rename_src"))
+
+    @pytest.mark.xfail(
+        reason="registerTable endpoint lands with Phase 2.3 of the "
+        "'July Iceberg improvements' spec",
+        strict=True,
+    )
+    def test_register_table(self, client_catalog):
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        client_catalog.register_table(
+            (*NS, "registered_tbl"), table.metadata_location
+        )
+        assert client_catalog.table_exists((*NS, "registered_tbl"))
+
+    def test_drop_table(self, client_catalog):
+        client_catalog.drop_table((*NS, "rename_dst"))
+        assert not client_catalog.table_exists((*NS, "rename_dst"))
+
+
+# =============================================================================
+# Wire shapes (raw httpx — the client is lenient, the spec is not)
+# =============================================================================
+
+
+class TestWireShapes:
+    def test_sort_orders_serialize_with_real_fields(self, sql_catalog, server_url):
+        """A sorted table's loadTable body carries sort-order fields (Phase 1.3 guard)."""
+        sql_catalog.create_table(
+            f"{NS_PATH}.sorted_tbl",
+            schema=COMPLEX_SCHEMA,
+            sort_order=SortOrder(
+                SortField(source_id=1, transform=IdentityTransform())
+            ),
+        )
+
+        resp = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/sorted_tbl"
+        )
+        assert resp.status_code == 200
+        metadata = resp.json()["metadata"]
+        orders = {o["order-id"]: o for o in metadata["sort-orders"]}
+        default_order = orders[metadata["default-sort-order-id"]]
+
+        assert default_order["fields"], "sort order fields must not be empty"
+        field = default_order["fields"][0]
+        assert field["transform"] == "identity"
+        assert field["direction"] in ("asc", "desc")
+        assert field["null-order"] in ("nulls-first", "nulls-last")
+
+    def test_snapshot_log_and_full_summary(self, client_catalog, server_url):
+        """After a commit: snapshot-log present, summary keeps its stats keys."""
+        # ensure lifecycle append ran (ordering-independent)
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        if table.current_snapshot() is None:
+            pytest.skip("append test did not run first")
+
+        resp = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/lifecycle_tbl"
+        )
+        assert resp.status_code == 200
+        metadata = resp.json()["metadata"]
+
+        assert metadata["snapshot-log"], "snapshot-log must be emitted"
+        entry = metadata["snapshot-log"][0]
+        assert set(entry.keys()) == {"snapshot-id", "timestamp-ms"}
+
+        summary = metadata["snapshots"][0]["summary"]
+        assert summary["operation"] == "append"
+        assert "added-records" in summary, "summary was stripped to operation only"
+
+    def test_snapshots_refs_mode_filters(self, client_catalog, server_url):
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        if table.current_snapshot() is None:
+            pytest.skip("append test did not run first")
+
+        resp_all = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/lifecycle_tbl",
+            params={"snapshots": "all"},
+        )
+        resp_refs = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/lifecycle_tbl",
+            params={"snapshots": "refs"},
+        )
+        all_ids = {
+            s["snapshot-id"] for s in resp_all.json()["metadata"]["snapshots"]
+        }
+        refs_ids = {
+            s["snapshot-id"] for s in resp_refs.json()["metadata"]["snapshots"]
+        }
+        assert refs_ids <= all_ids
+
+
+# =============================================================================
+# Error envelope per class (Phase 1.1 guard: never detail-wrapped)
+# =============================================================================
+
+
+class TestErrorEnvelope:
+    def test_404_missing_table(self, server_url, client_catalog):
+        resp = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/does_not_exist"
+        )
+        _assert_spec_error(resp, 404, "NoSuchTableException")
+
+    def test_404_missing_namespace(self, server_url):
+        resp = httpx.get(f"{server_url}/v1/catalyst/namespaces/no_such_ns")
+        _assert_spec_error(resp, 404, "NoSuchNamespaceException")
+
+    def test_409_duplicate_namespace(self, server_url, client_catalog):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces",
+            json={"namespace": list(NS)},
+        )
+        _assert_spec_error(resp, 409, "AlreadyExistsException")
+
+    def test_400_invalid_namespace_component(self, server_url):
+        resp = httpx.delete(f"{server_url}/v1/catalyst/namespaces/Bad-Name")
+        _assert_spec_error(resp, 400, "BadRequestException")
+
+    def test_400_validation_error_not_422(self, server_url):
+        resp = httpx.post(f"{server_url}/v1/catalyst/namespaces", json={})
+        _assert_spec_error(resp, 400, "BadRequestException")
+
+    def test_client_raises_typed_errors(self, client_catalog):
+        """The RestCatalog client parses our errors into typed exceptions."""
+        from pyiceberg.exceptions import NoSuchTableError
+
+        with pytest.raises(NoSuchTableError):
+            client_catalog.load_table((*NS, "definitely_missing"))

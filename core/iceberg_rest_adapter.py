@@ -376,7 +376,9 @@ class IcebergRestAdapter:
                 "s3.endpoint": settings.s3.endpoint,
                 "s3.region": settings.s3.region,
             },
-            overrides={},
+            # prefix tells spec clients (PyIceberg RestCatalog, Trino, ...)
+            # to route requests to /v1/catalyst/* without manual config
+            overrides={"prefix": settings.catalog.name},
             endpoints=[
                 "GET /v1/{prefix}/namespaces",
                 "POST /v1/{prefix}/namespaces",
@@ -456,8 +458,17 @@ class IcebergRestAdapter:
 
         Returns:
             The created namespace
+
+        Raises:
+            ValueError: If the namespace already exists (spec: 409)
         """
         namespace_name = ".".join(request.namespace)
+
+        # Catalyst's Catalog.create_namespace swallows duplicate errors, but
+        # the Iceberg REST spec requires 409 AlreadyExistsException.
+        if self.namespace_exists(request.namespace):
+            raise ValueError(f"Namespace already exists: {namespace_name}")
+
         self.catalog.create_namespace(namespace_name, properties=request.properties)
 
         return NamespaceResponse(
