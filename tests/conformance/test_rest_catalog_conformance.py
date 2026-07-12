@@ -183,6 +183,63 @@ class TestLifecycle:
         assert not client_catalog.table_exists((*NS, "rename_dst"))
 
 
+class TestCreateInputsHonored:
+    """CAT-73: purgeRequested, write-order, and location are honored."""
+
+    def test_write_order_round_trips(self, client_catalog):
+        """Sort order supplied at create comes back from loadTable."""
+        table = client_catalog.create_table(
+            (*NS, "sorted_by_client"),
+            schema=Schema(NestedField(1, "id", LongType(), required=True)),
+            sort_order=SortOrder(
+                SortField(source_id=1, transform=IdentityTransform())
+            ),
+        )
+
+        loaded = client_catalog.load_table((*NS, "sorted_by_client"))
+        order = loaded.sort_order()
+        assert order.fields, "write-order was dropped at create"
+        assert order.fields[0].source_id == 1
+
+    def test_drop_with_purge_deletes_data_files(self, client_catalog):
+        """DROP TABLE PURGE leaves zero orphaned files (verified on disk)."""
+        from pathlib import Path
+        from urllib.parse import urlparse
+
+        table = client_catalog.create_table(
+            (*NS, "purge_me"),
+            schema=Schema(NestedField(1, "id", LongType(), required=True)),
+        )
+        table.append(pa.Table.from_pylist([{"id": 1}, {"id": 2}], schema=table.schema().as_arrow()))
+
+        table_dir = Path(urlparse(table.location()).path)
+        assert any(table_dir.rglob("*.parquet")), "append produced no data files"
+
+        client_catalog.purge_table((*NS, "purge_me"))
+
+        assert not client_catalog.table_exists((*NS, "purge_me"))
+        leftover = list(table_dir.rglob("*.parquet")) if table_dir.exists() else []
+        assert leftover == [], f"purge left orphaned data files: {leftover}"
+
+    def test_location_outside_tier_bucket_is_400(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables",
+            json={
+                "name": "misplaced_tbl",
+                "schema": {
+                    "type": "struct",
+                    "schema-id": 0,
+                    "fields": [
+                        {"id": 1, "name": "id", "required": True, "type": "long"}
+                    ],
+                },
+                "location": "s3://definitely-not-the-tier-bucket/warehouse/t",
+            },
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
+        assert "outside the namespace's" in resp.json()["error"]["message"]
+
+
 class TestMixedCaseIdentifiers:
     """Spec identifiers (CAT-72): mixed case round-trips in default mode."""
 

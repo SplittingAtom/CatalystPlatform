@@ -16,6 +16,7 @@ class CatalogOperationType(str, Enum):
     CREATE_TABLE = "create_table"
     REGISTER_TABLE = "register_table"
     DROP_TABLE = "drop_table"
+    PURGE_TABLE = "purge_table"
     UPDATE_TABLE = "update_table"
     ADD_COLUMN = "add_column"
     DROP_COLUMN = "drop_column"

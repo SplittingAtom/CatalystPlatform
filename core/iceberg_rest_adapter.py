@@ -677,11 +677,10 @@ class IcebergRestAdapter:
         # spec type coverage (decimal, struct, list, map, fixed, uuid, ...)
         schema = self._parse_request_schema(request.schema_)
 
-        # Validate write-order against PyIceberg's SortOrder model. Not yet
-        # passed to create_table — that lands with Phase 2.2 (write-order
-        # honoring); until then an invalid write-order is still a 400.
+        # Validate and apply write-order through PyIceberg's SortOrder model
+        sort_order = None
         if request.write_order is not None:
-            self._parse_request_sort_order(request.write_order)
+            sort_order = self._parse_request_sort_order(request.write_order)
 
         # Parse partition spec if provided
         partition_spec = None
@@ -698,6 +697,14 @@ class IcebergRestAdapter:
         except ValueError:
             tier = StorageTier.BRONZE
 
+        # Client-supplied location: validate-within-tier (decision Q3) —
+        # honor it only inside the namespace's tier bucket, else 400.
+        location = None
+        if request.location:
+            location = self._validate_location_within_tier(
+                request.location, tier, namespace_name
+            )
+
         target_catalog = self.catalog.get_catalog_for_tier(tier, namespace_name)
 
         # Build table properties
@@ -711,6 +718,10 @@ class IcebergRestAdapter:
         }
         if partition_spec:
             create_kwargs["partition_spec"] = partition_spec
+        if sort_order is not None:
+            create_kwargs["sort_order"] = sort_order
+        if location:
+            create_kwargs["location"] = location
 
         try:
             target_catalog.create_table(**create_kwargs)
@@ -749,6 +760,42 @@ class IcebergRestAdapter:
             return Schema.model_validate(schema_dict)
         except ValidationError as e:
             raise ValueError(f"Invalid table schema: {e}") from e
+
+    def _validate_location_within_tier(
+        self, location: str, tier: StorageTier, namespace_name: str
+    ) -> str:
+        """Validate a client-supplied table location against the tier bucket.
+
+        Decision Q3 ("July Iceberg improvements"): honor a location only if
+        it falls inside the namespace's tier bucket warehouse — silently
+        honoring arbitrary locations would break tier routing and credential
+        resolution; silently ignoring (the old behavior) falsified loadTable.
+
+        Returns:
+            The normalized location (trailing slash stripped)
+
+        Raises:
+            ValueError: If the location is outside the tier bucket (spec: 400)
+        """
+        bucket = self.catalog.resolve_bucket_for_tier(tier, namespace_name)
+        if bucket is not None:
+            allowed_root = bucket.warehouse_path
+        else:
+            allowed_root = get_settings().s3.warehouse_path
+
+        normalized_root = allowed_root.rstrip("/")
+        normalized = location.rstrip("/")
+        # Prefix must match at a path boundary — "s3://bucket-evil/..."
+        # must not pass a "s3://bucket" root check.
+        if normalized != normalized_root and not normalized.startswith(
+            normalized_root + "/"
+        ):
+            raise ValueError(
+                f"location '{location}' is outside the namespace's "
+                f"{tier.value} tier bucket — expected a path under "
+                f"{normalized_root}/"
+            )
+        return normalized
 
     def _parse_request_sort_order(self, sort_order):
         """Validate a REST write-order through PyIceberg's SortOrder model.
@@ -926,7 +973,8 @@ class IcebergRestAdapter:
         Args:
             namespace: Namespace as list of strings
             table: Table name
-            purge: If True, also delete data files (not implemented)
+            purge: If True, also delete data and metadata files
+                   (DROP TABLE PURGE semantics; emits table.purged)
 
         Raises:
             ValueError: If table doesn't exist
@@ -937,8 +985,8 @@ class IcebergRestAdapter:
         if not self.catalog.table_exists(table_identifier):
             raise ValueError(f"Table not found: {table_identifier}")
 
-        self.catalog.drop_table(table_identifier)
-        logger.info(f"Dropped table {table_identifier}")
+        self.catalog.drop_table(table_identifier, purge=purge)
+        logger.info(f"Dropped table {table_identifier} (purge={purge})")
 
     def rename_table(self, request: RenameTableRequest) -> None:
         """Rename a table.

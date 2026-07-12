@@ -947,16 +947,52 @@ class Catalog:
 
         return full_name
 
-    @track_operation()
-    def drop_table(self, table_identifier: str) -> None:
-        """Drop a table from the catalog."""
-        start_time = time.perf_counter()
+    def _tier_catalog_for_identifier(self, table_identifier: str) -> SqlCatalog:
+        """Resolve the tier-aware catalog for a table identifier.
+
+        File-level operations (purge) need the catalog configured with the
+        namespace's bucket credentials; falls back to the default catalog.
+        """
         try:
-            self.catalog.drop_table(table_identifier)
+            namespace = table_identifier.rsplit(".", 1)[0]
+            props = self.get_namespace_properties(namespace)
+            tier = StorageTier(props.get("quality", "bronze").lower())
+            return self.get_catalog_for_tier(tier, namespace)
+        except Exception as e:
+            logger.warning(
+                f"Tier resolution failed for {table_identifier}, "
+                f"using default catalog: {e}"
+            )
+            return self.catalog
+
+    @track_operation()
+    def drop_table(self, table_identifier: str, purge: bool = False) -> None:
+        """Drop a table from the catalog.
+
+        Args:
+            table_identifier: Full catalog.namespace.table identifier
+            purge: If True, also delete the table's data and metadata files
+                   (Iceberg DROP TABLE PURGE semantics)
+        """
+        start_time = time.perf_counter()
+        operation = (
+            CatalogOperationType.PURGE_TABLE
+            if purge
+            else CatalogOperationType.DROP_TABLE
+        )
+        try:
+            if purge:
+                # purge_table deletes data/metadata files, so it must run on
+                # the catalog holding the namespace's bucket credentials.
+                self._tier_catalog_for_identifier(table_identifier).purge_table(
+                    table_identifier
+                )
+            else:
+                self.catalog.drop_table(table_identifier)
             self._cache_invalidate()  # invalidate all listing caches
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
-                operation=CatalogOperationType.DROP_TABLE,
+                operation=operation,
                 resource_type=CatalogResourceType.TABLE,
                 resource_id=table_identifier,
                 duration_ms=duration_ms,
@@ -964,7 +1000,7 @@ class Catalog:
         except Exception as e:
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
-                operation=CatalogOperationType.DROP_TABLE,
+                operation=operation,
                 resource_type=CatalogResourceType.TABLE,
                 resource_id=table_identifier,
                 status=AuditStatus.ERROR,

@@ -636,7 +636,7 @@ async def drop_table(
         prefix: Catalog prefix
         namespace: Namespace name
         table: Table name
-        purge_requested: If true, also delete data files (not implemented)
+        purge_requested: If true, also delete data and metadata files
 
     Raises:
         404: Table not found

@@ -17,6 +17,7 @@ CATALOG_EVENT_MAP: dict[CatalogOperationType, tuple[str, str]] = {
     CatalogOperationType.CREATE_TABLE: ("events:catalog", event_types.TABLE_CREATED),
     CatalogOperationType.REGISTER_TABLE: ("events:catalog", event_types.TABLE_REGISTERED),
     CatalogOperationType.DROP_TABLE: ("events:catalog", event_types.TABLE_DROPPED),
+    CatalogOperationType.PURGE_TABLE: ("events:catalog", event_types.TABLE_PURGED),
     CatalogOperationType.UPDATE_TABLE: ("events:catalog", event_types.TABLE_UPDATED),
     # Row-level operations -> events:catalog
     CatalogOperationType.DELETE_ROWS: ("events:catalog", event_types.ROWS_DELETED),

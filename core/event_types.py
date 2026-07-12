@@ -26,6 +26,7 @@ NAMESPACE_UPDATED = "namespace.updated"
 TABLE_CREATED = "table.created"
 TABLE_REGISTERED = "table.registered"
 TABLE_DROPPED = "table.dropped"
+TABLE_PURGED = "table.purged"
 TABLE_UPDATED = "table.updated"
 TABLE_ROLLEDBACK = "table.rolledback"
 ROWS_DELETED = "rows.deleted"
@@ -106,8 +107,8 @@ AGENT_STATUS_UPDATED = "agent.status.updated"
 EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
     "events:catalog": frozenset({
         NAMESPACE_CREATED, NAMESPACE_DROPPED, NAMESPACE_UPDATED,
-        TABLE_CREATED, TABLE_REGISTERED, TABLE_DROPPED, TABLE_UPDATED,
-        TABLE_ROLLEDBACK, ROWS_DELETED, ROWS_OVERWRITTEN,
+        TABLE_CREATED, TABLE_REGISTERED, TABLE_DROPPED, TABLE_PURGED,
+        TABLE_UPDATED, TABLE_ROLLEDBACK, ROWS_DELETED, ROWS_OVERWRITTEN,
         DOMAIN_CREATED, DOMAIN_DROPPED, TABLE_DATA_CHANGED,
     }),
     "events:schema": frozenset({
