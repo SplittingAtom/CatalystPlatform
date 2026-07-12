@@ -166,17 +166,28 @@ class TestLifecycle:
         assert client_catalog.table_exists((*NS, "rename_dst"))
         assert not client_catalog.table_exists((*NS, "rename_src"))
 
-    @pytest.mark.xfail(
-        reason="registerTable endpoint lands with Phase 2.3 of the "
-        "'July Iceberg improvements' spec",
-        strict=True,
-    )
     def test_register_table(self, client_catalog):
+        """registerTable adopts an existing metadata file (CAT-74)."""
         table = client_catalog.load_table((*NS, "lifecycle_tbl"))
-        client_catalog.register_table(
+        registered = client_catalog.register_table(
             (*NS, "registered_tbl"), table.metadata_location
         )
-        assert client_catalog.table_exists((*NS, "registered_tbl"))
+        assert registered.metadata_location == table.metadata_location
+
+        loaded = client_catalog.load_table((*NS, "registered_tbl"))
+        assert {f.name for f in loaded.schema().fields} == {
+            f.name for f in table.schema().fields
+        }
+
+    def test_register_metadata_outside_tier_bucket_is_400(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/register",
+            json={
+                "name": "smuggled_tbl",
+                "metadata-location": "s3://not-our-bucket/warehouse/t/metadata/v1.metadata.json",
+            },
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
 
     def test_drop_table(self, client_catalog):
         client_catalog.drop_table((*NS, "rename_dst"))

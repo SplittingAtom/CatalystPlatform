@@ -389,6 +389,7 @@ class IcebergRestAdapter:
                 "POST /v1/{prefix}/namespaces/{namespace}/properties",
                 "GET /v1/{prefix}/namespaces/{namespace}/tables",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables",
+                "POST /v1/{prefix}/namespaces/{namespace}/register",
                 "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
@@ -760,6 +761,59 @@ class IcebergRestAdapter:
             return Schema.model_validate(schema_dict)
         except ValidationError as e:
             raise ValueError(f"Invalid table schema: {e}") from e
+
+    def register_table(self, namespace: list[str], request) -> dict:
+        """Register an existing metadata file as a table (spec registerTable).
+
+        Adopts a table whose metadata/data already exist in storage — same
+        capability bucket adoption uses — with the Q3 guardrail: the
+        metadata location must be inside the namespace's tier bucket.
+
+        Args:
+            namespace: Namespace as list of strings
+            request: RegisterTableRequest (name + metadata-location)
+
+        Returns:
+            Dict matching LoadTableResult format
+
+        Raises:
+            ValueError: On invalid name, missing namespace, existing table,
+                        or out-of-tier metadata location
+        """
+        namespace_name = ".".join(namespace)
+        table_name = request.name
+
+        name_error = identifier_error(table_name, "Table name")
+        if name_error:
+            raise ValueError(name_error)
+
+        if not self.namespace_exists(namespace):
+            raise ValueError(f"Namespace not found: {namespace_name}")
+
+        table_identifier = f"{namespace_name}.{table_name}"
+        if self.catalog.table_exists(table_identifier):
+            raise ValueError(f"Table already exists: {table_identifier}")
+
+        props = self.catalog.get_namespace_properties(namespace_name)
+        try:
+            tier = StorageTier(props.get("quality", "bronze").lower())
+        except ValueError:
+            tier = StorageTier.BRONZE
+
+        # Guardrail (decision Q3): reject metadata outside the tier bucket.
+        self._validate_location_within_tier(
+            request.metadata_location, tier, namespace_name
+        )
+
+        self.catalog.register_table(
+            namespace=namespace_name,
+            table_name=table_name,
+            metadata_location=request.metadata_location,
+        )
+        self.catalog._cache_invalidate()
+
+        logger.info(f"Registered table {table_identifier}")
+        return self.load_table_as_dict(namespace, table_name)
 
     def _validate_location_within_tier(
         self, location: str, tier: StorageTier, namespace_name: str

@@ -37,6 +37,7 @@ from models.iceberg_rest import (
     LoadTableResponse,
     NamespaceResponse,
     PlanTableScanRequest,
+    RegisterTableRequest,
     RenameTableRequest,
     UpdateNamespacePropertiesRequest,
     UpdateNamespacePropertiesResponse,
@@ -504,6 +505,55 @@ async def create_table(
                     "UnsupportedOperationException",
                     "Stage-create is not yet supported",
                 ),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(400, "BadRequestException", msg),
+        )
+
+
+@router.post(
+    "/{prefix}/namespaces/{namespace}/register",
+    status_code=200,
+)
+async def register_table(
+    request: RegisterTableRequest,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> Response:
+    """Register an existing metadata file as a table (spec registerTable).
+
+    Args:
+        prefix: Catalog prefix
+        namespace: Namespace name
+        request: Table name and metadata-location
+
+    Returns:
+        LoadTableResult format (metadata-location, metadata, config)
+
+    Raises:
+        404: Namespace not found
+        409: Table already exists
+        400: Invalid name or metadata location outside the tier bucket
+    """
+    adapter = get_adapter()
+    namespace_list = _parse_namespace(namespace)
+    try:
+        response_dict = adapter.register_table(namespace_list, request)
+        json_str = json.dumps(response_dict, separators=(",", ":"))
+        return Response(content=json_str, media_type="application/json")
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchNamespaceException", msg),
+            )
+        if "already exists" in msg.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=_error_response(409, "AlreadyExistsException", msg),
             )
         raise HTTPException(
             status_code=400,

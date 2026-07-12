@@ -385,6 +385,16 @@ class RenameTableRequest(BaseModel):
     destination: dict[str, Any]  # {namespace: [...], name: "..."}
 
 
+class RegisterTableRequest(BaseModel):
+    """Request for POST /v1/{prefix}/namespaces/{namespace}/register."""
+
+    name: str
+    metadata_location: str = Field(alias="metadata-location")
+
+    class Config:
+        populate_by_name = True
+
+
 # ============================================================================
 # Error Models
 # ============================================================================

@@ -39,24 +39,33 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def sql_catalog(tmp_path_factory):
-    """Real PyIceberg SqlCatalog on sqlite + local file warehouse."""
-    from pyiceberg.catalog.sql import SqlCatalog
-
+def warehouse_root(tmp_path_factory) -> str:
+    """file:// root of the conformance warehouse (the 'tier bucket')."""
     tmp = tmp_path_factory.mktemp("conformance")
     warehouse = tmp / "warehouse"
     warehouse.mkdir()
-    catalog = SqlCatalog(
-        "catalyst",
-        uri=f"sqlite:///{tmp}/catalog.db",
-        warehouse=f"file://{warehouse}",
-    )
-    return catalog
+    return f"file://{warehouse}"
 
 
 @pytest.fixture(scope="session")
-def conformance_app(sql_catalog):
+def sql_catalog(warehouse_root):
+    """Real PyIceberg SqlCatalog on sqlite + local file warehouse."""
+    from pyiceberg.catalog.sql import SqlCatalog
+
+    db_dir = warehouse_root.removeprefix("file://").rsplit("/", 1)[0]
+    return SqlCatalog(
+        "catalyst",
+        uri=f"sqlite:///{db_dir}/catalog.db",
+        warehouse=warehouse_root,
+    )
+
+
+@pytest.fixture(scope="session")
+def conformance_app(sql_catalog, warehouse_root):
     """The real /v1 wire surface wired exactly like production."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
     catalyst_catalog = Catalog()
     catalyst_catalog._catalog = sql_catalog
     catalyst_catalog._storage_repo = _NoBuckets()
@@ -65,6 +74,25 @@ def conformance_app(sql_catalog):
     adapter = IcebergRestAdapter(catalog=catalyst_catalog)
     adapter._storage_repo = _NoBuckets()
     iceberg_rest.set_adapter(adapter)
+
+    # With no buckets configured, location/register validation falls back to
+    # settings.s3.warehouse_path — point that at the file:// warehouse so
+    # within-tier locations validate exactly as they would against a bucket.
+    fake_settings = SimpleNamespace(
+        s3=SimpleNamespace(
+            warehouse_path=warehouse_root,
+            endpoint="http://conformance-minio:9000",
+            region="us-east-1",
+            access_key="conformance-access-key",
+            secret_key="conformance-secret-key",
+            bucket="conformance",
+        ),
+        catalog=SimpleNamespace(name="catalyst"),
+    )
+    settings_patch = patch(
+        "core.iceberg_rest_adapter.get_settings", return_value=fake_settings
+    )
+    settings_patch.start()
 
     app = FastAPI()
     register_error_handlers(app)
@@ -78,6 +106,7 @@ def conformance_app(sql_catalog):
     app.dependency_overrides[iceberg_rest.verify_iceberg_auth] = _no_auth
 
     yield app
+    settings_patch.stop()
     iceberg_rest.set_adapter(None)
 
 
