@@ -69,7 +69,6 @@ def sql_catalog(warehouse_root):
 @pytest.fixture(scope="session")
 def conformance_app(sql_catalog, warehouse_root):
     """The real /v1 wire surface wired exactly like production."""
-    from types import SimpleNamespace
     from unittest.mock import patch
 
     catalyst_catalog = Catalog()
@@ -84,19 +83,11 @@ def conformance_app(sql_catalog, warehouse_root):
     # With no buckets configured, location/register validation falls back to
     # settings.s3.warehouse_path — point that at the file:// warehouse so
     # within-tier locations validate exactly as they would against a bucket.
-    fake_settings = SimpleNamespace(
-        s3=SimpleNamespace(
-            warehouse_path=warehouse_root,
-            endpoint="http://conformance-minio:9000",
-            region="us-east-1",
-            access_key="conformance-access-key",
-            secret_key="conformance-secret-key",
-            bucket="conformance",
-        ),
-        catalog=SimpleNamespace(name="catalyst"),
-    )
+    from tests.unit.iceberg_metadata_helpers import fake_settings
+
     settings_patch = patch(
-        "core.iceberg_rest_adapter.get_settings", return_value=fake_settings
+        "core.iceberg_rest_adapter.get_settings",
+        return_value=fake_settings(warehouse_path=warehouse_root),
     )
     settings_patch.start()
 

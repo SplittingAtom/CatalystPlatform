@@ -7,9 +7,35 @@ helpers build them from spec-shaped golden dicts.
 """
 
 import copy
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from pyiceberg.table.metadata import TableMetadataUtil
+
+
+def fake_settings(
+    warehouse_path: str = "s3://catalyst/warehouse",
+    default_format_version: int = 2,
+) -> SimpleNamespace:
+    """A get_settings() stub covering every field the REST adapter reads.
+
+    Grow this in ONE place when the adapter starts reading a new setting —
+    per-test SimpleNamespace stubs go stale silently.
+    """
+    return SimpleNamespace(
+        s3=SimpleNamespace(
+            warehouse_path=warehouse_path,
+            endpoint="http://test-minio:9000",
+            region="us-east-1",
+            access_key="test-access-key",
+            secret_key="test-secret-key",
+            bucket="test-bucket",
+        ),
+        catalog=SimpleNamespace(
+            name="catalyst",
+            default_format_version=default_format_version,
+        ),
+    )
 
 TABLE_LOCATION = "s3://catalyst/warehouse/ns/test_table"
 METADATA_LOCATION = f"{TABLE_LOCATION}/metadata/v1.metadata.json"

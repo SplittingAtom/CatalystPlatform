@@ -32,6 +32,15 @@ MinIO remains external at 192.168.1.5. Pods in k3s with flannel networking can r
 ### FLIGHT_RUST_* Variables
 **Critical:** Kubernetes auto-injects env vars for every Service in the namespace. The `flight-rust` service generates `FLIGHT_RUST_PORT=tcp://...` which collides with the app expecting an integer. The API and scheduler-worker deployments explicitly set `FLIGHT_RUST_PORT=8816` to override.
 
+### ICEBERG_DEFAULT_FORMAT_VERSION (optional, default 2)
+Format version applied when an Iceberg REST `createTable` omits
+`format-version`. Explicit `format-version` on the request (field or table
+property) wins. Requesting v3 additionally requires the `iceberg_v3_writes`
+feature flag — and is currently rejected with a clear 400 regardless,
+because PyIceberg 0.11.x cannot write v3 tables
+(apache/iceberg-python#1551); existing v2 tables upgrade via the
+table-maintenance format-version endpoint instead.
+
 ### ICEBERG_STRICT_IDENTIFIERS (optional, default off)
 The Iceberg REST surface accepts arbitrary UTF-8 identifiers per the spec.
 Set `ICEBERG_STRICT_IDENTIFIERS=true` on the `api` deployment to opt in to

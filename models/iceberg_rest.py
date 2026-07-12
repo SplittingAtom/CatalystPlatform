@@ -333,6 +333,7 @@ class CreateTableRequest(BaseModel):
     )
     write_order: Optional[IcebergSortOrder] = Field(default=None, alias="write-order")
     stage_create: bool = Field(default=False, alias="stage-create")
+    format_version: Optional[int] = Field(default=None, alias="format-version")
     properties: dict[str, str] = Field(default_factory=dict)
 
     class Config:

@@ -718,6 +718,12 @@ class IcebergRestAdapter:
         # Build table properties
         properties = dict(request.properties) if request.properties else {}
 
+        # Resolve and gate the format version (explicit field wins over a
+        # format-version property, which wins over the configured default)
+        properties["format-version"] = str(
+            self._resolve_format_version(request, properties)
+        )
+
         # Create the table
         create_kwargs: dict[str, Any] = {
             "identifier": table_identifier,
@@ -768,6 +774,54 @@ class IcebergRestAdapter:
             return Schema.model_validate(schema_dict)
         except ValidationError as e:
             raise ValueError(f"Invalid table schema: {e}") from e
+
+    def _resolve_format_version(
+        self, request: CreateTableRequest, properties: dict[str, str]
+    ) -> int:
+        """Resolve the table format version for createTable and gate v3.
+
+        Precedence: explicit format-version field > format-version property >
+        ICEBERG_DEFAULT_FORMAT_VERSION (default 2). v3 requires the
+        iceberg_v3_writes feature flag — and is then still rejected because
+        PyIceberg 0.11.x cannot write v3 (apache/iceberg-python#1551);
+        existing tables upgrade via the table-maintenance endpoint instead.
+
+        Raises:
+            ValueError: Invalid version, or a gated/unsupported v3 request
+        """
+        from config.settings import is_feature_enabled
+
+        raw = request.format_version
+        if raw is None and "format-version" in properties:
+            try:
+                raw = int(properties["format-version"])
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"Invalid format-version property: "
+                    f"{properties['format-version']!r}"
+                ) from None
+        if raw is None:
+            raw = get_settings().catalog.default_format_version
+
+        if raw not in (1, 2, 3):
+            raise ValueError(
+                f"Unsupported format-version {raw}: expected 1, 2, or 3"
+            )
+
+        if raw == 3:
+            if not is_feature_enabled("iceberg_v3_writes"):
+                raise ValueError(
+                    "format-version=3 requires the iceberg_v3_writes feature "
+                    "flag, which is disabled"
+                )
+            raise ValueError(
+                "format-version=3 table creation is not yet supported by "
+                "PyIceberg 0.11.x (apache/iceberg-python#1551); create the "
+                "table as v2 and upgrade it via the table-maintenance "
+                "format-version upgrade endpoint"
+            )
+
+        return raw
 
     def register_table(self, namespace: list[str], request) -> dict:
         """Register an existing metadata file as a table (spec registerTable).

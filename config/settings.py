@@ -200,6 +200,13 @@ class CatalogConfig:
     name: str = "catalyst"
     catalog_type: str = "sql"
 
+    # Format version applied when createTable omits format-version.
+    # v3 creation additionally requires the iceberg_v3_writes feature flag
+    # (and PyIceberg support — see docs/iceberg-v3-upgrade-spec.md).
+    default_format_version: int = int(
+        os.getenv("ICEBERG_DEFAULT_FORMAT_VERSION", "2")
+    )
+
     # PostgreSQL settings
     pg_host: str = os.getenv("CATALOG_PG_HOST", "localhost")
     pg_port: int = int(os.getenv("CATALOG_PG_PORT", "5432"))

@@ -447,6 +447,38 @@ class TestWireShapes:
         assert refs_ids <= all_ids
 
 
+class TestFormatVersion:
+    """CAT-78: format-version selection at create + v3 gating."""
+
+    def test_default_create_is_v2(self, client_catalog, server_url):
+        client_catalog.create_table(
+            (*NS, "fmt_default"),
+            schema=Schema(NestedField(1, "id", LongType(), required=True)),
+        )
+        resp = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/fmt_default"
+        )
+        assert resp.json()["metadata"]["format-version"] == 2
+
+    def test_v3_request_is_gated_400(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables",
+            json={
+                "name": "fmt_v3",
+                "format-version": 3,
+                "schema": {
+                    "type": "struct",
+                    "schema-id": 0,
+                    "fields": [
+                        {"id": 1, "name": "id", "required": True, "type": "long"}
+                    ],
+                },
+            },
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
+        assert "iceberg_v3_writes" in resp.json()["error"]["message"]
+
+
 class TestOAuthBootstrap:
     """CAT-76: an engine configured with credential= bootstraps end-to-end."""
 
