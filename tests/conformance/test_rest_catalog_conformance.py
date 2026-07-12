@@ -251,6 +251,108 @@ class TestCreateInputsHonored:
         assert "outside the namespace's" in resp.json()["error"]["message"]
 
 
+class TestMultiTableTransaction:
+    """CAT-75: POST /v1/{prefix}/transactions/commit — atomic multi-table."""
+
+    @staticmethod
+    def _ensure_tables(client_catalog):
+        for name in ("txn_a", "txn_b"):
+            if not client_catalog.table_exists((*NS, name)):
+                client_catalog.create_table(
+                    (*NS, name),
+                    schema=Schema(NestedField(1, "id", LongType(), required=True)),
+                )
+
+    @staticmethod
+    def _change(table, props: dict) -> dict:
+        return {
+            "identifier": {"namespace": list(NS), "name": table.name()[-1]},
+            "requirements": [
+                {"type": "assert-table-uuid", "uuid": str(table.metadata.table_uuid)}
+            ],
+            "updates": [{"action": "set-properties", "updates": props}],
+        }
+
+    def test_two_table_commit_applies_atomically(self, client_catalog, server_url):
+        self._ensure_tables(client_catalog)
+        table_a = client_catalog.load_table((*NS, "txn_a"))
+        table_b = client_catalog.load_table((*NS, "txn_b"))
+
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/transactions/commit",
+            json={
+                "table-changes": [
+                    self._change(table_a, {"txn": "one"}),
+                    self._change(table_b, {"txn": "one"}),
+                ]
+            },
+        )
+        assert resp.status_code == 204, resp.text
+
+        assert client_catalog.load_table((*NS, "txn_a")).properties["txn"] == "one"
+        assert client_catalog.load_table((*NS, "txn_b")).properties["txn"] == "one"
+
+    def test_conflict_on_second_table_applies_nothing(
+        self, client_catalog, server_url
+    ):
+        self._ensure_tables(client_catalog)
+        table_a = client_catalog.load_table((*NS, "txn_a"))
+        before_a = dict(table_a.properties)
+
+        bad_change_b = {
+            "identifier": {"namespace": list(NS), "name": "txn_b"},
+            "requirements": [
+                {
+                    "type": "assert-table-uuid",
+                    "uuid": "00000000-0000-0000-0000-000000000000",
+                }
+            ],
+            "updates": [{"action": "set-properties", "updates": {"txn": "two"}}],
+        }
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/transactions/commit",
+            json={
+                "table-changes": [
+                    self._change(table_a, {"txn": "two"}),
+                    bad_change_b,
+                ]
+            },
+        )
+        _assert_spec_error(resp, 409, "CommitFailedException")
+        assert "txn_b" in resp.json()["error"]["message"]
+
+        # table_a must be untouched — nothing partially applied
+        after_a = dict(client_catalog.load_table((*NS, "txn_a")).properties)
+        assert after_a == before_a
+
+    def test_missing_table_is_404(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/transactions/commit",
+            json={
+                "table-changes": [
+                    {
+                        "identifier": {
+                            "namespace": list(NS),
+                            "name": "txn_ghost",
+                        },
+                        "requirements": [],
+                        "updates": [
+                            {"action": "set-properties", "updates": {"a": "b"}}
+                        ],
+                    }
+                ]
+            },
+        )
+        _assert_spec_error(resp, 404, "NoSuchTableException")
+
+    def test_empty_changes_is_400(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/transactions/commit",
+            json={"table-changes": []},
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
+
+
 class TestMixedCaseIdentifiers:
     """Spec identifiers (CAT-72): mixed case round-trips in default mode."""
 

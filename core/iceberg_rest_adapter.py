@@ -396,6 +396,7 @@ class IcebergRestAdapter:
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
                 "POST /v1/{prefix}/tables/rename",
+                "POST /v1/{prefix}/transactions/commit",
                 "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan",
                 "GET /v1/{prefix}/namespaces/{namespace}/views",
                 "POST /v1/{prefix}/namespaces/{namespace}/views",
@@ -1143,6 +1144,136 @@ class IcebergRestAdapter:
 
         # Return updated table metadata with S3 credentials
         return self.load_table_as_dict(namespace, table_name)
+
+    def commit_transaction(self, request_body: dict) -> None:
+        """Atomically commit updates across multiple tables (spec commitTransaction).
+
+        Two-phase: every table's requirements are validated and its new
+        metadata file staged first (no catalog changes); then all metadata
+        pointers flip inside a single database transaction with per-table
+        optimistic checks — any conflict rolls back everything. A failed
+        transaction can orphan staged metadata files, the same tradeoff
+        PyIceberg's own single-table commit takes.
+
+        Decision Q6: commits spanning different catalog instances (tier
+        buckets) are rejected with 400 rather than faking atomicity.
+
+        Args:
+            request_body: Raw dict with 'table-changes': [{identifier,
+                          requirements, updates}, ...]
+
+        Raises:
+            ValueError: "not found" → 404, "Commit conflict" → 409,
+                        anything else → 400 at the route
+        """
+        from pyiceberg.catalog.sql import IcebergTables
+        from sqlalchemy import update as sa_update
+        from sqlalchemy.orm import Session
+
+        changes = request_body.get("table-changes") or []
+        if not changes:
+            raise ValueError("No table-changes provided in transaction commit")
+
+        req_adapter = TypeAdapter(tuple[TableRequirement, ...])
+        upd_adapter = TypeAdapter(tuple[TableUpdate, ...])
+
+        parsed = []
+        for index, change in enumerate(changes):
+            ident = change.get("identifier") or {}
+            ns_parts = ident.get("namespace") or []
+            name = ident.get("name")
+            if not ns_parts or not name:
+                raise ValueError(
+                    f"table-changes[{index}] is missing identifier "
+                    "namespace/name"
+                )
+            identifier = ".".join([*ns_parts, name])
+
+            try:
+                requirements = req_adapter.validate_python(
+                    change.get("requirements", [])
+                )
+            except PydanticValidationError as e:
+                raise ValueError(
+                    f"Invalid requirements for {identifier}: {e}"
+                ) from e
+            try:
+                updates = upd_adapter.validate_python(change.get("updates", []))
+            except PydanticValidationError as e:
+                raise ValueError(f"Invalid updates for {identifier}: {e}") from e
+            if not updates:
+                raise ValueError(f"No updates provided for {identifier}")
+
+            try:
+                table = self.catalog.get_table(identifier)
+            except Exception as e:
+                raise ValueError(f"Table not found: {identifier}") from e
+
+            parsed.append((identifier, table, requirements, updates))
+
+        # Q6: single-catalog only. Tier catalogs share the Postgres catalog
+        # database but differ by bucket credentials; atomicity is only real
+        # within one catalog instance.
+        catalog_instances = {id(table.catalog) for _, table, _, _ in parsed}
+        if len(catalog_instances) > 1:
+            raise ValueError(
+                "Transaction spans multiple tier catalogs — cross-catalog "
+                "commits are not supported; commit tables from one tier "
+                "bucket per transaction"
+            )
+        catalog_impl = parsed[0][1].catalog
+
+        # Phase 1: validate every requirement and stage new metadata files.
+        staged = []
+        for identifier, table, requirements, updates in parsed:
+            try:
+                staged_table = catalog_impl._update_and_stage_table(
+                    table, table.name(), requirements, updates
+                )
+            except CommitFailedException as e:
+                raise ValueError(
+                    f"Commit conflict: requirement failed for {identifier}: {e}"
+                ) from e
+            if staged_table.metadata == table.metadata:
+                continue  # no-op change for this table
+            catalog_impl._write_metadata(
+                metadata=staged_table.metadata,
+                io=staged_table.io,
+                metadata_path=staged_table.metadata_location,
+            )
+            staged.append((identifier, table, staged_table))
+
+        # Phase 2: flip all pointers in ONE transaction — all or nothing.
+        with Session(catalog_impl.engine) as session, session.begin():
+            for identifier, table, staged_table in staged:
+                namespace_str, _, table_name = identifier.rpartition(".")
+                stmt = (
+                    sa_update(IcebergTables)
+                    .where(
+                        IcebergTables.catalog_name == catalog_impl.name,
+                        IcebergTables.table_namespace == namespace_str,
+                        IcebergTables.table_name == table_name,
+                        IcebergTables.metadata_location
+                        == table.metadata_location,
+                    )
+                    .values(
+                        metadata_location=staged_table.metadata_location,
+                        previous_metadata_location=table.metadata_location,
+                    )
+                )
+                result = session.execute(stmt)
+                if result.rowcount < 1:
+                    # raising inside session.begin() rolls back every update
+                    raise ValueError(
+                        f"Commit conflict: {identifier} was updated by "
+                        "another process"
+                    )
+
+        self.catalog._cache_invalidate()
+        logger.info(
+            f"Committed transaction across {len(staged)} table(s): "
+            f"{[identifier for identifier, _, _ in staged]}"
+        )
 
     # =========================================================================
     # Scan Planning

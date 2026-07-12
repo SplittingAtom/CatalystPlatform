@@ -747,6 +747,60 @@ async def rename_table(
         )
 
 
+@router.post("/{prefix}/transactions/commit", status_code=204)
+async def commit_transaction(
+    request: Request,
+    prefix: str = Path(..., description="Catalog prefix"),
+    _auth: None = Depends(verify_iceberg_auth),
+) -> None:
+    """Atomically commit updates across multiple tables (spec commitTransaction).
+
+    All requirements are validated first; metadata pointers flip in a single
+    database transaction — any conflict applies nothing.
+
+    Raises:
+        404: A referenced table doesn't exist
+        409: A requirement failed or a concurrent commit won
+        400: Malformed request or cross-catalog transaction
+    """
+    adapter = get_adapter()
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(
+                400, "BadRequestException", "Request body must be valid JSON"
+            ),
+        )
+
+    try:
+        adapter.commit_transaction(body)
+        # Invalidate the loadTable cache for every table in the transaction
+        for change in body.get("table-changes") or []:
+            ident = change.get("identifier") or {}
+            ns_parts = ident.get("namespace") or []
+            name = ident.get("name")
+            if ns_parts and name:
+                _invalidate_table_cache(".".join(ns_parts), name)
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(
+                status_code=404,
+                detail=_error_response(404, "NoSuchTableException", msg),
+            )
+        if "commit conflict" in msg.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=_error_response(409, "CommitFailedException", msg),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_error_response(400, "BadRequestException", msg),
+        )
+
+
 # ============================================================================
 # Table Update Endpoint (Commit)
 # ============================================================================
