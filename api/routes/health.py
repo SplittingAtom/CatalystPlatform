@@ -160,6 +160,73 @@ def health_check_simple():
     return {"status": "healthy"}
 
 
+# ---------------------------------------------------------------------------
+# Build / deployment info (backs the header API-Status dialog)
+# ---------------------------------------------------------------------------
+
+# Process start = last deployment/restart of this pod.
+_PROCESS_STARTED_AT = datetime.now(timezone.utc)
+
+# Stamped by the Dockerfile at image build time (RUN date -u ... > .build-time).
+_BUILD_TIME_FILE = "/app/.build-time"
+
+# Dependencies whose versions describe the data plane this build ships.
+_BUILD_INFO_PACKAGES = (
+    "fastapi",
+    "uvicorn",
+    "pyiceberg",
+    "duckdb",
+    "polars",
+    "pyarrow",
+    "mcp",
+)
+
+
+def _read_build_time() -> Optional[str]:
+    """Read the image build timestamp stamped into the container, if any."""
+    try:
+        with open(_BUILD_TIME_FILE) as f:
+            value = f.read().strip()
+        return value or None
+    except OSError:
+        return None
+
+
+@router.get("/health/build")
+def get_build_info():
+    """Build and deployment info for this API server.
+
+    Answers "what build is running and when was it deployed": version,
+    git commit, image build time, process start (pod start = last rollout),
+    pod name, and the runtime's key dependency versions.
+    """
+    import platform
+    import socket
+    from importlib.metadata import PackageNotFoundError, version as pkg_version
+
+    dependencies: dict[str, str] = {}
+    for pkg in _BUILD_INFO_PACKAGES:
+        try:
+            dependencies[pkg] = pkg_version(pkg)
+        except PackageNotFoundError:
+            continue
+
+    now = datetime.now(timezone.utc)
+    return {
+        "service": "api",
+        "version": "0.1.0",
+        "git_sha": os.getenv("GIT_SHA", "unknown"),
+        "image_built_at": _read_build_time(),
+        "started_at": _PROCESS_STARTED_AT.isoformat(),
+        "uptime_seconds": round((now - _PROCESS_STARTED_AT).total_seconds(), 1),
+        "hostname": socket.gethostname(),
+        "in_cluster": _in_cluster(),
+        "python_version": platform.python_version(),
+        "dependencies": dependencies,
+        "catalog_backend": os.getenv("CATALOG_DB_BACKEND", "postgresql"),
+    }
+
+
 @router.get("/info")
 def get_info():
     """Get platform configuration info."""

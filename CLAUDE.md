@@ -325,7 +325,10 @@ ssh claude@compute1.atom.splittingatom.io
 cd ~/catalyst-src
 
 # API (the scheduler-worker deployment shares this image)
-sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
+# GIT_SHA feeds GET /health/build (the header Platform Status dialog);
+# ~/catalyst-src has no .git, so compute the sha locally and substitute it:
+sudo docker build --build-arg GIT_SHA=<git-rev-parse-HEAD> \
+  -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
 
 # ⚠️ The api and scheduler-worker deployments are pinned to an image DIGEST,
@@ -338,7 +341,8 @@ sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
 sudo kubectl rollout status deployment/api -n catalyst
 
 # UI uses :latest with imagePullPolicy Always, so a restart is enough.
-# UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md):
+# UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md) and
+# takes the same GIT_SHA build arg for its /api/build-info endpoint:
 sudo kubectl rollout restart deployment/ui -n catalyst
 
 # Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),

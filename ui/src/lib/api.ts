@@ -60,8 +60,75 @@ async function fetchApi<T>(
 }
 
 // Health & Info
+export interface HealthCheck {
+  healthy: boolean;
+  error?: string | null;
+}
+
+export interface ValkeyHealth extends HealthCheck {
+  enabled: boolean;
+  host?: string;
+  port?: number;
+  version?: string;
+  memory_used?: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  error?: string;
+  checks: {
+    app_db?: HealthCheck;
+    catalog_db?: HealthCheck;
+    valkey?: ValkeyHealth;
+  };
+  circuits: Record<string, { state?: string }>;
+}
+
 export async function getHealth() {
-  return fetchApi<{ status: string }>("/health");
+  return fetchApi<HealthResponse>("/health");
+}
+
+export interface ApiBuildInfo {
+  service: string;
+  version: string;
+  git_sha: string;
+  image_built_at: string | null;
+  started_at: string;
+  uptime_seconds: number;
+  hostname: string;
+  in_cluster: boolean;
+  python_version: string;
+  dependencies: Record<string, string>;
+  catalog_backend: string;
+}
+
+export async function getApiBuildInfo() {
+  return fetchApi<ApiBuildInfo>("/health/build");
+}
+
+export interface UiBuildInfo {
+  service: string;
+  git_sha: string;
+  image_built_at: string | null;
+  started_at: string;
+  uptime_seconds: number;
+  node_version: string;
+}
+
+/** Fetches the UI server's own build info (same-origin, not the Python API). */
+export async function getUiBuildInfo(): Promise<ApiResponse<UiBuildInfo>> {
+  try {
+    const resp = await fetch("/api/build-info", { cache: "no-store" });
+    if (!resp.ok) {
+      return { error: `UI build info unavailable (HTTP ${resp.status})` };
+    }
+    return { data: (await resp.json()) as UiBuildInfo };
+  } catch (error) {
+    return {
+      error:
+        error instanceof Error ? error.message : "UI build info unavailable",
+    };
+  }
 }
 
 export async function getInfo() {

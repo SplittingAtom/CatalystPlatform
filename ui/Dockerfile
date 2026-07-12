@@ -26,6 +26,12 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
+# Build provenance for /api/build-info — GIT_SHA comes from the deploy
+# script (the build context has no .git); the stamp records image build time.
+ARG GIT_SHA=unknown
+ENV GIT_SHA=$GIT_SHA
+RUN date -u +"%Y-%m-%dT%H:%M:%SZ" > /app/.build-time
+
 USER nextjs
 
 EXPOSE 3000

@@ -27,6 +27,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { HomeTab } from "@/components/home";
 import { StorageBreakdownDialog } from "@/components/storage";
+import { ApiStatusDialog } from "@/components/platform";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
 import { getHealth, getStorageBreakdown, StorageInfo } from "@/lib/api";
 import { openAdminWindow } from "@/lib/admin-window";
@@ -101,6 +102,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<string>("home");
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [storageDialogOpen, setStorageDialogOpen] = useState(false);
+  const [apiStatusDialogOpen, setApiStatusDialogOpen] = useState(false);
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
   const [queryInitSql, setQueryInitSql] = useState<string | null>(null);
   const schedulerActive = useSchedulerActivity(canRead("scheduler"));
@@ -334,7 +336,11 @@ export default function Home() {
                 {storageInfo ? storageInfo.size.formatted : "..."}
               </span>
             </button>
-            <div className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm">
+            <button
+              onClick={() => setApiStatusDialogOpen(true)}
+              className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm hover:bg-muted/80 transition-colors cursor-pointer"
+              title="View platform status and build info"
+            >
               <span
                 className={`h-2 w-2 rounded-full ${
                   apiStatus === "online"
@@ -347,7 +353,7 @@ export default function Home() {
               <span className="text-muted-foreground font-medium">
                 {apiStatus === "checking" ? "Checking..." : apiStatus === "online" ? "API Online" : "API Offline"}
               </span>
-            </div>
+            </button>
             {/* Terminal */}
             <TerminalButton />
             {/* Notifications */}
@@ -498,6 +504,12 @@ export default function Home() {
         open={storageDialogOpen}
         onOpenChange={setStorageDialogOpen}
         onRefreshed={fetchStorage}
+      />
+
+      {/* Platform Status Dialog */}
+      <ApiStatusDialog
+        open={apiStatusDialogOpen}
+        onOpenChange={setApiStatusDialogOpen}
       />
 
       {/* Keyboard Shortcuts Dialog */}

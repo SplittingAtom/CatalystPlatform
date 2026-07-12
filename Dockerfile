@@ -34,6 +34,12 @@ COPY models/ ./models/
 COPY reactor/ ./reactor/
 COPY mcp_server/ ./mcp_server/
 
+# Build provenance for GET /health/build — GIT_SHA comes from the deploy
+# script (the build context has no .git); the stamp records image build time.
+ARG GIT_SHA=unknown
+ENV GIT_SHA=$GIT_SHA
+RUN date -u +"%Y-%m-%dT%H:%M:%SZ" > /app/.build-time
+
 # Create non-root user
 RUN useradd -m -u 1000 catalyst
 
