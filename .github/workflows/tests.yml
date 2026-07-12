@@ -18,7 +18,9 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt -c constraints.txt
+        run: |
+          python -m pip install -r requirements.txt -r docker-extras.txt \
+            -c constraints.txt
 
       - name: Unit tests
         run: python -m pytest tests/unit -q
