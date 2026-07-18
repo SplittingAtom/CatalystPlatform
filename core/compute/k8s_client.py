@@ -602,6 +602,12 @@ class K8sClient:
                         containers=[container],
                         init_containers=init_containers or None,
                         volumes=volumes,
+                        # Pull runtime images from the private Forgejo OCI
+                        # registry (secret copied into this namespace at
+                        # provision).
+                        image_pull_secrets=[
+                            k8s.V1LocalObjectReference(name=self._settings.registry_pull_secret)
+                        ],
                         # Workspace runtime images run as uid 1000. Setting
                         # fsGroup ensures the mounted PVC is group-writable
                         # by that user; without this, Jupyter/etc. can't
@@ -877,15 +883,18 @@ class K8sClient:
                                         f"--destination={d}"
                                         for d in (additional_destinations or [])
                                     ],
-                                    "--insecure",
-                                    "--insecure-pull",
                                     "--cache=false",
                                 ],
                                 volume_mounts=[
                                     k8s.V1VolumeMount(
                                         name="dockerfile",
                                         mount_path="/workspace",
-                                    )
+                                    ),
+                                    # Kaniko reads registry creds from here.
+                                    k8s.V1VolumeMount(
+                                        name="docker-config",
+                                        mount_path="/kaniko/.docker",
+                                    ),
                                 ],
                             )
                         ],
@@ -893,7 +902,12 @@ class K8sClient:
                             k8s.V1Volume(
                                 name="dockerfile",
                                 config_map=k8s.V1ConfigMapVolumeSource(name=cm_name),
-                            )
+                            ),
+                            k8s.V1Volume(
+                                name="docker-config",
+                                secret=k8s.V1SecretVolumeSource(
+                                    secret_name="forgejo-registry-dockercfg"),
+                            ),
                         ],
                     )
                 ),

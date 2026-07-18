@@ -196,11 +196,11 @@ spec:
               value: "catalyst"
             # Pull target used in pod specs (CRI resolves via registries.yaml).
             - name: COMPUTE_IMAGE_REGISTRY
-              value: "localhost:30500"
+              value: "git.atom.splittingatom.io/catalyst-containers"
             # Kaniko push target — uses cluster DNS because ``localhost`` from
             # inside a pod refers to the pod, not the node.
             - name: COMPUTE_BUILD_REGISTRY
-              value: "registry.catalyst.svc.cluster.local:5000"
+              value: "git.atom.splittingatom.io/catalyst-containers"
             - name: COMPUTE_WORKSPACE_NS_PREFIX
               value: "catalyst-ws-"
             - name: COMPUTE_BUILD_NAMESPACE

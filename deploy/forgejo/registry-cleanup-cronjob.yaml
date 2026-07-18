@@ -1,0 +1,76 @@
+# Registry cleanup (WS ticket f9f8cfb9, registry-gaps Path A): nightly prune
+# of untagged / surplus container image versions in the Forgejo OCI registry.
+# Forgejo has no built-in GC scheduler, so we drive its package API.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forgejo-registry-cleanup
+  namespace: catalyst
+spec:
+  schedule: "17 3 * * *"   # nightly 03:17
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: python:3.12-slim
+              env:
+                - name: FORGEJO_URL
+                  value: http://forgejo-http:3000
+                - name: REGISTRY_ORG
+                  value: catalyst-containers
+                - name: KEEP_VERSIONS
+                  value: "5"
+                - name: FORGEJO_ADMIN_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: forgejo-admin
+                      key: username
+                - name: FORGEJO_ADMIN_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: forgejo-admin
+                      key: password
+              command:
+                - python3
+                - -c
+                - |
+                  import os, json, urllib.request, base64
+                  base = os.environ["FORGEJO_URL"].rstrip("/") + "/api/v1"
+                  org = os.environ["REGISTRY_ORG"]
+                  keep = int(os.environ["KEEP_VERSIONS"])
+                  auth = base64.b64encode(f'{os.environ["FORGEJO_ADMIN_USER"]}:{os.environ["FORGEJO_ADMIN_PASSWORD"]}'.encode()).decode()
+                  def api(method, path):
+                      req = urllib.request.Request(base + path, method=method)
+                      req.add_header("Authorization", "Basic " + auth)
+                      try:
+                          with urllib.request.urlopen(req) as r:
+                              return r.status, (json.loads(r.read() or b"null"))
+                      except urllib.error.HTTPError as e:
+                          return e.code, None
+                  _, pkgs = api("GET", f"/packages/{org}?type=container&limit=200")
+                  # group versions by package name
+                  from collections import defaultdict
+                  by_name = defaultdict(list)
+                  for p in pkgs or []:
+                      by_name[p["name"]].append(p)
+                  pruned = 0
+                  for name, versions in by_name.items():
+                      versions.sort(key=lambda v: v.get("created_at", ""), reverse=True)
+                      # keep newest KEEP_VERSIONS + any tagged "latest"; prune the rest
+                      surplus = versions[keep:]
+                      for v in surplus:
+                          ver = v.get("version", "")
+                          if ver == "latest":
+                              continue
+                          code, _ = api("DELETE", f"/packages/{org}/container/{name}/{ver}")
+                          if code in (204, 404):
+                              pruned += 1
+                  print(f"registry cleanup: pruned {pruned} surplus container versions in {org}")

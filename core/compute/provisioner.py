@@ -482,6 +482,17 @@ class WorkspaceProvisioner:
                     slug, e,
                 )
 
+            # Copy the Forgejo registry pull secret so the pod can pull the
+            # runtime image from the private OCI registry.
+            try:
+                await self._k8s.copy_secret(
+                    source_namespace=self._settings.system_namespace,
+                    source_name=self._settings.registry_pull_secret,
+                    target_namespace=namespace,
+                )
+            except Exception as e:
+                logger.warning("registry pull-secret copy failed for %s: %s", slug, e)
+
             await self._k8s.apply_secret(
                 namespace=namespace,
                 name=names.workspace_token_secret_name(slug),
@@ -642,6 +653,15 @@ class WorkspaceProvisioner:
                 )
             except Exception as e:
                 logger.warning("copy_secret on restart failed for %s: %s",
+                               workspace.slug, e)
+            try:
+                await self._k8s.copy_secret(
+                    source_namespace=self._settings.system_namespace,
+                    source_name=self._settings.registry_pull_secret,
+                    target_namespace=workspace.namespace,
+                )
+            except Exception as e:
+                logger.warning("registry pull-secret copy on restart failed for %s: %s",
                                workspace.slug, e)
             await self._k8s.apply_secret(
                 namespace=workspace.namespace,

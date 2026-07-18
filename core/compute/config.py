@@ -66,6 +66,10 @@ class ComputeSettings:
     # have a live cluster. Set via COMPUTE_DRY_RUN=1.
     dry_run: bool
 
+    # Name of the docker-registry pull secret for the Forgejo OCI registry
+    # (copied into each workspace namespace at provision).
+    registry_pull_secret: str
+
     # Base URL a running container uses to reach the Catalyst API (lake
     # queries / iceberg REST) as the provisioning user.
     api_internal_url: str
@@ -119,13 +123,13 @@ def get_compute_settings() -> ComputeSettings:
             "COMPUTE_IMAGE_REGISTRY",
             # What the pod spec puts in `image:` — must be a CRI-resolvable
             # registry on every node (see /etc/rancher/k3s/registries.yaml).
-            "localhost:30500",
+            "git.atom.splittingatom.io/catalyst-containers",
         ),
         build_registry=os.environ.get(
             "COMPUTE_BUILD_REGISTRY",
             # Where Kaniko pushes from inside a pod — uses cluster DNS since
             # ``localhost`` from a pod refers to the pod itself.
-            "registry.catalyst.svc.cluster.local:5000",
+            "git.atom.splittingatom.io/catalyst-containers",
         ),
         workspace_namespace_prefix=os.environ.get(
             "COMPUTE_WORKSPACE_NS_PREFIX", "catalyst-ws-"
@@ -161,6 +165,9 @@ def get_compute_settings() -> ComputeSettings:
         ),
         api_internal_url=os.environ.get(
             "COMPUTE_API_INTERNAL_URL", "http://api.catalyst.svc.cluster.local:8000"
+        ),
+        registry_pull_secret=os.environ.get(
+            "COMPUTE_REGISTRY_PULL_SECRET", "forgejo-registry"
         ),
     )
 
