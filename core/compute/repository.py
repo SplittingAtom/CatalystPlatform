@@ -43,7 +43,7 @@ _WORKSPACE_COLUMNS = """
     w.id, w.slug, w.name, w.description, w.status, w.status_message,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
-    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc,
+    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
     w.annotations, w.locked,
     w.owner_id,
     w.created_at, w.updated_at, w.ready_at,
@@ -305,6 +305,14 @@ class ComputeRepository(BaseRepository):
             )
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
+
+    def update_workspace_lake_key(self, workspace_id: UUID, key_id: UUID) -> None:
+        """Record the active instance-bound lake credential id."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET lake_key_id = %s WHERE id = %s",
+                (str(key_id), str(workspace_id)),
+            )
 
     def count_running_workspaces_for_owner(self, owner_id: UUID) -> int:
         """Count concurrently RUNNING instances for a user. Hibernated
@@ -578,6 +586,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         workspace_url=(f"https://{row['ingress_host']}"
                        if row.get("ingress_host") else None),
         ssh_nodeport=row.get("ssh_nodeport"),
+        lake_key_id=row.get("lake_key_id"),
         locked=bool(row["locked"]),
         owner_id=row["owner_id"],
         owner_name=row.get("owner_name"),

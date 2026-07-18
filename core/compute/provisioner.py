@@ -155,6 +155,52 @@ class WorkspaceProvisioner:
         self._repo = repository
         self._k8s = k8s
         self._settings = settings or get_compute_settings()
+        self._lake_repo = None  # lazy UserApiKeysRepository
+
+    def _lake_keys(self):
+        """Lazy repository for instance-bound lake credentials (shares the
+        app DB connection string with the compute repository)."""
+        if self._lake_repo is None:
+            from core.user_api_keys_repository import UserApiKeysRepository
+            self._lake_repo = UserApiKeysRepository(self._repo._connection_string)  # noqa: SLF001
+        return self._lake_repo
+
+    def _mint_lake_credential(self, owner_id: UUID, slug: str) -> tuple[str, "UUID | None"]:
+        """Mint a user-bound Neutron/lake credential for an instance.
+
+        Returns (full_key, key_id). Fail-soft: if the key store is
+        unavailable, provisioning proceeds without lake creds rather than
+        failing the whole instance."""
+        try:
+            # Unique suffix so a rotated key doesn't collide with the
+            # still-present (deactivated) old row on the (user, name) unique
+            # constraint.
+            suffix = secrets.token_hex(4)
+            return self._lake_keys().create_instance_key(
+                owner_id, name=f"workspace-lake-{slug}-{suffix}", expires_in_hours=24 * 7)
+        except Exception as e:
+            logger.warning("lake credential mint failed for %s: %s", slug, e)
+            return "", None
+
+    def _revoke_lake_credential(self, key_id: "UUID | None") -> None:
+        if not key_id:
+            return
+        try:
+            self._lake_keys().deactivate_key_by_id(key_id)
+        except Exception as e:
+            logger.warning("lake credential revoke failed (%s): %s", key_id, e)
+
+    def _lake_env(self, lake_key: str) -> dict[str, str]:
+        """Env vars a container uses to query the lake AS the provisioning
+        user, so Shield applies that user's masking/row policies."""
+        if not lake_key:
+            return {}
+        api_base = self._settings.api_internal_url
+        return {
+            "CATALYST_API_URL": api_base,
+            "CATALYST_API_KEY": lake_key,
+            "CATALYST_ICEBERG_URI": f"{api_base}/v1/catalyst",
+        }
 
     # ------------------------------------------------------------------
     # Helpers
@@ -280,10 +326,12 @@ class WorkspaceProvisioner:
         *,
         slug: str,
         token: str,
+        lake_key: str = "",
     ) -> WorkspacePodSpec:
         init_containers: list[InitContainerSpec] = []
         extra_volumes: list[tuple[str, dict]] = []
         env_vars: dict[str, str] = {"WORKSPACE_SLUG": slug}
+        env_vars.update(self._lake_env(lake_key))
         # Only inject the token for runtimes that support URL-based auth.
         # code-server has no `?token=` equivalent — its entrypoint falls
         # through to `--auth=none` when the env is absent. For
@@ -460,7 +508,14 @@ class WorkspaceProvisioner:
                     labels=labels,
                 )
 
-            pod_spec = self._build_pod_spec(cfg, slug=slug, token=token)
+            # Per-instance user-bound lake credential (decision 8): injected
+            # as env so notebook queries run AS the owner and Shield applies
+            # per-user policies. Revoked on delete, rotated on resume.
+            lake_key, lake_key_id = self._mint_lake_credential(owner_id, slug)
+            if lake_key_id is not None:
+                self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
+
+            pod_spec = self._build_pod_spec(cfg, slug=slug, token=token, lake_key=lake_key)
             await self._k8s.create_workspace_workload(
                 namespace=namespace,
                 spec=pod_spec,
@@ -605,7 +660,15 @@ class WorkspaceProvisioner:
                     data={"requirements.txt": "\n".join(req_lines) + "\n"},
                     labels=labels,
                 )
-            pod_spec = self._build_pod_spec(cfg, slug=workspace.slug, token=token)
+            # Rotate the lake credential on resume (decision 8): the
+            # pre-hibernate key is revoked and a fresh one injected.
+            self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
+            lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
+            if lake_key_id is not None:
+                self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
+
+            pod_spec = self._build_pod_spec(
+                cfg, slug=workspace.slug, token=token, lake_key=lake_key)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,
@@ -640,6 +703,9 @@ class WorkspaceProvisioner:
             raise ValueError("Workspace not found")
         if workspace.locked:
             raise ValueError("Workspace is locked")
+
+        # Revoke the instance-bound lake credential (decision 8).
+        self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.TERMINATING,

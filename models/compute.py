@@ -357,6 +357,7 @@ class Workspace(BaseModel):
     ingress_host: Optional[str]
     workspace_url: Optional[str] = None
     ssh_nodeport: Optional[int]
+    lake_key_id: Optional[UUID] = None
     locked: bool
 
     owner_id: UUID

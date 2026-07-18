@@ -66,6 +66,10 @@ class ComputeSettings:
     # have a live cluster. Set via COMPUTE_DRY_RUN=1.
     dry_run: bool
 
+    # Base URL a running container uses to reach the Catalyst API (lake
+    # queries / iceberg REST) as the provisioning user.
+    api_internal_url: str
+
     # Fernet key for encrypting workspace bootstrap tokens (Jupyter token,
     # code-server password). If empty, tokens are stored plaintext with a
     # warning — OK for self-hosted single-tenant, not OK for production.
@@ -154,6 +158,9 @@ def get_compute_settings() -> ComputeSettings:
         dry_run=_env_bool("COMPUTE_DRY_RUN", False),
         token_encryption_key=os.environ.get(
             "COMPUTE_TOKEN_ENCRYPTION_KEY", ""
+        ),
+        api_internal_url=os.environ.get(
+            "COMPUTE_API_INTERNAL_URL", "http://api.catalyst.svc.cluster.local:8000"
         ),
     )
 

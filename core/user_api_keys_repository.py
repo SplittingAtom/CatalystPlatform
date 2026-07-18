@@ -656,3 +656,41 @@ class UserApiKeysRepository(BaseRepository):
                 effective_permissions=effective_permissions,
                 is_service_account=False,  # This is a user key, not service account
             )
+
+
+    # -- Instance-scoped keys (compute workspaces; WS 69a85b02) ------------
+    # Bypass the personal-key cap and audit as instance credentials. These
+    # are user-bound (so Shield enforces per-user), short-lived, and swept
+    # by the compute service on resume/delete.
+
+    def create_instance_key(
+        self, user_id: UUID, name: str, expires_in_hours: int = 24,
+    ) -> tuple[str, UUID]:
+        """Mint a user-bound pk_live_ key for a running instance. Returns
+        (full_key, key_id). Not subject to MAX_PERSONAL_KEYS_PER_USER."""
+        full_key, key_prefix, key_hash = generate_personal_api_key()
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=expires_in_hours)
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO public.user_api_keys
+                    (user_id, name, description, key_prefix, key_hash, expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (str(user_id), name, "instance-bound lake credential",
+                 key_prefix, key_hash, expires_at),
+            )
+            key_id = cursor.fetchone()["id"]
+        return full_key, key_id
+
+    def deactivate_key_by_id(self, key_id: UUID) -> bool:
+        """Admin revoke by id (no user check) — for instance key rotation/
+        deletion where the caller is the compute service, not the user."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE public.user_api_keys SET is_active = FALSE, updated_at = NOW() "
+                "WHERE id = %s RETURNING id",
+                (str(key_id),),
+            )
+            return cursor.fetchone() is not None
