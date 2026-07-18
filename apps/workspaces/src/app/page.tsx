@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AppShell, TopNav } from "@catalyst/ui";
+import { AppShell, TopNav, ThemeToggle } from "@catalyst/ui";
 import { ClusterTiles } from "@/components/cluster-tiles";
 import { WorkspacesList } from "@/components/workspaces-list";
 import { catalystLoginUrl, getSessionToken } from "@/lib/session";
@@ -25,12 +25,15 @@ export default function LandingPage() {
       }
       items={[{ label: "Workspaces", href: "/", active: true }]}
       right={
-        <a
-          href="https://catalyst.atom.splittingatom.io"
-          className="text-sm text-muted-foreground hover:text-foreground"
-        >
-          Data Lake →
-        </a>
+        <div className="flex items-center gap-3">
+          <a
+            href="https://catalyst.atom.splittingatom.io"
+            className="text-sm text-muted-foreground hover:text-foreground"
+          >
+            Data Lake →
+          </a>
+          <ThemeToggle />
+        </div>
       }
     />
   );

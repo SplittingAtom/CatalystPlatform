@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useState } from "react";
-import { AppShell, TopNav } from "@catalyst/ui";
+import { AppShell, TopNav, ThemeToggle } from "@catalyst/ui";
 import { ProvisioningPanel } from "@/components/provisioning-panel";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
@@ -23,6 +23,7 @@ export default function ProjectPage({ params }:
         { label: "Workspaces", href: "/" },
         { label: `${owner}/${repo}`, href: `/projects/${owner}/${repo}`, active: true },
       ]}
+      right={<ThemeToggle />}
     />
   );
 

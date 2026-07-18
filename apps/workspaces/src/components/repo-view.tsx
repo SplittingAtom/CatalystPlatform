@@ -21,7 +21,7 @@ export function RepoView({ owner, repo, onError }:
   }, [owner, repo, onError]);
 
   return (
-    <div className="rounded-lg border bg-card p-4">
+    <div className="glow-hover rounded-lg border bg-card p-4">
       <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
         <FileCode className="h-5 w-5 text-primary" /> {owner}/{repo}
       </h2>

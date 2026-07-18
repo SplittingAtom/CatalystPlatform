@@ -19,7 +19,7 @@ export interface TileProps {
  */
 export function Tile({ title, value, icon, footer, children, className }: TileProps) {
   return (
-    <div className={cn("rounded-lg border bg-card text-card-foreground p-4 flex flex-col gap-1", className)}>
+    <div className={cn("glow-hover rounded-lg border bg-card text-card-foreground p-4 flex flex-col gap-1", className)}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground truncate">{title}</span>
         {icon && <span className="text-muted-foreground [&>svg]:h-4 [&>svg]:w-4">{icon}</span>}

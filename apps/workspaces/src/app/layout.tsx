@@ -12,9 +12,13 @@ export const metadata: Metadata = {
   description: "Notebooks, agents, and applications on the Catalyst platform",
 };
 
+// Set the persisted theme class before paint to avoid a flash of the wrong theme.
+const THEME_INIT = `(function(){try{var t=localStorage.getItem('catalyst-theme');if(!['light','dark','tokyo-night'].includes(t))t='dark';document.documentElement.classList.add(t);}catch(e){document.documentElement.classList.add('dark');}})();`;
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className="dark" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: THEME_INIT }} /></head>
       <body className={`${outfit.variable} ${jetbrainsMono.variable} antialiased`}>{children}</body>
     </html>
   );

@@ -83,7 +83,7 @@ export function FileBrowser({ owner, repo, onError }:
   const items = tree ? childrenOf(tree, dir) : [];
 
   return (
-    <div className="rounded-lg border bg-card p-4">
+    <div className="glow-hover rounded-lg border bg-card p-4">
       <div className="flex items-center gap-2 mb-3">
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Folder className="h-5 w-5 text-primary" /> Files
