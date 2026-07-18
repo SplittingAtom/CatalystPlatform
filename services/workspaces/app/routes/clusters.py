@@ -17,6 +17,21 @@ router = APIRouter()
 COMPUTE_SERVICE_URL = os.getenv("COMPUTE_SERVICE_URL", "http://compute:8000").rstrip("/")
 
 
+@router.get("/containers")
+async def containers(request: Request, user: CatalystUser = Depends(require_user)):
+    """Container definitions available to provision (proxy compute /containers)."""
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(f"{COMPUTE_SERVICE_URL}/containers",
+                                    headers={"Authorization": token})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="cannot list containers")
+    return resp.json()
+
+
 @router.get("/capacity")
 async def capacity(request: Request, user: CatalystUser = Depends(require_user)):
     token = request.headers.get("Authorization", "")

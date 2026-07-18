@@ -1,0 +1,122 @@
+"""Project-scoped compute instances for the Project page.
+
+Bridges the Workspaces portal to the compute service (services/compute):
+provision / list / hibernate / resume / delete running containers and get
+their connect URLs. The user's Catalyst JWT is forwarded so the compute
+service enforces the same identity + quota + per-user lake credentials.
+
+Instances are associated with a Project by a name convention
+(``<owner>--<repo>--<label>``) until the compute schema carries an explicit
+project_id; the panel filters the user's instances by that prefix.
+"""
+
+import os
+import re
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from ..auth import CatalystUser, require_user
+
+router = APIRouter(prefix="/projects/{owner}/{repo}")
+
+COMPUTE_SERVICE_URL = os.getenv("COMPUTE_SERVICE_URL", "http://compute:8000").rstrip("/")
+
+
+def _project_tag(owner: str, repo: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", f"{owner}--{repo}".lower()).strip("-")
+
+
+async def _compute(request: Request, method: str, path: str, **kwargs):
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.request(
+                method, f"{COMPUTE_SERVICE_URL}{path}",
+                headers={"Authorization": token}, **kwargs,
+            )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+    return resp
+
+
+@router.get("/instances")
+async def list_instances(owner: str, repo: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    """Running containers for this Project (filtered by name convention)."""
+    resp = await _compute(request, "GET", "/instances")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="cannot list instances")
+    tag = _project_tag(owner, repo)
+    return [i for i in resp.json() if str(i.get("name", "")).startswith(tag)]
+
+
+@router.post("/instances", status_code=201)
+async def provision_instance(owner: str, repo: str, request: Request,
+                             user: CatalystUser = Depends(require_user)):
+    """Provision a container for this Project. Body: {container_id, label?,
+    cpus?, memory_mb?, storage_gb?}. The Project repo clone URL is passed so
+    the container can clone it at spin-up."""
+    body = await request.json()
+    container_id = body.get("container_id")
+    if not container_id:
+        raise HTTPException(status_code=400, detail="container_id is required")
+    label = re.sub(r"[^a-z0-9-]+", "-", str(body.get("label", "dev")).lower()).strip("-") or "dev"
+    name = f"{_project_tag(owner, repo)}--{label}"
+    clone_url = f"{request.base_url.scheme}://git.atom.splittingatom.io/{owner}/{repo}.git"
+    payload = {
+        "name": name,
+        "runtime_id": container_id,
+        "cpus": body.get("cpus"),
+        "memory_mb": body.get("memory_mb"),
+        "storage_gb": body.get("storage_gb", 5),
+        "project_clone_url": clone_url,
+    }
+    payload = {k: v for k, v in payload.items() if v is not None}
+    resp = await _compute(request, "POST", "/workspaces", json=payload)
+    if resp.status_code not in (200, 201):
+        raise HTTPException(status_code=resp.status_code,
+                            detail=_detail(resp, "provision failed"))
+    return resp.json()
+
+
+@router.post("/instances/{instance_id}/hibernate")
+async def hibernate_instance(owner: str, repo: str, instance_id: str, request: Request,
+                             user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/workspaces/{instance_id}/stop")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "hibernate failed"))
+    return resp.json()
+
+
+@router.post("/instances/{instance_id}/resume")
+async def resume_instance(owner: str, repo: str, instance_id: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/workspaces/{instance_id}/start")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "resume failed"))
+    return resp.json()
+
+
+@router.delete("/instances/{instance_id}", status_code=204)
+async def delete_instance(owner: str, repo: str, instance_id: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "DELETE", f"/workspaces/{instance_id}")
+    if resp.status_code not in (200, 204):
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "delete failed"))
+
+
+@router.get("/instances/{instance_id}/connect")
+async def connect_url(owner: str, repo: str, instance_id: str, request: Request,
+                      user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "GET", f"/workspaces/{instance_id}/open-url")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="no connect url")
+    return resp.json()
+
+
+def _detail(resp, fallback: str) -> str:
+    try:
+        return resp.json().get("detail", fallback)
+    except Exception:
+        return fallback

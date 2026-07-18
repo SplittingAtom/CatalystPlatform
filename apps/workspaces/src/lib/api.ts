@@ -33,3 +33,45 @@ export const createProject = (org: string, name: string) =>
     method: "POST",
     body: JSON.stringify({ name }),
   });
+
+// ── Project page: repo view + instances ──
+
+export interface TreeEntry { path: string; type: string; }
+export interface Container { id: string; slug: string; name: string; image: string; }
+export interface Instance {
+  id: string;
+  slug: string;
+  name: string;
+  status: string;
+  container?: string;
+  cpus?: number;
+  memory_mb?: number;
+  storage_gb?: number;
+}
+
+const P = (owner: string, repo: string) =>
+  `/projects/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+export const getTree = (owner: string, repo: string, ref = "main") =>
+  bff<{ sha: string; tree: TreeEntry[] }>(`${P(owner, repo)}/tree?ref=${ref}`);
+export const getReadme = (owner: string, repo: string, ref = "main") =>
+  bff<{ content: string; encoding: string }>(`${P(owner, repo)}/readme?ref=${ref}`);
+export const getCommits = (owner: string, repo: string) =>
+  bff<Array<{ sha: string; commit: { message: string } }>>(`${P(owner, repo)}/commits`);
+
+export const getContainers = () => bff<Container[]>("/containers");
+
+export const getInstances = (owner: string, repo: string) =>
+  bff<Instance[]>(`${P(owner, repo)}/instances`);
+export const provisionInstance = (
+  owner: string, repo: string,
+  body: { container_id: string; label?: string; storage_gb?: number },
+) => bff<Instance>(`${P(owner, repo)}/instances`, { method: "POST", body: JSON.stringify(body) });
+export const hibernateInstance = (owner: string, repo: string, id: string) =>
+  bff<Instance>(`${P(owner, repo)}/instances/${id}/hibernate`, { method: "POST", body: "{}" });
+export const resumeInstance = (owner: string, repo: string, id: string) =>
+  bff<Instance>(`${P(owner, repo)}/instances/${id}/resume`, { method: "POST", body: "{}" });
+export const deleteInstance = (owner: string, repo: string, id: string) =>
+  bff<void>(`${P(owner, repo)}/instances/${id}`, { method: "DELETE" });
+export const connectUrl = (owner: string, repo: string, id: string) =>
+  bff<{ url: string }>(`${P(owner, repo)}/instances/${id}/connect`);

@@ -132,12 +132,15 @@ function WorkspaceRow({ name, onError }: { name: string; onError: (m: string) =>
           ) : (
             <ul className="divide-y">
               {projects.map((p) => (
-                <li key={p.name} className="flex items-center gap-2 py-2 text-sm">
-                  <FolderGit2 className="h-4 w-4 text-muted-foreground" />
-                  <span>{p.name}</span>
-                  {p.private && (
-                    <span className="text-xs text-muted-foreground border rounded px-1.5">private</span>
-                  )}
+                <li key={p.name} className="py-1 text-sm">
+                  <a href={`/projects/${name}/${p.name}`}
+                    className="flex items-center gap-2 rounded px-2 py-1 hover:bg-secondary/50">
+                    <FolderGit2 className="h-4 w-4 text-muted-foreground" />
+                    <span>{p.name}</span>
+                    {p.private && (
+                      <span className="text-xs text-muted-foreground border rounded px-1.5">private</span>
+                    )}
+                  </a>
                 </li>
               ))}
             </ul>
