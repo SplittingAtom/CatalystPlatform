@@ -15,6 +15,7 @@ import re
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, require_user
 
@@ -38,6 +39,40 @@ async def _compute(request: Request, method: str, path: str, **kwargs):
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
     return resp
+
+
+@router.delete("", status_code=204)
+async def delete_project(owner: str, repo: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    """Delete a Project (repo) and tear down its running instances."""
+    # Tear down instances tagged to this project first.
+    listed = await _compute(request, "GET", "/instances")
+    if listed.status_code == 200:
+        tag = _project_tag(owner, repo)
+        for inst in listed.json():
+            if str(inst.get("name", "")).startswith(tag):
+                await _compute(request, "DELETE", f"/workspaces/{inst['id']}")
+    resp = await request.app.state.forgejo.delete_repo(owner, repo, user.forgejo_username)
+    if resp.status_code == 403:
+        raise HTTPException(status_code=403, detail="you lack admin on this project")
+    if resp.status_code not in (204, 404):
+        raise HTTPException(status_code=502, detail=f"delete failed ({resp.status_code})")
+
+
+class ProjectRename(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60, pattern=r"^[a-zA-Z0-9._-]+$")
+
+
+@router.patch("")
+async def rename_project(owner: str, repo: str, payload: ProjectRename, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    resp = await request.app.state.forgejo.rename_repo(
+        owner, repo, payload.name, user.forgejo_username)
+    if resp.status_code == 403:
+        raise HTTPException(status_code=403, detail="you lack admin on this project")
+    if resp.status_code not in (200, 201):
+        raise HTTPException(status_code=502, detail=f"rename failed ({resp.status_code})")
+    return {"name": payload.name}
 
 
 @router.get("/instances")
@@ -123,6 +158,16 @@ async def instance_metrics(owner: str, repo: str, instance_id: str, request: Req
     resp = await _compute(request, "GET", f"/instances/{instance_id}/metrics")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="no metrics")
+    return resp.json()
+
+
+@router.get("/instances/{instance_id}/logs")
+async def instance_logs(owner: str, repo: str, instance_id: str, request: Request,
+                        tail: int = 200, user: CatalystUser = Depends(require_user)):
+    """Recent container logs for the in-UI logs viewer (proxy compute)."""
+    resp = await _compute(request, "GET", f"/workspaces/{instance_id}/logs?tail={tail}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="logs unavailable")
     return resp.json()
 
 

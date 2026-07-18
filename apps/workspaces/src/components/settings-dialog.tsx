@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, UserPlus, Trash2, Settings } from "lucide-react";
+import { useToast } from "@catalyst/ui";
 import {
-  addCollaborator, addMember, getCatalystUsers, getCollaborators, getMembers,
+  addCollaborator, addMember, deleteWorkspace, getCatalystUsers, getCollaborators, getMembers,
   removeCollaborator, removeMember, type CatalystUser,
 } from "@/lib/api";
 
@@ -22,6 +23,7 @@ export function SettingsDialog({ org, repo, onClose }:
   const [level, setLevel] = useState(isProject ? "write" : "Member");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
 
   const load = useCallback(() => {
     setError(null);
@@ -42,9 +44,10 @@ export function SettingsDialog({ org, repo, onClose }:
     try {
       if (isProject) await addCollaborator(org, repo!, email, level);
       else await addMember(org, email, level);
+      toast.success(`${isProject ? "Collaborator" : "Member"} added`);
       setEmail("");
       load();
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { const m = (e as Error).message; setError(m); toast.error(m); } finally { setBusy(false); }
   };
 
   const remove = async (username: string) => {
@@ -109,6 +112,23 @@ export function SettingsDialog({ org, repo, onClose }:
                 </li>
               ))}
             </ul>
+          )}
+
+          {!isProject && (
+            <div className="mt-4 pt-3 border-t border-status-error/30">
+              <p className="text-xs uppercase tracking-wide text-status-error mb-2">Danger zone</p>
+              <button
+                onClick={async () => {
+                  const cascade = window.confirm(
+                    `Delete workspace "${org}"?\n\nOK = delete it AND all its projects + running containers.\nCancel to abort.`);
+                  if (!cascade) return;
+                  try { await deleteWorkspace(org, true); toast.success("Workspace deleted"); window.location.href = "/"; }
+                  catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-status-error/40 text-status-error px-3 py-1.5 text-sm hover:bg-status-error/10">
+                <Trash2 className="h-4 w-4" /> Delete this workspace
+              </button>
+            </div>
           )}
         </div>
       </div>

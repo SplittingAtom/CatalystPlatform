@@ -128,3 +128,23 @@ export const getBuildStatus = (id: string) => bff<BuildStatus>(`/admin/container
 export interface InstanceMetrics { cpu_millicores: number; memory_mib: number; cpus?: number; memory_mb?: number; }
 export const getInstanceMetrics = (owner: string, repo: string, id: string) =>
   bff<InstanceMetrics>(`${P(owner, repo)}/instances/${id}/metrics`);
+
+// ── Cycle 1: delete/rename, logs, package mgmt ──
+export const deleteProject = (owner: string, repo: string) =>
+  bff<void>(P(owner, repo), { method: "DELETE" });
+export const renameProject = (owner: string, repo: string, name: string) =>
+  bff<{ name: string }>(P(owner, repo), { method: "PATCH", body: JSON.stringify({ name }) });
+export const deleteWorkspace = (org: string, cascade = false) =>
+  bff<void>(`/workspaces/${encodeURIComponent(org)}?cascade=${cascade}`, { method: "DELETE" });
+export const getInstanceLogs = (owner: string, repo: string, id: string, tail = 300) =>
+  bff<{ logs: string }>(`${P(owner, repo)}/instances/${id}/logs?tail=${tail}`);
+export interface PackageReq { name: string; version?: string; }
+export const createPackage = (body: { name: string; description?: string; requirements: PackageReq[] }) =>
+  bff<Package>("/packages", { method: "POST", body: JSON.stringify(body) });
+export const updatePackage = (id: string, body: { name?: string; requirements?: PackageReq[] }) =>
+  bff<Package>(`/packages/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+export const deletePackage = (id: string) =>
+  bff<void>(`/packages/${id}`, { method: "DELETE" });
+
+// ── Landing workspace cards ──
+export const getAllInstances = () => bff<Instance[]>("/instances");

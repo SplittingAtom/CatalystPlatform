@@ -2,17 +2,34 @@
 
 import { use, useState } from "react";
 import { AppShell, TopNav, ThemeToggle } from "@catalyst/ui";
-import { Settings as SettingsIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
+import { useToast } from "@catalyst/ui";
 import { ProvisioningPanel } from "@/components/provisioning-panel";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
 import { SettingsDialog } from "@/components/settings-dialog";
+import { deleteProject, renameProject } from "@/lib/api";
 
 export default function ProjectPage({ params }:
   { params: Promise<{ owner: string; repo: string }> }) {
   const { owner, repo } = use(params);
+  const router = useRouter();
+  const toast = useToast();
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const onRename = async () => {
+    const name = window.prompt("Rename project to:", repo);
+    if (!name || name === repo) return;
+    try { await renameProject(owner, repo, name); toast.success("Project renamed"); router.push(`/projects/${owner}/${name}`); }
+    catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
+  };
+  const onDelete = async () => {
+    if (!window.confirm(`Delete project "${owner}/${repo}"?\n\nThe repo and its running containers will be permanently removed.`)) return;
+    try { await deleteProject(owner, repo); toast.success("Project deleted"); router.push("/"); }
+    catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
+  };
 
   const header = (
     <TopNav
@@ -35,10 +52,20 @@ export default function ProjectPage({ params }:
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-semibold tracking-tight">{owner} / {repo}</h1>
-          <button onClick={() => setSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">
-            <SettingsIcon className="h-4 w-4" /> Settings
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={onRename}
+              className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">
+              <Pencil className="h-4 w-4" /> Rename
+            </button>
+            <button onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">
+              <SettingsIcon className="h-4 w-4" /> Settings
+            </button>
+            <button onClick={onDelete}
+              className="inline-flex items-center gap-1.5 rounded-md border border-status-error/40 text-status-error px-3 py-1.5 text-sm hover:bg-status-error/10">
+              <Trash2 className="h-4 w-4" /> Delete
+            </button>
+          </div>
         </div>
         {settingsOpen && (
           <SettingsDialog org={owner} repo={repo} onClose={() => setSettingsOpen(false)} />

@@ -86,6 +86,18 @@ class ForgejoClient:
     async def list_branches(self, owner: str, repo: str, sudo: str) -> Any:
         return await self._get_ok(f"/repos/{owner}/{repo}/branches", sudo)
 
+    async def delete_repo(self, owner: str, repo: str, sudo: str) -> ForgejoResponse:
+        return await self.sudo("DELETE", f"/repos/{owner}/{repo}", sudo)
+
+    async def rename_repo(self, owner: str, repo: str, new_name: str, sudo: str) -> ForgejoResponse:
+        return await self.sudo("PATCH", f"/repos/{owner}/{repo}", sudo, json={"name": new_name})
+
+    async def delete_org(self, org: str, sudo: str) -> ForgejoResponse:
+        return await self.sudo("DELETE", f"/orgs/{org}", sudo)
+
+    async def list_org_repos(self, org: str, sudo: str) -> Any:
+        return await self._get_ok(f"/orgs/{org}/repos", sudo)
+
     # ── membership / collaborators (admin, since the sync owns forge state) ──
 
     async def org_teams(self, org: str) -> Any:

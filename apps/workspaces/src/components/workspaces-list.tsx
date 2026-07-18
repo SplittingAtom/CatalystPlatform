@@ -7,15 +7,25 @@ import { SettingsDialog } from "@/components/settings-dialog";
 import {
   createProject,
   createWorkspace,
+  getAllInstances,
   getProjects,
   getWorkspaces,
+  type Instance,
   type Project,
   type Workspace,
 } from "@/lib/api";
+
 import { SessionError } from "@/lib/session";
+
+const RUNNING_STATES = new Set(["ready", "starting", "provisioning", "pending"]);
+// Mirror the BFF _project_tag: re.sub("[^a-z0-9]+","-", f"{owner}--{repo}").
+function projectTag(owner: string, repo: string): string {
+  return `${owner}--${repo}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
 
 export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
+  const [instances, setInstances] = useState<Instance[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -26,6 +36,7 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
         if (e instanceof SessionError) onAuthError();
         else setError(e.message);
       });
+    getAllInstances().then(setInstances).catch(() => {});
   }, [onAuthError]);
 
   useEffect(load, [load]);
@@ -73,7 +84,7 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
       ) : (
         <ul className="space-y-2">
           {workspaces.map((ws) => (
-            <WorkspaceRow key={ws.name} name={ws.name} onError={setError} />
+            <WorkspaceRow key={ws.name} name={ws.name} instances={instances} onError={setError} />
           ))}
         </ul>
       )}
@@ -81,14 +92,28 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
   );
 }
 
-function WorkspaceRow({ name, onError }: { name: string; onError: (m: string) => void }) {
+function WorkspaceRow({ name, instances, onError }:
+  { name: string; instances: Instance[]; onError: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // Summary: attribute instances to this workspace via its project tags
+  // (each instance is named <projectTag>--<label>).
+  const projectPrefixes = (projects ?? []).map((p) => projectTag(name, p.name) + "--");
+  const mine = instances.filter((i) => projectPrefixes.some((p) => i.name.startsWith(p)));
+  const running = mine.filter((i) => RUNNING_STATES.has(i.status)).length;
+  const hibernated = mine.filter((i) => i.status === "stopped").length;
+  const totCpu = mine.reduce((s, i) => s + (i.cpus || 0), 0);
+  const totMem = mine.reduce((s, i) => s + (i.memory_mb || 0), 0);
+  const totGb = mine.reduce((s, i) => s + (i.storage_gb || 0), 0);
+
   const loadProjects = useCallback(() => {
     getProjects(name).then(setProjects).catch((e) => onError((e as Error).message));
   }, [name, onError]);
+
+  // Load the project count for the summary as soon as the row mounts.
+  useEffect(() => { loadProjects(); }, [loadProjects]);
 
   const toggle = () => {
     const next = !open;
@@ -116,6 +141,12 @@ function WorkspaceRow({ name, onError }: { name: string; onError: (m: string) =>
         >
           <ChevronRight className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`} />
           <span className="font-medium">{name}</span>
+          <span className="ml-3 flex items-center gap-3 text-xs text-muted-foreground">
+            {projects !== null && <span>{projects.length} project{projects.length === 1 ? "" : "s"}</span>}
+            {running > 0 && <span className="text-status-success">● {running} running</span>}
+            {hibernated > 0 && <span>◐ {hibernated} hibernated</span>}
+            {mine.length > 0 && <span>{totCpu} vCPU · {Math.round(totMem / 1024)} GiB · {totGb} GiB disk</span>}
+          </span>
         </button>
         <button onClick={() => setSettingsOpen(true)} title="Workspace settings"
           className="px-3 py-3 text-muted-foreground hover:text-foreground">

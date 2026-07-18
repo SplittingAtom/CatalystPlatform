@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu } from "lucide-react";
-import { StatusDot, EmptyState, Sparkline } from "@catalyst/ui";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw } from "lucide-react";
+import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
-  connectUrl, deleteInstance, getContainers, getInstanceMetrics, getInstances,
+  connectUrl, deleteInstance, getContainers, getInstanceLogs, getInstanceMetrics, getInstances,
   hibernateInstance, provisionInstance, resumeInstance, type Container, type Instance,
 } from "@/lib/api";
 
@@ -15,6 +15,35 @@ function dot(status: string): StatusDotStatus {
   if (status === "error") return "error";
   if (status === "stopped") return "neutral";
   return "warning";
+}
+
+/** Modal streaming a running container's recent logs. */
+function LogsModal({ owner, repo, instance, onClose }:
+  { owner: string; repo: string; instance: Instance; onClose: () => void }) {
+  const [logs, setLogs] = useState("Loading…");
+  const load = useCallback(() => {
+    getInstanceLogs(owner, repo, instance.id)
+      .then((r) => setLogs(r.logs || "(no output yet)"))
+      .catch((e) => setLogs(`Error: ${(e as Error).message}`));
+  }, [owner, repo, instance.id]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [load]);
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">
+        <div className="flex items-center gap-2 p-3 border-b">
+          <FileText className="h-4 w-4 text-primary" />
+          <span className="font-semibold">Logs — {instance.name}</span>
+          <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
+          <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
+        </div>
+        <pre className="flex-1 overflow-auto p-3 text-xs font-mono whitespace-pre-wrap bg-background/50">{logs}</pre>
+      </div>
+    </div>
+  );
 }
 
 /** Per-instance CPU/Memory sparklines (accumulated client-side from polls). */
@@ -51,6 +80,8 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [cpus, setCpus] = useState(1);
   const [memoryMb, setMemoryMb] = useState(2048);
   const [busy, setBusy] = useState(false);
+  const [logsFor, setLogsFor] = useState<Instance | null>(null);
+  const toast = useToast();
 
   const load = useCallback(() => {
     getInstances(owner, repo).then(setInstances).catch((e) => onError((e as Error).message));
@@ -77,8 +108,9 @@ export function ProvisioningPanel({ owner, repo, onError }:
       await provisionInstance(owner, repo, {
         container_id: containerId, storage_gb: storageGb, cpus, memory_mb: memoryMb,
       });
+      toast.success("Provisioning started");
       load();
-    } catch (e) { onError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
   };
 
   const connect = async (id: string) => {
@@ -91,8 +123,8 @@ export function ProvisioningPanel({ owner, repo, onError }:
     if (!window.confirm(
       `Delete instance "${inst.name}"?\n\nUncommitted changes on its volume will be lost. ` +
       `Commit and push first if you want to keep them.`)) return;
-    try { await deleteInstance(owner, repo, inst.id); load(); }
-    catch (e) { onError((e as Error).message); }
+    try { await deleteInstance(owner, repo, inst.id); toast.success("Instance deleted"); load(); }
+    catch (e) { const m = (e as Error).message; onError(m); toast.error(m); }
   };
 
   const act = async (fn: Promise<unknown>) => {
@@ -161,6 +193,8 @@ export function ProvisioningPanel({ owner, repo, onError }:
                 )}
                 {i.status === "ready" && <InstanceSparklines owner={owner} repo={repo} id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
+                  <button onClick={() => setLogsFor(i)} title="Logs"
+                    className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
                   {i.status === "ready" && (
                     <button onClick={() => connect(i.id)} title="Connect"
                       className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
@@ -181,6 +215,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
           </ul>
         )}
       </div>
+      {logsFor && <LogsModal owner={owner} repo={repo} instance={logsFor} onClose={() => setLogsFor(null)} />}
     </div>
   );
 }

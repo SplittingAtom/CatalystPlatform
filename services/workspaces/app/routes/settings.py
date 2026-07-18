@@ -74,6 +74,33 @@ async def add_member(org: str, payload: MemberAdd, request: Request,
     return {"username": username, "role": payload.role}
 
 
+@router.delete("/workspaces/{org}", status_code=204)
+async def delete_workspace(org: str, request: Request, cascade: bool = False,
+                           user: CatalystUser = Depends(require_user)):
+    """Delete a Workspace (org). Blocked if it still has projects unless
+    cascade=true (then repos + their instances are torn down first)."""
+    if not await _is_owner(request, org, user.forgejo_username):
+        raise HTTPException(status_code=403, detail="only workspace Owners can delete it")
+    fj = request.app.state.forgejo
+    repos = await fj.list_org_repos(org, user.forgejo_username)
+    if repos and not cascade:
+        raise HTTPException(status_code=409,
+                            detail=f"workspace has {len(repos)} project(s); confirm to delete all")
+    for r in repos:
+        # tear down instances for each repo, then delete it
+        from .instances import _compute, _project_tag
+        listed = await _compute(request, "GET", "/instances")
+        if listed.status_code == 200:
+            tag = _project_tag(org, r["name"])
+            for inst in listed.json():
+                if str(inst.get("name", "")).startswith(tag):
+                    await _compute(request, "DELETE", f"/workspaces/{inst['id']}")
+        await fj.delete_repo(org, r["name"], user.forgejo_username)
+    resp = await fj.delete_org(org, user.forgejo_username)
+    if resp.status_code not in (204, 404):
+        raise HTTPException(status_code=502, detail=f"delete failed ({resp.status_code})")
+
+
 @router.delete("/workspaces/{org}/members/{username}", status_code=204)
 async def remove_member(org: str, username: str, request: Request,
                         user: CatalystUser = Depends(require_user)):

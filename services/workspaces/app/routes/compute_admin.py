@@ -46,9 +46,35 @@ async def packages(request: Request, user: CatalystUser = Depends(require_user))
     return await _proxy(request, "GET", "/packages")
 
 
+@router.post("/packages", status_code=201)
+async def create_package(request: Request, user: CatalystUser = Depends(require_user)):
+    """Create a package bundle. Body: {name, description?, requirements:[{name,version?}]}."""
+    body = await request.json()
+    return await _proxy(request, "POST", "/compute/packages", json=body)
+
+
+@router.patch("/packages/{package_id}")
+async def update_package(package_id: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    body = await request.json()
+    return await _proxy(request, "PATCH", f"/compute/packages/{package_id}", json=body)
+
+
+@router.delete("/packages/{package_id}", status_code=204)
+async def delete_package(package_id: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    await _proxy(request, "DELETE", f"/compute/packages/{package_id}")
+
+
 @router.get("/volumes")
 async def volumes(request: Request, user: CatalystUser = Depends(require_user)):
     return await _proxy(request, "GET", "/volumes")
+
+
+@router.get("/instances")
+async def all_instances(request: Request, user: CatalystUser = Depends(require_user)):
+    """All of the caller's instances (for the landing-page workspace cards)."""
+    return await _proxy(request, "GET", "/instances")
 
 
 # ── container images: list + import + build ─────────────────────────────
