@@ -23,7 +23,12 @@ export default function LandingPage() {
           <span className="text-muted-foreground">Workspaces</span>
         </a>
       }
-      items={[{ label: "Workspaces", href: "/", active: true }]}
+      items={[
+        { label: "Workspaces", href: "/", active: true },
+        { label: "Containers", href: "/containers" },
+        { label: "Packages", href: "/packages" },
+        { label: "Storage", href: "/storage" },
+      ]}
       right={
         <div className="flex items-center gap-3">
           <a

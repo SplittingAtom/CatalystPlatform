@@ -108,3 +108,18 @@ export const addCollaborator = (owner: string, repo: string, email: string, perm
   bff<Collaborator>(`${P(owner, repo)}/collaborators`, { method: "PUT", body: JSON.stringify({ email, permission }) });
 export const removeCollaborator = (owner: string, repo: string, username: string) =>
   bff<void>(`${P(owner, repo)}/collaborators/${encodeURIComponent(username)}`, { method: "DELETE" });
+
+// ── Compute settings: containers (images), packages, storage ──
+export interface Package { id: string; name: string; }
+export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; }
+export interface RuntimeImage { id: string; slug: string; name: string; image: string; status: string; }
+export interface BuildStatus { id?: string; status?: string; logs?: string; image_tag?: string; }
+
+export const getPackages = () => bff<Package[]>("/packages");
+export const getVolumes = () => bff<Volume[]>("/volumes");
+export const getAdminContainers = () => bff<RuntimeImage[]>("/admin/containers");
+export const importContainer = (body: { name: string; source_image: string; app_port?: number }) =>
+  bff<RuntimeImage>("/admin/containers/import", { method: "POST", body: JSON.stringify(body) });
+export const buildContainer = (body: { name: string; dockerfile: string; app_port?: number }) =>
+  bff<RuntimeImage>("/admin/containers/build", { method: "POST", body: JSON.stringify(body) });
+export const getBuildStatus = (id: string) => bff<BuildStatus>(`/admin/containers/${id}/build`);
