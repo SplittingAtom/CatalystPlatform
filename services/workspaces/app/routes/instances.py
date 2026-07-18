@@ -116,6 +116,16 @@ async def delete_instance(owner: str, repo: str, instance_id: str, request: Requ
         raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "delete failed"))
 
 
+@router.get("/instances/{instance_id}/metrics")
+async def instance_metrics(owner: str, repo: str, instance_id: str, request: Request,
+                           user: CatalystUser = Depends(require_user)):
+    """Per-instance CPU/Memory for the running-container sparkline."""
+    resp = await _compute(request, "GET", f"/instances/{instance_id}/metrics")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="no metrics")
+    return resp.json()
+
+
 @router.get("/instances/{instance_id}/connect")
 async def connect_url(owner: str, repo: str, instance_id: str, request: Request,
                       user: CatalystUser = Depends(require_user)):

@@ -123,3 +123,8 @@ export const importContainer = (body: { name: string; source_image: string; app_
 export const buildContainer = (body: { name: string; dockerfile: string; app_port?: number }) =>
   bff<RuntimeImage>("/admin/containers/build", { method: "POST", body: JSON.stringify(body) });
 export const getBuildStatus = (id: string) => bff<BuildStatus>(`/admin/containers/${id}/build`);
+
+// ── Observability ──
+export interface InstanceMetrics { cpu_millicores: number; memory_mib: number; cpus?: number; memory_mb?: number; }
+export const getInstanceMetrics = (owner: string, repo: string, id: string) =>
+  bff<InstanceMetrics>(`${P(owner, repo)}/instances/${id}/metrics`);

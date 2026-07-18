@@ -7,3 +7,4 @@ export { StatusDot, type StatusDotProps, type StatusDotStatus } from "./status-d
 export { Tile, type TileProps } from "./tile";
 export { DataTable, type DataTableProps, type DataTableColumn } from "./data-table";
 export { ThemeToggle, readTheme, applyTheme, type CatalystTheme } from "./theme-toggle";
+export { Sparkline, type SparklineProps } from "./sparkline";

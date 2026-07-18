@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Play, Plug, Moon, Sun, Trash2, Plus, Cpu } from "lucide-react";
-import { StatusDot, EmptyState } from "@catalyst/ui";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu } from "lucide-react";
+import { StatusDot, EmptyState, Sparkline } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
-  connectUrl, deleteInstance, getContainers, getInstances, hibernateInstance,
-  provisionInstance, resumeInstance, type Container, type Instance,
+  connectUrl, deleteInstance, getContainers, getInstanceMetrics, getInstances,
+  hibernateInstance, provisionInstance, resumeInstance, type Container, type Instance,
 } from "@/lib/api";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
@@ -15,6 +15,31 @@ function dot(status: string): StatusDotStatus {
   if (status === "error") return "error";
   if (status === "stopped") return "neutral";
   return "warning";
+}
+
+/** Per-instance CPU/Memory sparklines (accumulated client-side from polls). */
+function InstanceSparklines({ owner, repo, id }: { owner: string; repo: string; id: string }) {
+  const [cpu, setCpu] = useState<number[]>([]);
+  const [mem, setMem] = useState<number[]>([]);
+  useEffect(() => {
+    let active = true;
+    const poll = () => getInstanceMetrics(owner, repo, id).then((m) => {
+      if (!active) return;
+      const cpuPct = m.cpus ? (m.cpu_millicores / (m.cpus * 1000)) * 100 : m.cpu_millicores;
+      const memPct = m.memory_mb ? (m.memory_mib / m.memory_mb) * 100 : m.memory_mib;
+      setCpu((h) => [...h, cpuPct].slice(-24));
+      setMem((h) => [...h, memPct].slice(-24));
+    }).catch(() => {});
+    poll();
+    const t = setInterval(poll, 5000);
+    return () => { active = false; clearInterval(t); };
+  }, [owner, repo, id]);
+  return (
+    <span className="flex items-center gap-2">
+      <span className="flex items-center gap-1" title="CPU"><Cpu className="h-3 w-3 text-muted-foreground" /><Sparkline data={cpu} max={100} width={56} height={16} /></span>
+      <span className="flex items-center gap-1" title="Memory"><span className="text-[10px] text-muted-foreground">MEM</span><Sparkline data={mem} max={100} width={56} height={16} /></span>
+    </span>
+  );
 }
 
 export function ProvisioningPanel({ owner, repo, onError }:
@@ -134,6 +159,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
                     {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
                   </span>
                 )}
+                {i.status === "ready" && <InstanceSparklines owner={owner} repo={repo} id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
                   {i.status === "ready" && (
                     <button onClick={() => connect(i.id)} title="Connect"

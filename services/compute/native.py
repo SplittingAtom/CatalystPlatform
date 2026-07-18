@@ -81,6 +81,28 @@ async def list_instances(
     ]
 
 
+@router.get("/instances/{instance_id}/metrics")
+async def instance_metrics(instance_id: str,
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    """Instantaneous CPU (millicores) + memory (MiB) for one instance, from
+    metrics-server. The portal accumulates a rolling sparkline client-side."""
+    from uuid import UUID
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = get_repository().get_workspace(UUID(instance_id))
+    if ws is None:
+        return {"cpu_millicores": 0.0, "memory_mib": 0.0}
+    metrics = await get_k8s_client().workspace_pod_metrics(ws.namespace)
+    usage = metrics.get(ws.slug) or {}
+    return {
+        "cpu_millicores": usage.get("cpu_millicores", 0.0),
+        "memory_mib": usage.get("memory_mib", 0.0),
+        "cpus": float(ws.cpus),
+        "memory_mb": int(ws.memory_mb),
+    }
+
+
 @router.get("/containers")
 async def list_containers(
     user: CurrentUser = Depends(get_current_user),
