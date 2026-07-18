@@ -28,6 +28,7 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
 
   const load = useCallback(() => {
     getWorkspaces()
@@ -73,6 +74,15 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
 
       {error && <p className="text-sm text-status-error mb-3">{error}</p>}
 
+      {workspaces && workspaces.length > 0 && (
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search workspaces…"
+          className="mb-3 w-full max-w-xs rounded-md border bg-background px-3 py-1.5 text-sm"
+        />
+      )}
+
       {workspaces === null ? (
         <p className="text-sm text-muted-foreground">Loading workspaces…</p>
       ) : workspaces.length === 0 ? (
@@ -82,18 +92,26 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
           description="Create your first workspace to start a project."
         />
       ) : (
-        <ul className="space-y-2">
-          {workspaces.map((ws) => (
-            <WorkspaceRow key={ws.name} name={ws.name} instances={instances} onError={setError} />
-          ))}
-        </ul>
+        (() => {
+          const q = query.trim().toLowerCase();
+          const shown = q ? workspaces.filter((ws) => ws.name.toLowerCase().includes(q)) : workspaces;
+          return shown.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No workspaces match “{query}”.</p>
+          ) : (
+            <ul className="space-y-2">
+              {shown.map((ws) => (
+                <WorkspaceRow key={ws.name} name={ws.name} instances={instances} filter={q} onError={setError} />
+              ))}
+            </ul>
+          );
+        })()
       )}
     </section>
   );
 }
 
-function WorkspaceRow({ name, instances, onError }:
-  { name: string; instances: Instance[]; onError: (m: string) => void }) {
+function WorkspaceRow({ name, instances, filter = "", onError }:
+  { name: string; instances: Instance[]; filter?: string; onError: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -114,6 +132,9 @@ function WorkspaceRow({ name, instances, onError }:
 
   // Load the project count for the summary as soon as the row mounts.
   useEffect(() => { loadProjects(); }, [loadProjects]);
+
+  // When a search is active, expand to reveal matching projects.
+  const expanded = open || filter.length > 0;
 
   const toggle = () => {
     const next = !open;
@@ -139,7 +160,7 @@ function WorkspaceRow({ name, instances, onError }:
           onClick={toggle}
           className="flex-1 flex items-center gap-2 px-4 py-3 text-left hover:bg-secondary/50 rounded-l-lg"
         >
-          <ChevronRight className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`} />
+          <ChevronRight className={`h-4 w-4 transition-transform ${expanded ? "rotate-90" : ""}`} />
           <span className="font-medium">{name}</span>
           <span className="ml-3 flex items-center gap-3 text-xs text-muted-foreground">
             {projects !== null && <span>{projects.length} project{projects.length === 1 ? "" : "s"}</span>}
@@ -154,7 +175,7 @@ function WorkspaceRow({ name, instances, onError }:
         </button>
       </div>
       {settingsOpen && <SettingsDialog org={name} onClose={() => setSettingsOpen(false)} />}
-      {open && (
+      {expanded && (
         <div className="border-t px-4 py-2">
           <div className="flex items-center justify-between py-1">
             <span className="text-xs uppercase tracking-wide text-muted-foreground">Projects</span>
@@ -171,7 +192,7 @@ function WorkspaceRow({ name, instances, onError }:
             <p className="text-sm text-muted-foreground py-2">No projects yet.</p>
           ) : (
             <ul className="divide-y">
-              {projects.map((p) => (
+              {projects.filter((p) => !filter || p.name.toLowerCase().includes(filter)).map((p) => (
                 <li key={p.name} className="py-1 text-sm">
                   <a href={`/projects/${name}/${p.name}`}
                     className="flex items-center gap-2 rounded px-2 py-1 hover:bg-secondary/50">

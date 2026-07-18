@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { FileCode, GitCommit } from "lucide-react";
 import { getCommits, getReadme } from "@/lib/api";
+import { renderMarkdown } from "@/lib/markdown";
 
 function decodeBase64(s: string): string {
   try { return typeof atob !== "undefined" ? atob(s) : Buffer.from(s, "base64").toString("utf8"); }
@@ -42,7 +43,8 @@ export function RepoView({ owner, repo, onError }:
         <div>
           <h3 className="text-xs uppercase tracking-wide text-muted-foreground mb-2">README</h3>
           {readme ? (
-            <pre className="text-sm whitespace-pre-wrap max-h-96 overflow-auto">{readme}</pre>
+            <div className="prose-sm max-w-none text-sm max-h-96 overflow-auto [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:mb-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-3 [&_h2]:mb-1 [&_code]:bg-secondary [&_code]:px-1 [&_code]:rounded [&_ul]:list-disc [&_ul]:pl-5 [&_a]:text-primary"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(readme) }} />
           ) : <p className="text-sm text-muted-foreground">No README.</p>}
         </div>
       </div>

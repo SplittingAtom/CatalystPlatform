@@ -4,7 +4,7 @@ import { AppShell, TopNav, ThemeToggle } from "@catalyst/ui";
 
 /** Shared shell + top nav for the top-level compute settings pages. */
 export function SettingsShell({ active, children }:
-  { active: "containers" | "packages" | "storage"; children: React.ReactNode }) {
+  { active: "instances" | "containers" | "packages" | "storage"; children: React.ReactNode }) {
   const header = (
     <TopNav
       brand={
@@ -15,6 +15,7 @@ export function SettingsShell({ active, children }:
       }
       items={[
         { label: "Workspaces", href: "/" },
+        { label: "Instances", href: "/instances", active: active === "instances" },
         { label: "Containers", href: "/containers", active: active === "containers" },
         { label: "Packages", href: "/packages", active: active === "packages" },
         { label: "Storage", href: "/storage", active: active === "storage" },

@@ -148,3 +148,11 @@ export const deletePackage = (id: string) =>
 
 // ── Landing workspace cards ──
 export const getAllInstances = () => bff<Instance[]>("/instances");
+
+// ── Cycle 2: global instance actions (by id) ──
+export const giHibernate = (id: string) => bff<Instance>(`/instances/${id}/hibernate`, { method: "POST" });
+export const giResume = (id: string) => bff<Instance>(`/instances/${id}/resume`, { method: "POST" });
+export const giDelete = (id: string) => bff<void>(`/instances/${id}`, { method: "DELETE" });
+export const giConnect = (id: string) => bff<{ url: string }>(`/instances/${id}/connect`);
+export const giLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/instances/${id}/logs?tail=${tail}`);
+export const giMetrics = (id: string) => bff<InstanceMetrics>(`/instances/${id}/metrics`);

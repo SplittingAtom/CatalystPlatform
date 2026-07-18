@@ -4,29 +4,7 @@ import { useState } from "react";
 import { Save, X, Eye, Pencil } from "lucide-react";
 import { writeFile } from "@/lib/api";
 
-/** Minimal markdown → HTML (headings, bold, italic, code, lists, links). */
-function renderMarkdown(md: string): string {
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const lines = esc(md).split("\n");
-  const out: string[] = [];
-  let inList = false;
-  for (const raw of lines) {
-    const line = raw
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="underline">$1</a>');
-    const h = line.match(/^(#{1,6})\s+(.*)$/);
-    const li = line.match(/^[-*]\s+(.*)$/);
-    if (li) { if (!inList) { out.push("<ul>"); inList = true; } out.push(`<li>${li[1]}</li>`); continue; }
-    if (inList) { out.push("</ul>"); inList = false; }
-    if (h) out.push(`<h${h[1].length}>${h[2]}</h${h[1].length}>`);
-    else if (line.trim() === "") out.push("<br/>");
-    else out.push(`<p>${line}</p>`);
-  }
-  if (inList) out.push("</ul>");
-  return out.join("\n");
-}
+import { renderMarkdown } from "@/lib/markdown";
 
 export function FileEditor({ owner, repo, branch, initialPath, initialContent, onClose, onSaved }: {
   owner: string; repo: string; branch: string;
