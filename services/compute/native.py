@@ -76,6 +76,7 @@ async def list_instances(
             "container_id": str(w.runtime_id), "container": w.runtime_name,
             "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
             "storage_gb": int(w.storage_gb), "namespace": w.namespace,
+            "created_at": w.created_at.isoformat() if w.created_at else None,
         }
         for w in workspaces
     ]

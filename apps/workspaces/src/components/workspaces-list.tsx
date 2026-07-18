@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, FolderGit2, Plus, Boxes, Settings as SettingsIcon } from "lucide-react";
-import { EmptyState } from "@catalyst/ui";
 import { SettingsDialog } from "@/components/settings-dialog";
 import {
   createProject,
@@ -86,11 +85,7 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
       {workspaces === null ? (
         <p className="text-sm text-muted-foreground">Loading workspaces…</p>
       ) : workspaces.length === 0 ? (
-        <EmptyState
-          icon={<Boxes />}
-          title="No workspaces yet"
-          description="Create your first workspace to start a project."
-        />
+        <OnboardingGuide onCreate={onCreate} />
       ) : (
         (() => {
           const q = query.trim().toLowerCase();
@@ -107,6 +102,41 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
         })()
       )}
     </section>
+  );
+}
+
+function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
+  const steps = [
+    ["Create a Workspace", "A Workspace is your team space (a Forgejo org). Start with one below."],
+    ["Add a Project", "A Project is a git repo inside the workspace — your code, notebooks, and files."],
+    ["Provision a Container", "Pick a runtime (JupyterLab, code-server, marimo, n8n, Langflow, Claude Code), size CPU/RAM/disk, and Provision. Your repo clones in."],
+    ["Connect & work", "Open the in-container UI, edit and run, commit — your commits appear back on the Project page."],
+  ];
+  return (
+    <div className="glow-hover rounded-lg border bg-card p-6">
+      <div className="flex items-center gap-2 mb-1">
+        <Boxes className="h-5 w-5 text-primary" />
+        <h3 className="text-lg font-semibold">Welcome to Catalyst Workspaces</h3>
+      </div>
+      <p className="text-sm text-muted-foreground mb-4">
+        Notebooks, agents, and apps on the Catalyst platform. Four steps to your first container:
+      </p>
+      <ol className="space-y-3 mb-5">
+        {steps.map(([title, body], idx) => (
+          <li key={title} className="flex gap-3">
+            <span className="flex-shrink-0 h-6 w-6 rounded-full bg-primary/15 text-primary text-xs font-semibold grid place-items-center">{idx + 1}</span>
+            <div>
+              <p className="text-sm font-medium">{title}</p>
+              <p className="text-sm text-muted-foreground">{body}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <button onClick={onCreate}
+        className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+        <Plus className="h-4 w-4" /> Create your first Workspace
+      </button>
+    </div>
   );
 }
 

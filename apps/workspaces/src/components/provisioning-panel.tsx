@@ -5,9 +5,11 @@ import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw } from "luci
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
-  connectUrl, deleteInstance, getContainers, getInstanceLogs, getInstanceMetrics, getInstances,
-  hibernateInstance, provisionInstance, resumeInstance, type Container, type Instance,
+  connectUrl, deleteInstance, getAdminContainers, getContainers, getInstanceLogs,
+  getInstanceMetrics, getInstances, hibernateInstance, provisionInstance, resumeInstance,
+  type Container, type Instance,
 } from "@/lib/api";
+import { ageFrom } from "@/lib/age";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 function dot(status: string): StatusDotStatus {
@@ -76,6 +78,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [containers, setContainers] = useState<Container[]>([]);
   const [instances, setInstances] = useState<Instance[] | null>(null);
   const [containerId, setContainerId] = useState("");
+  const [runtimeStatus, setRuntimeStatus] = useState<Record<string, string>>({});
   const [storageGb, setStorageGb] = useState(5);
   const [cpus, setCpus] = useState(1);
   const [memoryMb, setMemoryMb] = useState(2048);
@@ -88,6 +91,8 @@ export function ProvisioningPanel({ owner, repo, onError }:
   }, [owner, repo, onError]);
 
   useEffect(() => {
+    getAdminContainers().then((rows) =>
+      setRuntimeStatus(Object.fromEntries(rows.map((r) => [r.id, r.status])))).catch(() => {});
     getContainers().then((c) => { setContainers(c); if (c[0]) setContainerId(c[0].id); })
       .catch((e) => onError((e as Error).message));
     load();
@@ -140,10 +145,22 @@ export function ProvisioningPanel({ owner, repo, onError }:
       <div className="flex flex-wrap items-end gap-3 pb-4 border-b">
         <label className="text-sm">
           <span className="block text-muted-foreground mb-1">Container</span>
-          <select value={containerId} onChange={(e) => setContainerId(e.target.value)}
-            className="rounded-md border bg-background px-3 py-1.5 text-sm min-w-48">
-            {containers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          <div className="flex items-center gap-2">
+            <select value={containerId} onChange={(e) => setContainerId(e.target.value)}
+              className="rounded-md border bg-background px-3 py-1.5 text-sm min-w-48">
+              {containers.map((c) => {
+                const s = runtimeStatus[c.id];
+                return <option key={c.id} value={c.id}>{c.name}{s && s !== "ready" ? ` — ${s}` : ""}</option>;
+              })}
+            </select>
+            {containerId && runtimeStatus[containerId] && (
+              <span className="flex items-center gap-1 text-xs text-muted-foreground" title="Runtime status">
+                <StatusDot status={runtimeStatus[containerId] === "ready" ? "success"
+                  : runtimeStatus[containerId] === "error" ? "error" : "warning"} />
+                {runtimeStatus[containerId]}
+              </span>
+            )}
+          </div>
         </label>
         <label className="text-sm">
           <span className="block text-muted-foreground mb-1">CPU (vCPU)</span>
@@ -191,6 +208,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
                     {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
                   </span>
                 )}
+                {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
                 {i.status === "ready" && <InstanceSparklines owner={owner} repo={repo} id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
                   <button onClick={() => setLogsFor(i)} title="Logs"

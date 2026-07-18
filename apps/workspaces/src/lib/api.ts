@@ -47,6 +47,7 @@ export interface Instance {
   cpus?: number;
   memory_mb?: number;
   storage_gb?: number;
+  created_at?: string | null;
 }
 
 const P = (owner: string, repo: string) =>

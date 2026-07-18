@@ -9,6 +9,7 @@ import {
   getAllInstances, giConnect, giDelete, giHibernate, giLogs, giMetrics, giResume,
   type Instance,
 } from "@/lib/api";
+import { ageFrom } from "@/lib/age";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 function dot(s: string): StatusDotStatus {
@@ -68,6 +69,7 @@ export default function InstancesPage() {
                     {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
                   </span>
                 )}
+                {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
                 {i.status === "ready" && <MiniSparks id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
                   <button onClick={() => setLogsFor(i)} title="Logs" className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
