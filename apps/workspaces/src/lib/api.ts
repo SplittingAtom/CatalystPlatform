@@ -75,3 +75,11 @@ export const deleteInstance = (owner: string, repo: string, id: string) =>
   bff<void>(`${P(owner, repo)}/instances/${id}`, { method: "DELETE" });
 export const connectUrl = (owner: string, repo: string, id: string) =>
   bff<{ url: string }>(`${P(owner, repo)}/instances/${id}/connect`);
+
+// ── File browser ──
+export interface Branch { name: string; sha: string; }
+export const getBranches = (owner: string, repo: string) =>
+  bff<Branch[]>(`${P(owner, repo)}/branches`);
+export const getFile = (owner: string, repo: string, path: string, ref = "main") =>
+  bff<{ path: string; ref: string; content: string }>(
+    `${P(owner, repo)}/file?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(ref)}`);

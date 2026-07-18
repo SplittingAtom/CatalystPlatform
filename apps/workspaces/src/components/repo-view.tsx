@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FileCode, GitCommit, FileText } from "lucide-react";
-import { getCommits, getReadme, getTree, type TreeEntry } from "@/lib/api";
+import { FileCode, GitCommit } from "lucide-react";
+import { getCommits, getReadme } from "@/lib/api";
 
 function decodeBase64(s: string): string {
   try { return typeof atob !== "undefined" ? atob(s) : Buffer.from(s, "base64").toString("utf8"); }
@@ -11,12 +11,10 @@ function decodeBase64(s: string): string {
 
 export function RepoView({ owner, repo, onError }:
   { owner: string; repo: string; onError: (m: string) => void }) {
-  const [tree, setTree] = useState<TreeEntry[] | null>(null);
   const [readme, setReadme] = useState<string | null>(null);
   const [commits, setCommits] = useState<Array<{ sha: string; commit: { message: string } }> | null>(null);
 
   useEffect(() => {
-    getTree(owner, repo).then((t) => setTree(t.tree)).catch((e) => onError((e as Error).message));
     getReadme(owner, repo).then((r) => setReadme(decodeBase64(r.content || "")))
       .catch(() => setReadme(null));
     getCommits(owner, repo).then(setCommits).catch((e) => onError((e as Error).message));
@@ -29,17 +27,7 @@ export function RepoView({ owner, repo, onError }:
       </h2>
       <div className="grid md:grid-cols-2 gap-6">
         <div>
-          <h3 className="text-xs uppercase tracking-wide text-muted-foreground mb-2">Files</h3>
-          {tree === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
-            <ul className="text-sm font-mono space-y-1 max-h-64 overflow-auto">
-              {tree.filter((e) => e.type === "blob").map((e) => (
-                <li key={e.path} className="flex items-center gap-2">
-                  <FileText className="h-3.5 w-3.5 text-muted-foreground" /> {e.path}
-                </li>
-              ))}
-            </ul>
-          )}
-          <h3 className="text-xs uppercase tracking-wide text-muted-foreground mt-4 mb-2">Recent commits</h3>
+          <h3 className="text-xs uppercase tracking-wide text-muted-foreground mb-2">Recent commits</h3>
           {commits === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
             <ul className="text-sm space-y-1 max-h-48 overflow-auto">
               {commits.slice(0, 10).map((c) => (

@@ -83,6 +83,9 @@ class ForgejoClient:
     async def get_commit_diff(self, owner: str, repo: str, sha: str, sudo: str) -> str:
         return await self._get_ok(f"/repos/{owner}/{repo}/git/commits/{sha}.diff", sudo)
 
+    async def list_branches(self, owner: str, repo: str, sudo: str) -> Any:
+        return await self._get_ok(f"/repos/{owner}/{repo}/branches", sudo)
+
 
     # ── Admin / sync surface (no Sudo — acts as the admin) ──────────────
 

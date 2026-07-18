@@ -3,6 +3,7 @@
 import { use, useState } from "react";
 import { AppShell, TopNav } from "@catalyst/ui";
 import { ProvisioningPanel } from "@/components/provisioning-panel";
+import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
 
 export default function ProjectPage({ params }:
@@ -35,7 +36,8 @@ export default function ProjectPage({ params }:
         )}
         {/* TOP: provisioning panel */}
         <ProvisioningPanel owner={owner} repo={repo} onError={setError} />
-        {/* BOTTOM: the Project's git repo */}
+        {/* BOTTOM: the Project's git repo — full file browser + README/commits */}
+        <FileBrowser owner={owner} repo={repo} onError={setError} />
         <RepoView owner={owner} repo={repo} onError={setError} />
       </div>
     </AppShell>
