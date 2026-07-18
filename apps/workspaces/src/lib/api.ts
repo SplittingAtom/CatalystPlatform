@@ -83,3 +83,10 @@ export const getBranches = (owner: string, repo: string) =>
 export const getFile = (owner: string, repo: string, path: string, ref = "main") =>
   bff<{ path: string; ref: string; content: string }>(
     `${P(owner, repo)}/file?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(ref)}`);
+
+// ── File editor (write) ──
+export const writeFile = (
+  owner: string, repo: string,
+  body: { path: string; content: string; message?: string; branch?: string },
+) => bff<{ path: string; created: boolean; commit_sha: string }>(
+  `${P(owner, repo)}/file`, { method: "PUT", body: JSON.stringify(body) });

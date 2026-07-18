@@ -86,6 +86,29 @@ class ForgejoClient:
     async def list_branches(self, owner: str, repo: str, sudo: str) -> Any:
         return await self._get_ok(f"/repos/{owner}/{repo}/branches", sudo)
 
+    async def get_file_sha(self, owner: str, repo: str, path: str, ref: str,
+                           sudo: str) -> str | None:
+        """The blob SHA of a file (needed to update it), or None if absent."""
+        resp = await self.sudo("GET", f"/repos/{owner}/{repo}/contents/{path}",
+                               sudo, params={"ref": ref})
+        if resp.status_code == 200 and isinstance(resp.body, dict):
+            return resp.body.get("sha")
+        return None
+
+    async def put_file(self, owner: str, repo: str, path: str, *, content_b64: str,
+                       message: str, branch: str, sudo: str,
+                       sha: str | None = None) -> ForgejoResponse:
+        """Create (POST) or update (PUT, with sha) a file. Impersonated, so
+        Forgejo enforces the user's write permission on the repo."""
+        method = "PUT" if sha else "POST"
+        payload: dict[str, Any] = {
+            "content": content_b64, "message": message, "branch": branch,
+        }
+        if sha:
+            payload["sha"] = sha
+        return await self.sudo(method, f"/repos/{owner}/{repo}/contents/{path}",
+                               sudo, json=payload)
+
 
     # ── Admin / sync surface (no Sudo — acts as the admin) ──────────────
 

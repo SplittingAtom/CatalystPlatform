@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, require_user
 
@@ -72,3 +73,35 @@ async def get_file(owner: str, repo: str, request: Request, path: str, ref: str 
     body = await request.app.state.forgejo.get_raw(owner, repo, path, ref, user.forgejo_username)
     text = body if isinstance(body, str) else body.decode("utf-8", "replace")
     return {"path": path, "ref": ref, "content": text}
+
+
+class FileWrite(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    content: str = ""
+    message: str = Field(default="", max_length=500)
+    branch: str = Field(default="main", max_length=200)
+
+
+@router.put("/file")
+async def write_file(owner: str, repo: str, payload: FileWrite, request: Request,
+                     user: CatalystUser = Depends(require_user)):
+    """Create or update a text/markdown file and commit it. Sudo-impersonated
+    so Forgejo enforces the user's write permission (no admin escalation)."""
+    import base64
+
+    forgejo = request.app.state.forgejo
+    sudo = user.forgejo_username
+    sha = await forgejo.get_file_sha(owner, repo, payload.path, payload.branch, sudo)
+    content_b64 = base64.b64encode(payload.content.encode("utf-8")).decode("ascii")
+    message = payload.message or (
+        f"{'Update' if sha else 'Create'} {payload.path} via Catalyst Workspaces")
+    resp = await forgejo.put_file(
+        owner, repo, payload.path, content_b64=content_b64, message=message,
+        branch=payload.branch, sudo=sudo, sha=sha)
+    if resp.status_code == 403:
+        raise HTTPException(status_code=403, detail="no write access to this project")
+    if resp.status_code not in (200, 201):
+        detail = resp.body.get("message") if isinstance(resp.body, dict) else "write failed"
+        raise HTTPException(status_code=resp.status_code, detail=detail or "write failed")
+    commit = resp.body.get("commit", {}) if isinstance(resp.body, dict) else {}
+    return {"path": payload.path, "created": sha is None, "commit_sha": commit.get("sha")}

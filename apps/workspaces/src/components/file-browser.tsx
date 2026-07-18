@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Folder, FileText, ChevronRight, GitBranch, ArrowLeft, X } from "lucide-react";
+import { Folder, FileText, ChevronRight, GitBranch, ArrowLeft, X, FilePlus, Pencil } from "lucide-react";
 import { getBranches, getFile, getTree, type Branch, type TreeEntry } from "@/lib/api";
+import { FileEditor } from "@/components/file-editor";
 
 interface Node { name: string; path: string; type: "dir" | "file"; }
 
@@ -56,6 +57,7 @@ export function FileBrowser({ owner, repo, onError }:
   const [tree, setTree] = useState<TreeEntry[] | null>(null);
   const [dir, setDir] = useState("");
   const [openFile, setOpenFile] = useState<{ path: string; content: string } | null>(null);
+  const [editor, setEditor] = useState<{ path: string; content: string } | null>(null);
 
   useEffect(() => {
     getBranches(owner, repo).then((b) => {
@@ -86,7 +88,11 @@ export function FileBrowser({ owner, repo, onError }:
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Folder className="h-5 w-5 text-primary" /> Files
         </h2>
-        <div className="ml-auto flex items-center gap-1 text-sm">
+        <div className="ml-auto flex items-center gap-2 text-sm">
+          <button onClick={() => setEditor({ path: dir ? `${dir}/untitled.md` : "untitled.md", content: "" })}
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 hover:bg-secondary">
+            <FilePlus className="h-4 w-4" /> New File
+          </button>
           <GitBranch className="h-4 w-4 text-muted-foreground" />
           <select value={ref} onChange={(e) => setRef(e.target.value)}
             className="rounded-md border bg-background px-2 py-1 text-sm">
@@ -116,7 +122,13 @@ export function FileBrowser({ owner, repo, onError }:
               <ArrowLeft className="h-4 w-4" /> back
             </button>
             <span className="text-sm font-mono">{openFile.path}</span>
-            <button onClick={() => setOpenFile(null)} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
+            {!openFile.path.endsWith(".ipynb") && (
+              <button onClick={() => setEditor({ path: openFile.path, content: openFile.content })}
+                className="ml-auto inline-flex items-center gap-1 text-sm px-2 py-1 rounded hover:bg-secondary">
+                <Pencil className="h-4 w-4" /> Edit
+              </button>
+            )}
+            <button onClick={() => setOpenFile(null)} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
           </div>
           <div className="max-h-[28rem] overflow-auto">
             {openFile.path.endsWith(".ipynb")
@@ -142,6 +154,22 @@ export function FileBrowser({ owner, repo, onError }:
             </li>
           ))}
         </ul>
+      )}
+
+      {editor && (
+        <FileEditor
+          owner={owner} repo={repo} branch={ref}
+          initialPath={editor.path} initialContent={editor.content}
+          onClose={() => setEditor(null)}
+          onSaved={(savedPath) => {
+            setEditor(null);
+            loadTree();
+            // reopen the just-saved file to show the committed content
+            getFile(owner, repo, savedPath, ref)
+              .then((f) => setOpenFile({ path: f.path, content: f.content }))
+              .catch(() => {});
+          }}
+        />
       )}
     </div>
   );
