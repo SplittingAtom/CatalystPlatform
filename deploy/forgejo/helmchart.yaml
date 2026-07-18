@@ -77,6 +77,13 @@ spec:
           MINIO_USE_SSL: false
           # creds via FORGEJO__storage__* (deployment.env)
 
+        # Actions run logs do NOT inherit the global [storage] minio config
+        # (verified empirically) — route them explicitly so the BFF can read
+        # logs from the bucket (v15 has no log-retrieval API; see
+        # services/workspaces/spike/FINDINGS.md).
+        storage.actions_log:
+          STORAGE_TYPE: minio
+
         service:
           DISABLE_REGISTRATION: true
           REQUIRE_SIGNIN_VIEW: true
@@ -86,8 +93,9 @@ spec:
 
         repository:
           # Portal owns the collaboration surface; the forge keeps code,
-          # releases, and the PR engine only.
-          DEFAULT_REPO_UNITS: repo.code,repo.releases,repo.pulls
+          # releases, the PR engine, and Actions (the v1 jobs story —
+          # without repo.actions here new repos 404 on /actions endpoints).
+          DEFAULT_REPO_UNITS: repo.code,repo.releases,repo.pulls,repo.actions
           DISABLED_REPO_UNITS: repo.issues,repo.ext_issues,repo.wiki,repo.ext_wiki,repo.projects
 
         actions:
