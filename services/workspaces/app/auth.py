@@ -1,0 +1,49 @@
+import re
+from dataclasses import dataclass
+
+import jwt
+from fastapi import HTTPException, Request
+
+
+@dataclass(frozen=True)
+class CatalystUser:
+    sub: str
+    email: str
+    forgejo_username: str
+
+
+def forgejo_username_for(email: str) -> str:
+    """Derive the shadow Forgejo username for a Catalyst user.
+
+    Interim rule (email localpart, normalized) until the identity-sync
+    ticket lands the authoritative mapping table in Catalyst.
+    """
+    localpart = email.split("@", 1)[0].lower()
+    normalized = re.sub(r"[^a-z0-9-]", "-", localpart).strip("-")
+    if not normalized:
+        raise HTTPException(status_code=403, detail="cannot derive forge username")
+    return normalized
+
+
+def decode_token(token: str, secret: str) -> dict:
+    try:
+        return jwt.decode(token, secret, algorithms=["HS256"], audience="authenticated")
+    except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+        return jwt.decode(token, secret, algorithms=["HS256"], options={"verify_aud": False})
+
+
+def require_user(request: Request) -> CatalystUser:
+    """FastAPI dependency: validate the Catalyst (GoTrue) JWT."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="missing bearer token")
+    secret = request.app.state.settings.supabase_jwt_secret
+    try:
+        payload = decode_token(header.removeprefix("Bearer "), secret)
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="invalid or expired token")
+    sub = payload.get("sub")
+    email = payload.get("email", "")
+    if not sub or not email:
+        raise HTTPException(status_code=401, detail="token missing required claims")
+    return CatalystUser(sub=sub, email=email, forgejo_username=forgejo_username_for(email))

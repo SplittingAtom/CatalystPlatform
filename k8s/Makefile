@@ -99,6 +99,10 @@ build-ui: ## Build UI image (set SUPABASE_ANON_KEY env var; context = repo root 
 		--build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=$${SUPABASE_ANON_KEY} \
 		-f ui/Dockerfile -t $(REGISTRY)/catalyst/ui:$(TAG) .
 
+.PHONY: build-bff
+build-bff: ## Build Workspaces BFF image
+	cd $(ROOT) && docker build -t $(REGISTRY)/catalyst/workspaces-bff:$(TAG) ./services/workspaces
+
 .PHONY: build-flight
 build-flight: ## Build Rust Flight image
 	cd $(ROOT) && docker build -t $(REGISTRY)/catalyst/flight-rust:$(TAG) -f rust-flight/Dockerfile ./rust-flight

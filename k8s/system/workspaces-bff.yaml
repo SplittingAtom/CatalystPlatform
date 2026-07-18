@@ -1,0 +1,78 @@
+# Workspaces BFF — the only path between the Workspaces app and Forgejo.
+# Holds the Forgejo admin token (secret workspaces-bff-secrets, created
+# out-of-band) and impersonates Catalyst users per request via Sudo.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workspaces-bff
+  namespace: catalyst
+  labels:
+    app: workspaces-bff
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: workspaces-bff
+  template:
+    metadata:
+      labels:
+        app: workspaces-bff
+    spec:
+      containers:
+        - name: bff
+          image: localhost:30500/catalyst/workspaces-bff:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+          env:
+            - name: FORGEJO_URL
+              value: http://forgejo-http:3000
+            - name: VALKEY_URL
+              value: redis://valkey:6379/0
+            - name: SUPABASE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_JWT_SECRET
+            - name: FORGEJO_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: workspaces-bff-secrets
+                  key: FORGEJO_ADMIN_TOKEN
+            - name: FORGE_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: workspaces-bff-secrets
+                  key: FORGE_WEBHOOK_SECRET
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workspaces-bff
+  namespace: catalyst
+  labels:
+    app: workspaces-bff
+spec:
+  selector:
+    app: workspaces-bff
+  ports:
+    - port: 8000
+      targetPort: 8000

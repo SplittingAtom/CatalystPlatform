@@ -1,0 +1,79 @@
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from fastapi import HTTPException
+
+
+@dataclass
+class ForgejoResponse:
+    status_code: int
+    body: Any
+
+
+class ForgejoClient:
+    """Admin-token client that impersonates users per request via Sudo.
+
+    The admin token lives only here; nothing from this class is ever
+    serialized into API responses.
+    """
+
+    def __init__(self, base_url: str, admin_token: str):
+        self._base_url = base_url.rstrip("/")
+        self._admin_token = admin_token
+        self._http = httpx.AsyncClient(base_url=self._base_url, timeout=30)
+
+    async def aclose(self):
+        await self._http.aclose()
+
+    async def _request(self, method: str, path: str, sudo: str | None = None,
+                       params: dict | None = None) -> ForgejoResponse:
+        headers = {"Authorization": f"token {self._admin_token}"}
+        if sudo:
+            headers["Sudo"] = sudo
+        resp = await self._http.request(method, f"/api/v1{path}", headers=headers, params=params)
+        content_type = resp.headers.get("content-type", "")
+        body = resp.json() if content_type.startswith("application/json") else resp.text
+        return ForgejoResponse(status_code=resp.status_code, body=body)
+
+    async def _get_ok(self, path: str, sudo: str, params: dict | None = None) -> Any:
+        resp = await self._request("GET", path, sudo=sudo, params=params)
+        if resp.status_code == 404:
+            raise HTTPException(status_code=404, detail="not found")
+        if resp.status_code == 403:
+            raise HTTPException(status_code=403, detail="forbidden")
+        if resp.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"forge error {resp.status_code}")
+        return resp.body
+
+    async def list_orgs(self, sudo: str) -> Any:
+        return await self._get_ok("/user/orgs", sudo)
+
+    async def list_repos(self, org: str, sudo: str) -> Any:
+        return await self._get_ok(f"/orgs/{org}/repos", sudo)
+
+    async def resolve_ref(self, owner: str, repo: str, ref: str, sudo: str) -> str:
+        body = await self._get_ok(f"/repos/{owner}/{repo}/branches/{ref}", sudo)
+        sha = body.get("commit", {}).get("id")
+        if not sha:
+            raise HTTPException(status_code=404, detail="ref not found")
+        return sha
+
+    async def get_tree(self, owner: str, repo: str, sha: str, sudo: str,
+                       recursive: bool = True) -> Any:
+        params = {"recursive": "true"} if recursive else None
+        return await self._get_ok(f"/repos/{owner}/{repo}/git/trees/{sha}", sudo, params)
+
+    async def get_readme(self, owner: str, repo: str, ref: str, sudo: str) -> Any:
+        return await self._get_ok(f"/repos/{owner}/{repo}/contents/README.md", sudo, {"ref": ref})
+
+    async def get_raw(self, owner: str, repo: str, path: str, ref: str, sudo: str) -> Any:
+        return await self._get_ok(f"/repos/{owner}/{repo}/raw/{path}", sudo, {"ref": ref})
+
+    async def list_commits(self, owner: str, repo: str, sudo: str,
+                           page: int = 1, limit: int = 30) -> Any:
+        return await self._get_ok(f"/repos/{owner}/{repo}/commits", sudo,
+                                  {"page": page, "limit": limit})
+
+    async def get_commit_diff(self, owner: str, repo: str, sha: str, sudo: str) -> str:
+        return await self._get_ok(f"/repos/{owner}/{repo}/git/commits/{sha}.diff", sudo)
