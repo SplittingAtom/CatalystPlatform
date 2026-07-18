@@ -494,6 +494,8 @@ async def create_workspace(
             memory_mb=payload.memory_mb,
             storage_gb=payload.storage_gb,
             requested_slug=payload.slug,
+            project_clone_url=payload.project_clone_url,
+            project_git_token=payload.project_git_token,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

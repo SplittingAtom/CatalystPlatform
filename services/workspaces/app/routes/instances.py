@@ -63,7 +63,16 @@ async def provision_instance(owner: str, repo: str, request: Request,
         raise HTTPException(status_code=400, detail="container_id is required")
     label = re.sub(r"[^a-z0-9-]+", "-", str(body.get("label", "dev")).lower()).strip("-") or "dev"
     name = f"{_project_tag(owner, repo)}--{label}"
-    clone_url = f"{request.base_url.scheme}://git.atom.splittingatom.io/{owner}/{repo}.git"
+    clone_url = f"https://git.atom.splittingatom.io/{owner}/{repo}.git"
+    # Mint a managed per-user Forgejo token so the container can clone the
+    # (possibly private) Project repo at spin-up as the user.
+    git_token = ""
+    try:
+        await request.app.state.sync.ensure_user(user.email, user.email.split("@")[0], True)
+        minted = await request.app.state.sync.mint_managed_pat(user.forgejo_username)
+        git_token = minted.get("token", "")
+    except Exception:
+        git_token = ""
     payload = {
         "name": name,
         "runtime_id": container_id,
@@ -71,6 +80,7 @@ async def provision_instance(owner: str, repo: str, request: Request,
         "memory_mb": body.get("memory_mb"),
         "storage_gb": body.get("storage_gb", 5),
         "project_clone_url": clone_url,
+        "project_git_token": git_token or None,
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     resp = await _compute(request, "POST", "/workspaces", json=payload)

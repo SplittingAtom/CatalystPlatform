@@ -136,6 +136,8 @@ class ResolvedWorkspaceConfig:
     storage_gb: int
     runtime_version_id: Optional[UUID] = None
     runtime_version_number: Optional[int] = None
+    project_clone_url: Optional[str] = None
+    project_git_token: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +237,8 @@ class WorkspaceProvisioner:
         storage_gb: Optional[int],
         requested_slug: Optional[str],
         runtime_version_id: Optional[UUID] = None,
+        project_clone_url: Optional[str] = None,
+        project_git_token: Optional[str] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -318,6 +322,8 @@ class WorkspaceProvisioner:
             cpus=cpus if cpus is not None else self._settings.default_cpus,
             memory_mb=memory_mb if memory_mb is not None else self._settings.default_memory_mb,
             storage_gb=storage_gb if storage_gb is not None else self._settings.default_storage_gb,
+            project_clone_url=project_clone_url,
+            project_git_token=project_git_token,
         )
 
     def _build_pod_spec(
@@ -368,6 +374,33 @@ class WorkspaceProvisioner:
                 )
             )
             env_vars["PYTHONPATH"] = "/home/workspace/.packages"
+
+        # Clone the Project repo into the container root at spin-up
+        # (Codespaces model — working copy on the PV). Auth via a
+        # short-lived token embedded in the clone URL; the init container
+        # runs before the runtime so notebooks open on the cloned repo.
+        if cfg.project_clone_url:
+            url = cfg.project_clone_url
+            if cfg.project_git_token and url.startswith("https://"):
+                url = url.replace(
+                    "https://", f"https://oauth2:{cfg.project_git_token}@", 1)
+            # Clone to a temp dir then copy in (including .git) so a
+            # non-empty PV (Longhorn's lost+found) doesn't block the clone.
+            # Guarded on .git absence so resume never re-clones over work.
+            clone_cmd = (
+                "if [ ! -d /home/workspace/.git ]; then "
+                f"rm -rf /tmp/repo && git clone {url} /tmp/repo && "
+                "cp -a /tmp/repo/. /home/workspace/ && rm -rf /tmp/repo; "
+                "fi; chown -R 1000:1000 /home/workspace || true"
+            )
+            init_containers.append(
+                InitContainerSpec(
+                    name="clone-repo",
+                    image="alpine/git:latest",
+                    command=["sh", "-c", clone_cmd],
+                    volume_mounts=[("workspace-data", "/home/workspace")],
+                )
+            )
 
         return WorkspacePodSpec(
             slug=slug,
