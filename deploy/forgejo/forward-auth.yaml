@@ -1,0 +1,34 @@
+# Identity trust boundary for Forgejo hostnames (identity ADR).
+#
+# 1. strip-webauth removes any INBOUND X-WEBAUTH-* headers — Traefik's pod
+#    IP is inside Forgejo's REVERSE_PROXY_TRUSTED_PROXIES range, so an
+#    unstripped spoofed header would authenticate. Applied to EVERY Forgejo
+#    route (security-critical).
+# 2. forgejo-forward-auth calls the BFF, which validates the Catalyst
+#    (GoTrue) session cookie/bearer and answers with the identity headers
+#    that Traefik copies onto the upstream request. Applied to the
+#    operator UI hostname only — machine surfaces keep PAT/basic auth.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-webauth
+  namespace: catalyst
+spec:
+  headers:
+    customRequestHeaders:
+      X-WEBAUTH-USER: ""
+      X-WEBAUTH-EMAIL: ""
+      X-WEBAUTH-FULLNAME: ""
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: forgejo-forward-auth
+  namespace: catalyst
+spec:
+  forwardAuth:
+    address: http://workspaces-bff.catalyst.svc.cluster.local:8000/auth/forward
+    authResponseHeaders:
+      - X-WEBAUTH-USER
+      - X-WEBAUTH-EMAIL
+      - X-WEBAUTH-FULLNAME

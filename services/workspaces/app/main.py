@@ -14,12 +14,15 @@ from .cache import ShaCache
 from .config import Settings, settings_from_env
 from .events import ForgeEventBus
 from .forgejo import ForgejoClient
-from .routes import projects, sse, webhooks, workspaces
+from .identity_db import IdentityDB
+from .routes import identity, projects, sse, webhooks, workspaces
+from .sync import ForgeSync
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None, stream: Any | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, stream: Any | None = None,
+               identity_db: Any | None = None) -> FastAPI:
     settings = settings or settings_from_env()
 
     if stream is None:
@@ -28,9 +31,19 @@ def create_app(settings: Settings | None = None, stream: Any | None = None) -> F
 
     app = FastAPI(title="Catalyst Workspaces BFF", docs_url=None, redoc_url=None)
     app.state.settings = settings
-    app.state.forgejo = ForgejoClient(settings.forgejo_url, settings.forgejo_admin_token)
+    app.state.forgejo = ForgejoClient(
+        settings.forgejo_url, settings.forgejo_admin_token,
+        admin_user=settings.forgejo_admin_user,
+        admin_password=settings.forgejo_admin_password,
+    )
     app.state.cache = ShaCache(settings.cache_max_entries)
     app.state.events = ForgeEventBus(stream, settings.events_stream, settings.events_maxlen)
+    app.state.identity = identity_db or IdentityDB(settings.app_db_dsn)
+    app.state.sync = ForgeSync(
+        app.state.forgejo, app.state.identity,
+        pat_prefix=settings.managed_pat_prefix,
+        pat_max_age_days=settings.managed_pat_max_age_days,
+    )
 
     @app.get("/healthz")
     async def healthz():
@@ -41,6 +54,24 @@ def create_app(settings: Settings | None = None, stream: Any | None = None) -> F
     app.include_router(projects.router)
     app.include_router(webhooks.router)
     app.include_router(sse.router)
+    app.include_router(identity.router)
+
+    @app.on_event("startup")
+    async def start_reconcile_loop():
+        if not settings.app_db_dsn:
+            return
+        import asyncio
+
+        async def loop():
+            while True:
+                await asyncio.sleep(24 * 3600)
+                try:
+                    stats = await app.state.sync.reconcile()
+                    logger.info("nightly identity reconcile: %s", stats)
+                except Exception as e:
+                    logger.warning("nightly reconcile failed: %s", e)
+
+        app.state._reconcile_task = asyncio.create_task(loop())
 
     @app.on_event("shutdown")
     async def shutdown():

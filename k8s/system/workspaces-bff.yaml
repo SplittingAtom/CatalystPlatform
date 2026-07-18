@@ -44,6 +44,32 @@ spec:
                 secretKeyRef:
                   name: workspaces-bff-secrets
                   key: FORGE_WEBHOOK_SECRET
+            # Basic-auth admin credential — PAT minting rejects token auth
+            # (spike/FINDINGS.md §3)
+            - name: FORGEJO_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: forgejo-admin
+                  key: username
+            - name: FORGEJO_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: forgejo-admin
+                  key: password
+            # Read-only identity source for the sync/reconcile job
+            - name: APP_DB_HOST
+              value: supabase-db
+            - name: APP_DB_PORT
+              value: "5432"
+            - name: APP_DB_DATABASE
+              value: supabase
+            - name: APP_DB_USER
+              value: supabase
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: SUPABASE_DB_PASSWORD
           readinessProbe:
             httpGet:
               path: /healthz

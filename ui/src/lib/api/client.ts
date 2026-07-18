@@ -20,9 +20,33 @@ let refreshInProgress: Promise<string | null> | null = null;
 /**
  * Set the global auth token for API requests.
  * Called by AuthProvider when the session changes.
+ *
+ * Also mirrors the token into a domain-wide cookie so sibling apps
+ * (Workspaces portal, git-admin forward-auth) share the Catalyst session
+ * (SSO via the shared .atom.splittingatom.io cookie domain — identity ADR).
  */
 export function setAuthToken(token: string | null) {
   globalAuthToken = token;
+  syncSessionCookie(token);
+}
+
+const SESSION_COOKIE = "catalyst_token";
+
+function syncSessionCookie(token: string | null) {
+  if (typeof document === "undefined") return;
+  const host = window.location.hostname;
+  const parts = host.split(".");
+  // app.example.com -> .example.com; bare hosts (localhost, IPs) get no Domain
+  const domain = parts.length > 2 && !/^\d+\.\d+\.\d+\.\d+$/.test(host)
+    ? `; Domain=.${parts.slice(-3).join(".")}`
+    : "";
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  if (token) {
+    document.cookie =
+      `${SESSION_COOKIE}=${token}; Path=/${domain}${secure}; SameSite=Lax; Max-Age=86400`;
+  } else {
+    document.cookie = `${SESSION_COOKIE}=; Path=/${domain}; Max-Age=0`;
+  }
 }
 
 /**

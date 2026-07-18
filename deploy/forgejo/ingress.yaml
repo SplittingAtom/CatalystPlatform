@@ -20,6 +20,8 @@ spec:
       match: >-
         Host(`git.atom.splittingatom.io`) &&
         (PathPrefix(`/v2`) || PathPrefix(`/api/packages`) || PathRegexp(`^/[^/]+/[^/]+\.git(/.*)?$`))
+      middlewares:
+        - name: strip-webauth
       services:
         - name: forgejo-http
           port: 3000
@@ -37,6 +39,9 @@ spec:
   routes:
     - kind: Rule
       match: Host(`git-admin.atom.splittingatom.io`)
+      middlewares:
+        - name: strip-webauth        # order matters: strip BEFORE forward-auth
+        - name: forgejo-forward-auth
       services:
         - name: forgejo-http
           port: 3000

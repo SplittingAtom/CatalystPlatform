@@ -84,9 +84,25 @@ spec:
         storage.actions_log:
           STORAGE_TYPE: minio
 
+        # Reverse-proxy (header) authentication for the operator hostname:
+        # Traefik forward-auth validates the Catalyst session (BFF
+        # /auth/forward) and injects X-WEBAUTH-*; inbound copies are
+        # stripped by the strip-webauth middleware on EVERY route (the
+        # trusted-proxies range covers all pod IPs, so stripping is the
+        # security boundary — see forward-auth.yaml).
+        security:
+          REVERSE_PROXY_AUTHENTICATION_USER: X-WEBAUTH-USER
+          REVERSE_PROXY_AUTHENTICATION_EMAIL: X-WEBAUTH-EMAIL
+          REVERSE_PROXY_AUTHENTICATION_FULL_NAME: X-WEBAUTH-FULLNAME
+          REVERSE_PROXY_TRUSTED_PROXIES: 10.42.0.0/16
+
         service:
           DISABLE_REGISTRATION: true
           REQUIRE_SIGNIN_VIEW: true
+          ENABLE_REVERSE_PROXY_AUTHENTICATION: true
+          ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: true
+          ENABLE_REVERSE_PROXY_EMAIL: true
+          ENABLE_REVERSE_PROXY_FULL_NAME: true
           # ENABLE_PASSWORD_SIGNIN_FORM stays true (default) until the
           # identity ticket lands Traefik forward-auth — turning it off now
           # would lock operators out of the admin UI entirely.

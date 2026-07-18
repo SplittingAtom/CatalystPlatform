@@ -18,9 +18,14 @@ class ForgejoClient:
     serialized into API responses.
     """
 
-    def __init__(self, base_url: str, admin_token: str):
+    def __init__(self, base_url: str, admin_token: str,
+                 admin_user: str = "", admin_password: str = ""):
         self._base_url = base_url.rstrip("/")
         self._admin_token = admin_token
+        # Basic-auth credential: ONLY for endpoints that reject token auth
+        # (PAT minting — spike/FINDINGS.md §3). Never serialized.
+        self._admin_user = admin_user
+        self._admin_password = admin_password
         self._http = httpx.AsyncClient(base_url=self._base_url, timeout=30)
 
     async def aclose(self):
@@ -77,3 +82,35 @@ class ForgejoClient:
 
     async def get_commit_diff(self, owner: str, repo: str, sha: str, sudo: str) -> str:
         return await self._get_ok(f"/repos/{owner}/{repo}/git/commits/{sha}.diff", sudo)
+
+
+    # ── Admin / sync surface (no Sudo — acts as the admin) ──────────────
+
+    async def admin(self, method: str, path: str, json: dict | None = None,
+                    params: dict | None = None) -> ForgejoResponse:
+        headers = {"Authorization": f"token {self._admin_token}"}
+        resp = await self._http.request(method, f"/api/v1{path}", headers=headers,
+                                        params=params, json=json)
+        content_type = resp.headers.get("content-type", "")
+        body = resp.json() if content_type.startswith("application/json") else resp.text
+        return ForgejoResponse(status_code=resp.status_code, body=body)
+
+    async def admin_basic(self, method: str, path: str,
+                          json: dict | None = None) -> ForgejoResponse:
+        """Basic-auth admin request — required for token management."""
+        resp = await self._http.request(
+            method, f"/api/v1{path}",
+            auth=(self._admin_user, self._admin_password), json=json,
+        )
+        content_type = resp.headers.get("content-type", "")
+        body = resp.json() if content_type.startswith("application/json") else resp.text
+        return ForgejoResponse(status_code=resp.status_code, body=body)
+
+    async def sudo(self, method: str, path: str, sudo: str,
+                   json: dict | None = None, params: dict | None = None) -> ForgejoResponse:
+        headers = {"Authorization": f"token {self._admin_token}", "Sudo": sudo}
+        resp = await self._http.request(method, f"/api/v1{path}", headers=headers,
+                                        params=params, json=json)
+        content_type = resp.headers.get("content-type", "")
+        body = resp.json() if content_type.startswith("application/json") else resp.text
+        return ForgejoResponse(status_code=resp.status_code, body=body)

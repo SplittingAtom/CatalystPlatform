@@ -12,16 +12,28 @@ class CatalystUser:
     forgejo_username: str
 
 
+# Forgejo rejects these as usernames; shadow users get a suffix instead.
+_RESERVED_FORGE_NAMES = {
+    "admin", "api", "assets", "attachments", "avatar", "avatars", "captcha",
+    "devtest", "explore", "ghost", "issues", "login", "manifest.json",
+    "metrics", "milestones", "new", "notifications", "org", "pulls", "repo",
+    "repo-avatars", "robots.txt", "search", "ssh_info", "swagger.v1.json",
+    "user", "v2",
+}
+
+
 def forgejo_username_for(email: str) -> str:
     """Derive the shadow Forgejo username for a Catalyst user.
 
-    Interim rule (email localpart, normalized) until the identity-sync
-    ticket lands the authoritative mapping table in Catalyst.
+    Interim rule (email localpart, normalized, reserved names suffixed)
+    until the identity-sync mapping table lands in Catalyst.
     """
     localpart = email.split("@", 1)[0].lower()
     normalized = re.sub(r"[^a-z0-9-]", "-", localpart).strip("-")
     if not normalized:
         raise HTTPException(status_code=403, detail="cannot derive forge username")
+    if normalized in _RESERVED_FORGE_NAMES:
+        normalized = f"{normalized}-cat"
     return normalized
 
 

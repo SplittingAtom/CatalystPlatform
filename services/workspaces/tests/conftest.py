@@ -22,6 +22,15 @@ class FakeForgejoAPI:
     def __init__(self):
         self.calls = []
         self.tree_serves = 0
+        self.admin_calls = []
+        self.basic_calls = []
+        self.sudo_calls = []
+        self.shadow_users = {}   # username -> {"active": bool, "prohibit_login": bool}
+        self.orgs = []
+        self.teams = []
+        self.keys = []
+        self.tokens = {}         # username -> list of {"id","name"}
+        self._token_seq = 0
 
     async def handle(self, method, path, sudo, params):
         self.calls.append((method, path, sudo))
@@ -129,3 +138,104 @@ def sign_webhook(body: bytes, secret: str = WEBHOOK_SECRET) -> str:
 
 def webhook_body(**extra):
     return json.dumps({"repository": {"full_name": "alice/proj1"}, **extra}).encode()
+
+
+class _Resp:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.body = body
+
+
+async def _fake_admin(fake, method, path, json=None, params=None):
+    fake.admin_calls.append((method, path))
+    parts = path.strip("/").split("/")
+    if method == "GET" and parts[0] == "users" and len(parts) == 2:
+        u = fake.shadow_users.get(parts[1])
+        if u is None:
+            return _Resp(404, {"message": "no user"})
+        return _Resp(200, {"active": u["active"], "prohibit_login": u["prohibit_login"]})
+    if method == "POST" and path == "/admin/users":
+        fake.shadow_users[json["username"]] = {"active": True, "prohibit_login": False}
+        return _Resp(201, {"username": json["username"]})
+    if method == "PATCH" and parts[:2] == ["admin", "users"]:
+        u = fake.shadow_users.setdefault(parts[2], {"active": True, "prohibit_login": False})
+        u["active"] = json["active"]; u["prohibit_login"] = json["prohibit_login"]
+        return _Resp(200, {})
+    if method == "POST" and parts[:2] == ["admin", "users"] and parts[-1] == "keys":
+        fake.keys.append((parts[2], json["title"]))
+        return _Resp(201, {"id": len(fake.keys)})
+    return _Resp(404, {"message": f"unhandled admin {path}"})
+
+
+async def _fake_basic(fake, method, path, json=None):
+    fake.basic_calls.append((method, path))
+    parts = path.strip("/").split("/")
+    if method == "POST" and parts[0] == "users" and parts[-1] == "tokens":
+        fake._token_seq += 1
+        tok = {"id": fake._token_seq, "name": json["name"]}
+        fake.tokens.setdefault(parts[1], []).append(tok)
+        return _Resp(201, {"sha1": f"fjt_{fake._token_seq}", **tok})
+    if method == "GET" and parts[0] == "users" and parts[-1] == "tokens":
+        return _Resp(200, fake.tokens.get(parts[1], []))
+    if method == "DELETE" and parts[0] == "users" and parts[2] == "tokens":
+        toks = fake.tokens.get(parts[1], [])
+        fake.tokens[parts[1]] = [t for t in toks if str(t["id"]) != parts[3]]
+        return _Resp(204, {})
+    return _Resp(404, {"message": f"unhandled basic {path}"})
+
+
+async def _fake_sudo(fake, method, path, sudo, json=None, params=None):
+    fake.sudo_calls.append((method, path, sudo))
+    if method == "POST" and path == "/orgs":
+        if json["username"] in fake.orgs:
+            return _Resp(422, {"message": "taken"})
+        fake.orgs.append(json["username"])
+        return _Resp(201, {"username": json["username"]})
+    if method == "POST" and path.endswith("/teams"):
+        fake.teams.append((path.split("/")[2], json["name"], sudo))
+        return _Resp(201, {"name": json["name"]})
+    return _Resp(404, {"message": f"unhandled sudo {path}"})
+
+
+class FakeIdentityDB:
+    def __init__(self, users):
+        self.users = users
+
+    async def list_users(self):
+        return self.users
+
+    async def get_user_by_email(self, email):
+        return next((u for u in self.users if u.email.lower() == email.lower()), None)
+
+
+@pytest.fixture
+def fake_identity_users():
+    from app.identity_db import IdentityUser
+    return [
+        IdentityUser(id="u1", email="alice@example.com", display_name="Alice",
+                     is_active=True, is_super_admin=True),
+        IdentityUser(id="u2", email="mallory@example.com", display_name="Mallory",
+                     is_active=False, is_super_admin=False),
+    ]
+
+
+@pytest.fixture
+def identity_app(settings, fake_forgejo, fake_stream, fake_identity_users, monkeypatch):
+    from app import forgejo
+    from app.main import create_app
+
+    application = create_app(settings=settings, stream=fake_stream,
+                             identity_db=FakeIdentityDB(fake_identity_users))
+
+    async def fake_request(self, method, path, sudo=None, params=None, **kwargs):
+        status, body = await fake_forgejo.handle(method, path, sudo, params)
+        return forgejo.ForgejoResponse(status_code=status, body=body)
+
+    monkeypatch.setattr(forgejo.ForgejoClient, "_request", fake_request)
+    monkeypatch.setattr(forgejo.ForgejoClient, "admin",
+                        lambda self, m, p, json=None, params=None: _fake_admin(fake_forgejo, m, p, json, params))
+    monkeypatch.setattr(forgejo.ForgejoClient, "admin_basic",
+                        lambda self, m, p, json=None: _fake_basic(fake_forgejo, m, p, json))
+    monkeypatch.setattr(forgejo.ForgejoClient, "sudo",
+                        lambda self, m, p, sudo, json=None, params=None: _fake_sudo(fake_forgejo, m, p, sudo, json, params))
+    return application

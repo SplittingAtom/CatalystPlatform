@@ -1,0 +1,102 @@
+"""Identity routes: Traefik forward-auth + credential provisioning + sync.
+
+/auth/forward is the trust boundary for the operator UI hostname: Traefik
+strips inbound X-WEBAUTH-* headers, calls this endpoint, and copies the
+response headers onto the upstream request. Forgejo (reverse-proxy auth
+mode, auto-registration on) creates/logs in the shadow user.
+"""
+
+import logging
+
+import jwt as pyjwt
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from ..auth import CatalystUser, decode_token, forgejo_username_for, require_user
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+@router.get("/auth/forward")
+async def forward_auth(request: Request):
+    """Validate the Catalyst session for Traefik forwardAuth.
+
+    Accepts the GoTrue JWT from the shared-domain cookie (browser SSO) or
+    an Authorization bearer (curl / automation). 401 keeps Forgejo
+    anonymous — never authenticates on inbound X-WEBAUTH-* headers, which
+    Traefik strips before this point anyway.
+    """
+    settings = request.app.state.settings
+    token = ""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.removeprefix("Bearer ")
+    if not token:
+        token = request.cookies.get(settings.auth_cookie_name, "")
+    if not token:
+        raise HTTPException(status_code=401, detail="no catalyst session")
+    try:
+        payload = decode_token(token, settings.supabase_jwt_secret)
+    except pyjwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    email = payload.get("email", "")
+    if not payload.get("sub") or not email:
+        raise HTTPException(status_code=401, detail="token missing claims")
+
+    name = (payload.get("user_metadata") or {}).get("display_name") or email.split("@")[0]
+    return Response(status_code=200, headers={
+        "X-WEBAUTH-USER": forgejo_username_for(email),
+        "X-WEBAUTH-EMAIL": email,
+        "X-WEBAUTH-FULLNAME": name,
+    })
+
+
+class WorkspaceCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9-]*$")
+
+
+@router.post("/workspaces", status_code=201)
+async def create_workspace(payload: WorkspaceCreate, request: Request,
+                           user: CatalystUser = Depends(require_user)):
+    """Create a Workspace = Forgejo org (creator becomes Owner; base teams
+    provisioned per the v1 GBAC mapping)."""
+    sync = request.app.state.sync
+    await sync.ensure_user(user.email, user.email.split("@")[0], True)
+    return await sync.ensure_workspace_org(payload.name, user.forgejo_username)
+
+
+class SshKeyCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=100)
+    key: str = Field(..., min_length=32)
+
+
+@router.post("/me/ssh-keys", status_code=201)
+async def add_my_ssh_key(payload: SshKeyCreate, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    sync = request.app.state.sync
+    await sync.ensure_user(user.email, user.email.split("@")[0], True)
+    return await sync.add_ssh_key(user.forgejo_username, payload.title, payload.key)
+
+
+@router.post("/me/tokens", status_code=201)
+async def mint_my_token(request: Request, user: CatalystUser = Depends(require_user)):
+    """Mint a managed Forgejo PAT (shown once; rotated after 30 days)."""
+    sync = request.app.state.sync
+    await sync.ensure_user(user.email, user.email.split("@")[0], True)
+    return await sync.mint_managed_pat(user.forgejo_username)
+
+
+@router.get("/me/tokens")
+async def list_my_tokens(request: Request, user: CatalystUser = Depends(require_user)):
+    return await request.app.state.sync.list_managed_pats(user.forgejo_username)
+
+
+@router.post("/sync/reconcile")
+async def reconcile(request: Request, user: CatalystUser = Depends(require_user)):
+    """Drift repair (nightly job runs this too). Super-admin only."""
+    identity = request.app.state.identity
+    record = await identity.get_user_by_email(user.email)
+    if record is None or not record.is_super_admin:
+        raise HTTPException(status_code=403, detail="super admin required")
+    return await request.app.state.sync.reconcile()
