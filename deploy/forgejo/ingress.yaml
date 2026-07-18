@@ -1,0 +1,44 @@
+# Forgejo routing — the web UI is NEVER exposed on user-facing hostnames.
+#
+# git.atom.splittingatom.io exposes ONLY the machine surfaces:
+#   /v2/**                      container registry (docker login/push/pull)
+#   /api/packages/**            package registries (pip, npm, ...)
+#   /{owner}/{repo}.git/**      git smart-HTTP + LFS (clone URLs include .git)
+#
+# git-admin.atom.splittingatom.io is the operator-only full UI (unlinked,
+# password sign-in; flips to forward-auth with the identity ticket).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: forgejo-git-external
+  namespace: catalyst
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: >-
+        Host(`git.atom.splittingatom.io`) &&
+        (PathPrefix(`/v2`) || PathPrefix(`/api/packages`) || PathRegexp(`^/[^/]+/[^/]+\.git(/.*)?$`))
+      services:
+        - name: forgejo-http
+          port: 3000
+  tls:
+    secretName: wildcard-atom-tls
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: forgejo-admin
+  namespace: catalyst
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`git-admin.atom.splittingatom.io`)
+      services:
+        - name: forgejo-http
+          port: 3000
+  tls:
+    secretName: wildcard-atom-tls

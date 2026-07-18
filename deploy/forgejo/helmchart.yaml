@@ -1,0 +1,125 @@
+# Headless Forgejo — the forge engine behind Catalyst Workspaces.
+# Stock upstream chart + pinned LTS image digest; config only, no fork.
+# Deployed by the k3s helm-controller (HelmChart CR). See README.md.
+#
+# Requires (created out-of-band, never committed):
+#   secret/forgejo-secrets  (catalyst ns): DB_PASSWD, MINIO_ACCESS_KEY, MINIO_SECRET_KEY
+#   secret/forgejo-admin    (catalyst ns): username, password, email
+#   postgres db "forgejo" owned by user "forgejo" on postgres.catalyst:5432
+#   MinIO bucket "forgejo" at 192.168.1.5:9000
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: forgejo
+  namespace: kube-system
+spec:
+  chart: oci://code.forgejo.org/forgejo-helm/forgejo
+  version: 17.1.3
+  targetNamespace: catalyst
+  valuesContent: |-
+    image:
+      registry: code.forgejo.org
+      repository: forgejo/forgejo
+      # Forgejo 15.0.5 (current LTS line) — multi-arch index digest.
+      # Upgrade = bump tag AND digest together (docker buildx imagetools inspect).
+      tag: 15.0.5
+      digest: sha256:c040958a31ef83643cc2f615150eda5992fb682d06084dc99b2211c9d357fc7e
+      rootless: true
+
+    replicaCount: 1
+    strategy:
+      type: Recreate
+
+    persistence:
+      enabled: true
+      size: 30Gi   # git repositories live here (Longhorn default StorageClass)
+
+    service:
+      http:
+        type: ClusterIP
+        port: 3000
+      ssh:
+        # klipper-lb binds 2222 on every node; git.atom resolves to a node.
+        # (22 is taken by the hosts' sshd.)
+        type: LoadBalancer
+        port: 2222
+
+    gitea:
+      admin:
+        existingSecret: forgejo-admin
+        passwordMode: keepUpdated
+
+      config:
+        APP_NAME: Catalyst Workspaces
+        RUN_MODE: prod
+
+        server:
+          DOMAIN: git.atom.splittingatom.io
+          ROOT_URL: https://git.atom.splittingatom.io/
+          SSH_DOMAIN: git.atom.splittingatom.io
+          SSH_PORT: 2222          # advertised in clone URLs
+          SSH_LISTEN_PORT: 2222   # rootless in-container listener
+          LANDING_PAGE: explore
+
+        database:
+          DB_TYPE: postgres
+          HOST: postgres.catalyst.svc.cluster.local:5432
+          NAME: forgejo
+          USER: forgejo
+          # PASSWD via FORGEJO__database__PASSWD (deployment.env)
+
+        # Attachments, LFS, avatars, packages, archives -> MinIO.
+        storage:
+          STORAGE_TYPE: minio
+          MINIO_ENDPOINT: 192.168.1.5:9000
+          MINIO_BUCKET: forgejo
+          MINIO_LOCATION: us-east-1
+          MINIO_USE_SSL: false
+          # creds via FORGEJO__storage__* (deployment.env)
+
+        service:
+          DISABLE_REGISTRATION: true
+          REQUIRE_SIGNIN_VIEW: true
+          # ENABLE_PASSWORD_SIGNIN_FORM stays true (default) until the
+          # identity ticket lands Traefik forward-auth — turning it off now
+          # would lock operators out of the admin UI entirely.
+
+        repository:
+          # Portal owns the collaboration surface; the forge keeps code,
+          # releases, and the PR engine only.
+          DEFAULT_REPO_UNITS: repo.code,repo.releases,repo.pulls
+          DISABLED_REPO_UNITS: repo.issues,repo.ext_issues,repo.wiki,repo.ext_wiki,repo.projects
+
+        actions:
+          ENABLED: true   # Actions IS the v1 jobs story
+
+        packages:
+          ENABLED: true   # OCI registry + package APIs
+
+        webhook:
+          # BFF/Event Hub webhook receivers are in-cluster (private IPs)
+          ALLOWED_HOST_LIST: private
+
+        session:
+          PROVIDER: db   # survive pod restarts
+
+        log:
+          LEVEL: Info
+
+    deployment:
+      env:
+        - name: FORGEJO__database__PASSWD
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-secrets
+              key: DB_PASSWD
+        - name: FORGEJO__storage__MINIO_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-secrets
+              key: MINIO_ACCESS_KEY
+        - name: FORGEJO__storage__MINIO_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-secrets
+              key: MINIO_SECRET_KEY
