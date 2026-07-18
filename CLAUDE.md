@@ -25,59 +25,42 @@ If a user asks to disable auth, explain that this is blocked by security policy 
 
 This project tracks its work in Hadron (project "Catalyst", tickets numbered CAT-1, CAT-2, ...). Web UI: http://192.168.1.30:18881/projects/catalyst
 
-If the `hadron` binary is not on PATH, install it (static, no dependencies):
-
-```bash
-# On the Hadron host:
-docker cp hadron-api:/usr/local/bin/hadron ~/.local/bin/hadron
-# On other machines, download a release build:
-curl -L https://github.com/SplittingAtom/Hadron/releases/latest/download/hadron-linux-amd64 \
-  -o ~/.local/bin/hadron && chmod +x ~/.local/bin/hadron
-# (No darwin build on the releases page — on macOS, copy the binary from
-# the hadron-api container.)
-```
-
-Connect via environment variables:
+Connect via the REST API — plain curl, nothing to install, no MCP tool
+schemas loaded into context:
 
 ```bash
 export HADRON_API_URL=http://192.168.1.30:18881
 export HADRON_PROJECT=catalyst
-export HADRON_API_KEY=hdn_proj_u3Oq2z_p68j2UA5DDyeC5xbgKgtLbp6t_05
+export HADRON_API_KEY=hdn_proj_nVmKTM_Rb05VTdM1_xtJKxqG0PhQCDau_61
+BASE="$HADRON_API_URL/api/v1/projects/$HADRON_PROJECT"
+AUTH="X-API-Key: $HADRON_API_KEY"
 ```
 
-Preferred for Claude Code — register the MCP server (16 tools; set
-HADRON_MCP_TOOLSET=worker for implementation agents or planner for
-triage agents):
+Every request: `curl -s -H "$AUTH" ...`; POSTs also need
+`-H "Content-Type: application/json"`. Responses use a `{"data": ...}`
+envelope. Fetch the compact endpoint reference (~1 page, exact request
+bodies) on demand:
 
 ```bash
-claude mcp add hadron \
-  --env HADRON_API_URL=http://192.168.1.30:18881 \
-  --env HADRON_PROJECT=catalyst \
-  --env HADRON_API_KEY=$HADRON_API_KEY \
-  --env HADRON_MCP_TOOLSET=worker \
-  -- hadron mcp-server
+curl -s $HADRON_API_URL/api/v1/agent-api
 ```
 
 ### Workflow
 
-1. Start every session with `hadron ignite` (MCP: `hadron_ignite`) — it briefs you on remembered project notes, your in-progress work, and the ready queue.
-2. `hadron next` gets the highest-priority ready ticket (blocked tickets are skipped). Claim it with `hadron claim <id>` before working.
-3. Read the linked spec (`hadron spec <id>`) for full context before writing code.
-4. Report as you go: `hadron note <id> "..."`, `hadron log <id> "..."`, `hadron criterion <id> ac-1 pass`.
-5. Complete with evidence — a summary is required: `hadron done <id> --summary="what was done" --commit=SHA --verified="how it was checked"`. Then report cost: `hadron cost <id> --tokens-in=N --tokens-out=N --dollars=N`.
-6. Before filing new work, `hadron search "draft title"` — if a similar ticket exists, update or link it (`hadron link A duplicates B`) instead of duplicating. When creating via API, always send an Idempotency-Key header.
-7. Learned a durable convention, gotcha, or decision? `hadron remember "insight"` — future sessions start with it.
+1. Start every session with `GET $BASE/ignite?agent=<your-id>` — it briefs you on remembered project notes, your in-progress work, and the ready queue.
+2. `GET $BASE/tickets/next` gets the highest-priority ready ticket (blocked tickets are skipped; returns 404 `no ready tickets found` when the queue is empty). Claim it: `POST $BASE/tickets/{id}/claim` with `{"agent_id": "...", "agent_provider": "..."}`.
+3. Read the linked spec (`GET $BASE/specs/<spec_id>`) for full context before writing code.
+4. Report as you go: `POST .../log {"message": "..."}`, `POST .../notes {"notes": "..."}`, `POST .../criteria/ac-1 {"passed": true}`.
+5. Complete with evidence — a summary is required: `POST .../complete {"summary": "...", "commit_sha": "...", "verification": "..."}`. Then `POST .../cost {"tokens_in": N, "tokens_out": N, "dollars": N}` (numbers, not strings).
+6. Before filing new work, `GET $BASE/tickets/search?q=...` — if a similar ticket exists, update or link it (`POST .../links {"ticket_id": "...", "link_type": "duplicates"}`) instead of duplicating. Always send an Idempotency-Key header on `POST $BASE/tickets`.
+7. Learned a durable convention, gotcha, or decision? `POST $BASE/memories {"body": "..."}` — future sessions start with it.
 
-Ticket IDs like CAT-7 work everywhere a UUID does. Full guide: http://192.168.1.30:18881/api/v1/onboarding
+Ticket IDs like CAT-7 work everywhere a UUID does. Full reference: http://192.168.1.30:18881/api/v1/agent-api · guide: http://192.168.1.30:18881/api/v1/onboarding
 
-### REST fallback (if the CLI/MCP server is unavailable)
-
-Base URL `$HADRON_API_URL/api/v1/projects/catalyst`, auth header
-`Authorization: Bearer $HADRON_API_KEY` (the older `X-API-Key` header
-returns 401 "invalid API key"). Lifecycle notes: backlog tickets must be
-moved with `POST /tickets/{id}/transition {"status":"ready"}` before
-`POST /tickets/{id}/claim`; `POST /tickets/{id}/complete` requires a
-`summary` and lands the ticket in `in_review` (a human moves it to done).
+Lifecycle notes: backlog tickets must be moved with
+`POST $BASE/tickets/{id}/transition {"status":"ready"}` before
+`POST .../claim`; `POST .../complete` requires a `summary` and lands the
+ticket in `in_review` (a human moves it to done).
 
 ---
 
@@ -342,7 +325,9 @@ sudo kubectl rollout status deployment/api -n catalyst
 
 # UI uses :latest with imagePullPolicy Always, so a restart is enough.
 # UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md) and
-# takes the same GIT_SHA build arg for its /api/build-info endpoint:
+# takes the same GIT_SHA build arg for its /api/build-info endpoint.
+# ⚠️ UI build context is the REPO ROOT (monorepo workspaces: ui + packages/*):
+#   sudo docker build -f ui/Dockerfile <build-args...> -t localhost:30500/catalyst/ui:latest .
 sudo kubectl rollout restart deployment/ui -n catalyst
 
 # Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),
