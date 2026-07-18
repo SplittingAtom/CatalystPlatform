@@ -65,7 +65,7 @@ export const getInstances = (owner: string, repo: string) =>
   bff<Instance[]>(`${P(owner, repo)}/instances`);
 export const provisionInstance = (
   owner: string, repo: string,
-  body: { container_id: string; label?: string; storage_gb?: number },
+  body: { container_id: string; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number },
 ) => bff<Instance>(`${P(owner, repo)}/instances`, { method: "POST", body: JSON.stringify(body) });
 export const hibernateInstance = (owner: string, repo: string, id: string) =>
   bff<Instance>(`${P(owner, repo)}/instances/${id}/hibernate`, { method: "POST", body: "{}" });

@@ -23,6 +23,8 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [instances, setInstances] = useState<Instance[] | null>(null);
   const [containerId, setContainerId] = useState("");
   const [storageGb, setStorageGb] = useState(5);
+  const [cpus, setCpus] = useState(1);
+  const [memoryMb, setMemoryMb] = useState(2048);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -47,7 +49,9 @@ export function ProvisioningPanel({ owner, repo, onError }:
     if (!containerId) return;
     setBusy(true);
     try {
-      await provisionInstance(owner, repo, { container_id: containerId, storage_gb: storageGb });
+      await provisionInstance(owner, repo, {
+        container_id: containerId, storage_gb: storageGb, cpus, memory_mb: memoryMb,
+      });
       load();
     } catch (e) { onError((e as Error).message); } finally { setBusy(false); }
   };
@@ -71,7 +75,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   };
 
   return (
-    <div className="rounded-lg border bg-card p-4">
+    <div className="glow-hover rounded-lg border bg-card p-4">
       <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
         <Cpu className="h-5 w-5 text-primary" /> Compute
       </h2>
@@ -82,6 +86,21 @@ export function ProvisioningPanel({ owner, repo, onError }:
           <select value={containerId} onChange={(e) => setContainerId(e.target.value)}
             className="rounded-md border bg-background px-3 py-1.5 text-sm min-w-48">
             {containers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">
+          <span className="block text-muted-foreground mb-1">CPU (vCPU)</span>
+          <select value={cpus} onChange={(e) => setCpus(Number(e.target.value))}
+            className="rounded-md border bg-background px-3 py-1.5 text-sm w-24">
+            {[0.5, 1, 2, 4, 8].map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">
+          <span className="block text-muted-foreground mb-1">RAM</span>
+          <select value={memoryMb} onChange={(e) => setMemoryMb(Number(e.target.value))}
+            className="rounded-md border bg-background px-3 py-1.5 text-sm w-28">
+            {[[1024, "1 GiB"], [2048, "2 GiB"], [4096, "4 GiB"], [8192, "8 GiB"], [16384, "16 GiB"]].map(
+              ([v, label]) => <option key={v} value={v}>{label}</option>)}
           </select>
         </label>
         <label className="text-sm">
@@ -110,6 +129,11 @@ export function ProvisioningPanel({ owner, repo, onError }:
                 <span className="font-medium">{i.name}</span>
                 <span className="text-xs text-muted-foreground">{i.status}</span>
                 <span className="text-xs text-muted-foreground">{i.container}</span>
+                {(i.cpus || i.memory_mb) && (
+                  <span className="text-xs text-muted-foreground">
+                    {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
+                  </span>
+                )}
                 <div className="ml-auto flex items-center gap-1">
                   {i.status === "ready" && (
                     <button onClick={() => connect(i.id)} title="Connect"

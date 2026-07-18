@@ -44,6 +44,27 @@ from models.compute import (
 
 logger = logging.getLogger(__name__)
 
+def _parse_cpu(value: str) -> float:
+    """Parse a k8s CPU quantity ("16", "500m") to vCPU cores."""
+    try:
+        v = str(value).strip()
+        return float(v[:-1]) / 1000.0 if v.endswith("m") else float(v)
+    except (ValueError, AttributeError):
+        return 0.0
+
+
+def _parse_memory_mib(value: str) -> int:
+    """Parse a k8s memory quantity ("32Gi", "512Mi") to MiB."""
+    try:
+        v = str(value).strip()
+        for suffix, factor in (("Gi", 1024), ("Mi", 1), ("G", 1000), ("M", 1)):
+            if v.endswith(suffix):
+                return int(float(v[:-len(suffix)]) * factor)
+        return int(float(v) / (1024 * 1024))  # bytes
+    except (ValueError, AttributeError):
+        return 0
+
+
 
 # Runtimes whose auth accepts a URL query parameter (so we can inject the
 # workspace token into the Open URL and skip the login form entirely).
@@ -304,6 +325,22 @@ class WorkspaceProvisioner:
         slug = requested_slug or self._generate_slug()
         if self._repo.get_workspace_by_slug(slug) is not None:
             raise ValueError(f"Workspace slug '{slug}' already taken")
+
+        # Reject over-quota resource requests up front with a clear message,
+        # rather than letting the pod fail to schedule against the namespace
+        # ResourceQuota later (WS 3e9880f3).
+        req_cpu = cpus if cpus is not None else self._settings.default_cpus
+        req_mem = memory_mb if memory_mb is not None else self._settings.default_memory_mb
+        quota_cpu = _parse_cpu(self._settings.ns_quota_cpu)
+        quota_mem_mb = _parse_memory_mib(self._settings.ns_quota_memory)
+        if quota_cpu and req_cpu > quota_cpu:
+            raise ValueError(
+                f"Requested {req_cpu} vCPU exceeds the workspace quota of "
+                f"{quota_cpu} vCPU. Choose a smaller CPU size.")
+        if quota_mem_mb and req_mem > quota_mem_mb:
+            raise ValueError(
+                f"Requested {req_mem} MiB RAM exceeds the workspace quota of "
+                f"{quota_mem_mb} MiB. Choose a smaller RAM size.")
 
         return ResolvedWorkspaceConfig(
             slug=slug,
