@@ -1,0 +1,15 @@
+@import "tailwindcss";
+/* Catalyst design tokens (Style Dictionary, packages/tokens) — shared look */
+@import "../../../../packages/tokens/dist/web/index.css";
+
+/* Scan the shared component library for Tailwind classes */
+@source "../../../../packages/ui/src";
+
+@custom-variant dark (&:is(.dark *));
+
+@layer base {
+  body {
+    @apply bg-background text-foreground;
+    -webkit-font-smoothing: antialiased;
+  }
+}

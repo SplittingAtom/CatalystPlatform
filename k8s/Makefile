@@ -99,6 +99,10 @@ build-ui: ## Build UI image (set SUPABASE_ANON_KEY env var; context = repo root 
 		--build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=$${SUPABASE_ANON_KEY} \
 		-f ui/Dockerfile -t $(REGISTRY)/catalyst/ui:$(TAG) .
 
+.PHONY: build-workspaces-app
+build-workspaces-app: ## Build Workspaces app image (context = repo root)
+	cd $(ROOT) && docker build -f apps/workspaces/Dockerfile -t $(REGISTRY)/catalyst/workspaces-app:$(TAG) .
+
 .PHONY: build-bff
 build-bff: ## Build Workspaces BFF image
 	cd $(ROOT) && docker build -t $(REGISTRY)/catalyst/workspaces-bff:$(TAG) ./services/workspaces

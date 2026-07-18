@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
+  Boxes,
   Calendar,
   Code,
   Cpu,
@@ -321,6 +322,14 @@ export default function Home() {
                 )}
               </TabsList>
             )}
+            <a
+              href={process.env.NEXT_PUBLIC_WORKSPACES_URL || "https://workspaces.atom.splittingatom.io"}
+              className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm hover:bg-muted/80 transition-colors cursor-pointer"
+              title="Open Catalyst Workspaces (notebooks, agents, apps)"
+            >
+              <Boxes className="h-4 w-4 text-muted-foreground" />
+              <span className="hidden lg:inline text-muted-foreground font-medium">Workspaces</span>
+            </a>
             <button
               onClick={() => setStorageDialogOpen(true)}
               className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm hover:bg-muted/80 transition-colors cursor-pointer"

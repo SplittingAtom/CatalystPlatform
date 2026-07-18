@@ -15,7 +15,7 @@ from .config import Settings, settings_from_env
 from .events import ForgeEventBus
 from .forgejo import ForgejoClient
 from .identity_db import IdentityDB
-from .routes import identity, projects, sse, webhooks, workspaces
+from .routes import clusters, identity, projects, sse, webhooks, workspaces
 from .sync import ForgeSync
 
 logger = logging.getLogger(__name__)
@@ -55,6 +55,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(webhooks.router)
     app.include_router(sse.router)
     app.include_router(identity.router)
+    app.include_router(clusters.router)
 
     @app.on_event("startup")
     async def start_reconcile_loop():

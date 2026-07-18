@@ -66,6 +66,31 @@ async def create_workspace(payload: WorkspaceCreate, request: Request,
     return await sync.ensure_workspace_org(payload.name, user.forgejo_username)
 
 
+class ProjectCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60, pattern=r"^[a-zA-Z0-9._-]+$")
+    private: bool = True
+    description: str = ""
+
+
+@router.post("/workspaces/{org}/projects", status_code=201)
+async def create_project(org: str, payload: ProjectCreate, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    """Create a Project = repo in the Workspace org (impersonated)."""
+    resp = await request.app.state.forgejo.sudo(
+        "POST", f"/orgs/{org}/repos", user.forgejo_username,
+        json={"name": payload.name, "private": payload.private,
+              "description": payload.description, "auto_init": True,
+              "default_branch": "main"},
+    )
+    if resp.status_code == 409 or resp.status_code == 422:
+        raise HTTPException(status_code=409, detail="project name already taken")
+    if resp.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"project create failed ({resp.status_code})")
+    body = resp.body
+    return {"name": body.get("name"), "full_name": body.get("full_name"),
+            "private": body.get("private"), "clone_url": body.get("clone_url")}
+
+
 class SshKeyCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=100)
     key: str = Field(..., min_length=32)

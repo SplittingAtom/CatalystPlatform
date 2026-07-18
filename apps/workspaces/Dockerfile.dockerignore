@@ -1,0 +1,12 @@
+# BuildKit per-Dockerfile ignore for apps/workspaces/Dockerfile (context = repo root).
+*
+!package.json
+!package-lock.json
+!apps/workspaces
+!packages
+!ui/package.json
+
+apps/workspaces/node_modules
+apps/workspaces/.next
+packages/*/node_modules
+**/.DS_Store
