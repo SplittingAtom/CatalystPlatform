@@ -306,6 +306,23 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
 
+    def count_running_workspaces_for_owner(self, owner_id: UUID) -> int:
+        """Count concurrently RUNNING instances for a user. Hibernated
+        (stopped) and terminated instances are excluded — this is the cap
+        that limits live cluster load (decision 5)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS c
+                FROM compute_workspaces
+                WHERE owner_id = %s
+                  AND status IN ('pending', 'provisioning', 'starting', 'ready')
+                """,
+                (str(owner_id),),
+            )
+            row = cursor.fetchone()
+            return int(row["c"]) if row else 0
+
     def delete_workspace_row(self, workspace_id: UUID) -> None:
         """Hard-delete the workspace row (only for orphan cleanup)."""
         with self._get_cursor() as cursor:

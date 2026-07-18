@@ -45,6 +45,8 @@ rules:
       - configmaps
       - persistentvolumeclaims
       - secrets
+      - resourcequotas
+      - limitranges
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
   - apiGroups: [""]
@@ -70,6 +72,7 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources:
       - ingresses
+      - networkpolicies
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
   - apiGroups: ["batch"]

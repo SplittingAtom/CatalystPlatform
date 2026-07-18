@@ -396,6 +396,29 @@ class WorkspaceProvisioner:
 
             await self._k8s.ensure_namespace(namespace, labels=labels)
 
+            # Namespace-boundary guardrails (decisions 4-5): ResourceQuota =
+            # Workspace quota, LimitRange defaults, NetworkPolicy isolation.
+            # Best-effort per policy — a quota apply failure must not block
+            # provisioning of an in-quota instance.
+            try:
+                await self._k8s.apply_resource_quota(
+                    namespace,
+                    cpu=self._settings.ns_quota_cpu,
+                    memory=self._settings.ns_quota_memory,
+                    pods=self._settings.ns_quota_pods,
+                    storage=self._settings.ns_quota_storage,
+                    labels=labels,
+                )
+                await self._k8s.apply_limit_range(
+                    namespace,
+                    default_cpu=str(self._settings.default_cpus),
+                    default_memory=f"{self._settings.default_memory_mb}Mi",
+                    labels=labels,
+                )
+                await self._k8s.apply_network_policy(namespace, labels=labels)
+            except Exception as e:
+                logger.warning("namespace guardrails for %s: %s", slug, e)
+
             # Copy the wildcard TLS secret so the per-workspace Ingress can
             # reference it. Best-effort — if the source secret is missing
             # we surface the error, since HTTPS ingress won't work without it.

@@ -452,7 +452,22 @@ async def create_workspace(
     repo = get_repository()
     settings = get_compute_settings()
 
-    # Per-user quota (0 = disabled).
+    # Per-user cap on concurrently RUNNING instances (0 = disabled).
+    # Hibernated (stopped) instances don't count — resume one instead.
+    if settings.max_running_per_user and not getattr(user, "is_super_admin", False):
+        running = repo.count_running_workspaces_for_owner(user.id)
+        if running >= settings.max_running_per_user:
+            record_quota_rejection()
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Running-instance limit reached ({running} of "
+                    f"{settings.max_running_per_user}). Hibernate or delete a "
+                    "running instance, or resume an existing one."
+                ),
+            )
+
+    # Legacy total cap (0 = disabled).
     if settings.max_workspaces_per_user and not getattr(user, "is_super_admin", False):
         active = repo.count_active_workspaces_for_owner(user.id)
         if active >= settings.max_workspaces_per_user:

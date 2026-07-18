@@ -117,11 +117,32 @@ async def reconcile_once(
             continue
 
         try:
-            await provisioner.refresh_workspace_runtime_status(ws.id)
+            refreshed = await provisioner.refresh_workspace_runtime_status(ws.id)
             stats["refreshed"] += 1
         except Exception as e:
             logger.debug("refresh_workspace_runtime_status(%s): %s", ws.slug, e)
             stats["errors"] += 1
+            continue
+
+        # --- Auto-hibernate idle READY instances (decision 5) -----------
+        # Idle = low CPU AND ready longer than the idle window. Hibernate
+        # (= stop) removes the deployment but keeps the PV, so resume is
+        # fast and uncommitted work survives. Never auto-deletes.
+        idle_seconds = settings.idle_hibernate_seconds
+        if idle_seconds and refreshed.status == WorkspaceStatus.READY:
+            try:
+                if await _is_idle(k8s, refreshed, idle_seconds):
+                    await provisioner.stop_workspace(refreshed.id, _SYSTEM_USER)
+                    stats["hibernated"] = stats.get("hibernated", 0) + 1
+                    logger.info("auto-hibernated idle instance %s", refreshed.slug)
+                    from core.event_publishers import publish_compute_event
+                    publish_compute_event(
+                        "workspace.hibernated", refreshed.slug, refreshed.id,
+                        data={"reason": "idle", "idle_seconds": idle_seconds},
+                    )
+            except Exception as e:
+                logger.debug("idle check/hibernate(%s): %s", refreshed.slug, e)
+                stats["errors"] += 1
 
     # --- 2. Orphan namespace cleanup ------------------------------------
     if orphan_cleanup:
@@ -146,6 +167,33 @@ async def reconcile_once(
         pass
 
     return stats
+
+
+_IDLE_CPU_MILLICORES = float(os.environ.get("COMPUTE_IDLE_CPU_MILLICORES", "50"))
+
+
+async def _is_idle(k8s: K8sClient, ws, idle_seconds: int) -> bool:
+    """An instance is idle when it has been READY longer than the idle
+    window and its current CPU usage is below the idle threshold.
+
+    CPU-based (kernel + HTTP activity both show as CPU) via metrics-server;
+    if metrics are unavailable we do NOT hibernate (fail safe — never
+    hibernate active work on missing data)."""
+    import datetime as _dt
+
+    baseline = ws.ready_at or ws.last_started_at
+    if baseline is None:
+        return False
+    now = _dt.datetime.now(_dt.timezone.utc)
+    if baseline.tzinfo is None:
+        baseline = baseline.replace(tzinfo=_dt.timezone.utc)
+    if (now - baseline).total_seconds() < idle_seconds:
+        return False
+    metrics = await k8s.workspace_pod_metrics(ws.namespace)
+    usage = metrics.get(ws.slug)
+    if not usage:
+        return False
+    return usage.get("cpu_millicores", 0.0) < _IDLE_CPU_MILLICORES
 
 
 async def _cleanup_orphan_namespaces(

@@ -45,8 +45,22 @@ class ComputeSettings:
     default_memory_mb: int
     default_storage_gb: int
 
-    # Per-user concurrent workspace cap (0 = unlimited).
+    # Per-user cap of concurrently RUNNING instances (0 = unlimited).
+    # Hibernated (stopped) instances do not count.
+    max_running_per_user: int
+
+    # Per-user concurrent workspace cap (0 = unlimited). Legacy total cap.
     max_workspaces_per_user: int
+
+    # Auto-hibernate an idle READY instance after this many seconds of
+    # inactivity (0 = never). PV persists; resume is fast.
+    idle_hibernate_seconds: int
+
+    # Per-Workspace-namespace ResourceQuota ceilings.
+    ns_quota_cpu: str
+    ns_quota_memory: str
+    ns_quota_pods: int
+    ns_quota_storage: str
 
     # Dry-run mode: skip actual k8s calls. Used in tests / CI where we don't
     # have a live cluster. Set via COMPUTE_DRY_RUN=1.
@@ -130,7 +144,13 @@ def get_compute_settings() -> ComputeSettings:
         default_cpus=_env_float("COMPUTE_DEFAULT_CPUS", 1.0),
         default_memory_mb=_env_int("COMPUTE_DEFAULT_MEMORY_MB", 1024),
         default_storage_gb=_env_int("COMPUTE_DEFAULT_STORAGE_GB", 5),
-        max_workspaces_per_user=_env_int("COMPUTE_MAX_WORKSPACES_PER_USER", 5),
+        max_running_per_user=_env_int("COMPUTE_MAX_RUNNING_PER_USER", 3),
+        max_workspaces_per_user=_env_int("COMPUTE_MAX_WORKSPACES_PER_USER", 0),
+        idle_hibernate_seconds=_env_int("COMPUTE_IDLE_HIBERNATE_SECONDS", 7200),
+        ns_quota_cpu=os.environ.get("COMPUTE_NS_QUOTA_CPU", "16"),
+        ns_quota_memory=os.environ.get("COMPUTE_NS_QUOTA_MEMORY", "32Gi"),
+        ns_quota_pods=_env_int("COMPUTE_NS_QUOTA_PODS", 10),
+        ns_quota_storage=os.environ.get("COMPUTE_NS_QUOTA_STORAGE", "200Gi"),
         dry_run=_env_bool("COMPUTE_DRY_RUN", False),
         token_encryption_key=os.environ.get(
             "COMPUTE_TOKEN_ENCRYPTION_KEY", ""

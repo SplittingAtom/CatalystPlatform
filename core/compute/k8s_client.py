@@ -197,6 +197,99 @@ class K8sClient:
             if e.status != 409:  # already exists
                 raise
 
+    async def apply_resource_quota(
+        self, namespace: str, *, cpu: str, memory: str, pods: int,
+        storage: str, labels: dict[str, str] | None = None,
+    ) -> None:
+        """Create/replace the namespace ResourceQuota (= Workspace quota).
+
+        Over-quota provisioning is then rejected by the API server with a
+        clear 403, which the provisioner surfaces to the caller.
+        """
+        if self._settings.dry_run:
+            logger.info("[dry-run] apply_resource_quota(%s)", namespace)
+            return
+        await self.load()
+        body = k8s.V1ResourceQuota(
+            metadata=k8s.V1ObjectMeta(name="workspace-quota", labels=labels or {}),
+            spec=k8s.V1ResourceQuotaSpec(hard={
+                "requests.cpu": cpu,
+                "limits.cpu": cpu,
+                "requests.memory": memory,
+                "limits.memory": memory,
+                "pods": str(pods),
+                "requests.storage": storage,
+                "persistentvolumeclaims": str(pods * 2),
+            }),
+        )
+        try:
+            await self._core().create_namespaced_resource_quota(namespace, body)
+        except ApiException as e:
+            if e.status == 409:
+                await self._core().replace_namespaced_resource_quota(
+                    "workspace-quota", namespace, body)
+            else:
+                raise
+
+    async def apply_limit_range(
+        self, namespace: str, *, default_cpu: str, default_memory: str,
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        """Default container requests/limits so unspecified pods still count
+        against the quota."""
+        if self._settings.dry_run:
+            logger.info("[dry-run] apply_limit_range(%s)", namespace)
+            return
+        await self.load()
+        body = k8s.V1LimitRange(
+            metadata=k8s.V1ObjectMeta(name="workspace-limits", labels=labels or {}),
+            spec=k8s.V1LimitRangeSpec(limits=[k8s.V1LimitRangeItem(
+                type="Container",
+                default={"cpu": default_cpu, "memory": default_memory},
+                default_request={"cpu": default_cpu, "memory": default_memory},
+            )]),
+        )
+        try:
+            await self._core().create_namespaced_limit_range(namespace, body)
+        except ApiException as e:
+            if e.status == 409:
+                await self._core().replace_namespaced_limit_range(
+                    "workspace-limits", namespace, body)
+            else:
+                raise
+
+    async def apply_network_policy(
+        self, namespace: str, *, dns_namespace: str = "kube-system",
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        """Namespace-boundary isolation: allow intra-namespace + DNS + all
+        egress (to reach S3/Neutron/Forgejo), deny cross-workspace ingress."""
+        if self._settings.dry_run:
+            logger.info("[dry-run] apply_network_policy(%s)", namespace)
+            return
+        await self.load()
+        body = k8s.V1NetworkPolicy(
+            metadata=k8s.V1ObjectMeta(name="workspace-isolation", labels=labels or {}),
+            spec=k8s.V1NetworkPolicySpec(
+                pod_selector=k8s.V1LabelSelector(),
+                policy_types=["Ingress"],
+                ingress=[k8s.V1NetworkPolicyIngressRule(
+                    _from=[k8s.V1NetworkPolicyPeer(
+                        namespace_selector=k8s.V1LabelSelector(
+                            match_labels={"kubernetes.io/metadata.name": namespace}),
+                    )],
+                )],
+            ),
+        )
+        try:
+            await self._net().create_namespaced_network_policy(namespace, body)
+        except ApiException as e:
+            if e.status == 409:
+                await self._net().replace_namespaced_network_policy(
+                    "workspace-isolation", namespace, body)
+            else:
+                raise
+
     async def delete_namespace(self, namespace: str) -> None:
         """Delete a namespace (cascades to all child objects)."""
         if self._settings.dry_run:
