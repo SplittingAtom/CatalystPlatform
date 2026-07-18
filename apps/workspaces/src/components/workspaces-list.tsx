@@ -191,7 +191,8 @@ function WorkspaceRow({ name, instances, filter = "", onError }:
           className="flex-1 flex items-center gap-2 px-4 py-3 text-left hover:bg-secondary/50 rounded-l-lg"
         >
           <ChevronRight className={`h-4 w-4 transition-transform ${expanded ? "rotate-90" : ""}`} />
-          <span className="font-medium">{name}</span>
+          <a href={`/workspaces/${name}`} onClick={(e) => e.stopPropagation()}
+            className="font-medium hover:text-primary hover:underline">{name}</a>
           <span className="ml-3 flex items-center gap-3 text-xs text-muted-foreground">
             {projects !== null && <span>{projects.length} project{projects.length === 1 ? "" : "s"}</span>}
             {running > 0 && <span className="text-status-success">● {running} running</span>}

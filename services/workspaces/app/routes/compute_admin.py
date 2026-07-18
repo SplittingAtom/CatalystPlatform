@@ -73,8 +73,42 @@ async def volumes(request: Request, user: CatalystUser = Depends(require_user)):
 
 @router.get("/instances")
 async def all_instances(request: Request, user: CatalystUser = Depends(require_user)):
-    """All of the caller's instances (for the landing-page workspace cards)."""
-    return await _proxy(request, "GET", "/instances")
+    """All instances (every member, owner-labeled) for the landing-page
+    workspace cards and the global Instances page."""
+    return await _proxy(request, "GET", "/instances?all=true")
+
+
+# ── lake browsing (for the Lake access panel) ───────────────────────────
+
+CATALYST_API_URL = os.getenv("CATALYST_API_URL", "http://api:8000").rstrip("/")
+
+
+async def _lake(request: Request, path: str):
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.get(f"{CATALYST_API_URL}{path}",
+                                    headers={"Authorization": token})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="catalyst api unavailable")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="lake request failed")
+    return resp.json()
+
+
+@router.get("/lake/tables")
+async def lake_tables(request: Request, user: CatalystUser = Depends(require_user)):
+    """Table identifiers visible to the caller (catalog.namespace.table)."""
+    return await _lake(request, "/tables")
+
+
+@router.get("/lake/schema")
+async def lake_schema(ns: str, table: str, request: Request,
+                      user: CatalystUser = Depends(require_user)):
+    """Real column names + types for one table, derived from a 1-row sample
+    (the dedicated schema endpoint currently returns empty fields)."""
+    data = await _lake(request, f"/query/{ns}/{table}?limit=1")
+    return {"columns": data.get("schema", [])}
 
 
 # ── container images: list + import + build ─────────────────────────────

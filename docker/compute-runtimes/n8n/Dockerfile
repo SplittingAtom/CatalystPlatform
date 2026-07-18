@@ -51,7 +51,8 @@ ENV HOME=/home/workspace \
     N8N_LOG_LEVEL=info \
     N8N_SECURE_COOKIE=false \
     N8N_USER_MANAGEMENT_DISABLED=true \
-    N8N_DIAGNOSTICS_ENABLED=false
+    N8N_DIAGNOSTICS_ENABLED=false \
+    N8N_BLOCK_ENV_ACCESS_IN_NODE=false
 
 WORKDIR /home/workspace
 

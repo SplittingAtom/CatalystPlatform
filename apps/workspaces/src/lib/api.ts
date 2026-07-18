@@ -48,6 +48,9 @@ export interface Instance {
   memory_mb?: number;
   storage_gb?: number;
   created_at?: string | null;
+  owner_id?: string;
+  owner_name?: string | null;
+  mine?: boolean;
 }
 
 const P = (owner: string, repo: string) =>
@@ -157,3 +160,19 @@ export const giDelete = (id: string) => bff<void>(`/instances/${id}`, { method: 
 export const giConnect = (id: string) => bff<{ url: string }>(`/instances/${id}/connect`);
 export const giLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/instances/${id}/logs?tail=${tail}`);
 export const giMetrics = (id: string) => bff<InstanceMetrics>(`/instances/${id}/metrics`);
+
+// ── Identity (nav user menu) ──
+export interface Me {
+  email: string;
+  forgejo_username: string;
+  display_name: string;
+  role: string;
+  is_admin: boolean;
+}
+export const getMe = () => bff<Me>("/me");
+
+// ── Lake browsing (Lake access panel) ──
+export interface LakeColumn { name: string; type: string; }
+export const getLakeTables = () => bff<{ tables: string[] }>("/lake/tables");
+export const getLakeSchema = (ns: string, table: string) =>
+  bff<{ columns: LakeColumn[] }>(`/lake/schema?ns=${encodeURIComponent(ns)}&table=${encodeURIComponent(table)}`);

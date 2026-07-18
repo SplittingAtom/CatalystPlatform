@@ -32,4 +32,44 @@ if [ -f "$CONFIG_FILE" ]; then
     fi
 fi
 
+# ---- Catalyst bootstrap ---------------------------------------------------
+# 1) Auto-import every workflows/*.json from the cloned project repo (git is
+#    the source of truth). The CLI requires an ``id`` field — derive one from
+#    the filename when missing. Import runs before the server starts.
+# 2) Provision a ready-to-use Header Auth credential wired to the injected
+#    Catalyst lake key so HTTP nodes work without manual setup.
+if ls /home/workspace/workflows/*.json >/dev/null 2>&1; then
+    for wf in /home/workspace/workflows/*.json; do
+        node -e '
+            const fs = require("fs");
+            const p = process.argv[1];
+            const w = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (!w.id) {
+                w.id = p.split("/").pop().replace(/\.json$/, "").replace(/[^a-zA-Z0-9-]/g, "-").slice(0, 36);
+                fs.writeFileSync(p, JSON.stringify(w, null, 2));
+            }' "$wf" || continue
+        gosu 1000:1000 n8n import:workflow --input="$wf" >/dev/null 2>&1 \
+            && echo "catalyst: imported workflow $(basename "$wf")" \
+            || echo "catalyst: workflow import failed for $(basename "$wf")"
+    done
+fi
+
+if [ -n "${CATALYST_API_KEY:-}" ]; then
+    # busybox mktemp requires the XXXXXX template at the END (no suffix)
+    CRED_FILE=$(mktemp /tmp/catalyst-cred.XXXXXX)
+    node -e '
+        const fs = require("fs");
+        fs.writeFileSync(process.argv[1], JSON.stringify([{
+            id: "catalyst-api",
+            name: "Catalyst API",
+            type: "httpHeaderAuth",
+            data: { name: "X-API-Key", value: process.env.CATALYST_API_KEY },
+        }]));' "$CRED_FILE"
+    chown 1000:1000 "$CRED_FILE"
+    gosu 1000:1000 n8n import:credentials --input="$CRED_FILE" >/dev/null 2>&1 \
+        && echo "catalyst: imported Catalyst API credential" \
+        || echo "catalyst: credential import failed (use \$env expressions instead)"
+    rm -f "$CRED_FILE"
+fi
+
 exec gosu 1000:1000 n8n start

@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw } from "lucide-react";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon } from "lucide-react";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
   connectUrl, deleteInstance, getAdminContainers, getContainers, getInstanceLogs,
-  getInstanceMetrics, getInstances, hibernateInstance, provisionInstance, resumeInstance,
-  type Container, type Instance,
+  getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, hibernateInstance,
+  provisionInstance, resumeInstance, type Container, type Instance, type LakeColumn,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
 
@@ -17,6 +17,109 @@ function dot(status: string): StatusDotStatus {
   if (status === "error") return "error";
   if (status === "stopped") return "neutral";
   return "warning";
+}
+
+/** Searchable lake table list; clicking a table reveals its real columns. */
+function LakeBrowser() {
+  const [tables, setTables] = useState<string[] | null>(null);
+  const [filter, setFilter] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [cols, setCols] = useState<LakeColumn[] | null>(null);
+  const toast = useToast();
+
+  useEffect(() => {
+    getLakeTables().then((r) => setTables(r.tables)).catch(() => setTables([]));
+  }, []);
+
+  const open = (t: string) => {
+    setSelected(t);
+    setCols(null);
+    const idx = t.lastIndexOf(".");
+    getLakeSchema(t.slice(0, idx), t.slice(idx + 1))
+      .then((r) => setCols(r.columns))
+      .catch((e) => { setCols([]); toast.error((e as Error).message); });
+  };
+
+  const shown = (tables ?? []).filter((t) => t.toLowerCase().includes(filter.toLowerCase())).slice(0, 50);
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-xs uppercase tracking-wide text-muted-foreground">Browse the lake</span>
+        {selected && cols && cols.length > 0 && (
+          <button className="text-xs text-primary hover:underline"
+            onClick={() => navigator.clipboard?.writeText(cols.map((c) => c.name).join(", "))}>
+            Copy columns
+          </button>
+        )}
+      </div>
+      <input value={filter} onChange={(e) => { setFilter(e.target.value); }}
+        placeholder={tables === null ? "Loading tables…" : `Filter ${tables.length} tables…`}
+        className="w-full rounded-md border bg-background px-2 py-1 text-xs mb-1" />
+      <div className="max-h-40 overflow-auto rounded border bg-background/60 text-xs font-mono">
+        {shown.map((t) => (
+          <div key={t}>
+            <button onClick={() => open(t)}
+              className={`w-full text-left px-2 py-0.5 hover:bg-secondary ${selected === t ? "text-primary" : ""}`}>
+              {t}
+            </button>
+            {selected === t && (
+              <div className="px-4 pb-1 text-muted-foreground">
+                {cols === null ? "loading…" : cols.length === 0 ? "(no columns returned)"
+                  : cols.map((c) => `${c.name}:${c.type}`).join("  ")}
+              </div>
+            )}
+          </div>
+        ))}
+        {tables !== null && shown.length === 0 && <p className="px-2 py-1 text-muted-foreground">no match</p>}
+      </div>
+    </div>
+  );
+}
+
+/** Modal showing the container's injected lake credentials + a starter
+ * snippet matched to the runtime. Env var VALUES are never displayed. */
+function LakeAccessModal({ instance, onClose }: { instance: Instance; onClose: () => void }) {
+  const slug = (instance.container || "").toLowerCase();
+  const python = `import catalyst_lake\n\nres = catalyst_lake.sql("""\n  SELECT player_id, SUM(hr) AS hr\n  FROM mlb.lahman.batting\n  GROUP BY player_id ORDER BY hr DESC LIMIT 10\n""")\nprint(res["data"])  # or catalyst_lake.df(...) with pandas`;
+  const n8n = `HTTP Request node:\n  URL:    {{ $env.CATALYST_API_URL }}/query/sql\n  Header: X-API-Key = {{ $env.CATALYST_API_KEY }}\n  Body:   {"sql": "SELECT ... FROM catalog.namespace.table"}\n(or pick the preloaded "Catalyst API" credential)`;
+  const shell = `curl -s -X POST "$CATALYST_API_URL/query/sql" \\\n  -H "X-API-Key: $CATALYST_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"sql": "SELECT 1"}'`;
+  const snippet = slug.includes("n8n") ? n8n
+    : (slug.includes("jupyter") || slug.includes("marimo")) ? python : shell;
+  const copy = () => { navigator.clipboard?.writeText(snippet); };
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-card border rounded-lg w-full max-w-xl">
+        <div className="flex items-center gap-2 p-3 border-b">
+          <Database className="h-4 w-4 text-primary" />
+          <span className="font-semibold">Lake access — {instance.name}</span>
+          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
+        </div>
+        <div className="p-4 space-y-3 text-sm">
+          <p className="text-muted-foreground">
+            This container was provisioned with <strong>user-bound Catalyst credentials</strong> as
+            environment variables (values are injected in-container, never shown here):
+          </p>
+          <ul className="font-mono text-xs space-y-1">
+            <li>CATALYST_API_URL <span className="text-muted-foreground">— REST API base</span></li>
+            <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-instance lake key</span></li>
+            <li>CATALYST_ICEBERG_URI <span className="text-muted-foreground">— Iceberg REST catalog</span></li>
+          </ul>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs uppercase tracking-wide text-muted-foreground">Starter snippet ({slug || "shell"})</span>
+              <button onClick={copy} className="text-xs text-primary hover:underline">Copy</button>
+            </div>
+            <pre className="rounded border bg-background/60 p-3 text-xs overflow-auto whitespace-pre-wrap">{snippet}</pre>
+          </div>
+          <LakeBrowser />
+          <p className="text-xs text-muted-foreground">
+            Tables use <code>catalog.namespace.table</code> notation; columns are snake_case
+            (ingestion may rename them — check the browser above).
+          </p>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Modal streaming a running container's recent logs. */
@@ -84,7 +187,16 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [memoryMb, setMemoryMb] = useState(2048);
   const [busy, setBusy] = useState(false);
   const [logsFor, setLogsFor] = useState<Instance | null>(null);
+  const [lakeFor, setLakeFor] = useState<Instance | null>(null);
   const toast = useToast();
+
+  const share = async (id: string) => {
+    try {
+      const { url } = await connectUrl(owner, repo, id);
+      await navigator.clipboard?.writeText(url);
+      toast.success("Share link copied — anyone with it can open the app");
+    } catch (e) { toast.error((e as Error).message); }
+  };
 
   const load = useCallback(() => {
     getInstances(owner, repo).then(setInstances).catch((e) => onError((e as Error).message));
@@ -209,24 +321,40 @@ export function ProvisioningPanel({ owner, repo, onError }:
                   </span>
                 )}
                 {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
+                {i.mine === false && (
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground border rounded-full px-2 py-0.5"
+                    title="Provisioned by another member">
+                    <UserIcon className="h-3 w-3" /> {i.owner_name || "teammate"}
+                  </span>
+                )}
                 {i.status === "ready" && <InstanceSparklines owner={owner} repo={repo} id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
-                  <button onClick={() => setLogsFor(i)} title="Logs"
-                    className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
-                  {i.status === "ready" && (
-                    <button onClick={() => connect(i.id)} title="Connect"
-                      className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
+                  <button onClick={() => setLakeFor(i)} title="Lake access"
+                    className="p-1.5 rounded hover:bg-secondary"><Database className="h-4 w-4" /></button>
+                  {i.mine !== false && (
+                    <>
+                      <button onClick={() => setLogsFor(i)} title="Logs"
+                        className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
+                      {i.status === "ready" && (
+                        <button onClick={() => share(i.id)} title="Copy share link"
+                          className="p-1.5 rounded hover:bg-secondary"><Share2 className="h-4 w-4" /></button>
+                      )}
+                      {i.status === "ready" && (
+                        <button onClick={() => connect(i.id)} title="Connect"
+                          className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
+                      )}
+                      {i.status === "ready" && (
+                        <button onClick={() => act(hibernateInstance(owner, repo, i.id))} title="Hibernate"
+                          className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
+                      )}
+                      {i.status === "stopped" && (
+                        <button onClick={() => act(resumeInstance(owner, repo, i.id))} title="Resume"
+                          className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
+                      )}
+                      <button onClick={() => remove(i)} title="Delete"
+                        className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
+                    </>
                   )}
-                  {i.status === "ready" && (
-                    <button onClick={() => act(hibernateInstance(owner, repo, i.id))} title="Hibernate"
-                      className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
-                  )}
-                  {i.status === "stopped" && (
-                    <button onClick={() => act(resumeInstance(owner, repo, i.id))} title="Resume"
-                      className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
-                  )}
-                  <button onClick={() => remove(i)} title="Delete"
-                    className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
                 </div>
               </li>
             ))}
@@ -234,6 +362,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
         )}
       </div>
       {logsFor && <LogsModal owner={owner} repo={repo} instance={logsFor} onClose={() => setLogsFor(null)} />}
+      {lakeFor && <LakeAccessModal instance={lakeFor} onClose={() => setLakeFor(null)} />}
     </div>
   );
 }

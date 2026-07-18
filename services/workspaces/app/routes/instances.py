@@ -78,8 +78,11 @@ async def rename_project(owner: str, repo: str, payload: ProjectRename, request:
 @router.get("/instances")
 async def list_instances(owner: str, repo: str, request: Request,
                          user: CatalystUser = Depends(require_user)):
-    """Running containers for this Project (filtered by name convention)."""
-    resp = await _compute(request, "GET", "/instances")
+    """Running containers for this Project — ALL members' instances (shared
+    visibility), each labeled with its owner and a `mine` flag. Reaching this
+    route already required project read access; lifecycle actions stay
+    owner-only in compute."""
+    resp = await _compute(request, "GET", "/instances?all=true")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="cannot list instances")
     tag = _project_tag(owner, repo)

@@ -96,6 +96,36 @@ class SshKeyCreate(BaseModel):
     key: str = Field(..., min_length=32)
 
 
+@router.get("/me")
+async def me(request: Request, user: CatalystUser = Depends(require_user)):
+    """Identity + role for the nav user menu. Proxies the Catalyst API's
+    /auth/me for role/admin resolution (GBAC lives there)."""
+    import os
+
+    import httpx
+
+    api_base = os.getenv("CATALYST_API_URL", "http://api:8000").rstrip("/")
+    display_name, role, is_admin = "", "user", False
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(f"{api_base}/auth/me", headers={
+                "Authorization": request.headers.get("Authorization", "")})
+        if resp.status_code == 200:
+            data = resp.json()
+            display_name = data.get("display_name") or data.get("full_name") or ""
+            role = data.get("role") or "user"
+            is_admin = bool(data.get("is_super_admin")) or role in ("admin", "super_admin")
+    except httpx.HTTPError:
+        pass
+    return {
+        "email": user.email,
+        "forgejo_username": user.forgejo_username,
+        "display_name": display_name or user.email.split("@")[0],
+        "role": role,
+        "is_admin": is_admin,
+    }
+
+
 @router.post("/me/ssh-keys", status_code=201)
 async def add_my_ssh_key(payload: SshKeyCreate, request: Request,
                          user: CatalystUser = Depends(require_user)):

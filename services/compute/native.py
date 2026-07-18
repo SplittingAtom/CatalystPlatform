@@ -61,13 +61,19 @@ async def capacity(
 
 @router.get("/instances")
 async def list_instances(
+    all: bool = False,
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_workspaces_enabled),
 ):
-    """Running containers (instances) visible to the caller."""
+    """Running containers (instances) visible to the caller.
+
+    With ``all=true`` every user's instances are returned (with owner labels)
+    so shared-project members get visibility; lifecycle routes still enforce
+    per-instance ownership, and the portal checks project access first.
+    """
     workspaces = get_repository().list_workspaces_for_user(
         user.id,
-        is_super_admin=getattr(user, "is_super_admin", False),
+        is_super_admin=all or getattr(user, "is_super_admin", False),
         include_terminated=False,
     )
     return [
@@ -77,6 +83,9 @@ async def list_instances(
             "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
             "storage_gb": int(w.storage_gb), "namespace": w.namespace,
             "created_at": w.created_at.isoformat() if w.created_at else None,
+            "owner_id": str(w.owner_id),
+            "owner_name": w.owner_name,
+            "mine": w.owner_id == user.id,
         }
         for w in workspaces
     ]

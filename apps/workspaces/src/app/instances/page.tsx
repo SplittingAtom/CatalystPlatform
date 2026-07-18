@@ -70,19 +70,27 @@ export default function InstancesPage() {
                   </span>
                 )}
                 {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
+                {i.mine === false && (
+                  <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5"
+                    title="Provisioned by another member">{i.owner_name || "teammate"}</span>
+                )}
                 {i.status === "ready" && <MiniSparks id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
-                  <button onClick={() => setLogsFor(i)} title="Logs" className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
-                  {i.status === "ready" && (
-                    <button onClick={() => connect(i.id)} title="Connect" className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
+                  {i.mine !== false && (
+                    <>
+                      <button onClick={() => setLogsFor(i)} title="Logs" className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
+                      {i.status === "ready" && (
+                        <button onClick={() => connect(i.id)} title="Connect" className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
+                      )}
+                      {RUNNING.has(i.status) ? (
+                        <button onClick={() => act(giHibernate(i.id), "Hibernated")} title="Hibernate" className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
+                      ) : (
+                        <button onClick={() => act(giResume(i.id), "Resuming")} title="Resume" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
+                      )}
+                      <button onClick={() => { if (window.confirm(`Delete instance "${i.name}"?`)) act(giDelete(i.id), "Deleted"); }}
+                        title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
+                    </>
                   )}
-                  {RUNNING.has(i.status) ? (
-                    <button onClick={() => act(giHibernate(i.id), "Hibernated")} title="Hibernate" className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
-                  ) : (
-                    <button onClick={() => act(giResume(i.id), "Resuming")} title="Resume" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
-                  )}
-                  <button onClick={() => { if (window.confirm(`Delete instance "${i.name}"?`)) act(giDelete(i.id), "Deleted"); }}
-                    title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
                 </div>
               </li>
             ))}

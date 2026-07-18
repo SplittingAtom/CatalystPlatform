@@ -1,10 +1,10 @@
 "use client";
 
 import { use, useState } from "react";
-import { AppShell, TopNav, ThemeToggle } from "@catalyst/ui";
 import { useRouter } from "next/navigation";
-import { Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
 import { useToast } from "@catalyst/ui";
+import { AppNav } from "@/components/app-nav";
 import { ProvisioningPanel } from "@/components/provisioning-panel";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
@@ -31,27 +31,19 @@ export default function ProjectPage({ params }:
     catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
   };
 
-  const header = (
-    <TopNav
-      brand={
-        <a href="/" className="flex items-center gap-2 font-semibold">
-          <span className="text-primary">Catalyst</span>
-          <span className="text-muted-foreground">Workspaces</span>
-        </a>
-      }
-      items={[
-        { label: "Workspaces", href: "/" },
-        { label: `${owner}/${repo}`, href: `/projects/${owner}/${repo}`, active: true },
-      ]}
-      right={<ThemeToggle />}
-    />
-  );
-
   return (
-    <AppShell header={header} mainClassName="px-4 py-6 flex-1 overflow-auto">
-      <div className="max-w-5xl mx-auto space-y-6">
+    <AppNav>
+      <div className="space-y-6">
+        {/* clickable breadcrumb: root → workspace page → current repo */}
+        <nav className="flex items-center gap-1 text-sm text-muted-foreground">
+          <a href="/" className="hover:text-foreground hover:underline">Workspaces</a>
+          <ChevronRight className="h-3.5 w-3.5" />
+          <a href={`/workspaces/${owner}`} className="hover:text-foreground hover:underline">{owner}</a>
+          <ChevronRight className="h-3.5 w-3.5" />
+          <span className="text-foreground font-medium">{repo}</span>
+        </nav>
         <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-semibold tracking-tight">{owner} / {repo}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{repo}</h1>
           <div className="flex items-center gap-2">
             <button onClick={onRename}
               className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">
@@ -81,6 +73,6 @@ export default function ProjectPage({ params }:
         <FileBrowser owner={owner} repo={repo} onError={setError} />
         <RepoView owner={owner} repo={repo} onError={setError} />
       </div>
-    </AppShell>
+    </AppNav>
   );
 }

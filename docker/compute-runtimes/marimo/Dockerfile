@@ -13,6 +13,9 @@ RUN mkdir -p /var/run/sshd && \
 
 RUN useradd -m -s /bin/bash -u 1000 workspace && passwd -l workspace
 
+# Preinstalled zero-dependency Catalyst Data Lake client (catalyst_lake.sql/df)
+COPY catalyst_lake.py /usr/local/lib/python3.12/site-packages/catalyst_lake.py
+
 WORKDIR /home/workspace
 
 EXPOSE 2718 22
