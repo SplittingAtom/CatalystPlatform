@@ -63,11 +63,6 @@ const QueryTab = dynamic(
   { ssr: false, loading: () => <TabSkeleton type="query" /> }
 );
 
-const WorkspacesTab = dynamic(
-  () => import("@/components/workspaces").then(m => ({ default: m.WorkspacesTab })),
-  { ssr: false, loading: () => <TabSkeleton type="cards" /> }
-);
-
 const LogsTab = dynamic(
   () => import("@/components/logs/logs-tab").then(m => ({ default: m.LogsTab })),
   { loading: () => <TabSkeleton type="log" /> }
@@ -81,7 +76,7 @@ const SchedulerTab = dynamic(
 import { STORAGE_KEYS, INTERVALS, LIMITS } from "@/lib/constants";
 
 const STORAGE_KEY = STORAGE_KEYS.ACTIVE_TAB;
-const VALID_TABS = ["home", "catalog", "ingestion", "query", "workspaces", "logs", "scheduler"];
+const VALID_TABS = ["home", "catalog", "ingestion", "query", "logs", "scheduler"];
 
 // Map of tab names to required modules (home is always accessible)
 const TAB_MODULES: Record<string, Module | null> = {
@@ -89,7 +84,6 @@ const TAB_MODULES: Record<string, Module | null> = {
   catalog: "catalog",
   ingestion: "ingestion",
   query: "query",
-  workspaces: "workspaces",
   logs: "logs",
   scheduler: "scheduler",
 };
@@ -229,7 +223,7 @@ export default function Home() {
   }, []);
 
   // Count workload tabs that are accessible
-  const workloadTabCount = ["ingestion", "query", "workspaces"].filter(
+  const workloadTabCount = ["ingestion", "query"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
@@ -286,12 +280,6 @@ export default function Home() {
                   <TabsTrigger value="query" className="flex items-center gap-2">
                     <Search className="h-4 w-4" />
                     <span className="hidden lg:inline">Query</span>
-                  </TabsTrigger>
-                )}
-                {canRead("workspaces") && (
-                  <TabsTrigger value="workspaces" className="flex items-center gap-2">
-                    <Cpu className="h-4 w-4" />
-                    <span className="hidden lg:inline">Workspaces</span>
                   </TabsTrigger>
                 )}
               </TabsList>
@@ -487,14 +475,6 @@ export default function Home() {
           <TabsContent value="query" className="h-full overflow-hidden mt-0">
             <ErrorBoundary name="Query">
               <QueryTab initialSql={queryInitSql} onInitialSqlConsumed={() => setQueryInitSql(null)} />
-            </ErrorBoundary>
-          </TabsContent>
-        )}
-
-        {canRead("workspaces") && (
-          <TabsContent value="workspaces" className="h-full overflow-hidden mt-0">
-            <ErrorBoundary name="Workspaces">
-              <WorkspacesTab />
             </ErrorBoundary>
           </TabsContent>
         )}
