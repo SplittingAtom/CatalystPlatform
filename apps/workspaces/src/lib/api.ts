@@ -90,3 +90,21 @@ export const writeFile = (
   body: { path: string; content: string; message?: string; branch?: string },
 ) => bff<{ path: string; created: boolean; commit_sha: string }>(
   `${P(owner, repo)}/file`, { method: "PUT", body: JSON.stringify(body) });
+
+// ── Settings: members & collaborators ──
+export interface CatalystUser { email: string; display_name: string; forge_username: string; }
+export interface Member { username: string; full_name?: string; role: string; }
+export interface Collaborator { username: string; full_name?: string; permission: string; }
+
+export const getCatalystUsers = () => bff<CatalystUser[]>("/users");
+export const getMembers = (org: string) => bff<Member[]>(`/workspaces/${encodeURIComponent(org)}/members`);
+export const addMember = (org: string, email: string, role: string) =>
+  bff<Member>(`/workspaces/${encodeURIComponent(org)}/members`, { method: "PUT", body: JSON.stringify({ email, role }) });
+export const removeMember = (org: string, username: string) =>
+  bff<void>(`/workspaces/${encodeURIComponent(org)}/members/${encodeURIComponent(username)}`, { method: "DELETE" });
+export const getCollaborators = (owner: string, repo: string) =>
+  bff<Collaborator[]>(`${P(owner, repo)}/collaborators`);
+export const addCollaborator = (owner: string, repo: string, email: string, permission: string) =>
+  bff<Collaborator>(`${P(owner, repo)}/collaborators`, { method: "PUT", body: JSON.stringify({ email, permission }) });
+export const removeCollaborator = (owner: string, repo: string, username: string) =>
+  bff<void>(`${P(owner, repo)}/collaborators/${encodeURIComponent(username)}`, { method: "DELETE" });

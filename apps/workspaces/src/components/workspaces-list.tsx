@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ChevronRight, FolderGit2, Plus, Boxes } from "lucide-react";
+import { ChevronRight, FolderGit2, Plus, Boxes, Settings as SettingsIcon } from "lucide-react";
 import { EmptyState } from "@catalyst/ui";
+import { SettingsDialog } from "@/components/settings-dialog";
 import {
   createProject,
   createWorkspace,
@@ -83,6 +84,7 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
 function WorkspaceRow({ name, onError }: { name: string; onError: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const loadProjects = useCallback(() => {
     getProjects(name).then(setProjects).catch((e) => onError((e as Error).message));
@@ -106,14 +108,21 @@ function WorkspaceRow({ name, onError }: { name: string; onError: (m: string) =>
   };
 
   return (
-    <li className="rounded-lg border bg-card">
-      <button
-        onClick={toggle}
-        className="w-full flex items-center gap-2 px-4 py-3 text-left hover:bg-secondary/50 rounded-lg"
-      >
-        <ChevronRight className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`} />
-        <span className="font-medium">{name}</span>
-      </button>
+    <li className="glow-hover rounded-lg border bg-card">
+      <div className="flex items-center">
+        <button
+          onClick={toggle}
+          className="flex-1 flex items-center gap-2 px-4 py-3 text-left hover:bg-secondary/50 rounded-l-lg"
+        >
+          <ChevronRight className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`} />
+          <span className="font-medium">{name}</span>
+        </button>
+        <button onClick={() => setSettingsOpen(true)} title="Workspace settings"
+          className="px-3 py-3 text-muted-foreground hover:text-foreground">
+          <SettingsIcon className="h-4 w-4" />
+        </button>
+      </div>
+      {settingsOpen && <SettingsDialog org={name} onClose={() => setSettingsOpen(false)} />}
       {open && (
         <div className="border-t px-4 py-2">
           <div className="flex items-center justify-between py-1">

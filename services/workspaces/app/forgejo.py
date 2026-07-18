@@ -86,6 +86,38 @@ class ForgejoClient:
     async def list_branches(self, owner: str, repo: str, sudo: str) -> Any:
         return await self._get_ok(f"/repos/{owner}/{repo}/branches", sudo)
 
+    # ── membership / collaborators (admin, since the sync owns forge state) ──
+
+    async def org_teams(self, org: str) -> Any:
+        resp = await self.admin("GET", f"/orgs/{org}/teams")
+        return resp.body if resp.status_code == 200 else []
+
+    async def org_members(self, org: str) -> Any:
+        resp = await self.admin("GET", f"/orgs/{org}/members")
+        return resp.body if resp.status_code == 200 else []
+
+    async def team_members(self, team_id: int) -> Any:
+        resp = await self.admin("GET", f"/teams/{team_id}/members")
+        return resp.body if resp.status_code == 200 else []
+
+    async def add_team_member(self, team_id: int, username: str) -> ForgejoResponse:
+        return await self.admin("PUT", f"/teams/{team_id}/members/{username}")
+
+    async def remove_team_member(self, team_id: int, username: str) -> ForgejoResponse:
+        return await self.admin("DELETE", f"/teams/{team_id}/members/{username}")
+
+    async def list_collaborators(self, owner: str, repo: str, sudo: str) -> Any:
+        return await self._get_ok(f"/repos/{owner}/{repo}/collaborators", sudo)
+
+    async def add_collaborator(self, owner: str, repo: str, username: str,
+                               permission: str, sudo: str) -> ForgejoResponse:
+        return await self.sudo("PUT", f"/repos/{owner}/{repo}/collaborators/{username}",
+                               sudo, json={"permission": permission})
+
+    async def remove_collaborator(self, owner: str, repo: str, username: str,
+                                  sudo: str) -> ForgejoResponse:
+        return await self.sudo("DELETE", f"/repos/{owner}/{repo}/collaborators/{username}", sudo)
+
     async def get_file_sha(self, owner: str, repo: str, path: str, ref: str,
                            sudo: str) -> str | None:
         """The blob SHA of a file (needed to update it), or None if absent."""
