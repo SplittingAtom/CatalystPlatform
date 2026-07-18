@@ -19,6 +19,7 @@ import {
   User,
   Users,
 } from "lucide-react";
+import { AppShell } from "@catalyst/ui";
 import { AppMenu } from "@/components/app-menu";
 import { TerminalProvider, TerminalButton, TerminalPanel } from "@/components/terminal";
 import { EventHubProvider, NotificationBell, ActivityFeedPanel } from "@/components/event-hub";
@@ -254,27 +255,21 @@ export default function Home() {
   return (
     <TerminalProvider>
       <EventHubProvider>
-        <Tabs value={activeTab} onValueChange={handleTabChange} className="h-screen flex flex-col bg-background">
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 bg-primary text-primary-foreground px-4 py-2 rounded"
-      >
-        Skip to main content
-      </a>
-
-      {/* Auth Disabled Banner */}
-      {!authEnabled && (
-        <Alert className="rounded-none border-x-0 border-t-0 bg-yellow-500/10 border-yellow-500/50">
-          <ShieldAlert className="h-4 w-4 text-yellow-600" />
-          <AlertDescription className="text-yellow-700 dark:text-yellow-400">
-            Authentication is disabled. All users have full access to all features.
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {/* Header */}
-      <header className="border-b flex-shrink-0">
-        <div className="px-4 py-2 flex items-center justify-between overflow-x-auto">
+        {/* Tabs provides context only; AppShell (packages/ui) owns the page-shell layout */}
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="contents">
+          <AppShell
+            banner={
+              !authEnabled && (
+                <Alert className="rounded-none border-x-0 border-t-0 bg-yellow-500/10 border-yellow-500/50">
+                  <ShieldAlert className="h-4 w-4 text-yellow-600" />
+                  <AlertDescription className="text-yellow-700 dark:text-yellow-400">
+                    Authentication is disabled. All users have full access to all features.
+                  </AlertDescription>
+                </Alert>
+              )
+            }
+            header={
+              <div className="px-4 py-2 flex items-center justify-between overflow-x-auto">
           {/* Left: App Menu (with Home icon) + Workload Tabs */}
           <div className="flex items-center gap-4 min-w-0">
             <AppMenu onHomeClick={() => handleTabChange("home")} />
@@ -436,11 +431,27 @@ export default function Home() {
               <ThemeToggle />
             </div>
           </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main id="main-content" tabIndex={-1} className="px-4 py-4 flex-1 overflow-hidden">
+              </div>
+            }
+            footer={
+              <>
+                <TerminalPanel />
+                <StorageBreakdownDialog
+                  open={storageDialogOpen}
+                  onOpenChange={setStorageDialogOpen}
+                  onRefreshed={fetchStorage}
+                />
+                <ApiStatusDialog
+                  open={apiStatusDialogOpen}
+                  onOpenChange={setApiStatusDialogOpen}
+                />
+                <KeyboardShortcutsDialog
+                  open={shortcutsDialogOpen}
+                  onOpenChange={setShortcutsDialogOpen}
+                />
+              </>
+            }
+          >
         <TabsContent value="home" className="h-full overflow-hidden mt-0">
           <ErrorBoundary name="Home">
             <HomeTab onNavigate={handleTabChange} />
@@ -494,29 +505,7 @@ export default function Home() {
             </ErrorBoundary>
           </TabsContent>
         )}
-      </main>
-
-      {/* Terminal Panel */}
-      <TerminalPanel />
-
-      {/* Storage Breakdown Dialog */}
-      <StorageBreakdownDialog
-        open={storageDialogOpen}
-        onOpenChange={setStorageDialogOpen}
-        onRefreshed={fetchStorage}
-      />
-
-      {/* Platform Status Dialog */}
-      <ApiStatusDialog
-        open={apiStatusDialogOpen}
-        onOpenChange={setApiStatusDialogOpen}
-      />
-
-      {/* Keyboard Shortcuts Dialog */}
-      <KeyboardShortcutsDialog
-        open={shortcutsDialogOpen}
-        onOpenChange={setShortcutsDialogOpen}
-      />
+          </AppShell>
         </Tabs>
         <ActivityFeedPanel />
       </EventHubProvider>

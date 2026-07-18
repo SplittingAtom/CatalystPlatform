@@ -9,6 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@catalyst/ui": "*",
     "@codemirror/autocomplete": "^6.20.0",
     "@codemirror/lang-javascript": "^6.2.4",
     "@codemirror/lang-json": "^6.0.2",

@@ -8,6 +8,9 @@
  */
 @import "../styles/catalyst-tokens.css";
 
+/* Scan the shared component library for Tailwind classes (monorepo source package) */
+@source "../../../packages/ui/src";
+
 @custom-variant dark (&:is(.dark *));
 @custom-variant tokyo-night (&:is(.tokyo-night *));
 

@@ -140,14 +140,15 @@ sudo docker build -t localhost:30500/catalyst/shield:latest ./shield
 sudo docker build -t localhost:30500/catalyst/flight-rust:latest -f rust-flight/Dockerfile ./rust-flight
 sudo docker build -t localhost:30500/catalyst/terminal:latest -f docker/terminal/Dockerfile ./docker/terminal
 
-# UI requires build args (NEXT_PUBLIC_* vars baked at build time)
-cd ui
+# UI requires build args (NEXT_PUBLIC_* vars baked at build time).
+# Context is the REPO ROOT (monorepo workspaces: ui + packages/*);
+# ui/Dockerfile.dockerignore scopes what enters the context.
 sudo docker build \
   --build-arg NEXT_PUBLIC_API_URL=https://catalyst-api.atom.splittingatom.io \
   --build-arg NEXT_PUBLIC_RUST_API_URL=https://catalyst-flight.atom.splittingatom.io \
   --build-arg NEXT_PUBLIC_SUPABASE_URL=https://catalyst-api.atom.splittingatom.io \
   --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY" \
-  -t localhost:30500/catalyst/ui:latest .
+  -f ui/Dockerfile -t localhost:30500/catalyst/ui:latest .
 
 # Push all
 for img in api shield flight-rust terminal ui; do

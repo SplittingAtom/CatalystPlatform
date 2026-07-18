@@ -34,18 +34,23 @@ Multi-stage Node 22-alpine build with Next.js standalone output.
 
 ```
 deps stage: node:22-alpine
-  - npm ci (install dependencies)
+  - npm ci at the REPO ROOT (monorepo workspaces: ui, packages/tokens, packages/ui)
 
 builder stage: node:22-alpine
   - NEXT_PUBLIC_* build args (baked into client bundle)
-  - npm run build (produces .next/standalone)
+  - npm run build --workspace ui (produces ui/.next/standalone rooted at the repo)
 
 runner stage: node:22-alpine
   - Non-root user: nextjs (uid 1001)
-  - Copies .next/standalone, .next/static, public
-  - Entrypoint: node server.js
+  - Copies ui/.next/standalone, ui/.next/static, ui/public
+  - Entrypoint: node ui/server.js
   - Health check: wget http://localhost:3000/
 ```
+
+**Build context is the repo root** (`docker build -f ui/Dockerfile .`), so the
+build can see `packages/*` workspace dependencies. `ui/Dockerfile.dockerignore`
+(BuildKit per-Dockerfile ignore) allowlists only the workspace manifests,
+`ui/`, and `packages/`.
 
 **Critical:** `NEXT_PUBLIC_*` env vars must be passed as `--build-arg` during `docker build`. They are compiled into the JavaScript bundle and cannot be changed at runtime.
 

@@ -1,0 +1,17 @@
+{
+  "name": "catalyst-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Catalyst platform monorepo — Data Lake + Workspaces products (see ADR: Repo & Project Organization)",
+  "workspaces": [
+    "packages/tokens",
+    "packages/ui",
+    "ui"
+  ],
+  "scripts": {
+    "build:tokens": "npm run build --workspace @catalyst/tokens",
+    "build:ui": "npm run build --workspace ui",
+    "test:tokens": "npm test --workspace @catalyst/tokens",
+    "test:ui-lib": "npm test --workspace @catalyst/ui"
+  }
+}

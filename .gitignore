@@ -80,3 +80,7 @@ ui/screenshot.mjs
 # SSH: ignore everything except public keys
 .ssh/*
 !.ssh/*.pub
+
+# Node (monorepo workspaces)
+node_modules/
+.next/

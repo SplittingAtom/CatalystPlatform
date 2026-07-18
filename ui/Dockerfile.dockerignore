@@ -1,0 +1,19 @@
+# BuildKit per-Dockerfile ignore for ui/Dockerfile (context = repo root).
+# Allowlist: only the workspace manifests, the UI app, and shared packages.
+*
+!package.json
+!package-lock.json
+!ui
+!packages
+
+# Re-exclude junk inside the allowed trees
+ui/node_modules
+ui/.next
+ui/test-results
+ui/playwright-report
+ui/.auth
+ui/.env.local
+ui/.env.*.local
+ui/tsconfig.tsbuildinfo
+packages/*/node_modules
+**/.DS_Store

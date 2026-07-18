@@ -91,13 +91,13 @@ build-api: ## Build API image
 	cd $(ROOT) && docker build -t $(REGISTRY)/catalyst/api:$(TAG) -f Dockerfile .
 
 .PHONY: build-ui
-build-ui: ## Build UI image (set SUPABASE_ANON_KEY env var)
-	cd $(ROOT)/ui && docker build \
+build-ui: ## Build UI image (set SUPABASE_ANON_KEY env var; context = repo root for workspace packages)
+	cd $(ROOT) && docker build \
 		--build-arg NEXT_PUBLIC_API_URL=https://catalyst-api.atom.splittingatom.io \
 		--build-arg NEXT_PUBLIC_RUST_API_URL=https://catalyst-flight.atom.splittingatom.io \
 		--build-arg NEXT_PUBLIC_SUPABASE_URL=https://catalyst-api.atom.splittingatom.io \
 		--build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=$${SUPABASE_ANON_KEY} \
-		-t $(REGISTRY)/catalyst/ui:$(TAG) .
+		-f ui/Dockerfile -t $(REGISTRY)/catalyst/ui:$(TAG) .
 
 .PHONY: build-flight
 build-flight: ## Build Rust Flight image

@@ -69,14 +69,14 @@ sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
 sudo kubectl rollout status deployment/api -n catalyst
 
 # For UI changes (requires rebuild with build args; ui uses :latest, so a
-# rollout restart is sufficient)
-cd ui
+# rollout restart is sufficient). Context is the REPO ROOT (monorepo
+# workspaces: ui + packages/*), NOT ui/:
 sudo docker build \
   --build-arg NEXT_PUBLIC_API_URL=https://catalyst-api.atom.splittingatom.io \
   --build-arg NEXT_PUBLIC_RUST_API_URL=https://catalyst-flight.atom.splittingatom.io \
   --build-arg NEXT_PUBLIC_SUPABASE_URL=https://catalyst-api.atom.splittingatom.io \
   --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY" \
-  -t localhost:30500/catalyst/ui:latest .
+  -f ui/Dockerfile -t localhost:30500/catalyst/ui:latest .
 sudo docker push localhost:30500/catalyst/ui:latest
 sudo kubectl rollout restart deployment/ui -n catalyst
 ```
