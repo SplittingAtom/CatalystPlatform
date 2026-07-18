@@ -239,6 +239,11 @@ Auth: JWT sent as first WebSocket frame (`{"token": "<jwt>"}`) — not in URL qu
 
 ## Themes
 
+Theme colors are design tokens owned by `packages/tokens` (Style Dictionary).
+`globals.css` imports the generated `src/styles/catalyst-tokens.css` (committed;
+do not edit by hand — edit `packages/tokens/tokens/` and run `npm run build`
+there, which re-syncs it).
+
 | Theme | Icon | Description |
 |-------|------|-------------|
 | Light | Sun | White backgrounds |

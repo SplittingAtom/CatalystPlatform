@@ -1,0 +1,32 @@
+{
+  "editor": {
+    "background": "#1a1b26",
+    "foreground": "#a9b1d6",
+    "cursor": "#c0caf5",
+    "selection": "#515c7e4d",
+    "activeLine": "#1e202e",
+    "gutterBackground": "#16161e",
+    "gutterForeground": "#787c99",
+    "highlightBackground": "#24283b",
+    "panelBackground": "#16161e",
+    "border": "#101014"
+  },
+  "syntax": {
+    "comment": "#565f89",
+    "keyword": "#bb9af7",
+    "operator": "#7dcfff",
+    "string": "#9ece6a",
+    "number": "#ff9e64",
+    "variable": "#a9b1d6",
+    "variableDef": "#7aa2f7",
+    "property": "#7dcfff",
+    "function": "#7aa2f7",
+    "type": "#0db9d7",
+    "constant": "#ff9e64",
+    "punctuation": "#787c99",
+    "meta": "#e0af68",
+    "invalid": "#f7768e",
+    "heading": "#7aa2f7",
+    "link": "#7dcfff"
+  }
+}

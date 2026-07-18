@@ -1,0 +1,28 @@
+{
+  "name": "@catalyst/tokens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Catalyst design tokens — Style Dictionary pipeline emitting per-consumer theme outputs (web/Tailwind, JupyterLab, VS Code, xterm.js, ECharts, CodeMirror)",
+  "scripts": {
+    "build": "node build/build.js",
+    "test": "node build/build.js && node --test test/*.test.js"
+  },
+  "exports": {
+    "./web": {
+      "style": "./dist/web/index.css",
+      "default": "./dist/web/index.css"
+    },
+    "./web/*": "./dist/web/*",
+    "./jupyterlab/*": "./dist/jupyterlab/*",
+    "./vscode/*": "./dist/vscode/*",
+    "./xterm": "./dist/xterm/index.js",
+    "./xterm/*": "./dist/xterm/*",
+    "./echarts/*": "./dist/echarts/*",
+    "./codemirror/*": "./dist/codemirror/*",
+    "./tokens/*": "./tokens/*"
+  },
+  "devDependencies": {
+    "style-dictionary": "^5.0.0"
+  }
+}

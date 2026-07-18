@@ -1,0 +1,5 @@
+node_modules/
+
+# Re-include pipeline + committed outputs (root .gitignore excludes build/ and dist/ globally)
+!build/
+!dist/

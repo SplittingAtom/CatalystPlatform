@@ -1,0 +1,84 @@
+{
+  "animation": true,
+  "animationDuration": 300,
+  "color": [
+    "#7aa2f7",
+    "#9ece6a",
+    "#e0af68",
+    "#f7768e",
+    "#7dcfff",
+    "#73daca",
+    "#ff9e64",
+    "#bb9af7",
+    "#c0caf5"
+  ],
+  "backgroundColor": "transparent",
+  "textStyle": {
+    "color": "#a9b1d6"
+  },
+  "title": {
+    "textStyle": {
+      "color": "#c0caf5"
+    },
+    "subtextStyle": {
+      "color": "#565f89"
+    }
+  },
+  "legend": {
+    "bottom": 0,
+    "itemWidth": 14,
+    "itemHeight": 14,
+    "textStyle": {
+      "color": "#a9b1d6",
+      "fontSize": 12
+    }
+  },
+  "tooltip": {
+    "trigger": "axis",
+    "axisPointer": {
+      "type": "shadow"
+    },
+    "backgroundColor": "rgba(26, 27, 38, 0.95)",
+    "borderColor": "#292e42",
+    "textStyle": {
+      "color": "#a9b1d6"
+    }
+  },
+  "grid": {
+    "left": "3%",
+    "right": "4%",
+    "bottom": "15%",
+    "top": "10%",
+    "containLabel": true
+  },
+  "xAxis": {
+    "axisLine": {
+      "lineStyle": {
+        "color": "#3b4261"
+      }
+    },
+    "axisLabel": {
+      "color": "#565f89"
+    },
+    "splitLine": {
+      "lineStyle": {
+        "color": "#292e42"
+      }
+    }
+  },
+  "yAxis": {
+    "axisLine": {
+      "lineStyle": {
+        "color": "#3b4261"
+      }
+    },
+    "axisLabel": {
+      "color": "#565f89"
+    },
+    "splitLine": {
+      "lineStyle": {
+        "color": "#292e42"
+      }
+    }
+  }
+}
