@@ -259,11 +259,15 @@ class K8sClient:
                 raise
 
     async def apply_network_policy(
-        self, namespace: str, *, dns_namespace: str = "kube-system",
+        self, namespace: str, *, ingress_namespace: str = "kube-system",
         labels: dict[str, str] | None = None,
     ) -> None:
-        """Namespace-boundary isolation: allow intra-namespace + DNS + all
-        egress (to reach S3/Neutron/Forgejo), deny cross-workspace ingress."""
+        """Namespace-boundary isolation: deny cross-WORKSPACE ingress while
+        allowing (a) intra-namespace traffic and (b) the ingress controller
+        + LoadBalancer (Traefik/klipper in kube-system), so the in-container
+        UI is reachable via its per-workspace Ingress. Without the
+        kube-system allow, Connect 502s (WS bug 6a2e1373) because k3s
+        (kube-router) DOES enforce NetworkPolicy."""
         if self._settings.dry_run:
             logger.info("[dry-run] apply_network_policy(%s)", namespace)
             return
@@ -274,10 +278,18 @@ class K8sClient:
                 pod_selector=k8s.V1LabelSelector(),
                 policy_types=["Ingress"],
                 ingress=[k8s.V1NetworkPolicyIngressRule(
-                    _from=[k8s.V1NetworkPolicyPeer(
-                        namespace_selector=k8s.V1LabelSelector(
-                            match_labels={"kubernetes.io/metadata.name": namespace}),
-                    )],
+                    _from=[
+                        # same workspace namespace
+                        k8s.V1NetworkPolicyPeer(
+                            namespace_selector=k8s.V1LabelSelector(
+                                match_labels={"kubernetes.io/metadata.name": namespace}),
+                        ),
+                        # ingress controller + SSH LoadBalancer (kube-system)
+                        k8s.V1NetworkPolicyPeer(
+                            namespace_selector=k8s.V1LabelSelector(
+                                match_labels={"kubernetes.io/metadata.name": ingress_namespace}),
+                        ),
+                    ],
                 )],
             ),
         )
@@ -540,6 +552,23 @@ class K8sClient:
             volume_mounts=[
                 k8s.V1VolumeMount(name="workspace-data", mount_path="/home/workspace")
             ],
+            # Readiness gated on the app actually listening on its port, so
+            # the workspace only reports ``ready`` once the in-container UI
+            # (JupyterLab/code-server/etc.) is serving — otherwise Connect
+            # races ahead of the app and hits a 502 (WS bug 6a2e1373).
+            # startupProbe gives slow runtimes headroom (packages install +
+            # repo clone happen in init containers, but the app itself can
+            # still take a while to bind).
+            startup_probe=k8s.V1Probe(
+                tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),
+                period_seconds=3,
+                failure_threshold=60,  # up to ~3 min for the app to bind
+            ),
+            readiness_probe=k8s.V1Probe(
+                tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),
+                period_seconds=5,
+                failure_threshold=3,
+            ),
         )
 
         # ---- Volumes ----
