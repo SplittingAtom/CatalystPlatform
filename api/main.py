@@ -58,8 +58,7 @@ from api.routes import (
     audit,
     auth,
     catalog_health,
-    compute_admin,
-    compute_ws,
+    compute_proxy,
     config,
     config_backup,
     config_v2,
@@ -93,7 +92,6 @@ from api.routes import (
     terminal,
     users,
     views,
-    workspaces,
 )
 from api.error_handlers import register_error_handlers
 from api.middleware.metrics import PrometheusMiddleware
@@ -216,9 +214,9 @@ app.include_router(event_hub.router)
 app.include_router(health_monitor.router)
 app.include_router(iceberg_oauth.router)
 app.include_router(iceberg_rest.router)
-app.include_router(workspaces.router)
-app.include_router(compute_admin.router)
-app.include_router(compute_ws.router)
+# Compute extracted to catalyst-compute (services/compute); legacy paths
+# proxied there for the deprecation window.
+app.include_router(compute_proxy.router)
 
 # MCP server (agent-native interface). Mounted unconditionally; each
 # request is gated by the mcp_enabled feature flag so toggling it takes
@@ -376,15 +374,7 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start Event Hub trimmer: {e}")
 
-    # Start Compute reconciler if workspaces are enabled.
-    # Catches dead pods, externally deleted namespaces, and orphan cleanup.
-    try:
-        if is_feature_enabled("workspaces_enabled"):
-            from core.compute.reconciler import start_background_reconciler
-            from api.routes.workspaces import get_repository as _get_compute_repo
-            start_background_reconciler(_get_compute_repo())
-    except Exception as e:
-        logger.warning(f"Failed to start compute reconciler: {e}")
+    # Compute reconciler now runs inside catalyst-compute (services/compute).
 
     # Start the scheduled storage-breakdown refresh task (1h default). The
     # /storage/breakdown endpoint is served from the in-memory cache this

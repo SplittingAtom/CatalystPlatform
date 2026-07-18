@@ -10,7 +10,7 @@ Adapted for Catalyst:
 
   * One namespace per workspace (``catalyst-ws-<slug>``) instead of a
     shared ``workspaces`` namespace.
-  * Runtime/package/git-repo defs come from the Supabase App DB.
+  * Runtime/package defs come from the Supabase App DB.
   * Bootstrap tokens stored encrypted; injected via per-workspace Secret.
   * No direct calls to the k8s API — routed through :class:`K8sClient`.
 """
@@ -130,9 +130,6 @@ class ResolvedWorkspaceConfig:
     package_id: Optional[UUID]
     package_name: Optional[str]
     package_requirements: list[PackageRequirement]
-    git_repo_id: Optional[UUID]
-    git_repo_url: Optional[str]
-    git_repo_branch: Optional[str]
     template_id: Optional[UUID]
     cpus: float
     memory_mb: int
@@ -187,7 +184,6 @@ class WorkspaceProvisioner:
         template_id: Optional[UUID],
         runtime_id: Optional[UUID],
         package_id: Optional[UUID],
-        git_repo_id: Optional[UUID],
         cpus: Optional[float],
         memory_mb: Optional[int],
         storage_gb: Optional[int],
@@ -205,7 +201,6 @@ class WorkspaceProvisioner:
                 raise ValueError(f"Template {template_id} not found")
             runtime_id = runtime_id or template.runtime_id
             package_id = package_id or template.package_id
-            git_repo_id = git_repo_id or template.git_repo_id
             cpus = cpus if cpus is not None else float(template.cpus)
             memory_mb = memory_mb if memory_mb is not None else int(template.memory_mb)
             storage_gb = storage_gb if storage_gb is not None else int(template.storage_gb)
@@ -256,15 +251,6 @@ class WorkspaceProvisioner:
             package_requirements = pkg.requirements
             package_name = pkg.name
 
-        git_url: Optional[str] = None
-        git_branch: Optional[str] = None
-        if git_repo_id:
-            repo = self._repo.get_git_repo(git_repo_id)
-            if repo is None:
-                raise ValueError(f"Git repo {git_repo_id} not found")
-            git_url = repo.url
-            git_branch = repo.branch
-
         slug = requested_slug or self._generate_slug()
         if self._repo.get_workspace_by_slug(slug) is not None:
             raise ValueError(f"Workspace slug '{slug}' already taken")
@@ -282,9 +268,6 @@ class WorkspaceProvisioner:
             package_id=package_id,
             package_name=package_name,
             package_requirements=package_requirements,
-            git_repo_id=git_repo_id,
-            git_repo_url=git_url,
-            git_repo_branch=git_branch,
             template_id=template_id,
             cpus=cpus if cpus is not None else self._settings.default_cpus,
             memory_mb=memory_mb if memory_mb is not None else self._settings.default_memory_mb,
@@ -338,25 +321,6 @@ class WorkspaceProvisioner:
             )
             env_vars["PYTHONPATH"] = "/home/workspace/.packages"
 
-        # Git clone init container.
-        if cfg.git_repo_url:
-            branch = cfg.git_repo_branch or "main"
-            clone_cmd = (
-                f"(git clone --branch '{branch}' '{cfg.git_repo_url}' /tmp/repo "
-                f"|| git clone '{cfg.git_repo_url}' /tmp/repo) && "
-                "cp -a /tmp/repo/. /home/workspace/ && "
-                "rm -rf /tmp/repo && "
-                "chown -R 1000:1000 /home/workspace/"
-            )
-            init_containers.append(
-                InitContainerSpec(
-                    name="clone-repo",
-                    image="alpine/git:latest",
-                    command=["sh", "-c", clone_cmd],
-                    volume_mounts=[("workspace-data", "/home/workspace")],
-                )
-            )
-
         return WorkspacePodSpec(
             slug=slug,
             runtime_image=cfg.runtime_image,
@@ -395,7 +359,6 @@ class WorkspaceProvisioner:
             runtime_id=cfg.runtime_id,
             runtime_version_id=cfg.runtime_version_id,
             package_id=cfg.package_id,
-            git_repo_id=cfg.git_repo_id,
             template_id=cfg.template_id,
             cpus=cfg.cpus,
             memory_mb=cfg.memory_mb,
@@ -555,13 +518,6 @@ class WorkspaceProvisioner:
             pkg = self._repo.get_package(workspace.package_id)
             pkg_reqs = pkg.requirements if pkg else []
 
-        git_url = git_branch = None
-        if workspace.git_repo_id:
-            repo = self._repo.get_git_repo(workspace.git_repo_id)
-            if repo:
-                git_url = repo.url
-                git_branch = repo.branch
-
         cfg = ResolvedWorkspaceConfig(
             slug=workspace.slug,
             name=workspace.name,
@@ -573,9 +529,6 @@ class WorkspaceProvisioner:
             package_id=workspace.package_id,
             package_name=None,
             package_requirements=pkg_reqs,
-            git_repo_id=workspace.git_repo_id,
-            git_repo_url=git_url,
-            git_repo_branch=git_branch,
             template_id=workspace.template_id,
             cpus=float(workspace.cpus),
             memory_mb=int(workspace.memory_mb),

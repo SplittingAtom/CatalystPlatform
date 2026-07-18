@@ -124,6 +124,7 @@ def cors_error_response(status_code: int, detail: str, request: Request) -> JSON
 PUBLIC_ENDPOINTS = {
     "/health",
     "/health/simple",
+    "/healthz",  # catalyst-compute / k8s probes
     "/storage",
     "/storage/breakdown",
     "/docs",

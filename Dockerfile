@@ -33,6 +33,8 @@ COPY config/ ./config/
 COPY models/ ./models/
 COPY reactor/ ./reactor/
 COPY mcp_server/ ./mcp_server/
+# catalyst-compute entrypoint (same image, services.compute.main:app)
+COPY services/compute/ ./services/compute/
 
 # Build provenance for GET /health/build — GIT_SHA comes from the deploy
 # script (the build context has no .git); the stamp records image build time.

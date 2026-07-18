@@ -5,7 +5,8 @@
 -- State that CribPOC stored in ConfigMaps is normalized into relational tables
 -- so Catalyst's GBAC, audit, and ownership models apply uniformly.
 
-SET search_path TO public;
+CREATE SCHEMA IF NOT EXISTS compute;
+SET search_path TO compute, public;
 
 -- ============================================================================
 -- ENUMS
@@ -101,27 +102,6 @@ CREATE INDEX IF NOT EXISTS idx_compute_packages_name ON compute_packages(name);
 -- GIT REPOS
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS compute_git_repos (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(200) NOT NULL,
-    url TEXT NOT NULL,
-    branch VARCHAR(200) NOT NULL DEFAULT 'main',
-    -- credentials_secret_ref: name of a k8s Secret in catalyst-system holding
-    -- `username`/`token` keys. NULL for public repos.
-    credentials_secret_ref VARCHAR(200),
-    owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-DROP TRIGGER IF EXISTS trigger_compute_git_repos_updated_at ON compute_git_repos;
-CREATE TRIGGER trigger_compute_git_repos_updated_at
-    BEFORE UPDATE ON compute_git_repos
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
-CREATE INDEX IF NOT EXISTS idx_compute_git_repos_owner ON compute_git_repos(owner_id);
-
 -- ============================================================================
 -- TEMPLATES
 -- ============================================================================
@@ -132,7 +112,6 @@ CREATE TABLE IF NOT EXISTS compute_templates (
     description TEXT,
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
-    git_repo_id UUID REFERENCES compute_git_repos(id) ON DELETE SET NULL,
     cpus NUMERIC(5,2) NOT NULL DEFAULT 1.0,
     memory_mb INTEGER NOT NULL DEFAULT 1024,
     storage_gb INTEGER NOT NULL DEFAULT 5,
@@ -167,7 +146,6 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
 
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
-    git_repo_id UUID REFERENCES compute_git_repos(id) ON DELETE SET NULL,
     template_id UUID REFERENCES compute_templates(id) ON DELETE SET NULL,
 
     cpus NUMERIC(5,2) NOT NULL DEFAULT 1.0,
@@ -389,8 +367,6 @@ COMMENT ON TABLE compute_runtimes IS
     'Container images used as workspace runtimes (JupyterLab, code-server, etc.).';
 COMMENT ON TABLE compute_packages IS
     'Named Python package bundles installed into workspaces via init containers.';
-COMMENT ON TABLE compute_git_repos IS
-    'Git repositories cloned into workspaces at startup via init containers.';
 COMMENT ON TABLE compute_templates IS
     'Preset workspace configurations (runtime + resources + optional package/repo).';
 COMMENT ON TABLE compute_workspace_access IS

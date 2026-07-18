@@ -161,6 +161,10 @@ spec:
               value: "8817"
 
             # Shield
+            # Extracted compute service (legacy /compute + /workspaces proxy target)
+            - name: COMPUTE_SERVICE_URL
+              value: http://compute:8000
+
             - name: SHIELD_URL
               value: "http://shield:8818"
             - name: SHIELD_TIMEOUT

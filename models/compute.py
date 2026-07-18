@@ -110,43 +110,6 @@ class PackageBundle(BaseModel):
 
 
 # ============================================================================
-# Git repos
-# ============================================================================
-
-
-class GitRepoCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=200)
-    url: str = Field(..., min_length=1, max_length=2048)
-    branch: str = Field(default="main", min_length=1, max_length=200)
-    credentials_secret_ref: Optional[str] = Field(
-        default=None, max_length=200,
-        description="Name of a Kubernetes Secret holding username/token for private repos",
-    )
-
-
-class GitRepoUpdate(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
-    url: Optional[str] = Field(default=None, min_length=1, max_length=2048)
-    branch: Optional[str] = Field(default=None, min_length=1, max_length=200)
-    credentials_secret_ref: Optional[str] = Field(default=None, max_length=200)
-
-
-class GitRepo(BaseModel):
-    id: UUID
-    name: str
-    url: str
-    branch: str
-    credentials_secret_ref: Optional[str]
-    owner_id: Optional[UUID]
-    owner_name: Optional[str] = None
-    created_at: datetime
-    updated_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-# ============================================================================
 # Runtimes
 # ============================================================================
 
@@ -259,7 +222,6 @@ class TemplateCreate(BaseModel):
     description: Optional[str] = None
     runtime_id: UUID
     package_id: Optional[UUID] = None
-    git_repo_id: Optional[UUID] = None
     cpus: float = Field(default=1.0, gt=0, le=64)
     memory_mb: int = Field(default=1024, ge=128, le=262144)
     storage_gb: int = Field(default=5, ge=1, le=1024)
@@ -270,7 +232,6 @@ class TemplateUpdate(BaseModel):
     description: Optional[str] = None
     runtime_id: Optional[UUID] = None
     package_id: Optional[UUID] = None
-    git_repo_id: Optional[UUID] = None
     cpus: Optional[float] = Field(default=None, gt=0, le=64)
     memory_mb: Optional[int] = Field(default=None, ge=128, le=262144)
     storage_gb: Optional[int] = Field(default=None, ge=1, le=1024)
@@ -284,8 +245,6 @@ class Template(BaseModel):
     runtime_name: Optional[str] = None
     package_id: Optional[UUID]
     package_name: Optional[str] = None
-    git_repo_id: Optional[UUID]
-    git_repo_name: Optional[str] = None
     cpus: float
     memory_mb: int
     storage_gb: int
@@ -311,7 +270,7 @@ class WorkspaceCreate(BaseModel):
 
     template_id: Optional[UUID] = Field(
         default=None,
-        description="If set, fills defaults for runtime/package/git_repo/resources",
+        description="If set, fills defaults for runtime/package/resources",
     )
     runtime_id: Optional[UUID] = None
     runtime_version_id: Optional[UUID] = Field(
@@ -322,7 +281,6 @@ class WorkspaceCreate(BaseModel):
         ),
     )
     package_id: Optional[UUID] = None
-    git_repo_id: Optional[UUID] = None
 
     cpus: Optional[float] = Field(default=None, gt=0, le=64)
     memory_mb: Optional[int] = Field(default=None, ge=128, le=262144)
@@ -388,9 +346,6 @@ class Workspace(BaseModel):
 
     package_id: Optional[UUID]
     package_name: Optional[str] = None
-
-    git_repo_id: Optional[UUID]
-    git_repo_name: Optional[str] = None
 
     template_id: Optional[UUID]
 

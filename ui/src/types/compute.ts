@@ -53,31 +53,6 @@ export interface PackageBundleCreate {
 export type PackageBundleUpdate = Partial<PackageBundleCreate>;
 
 // ---------------------------------------------------------------------------
-// Git repos
-// ---------------------------------------------------------------------------
-
-export interface GitRepo {
-  id: string;
-  name: string;
-  url: string;
-  branch: string;
-  credentials_secret_ref?: string | null;
-  owner_id?: string | null;
-  owner_name?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface GitRepoCreate {
-  name: string;
-  url: string;
-  branch?: string;
-  credentials_secret_ref?: string | null;
-}
-
-export type GitRepoUpdate = Partial<GitRepoCreate>;
-
-// ---------------------------------------------------------------------------
 // Runtimes / builds
 // ---------------------------------------------------------------------------
 
@@ -146,8 +121,6 @@ export interface Template {
   runtime_name?: string | null;
   package_id?: string | null;
   package_name?: string | null;
-  git_repo_id?: string | null;
-  git_repo_name?: string | null;
   cpus: number;
   memory_mb: number;
   storage_gb: number;
@@ -162,7 +135,6 @@ export interface TemplateCreate {
   description?: string | null;
   runtime_id: string;
   package_id?: string | null;
-  git_repo_id?: string | null;
   cpus?: number;
   memory_mb?: number;
   storage_gb?: number;
@@ -202,8 +174,6 @@ export interface Workspace {
   runtime_app_port?: number | null;
   package_id?: string | null;
   package_name?: string | null;
-  git_repo_id?: string | null;
-  git_repo_name?: string | null;
   template_id?: string | null;
   cpus: number;
   memory_mb: number;
@@ -238,7 +208,6 @@ export interface WorkspaceCreate {
   runtime_id?: string | null;
   runtime_version_id?: string | null;
   package_id?: string | null;
-  git_repo_id?: string | null;
   cpus?: number | null;
   memory_mb?: number | null;
   storage_gb?: number | null;

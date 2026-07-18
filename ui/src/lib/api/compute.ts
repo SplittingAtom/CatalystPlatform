@@ -8,9 +8,6 @@ import type {
   ClusterDashboard,
   ClusterMetrics,
   ComputeBuild,
-  GitRepo,
-  GitRepoCreate,
-  GitRepoUpdate,
   PackageBundle,
   PackageBundleCreate,
   PackageBundleUpdate,
@@ -117,10 +114,6 @@ export function getWorkspacesDashboard(): Promise<
 
 export function listAvailablePackages(): Promise<ApiResponse<PackageBundle[]>> {
   return fetchComputeApi<PackageBundle[]>("/workspaces/packages");
-}
-
-export function listAvailableGitRepos(): Promise<ApiResponse<GitRepo[]>> {
-  return fetchComputeApi<GitRepo[]>("/workspaces/git-repos");
 }
 
 // ---------------------------------------------------------------------------
@@ -429,39 +422,6 @@ export function adminDeletePackage(
   packageId: string,
 ): Promise<ApiResponse<void>> {
   return fetchComputeApi<void>(`/compute/packages/${packageId}`, {
-    method: "DELETE",
-  });
-}
-
-// Git repos ----------------------------------------------------------------
-
-export function adminListGitRepos(): Promise<ApiResponse<GitRepo[]>> {
-  return fetchComputeApi<GitRepo[]>("/compute/git-repos");
-}
-
-export function adminCreateGitRepo(
-  payload: GitRepoCreate,
-): Promise<ApiResponse<GitRepo>> {
-  return fetchComputeApi<GitRepo>("/compute/git-repos", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function adminUpdateGitRepo(
-  repoId: string,
-  payload: GitRepoUpdate,
-): Promise<ApiResponse<GitRepo>> {
-  return fetchComputeApi<GitRepo>(`/compute/git-repos/${repoId}`, {
-    method: "PATCH",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function adminDeleteGitRepo(
-  repoId: string,
-): Promise<ApiResponse<void>> {
-  return fetchComputeApi<void>(`/compute/git-repos/${repoId}`, {
     method: "DELETE",
   });
 }

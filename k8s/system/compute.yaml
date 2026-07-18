@@ -1,0 +1,215 @@
+# catalyst-compute — the extracted Workspaces compute service (WS a952d98f).
+# Runs the SAME image as the api (scheduler-worker precedent) with the
+# services/compute entrypoint; owns the `compute` DB schema
+# (APP_DB_SEARCH_PATH) and the workspace k8s workloads (same SA/RBAC as
+# before: catalyst-compute-controller). The api proxies legacy
+# /compute/* + /workspaces/* here — see api/routes/compute_proxy.py.
+# Env mirrors the api deployment; regenerate when api.yaml env changes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: compute
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: compute
+    app.kubernetes.io/component: compute-service
+    app.kubernetes.io/part-of: catalyst
+spec:
+  selector:
+    app.kubernetes.io/name: compute
+  ports:
+  - port: 8000
+    targetPort: 8000
+    name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compute
+  namespace: catalyst
+  labels: &id001
+    app.kubernetes.io/name: compute
+    app.kubernetes.io/component: compute-service
+    app.kubernetes.io/part-of: catalyst
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: compute
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      serviceAccountName: catalyst-compute-controller
+      containers:
+      - name: compute
+        image: localhost:30500/catalyst/api:latest
+        imagePullPolicy: Always
+        command:
+        - python3
+        - -m
+        - uvicorn
+        - services.compute.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        - name: PLATFORM_URL
+          value: catalyst-api.atom.splittingatom.io
+        - name: POLARS_RTCOMPAT
+          value: '1'
+        - name: CATALOG_NAME
+          value: catalyst
+        - name: CATALOG_DB_BACKEND
+          value: postgresql
+        - name: CATALOG_PG_HOST
+          value: postgres
+        - name: CATALOG_PG_PORT
+          value: '5432'
+        - name: CATALOG_PG_DATABASE
+          value: iceberg_catalog
+        - name: CATALOG_PG_USER
+          value: catalyst
+        - name: CATALOG_PG_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: POSTGRES_PASSWORD
+        - name: APP_DB_HOST
+          value: supabase-db
+        - name: APP_DB_PORT
+          value: '5432'
+        - name: APP_DB_DATABASE
+          value: supabase
+        - name: APP_DB_USER
+          value: supabase
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: SUPABASE_DB_PASSWORD
+        - name: DUCKDB_MEMORY_LIMIT
+          value: 4GB
+        - name: DUCKDB_THREADS
+          value: '0'
+        - name: DUCKDB_TEMP_DIR
+          value: /mnt/duckdb-spillover
+        - name: DUCKDB_MAX_RESULT_ROWS
+          value: '1000000'
+        - name: SUPABASE_URL
+          value: http://supabase-auth:9999
+        - name: SUPABASE_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: SUPABASE_JWT_SECRET
+        - name: SUPABASE_ANON_KEY
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: SUPABASE_ANON_KEY
+        - name: SUPABASE_SERVICE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: SUPABASE_SERVICE_KEY
+        - name: S3_ENDPOINT
+          value: http://192.168.1.5:9000
+        - name: S3_REGION
+          value: us-east-1
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: S3_ACCESS_KEY
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: S3_SECRET_KEY
+        - name: S3_BUCKET
+          value: data
+        - name: VALKEY_HOST
+          value: valkey
+        - name: VALKEY_PORT
+          value: '6379'
+        - name: VALKEY_ENABLED
+          value: 'true'
+        - name: VALKEY_RATE_LIMIT_ENABLED
+          value: 'true'
+        - name: VALKEY_CIRCUIT_BREAKER_ENABLED
+          value: 'true'
+        - name: CORS_ALLOWED_ORIGINS
+          value: https://catalyst.atom.splittingatom.io
+        - name: CORS_ALLOW_CREDENTIALS
+          value: 'true'
+        - name: FLIGHT_RUST_HOST
+          value: flight-rust
+        - name: FLIGHT_RUST_PORT
+          value: '8816'
+        - name: FLIGHT_HTTP_PORT
+          value: '8817'
+        - name: SHIELD_URL
+          value: http://shield:8818
+        - name: SHIELD_TIMEOUT
+          value: '5'
+        - name: DB_POOL_ENABLED
+          value: 'true'
+        - name: DB_POOL_MIN
+          value: '2'
+        - name: DB_POOL_MAX
+          value: '10'
+        - name: SCHEDULER_ENABLED
+          value: 'true'
+        - name: SCHEDULER_CHECK_INTERVAL
+          value: '60'
+        - name: COMPUTE_INGRESS_DOMAIN
+          value: atom.splittingatom.io
+        - name: COMPUTE_TLS_SECRET_NAME
+          value: wildcard-atom-tls
+        - name: COMPUTE_SYSTEM_NAMESPACE
+          value: catalyst
+        - name: COMPUTE_IMAGE_REGISTRY
+          value: localhost:30500
+        - name: COMPUTE_BUILD_REGISTRY
+          value: registry.catalyst.svc.cluster.local:5000
+        - name: COMPUTE_WORKSPACE_NS_PREFIX
+          value: catalyst-ws-
+        - name: COMPUTE_BUILD_NAMESPACE
+          value: catalyst-compute-builds
+        - name: COMPUTE_TRAEFIK_ENTRYPOINT
+          value: websecure
+        - name: COMPUTE_STORAGE_CLASS
+          value: longhorn
+        - name: COMPUTE_MAX_WORKSPACES_PER_USER
+          value: '5'
+        - name: COMPUTE_TOKEN_ENCRYPTION_KEY
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-secrets
+              key: COMPUTE_TOKEN_ENCRYPTION_KEY
+              optional: true
+        - name: APP_DB_SEARCH_PATH
+          value: compute,public
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 20
+          periodSeconds: 30
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 1Gi

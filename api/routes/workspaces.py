@@ -26,6 +26,7 @@ from api.middleware.auth import get_current_user
 from config.settings import get_app_db_uri
 from core.compute.config import get_compute_settings
 from core.compute.k8s_client import get_k8s_client
+from core.event_publishers import publish_compute_event
 from core.compute.metrics import (
     observe_workspace_counts,
     record_action,
@@ -38,7 +39,6 @@ from models.auth import AccessLevel, CurrentUser
 from models.compute import (
     ClusterDashboard,
     DashboardPoint,
-    GitRepo,
     NodesDashboard,
     PackageBundle,
     ResourceDashboard,
@@ -224,21 +224,6 @@ async def list_available_packages(
     if not uri:
         raise HTTPException(status_code=500, detail="Application database not configured")
     return ComputeAdminRepository(uri).list_packages()
-
-
-@router.get("/git-repos", response_model=list[GitRepo])
-async def list_available_git_repos(
-    user: CurrentUser = Depends(get_current_user),
-    _: None = Depends(require_workspaces_enabled),
-):
-    """Return saved git repos a launch dialog can attach to a workspace."""
-    _require_module_read(user)
-    from core.compute.admin_repository import ComputeAdminRepository
-
-    uri = get_app_db_uri()
-    if not uri:
-        raise HTTPException(status_code=500, detail="Application database not configured")
-    return ComputeAdminRepository(uri).list_git_repos()
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +475,6 @@ async def create_workspace(
             runtime_id=payload.runtime_id,
             runtime_version_id=payload.runtime_version_id,
             package_id=payload.package_id,
-            git_repo_id=payload.git_repo_id,
             cpus=payload.cpus,
             memory_mb=payload.memory_mb,
             storage_gb=payload.storage_gb,
@@ -507,6 +491,11 @@ async def create_workspace(
         raise HTTPException(status_code=500, detail=f"Provisioning failed: {e}") from e
 
     record_action("create", success=True)
+    publish_compute_event(
+        "workspace.created", workspace.slug, workspace.id,
+        user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+        data={"runtime_id": str(workspace.runtime_id)},
+    )
     # Refresh the gauge so the new workspace shows up immediately.
     try:
         observe_workspace_counts(repo)
@@ -638,6 +627,10 @@ async def start_workspace(
         logger.exception("start_workspace failed")
         raise HTTPException(status_code=500, detail=f"Start failed: {e}") from e
     record_action("start", success=True)
+    publish_compute_event(
+        "workspace.started", refreshed.slug, refreshed.id,
+        user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+    )
     return _hydrate_workspace_effective(user, refreshed)
 
 
@@ -662,6 +655,10 @@ async def stop_workspace(
         logger.exception("stop_workspace failed")
         raise HTTPException(status_code=500, detail=f"Stop failed: {e}") from e
     record_action("stop", success=True)
+    publish_compute_event(
+        "workspace.stopped", workspace.slug, workspace.id,
+        user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+    )
     refreshed = get_repository().get_workspace(workspace_id)
     assert refreshed is not None
     return _hydrate_workspace_effective(user, refreshed)
@@ -688,6 +685,10 @@ async def delete_workspace(
         logger.exception("delete_workspace failed")
         raise HTTPException(status_code=500, detail=f"Delete failed: {e}") from e
     record_action("delete", success=True)
+    publish_compute_event(
+        "workspace.deleted", workspace.slug, workspace.id,
+        user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+    )
 
 
 # ---------------------------------------------------------------------------

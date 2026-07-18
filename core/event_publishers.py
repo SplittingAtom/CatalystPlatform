@@ -258,3 +258,29 @@ def publish_auth_event(
         data=data,
     )
     _safe_publish("events:auth", event)
+
+
+def publish_compute_event(
+    event_type: str,
+    workspace_slug: str,
+    workspace_id: str,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish a compute lifecycle event to ``events:compute``.
+
+    Fail-safe like every other publisher here — compute operations must
+    never fail because the event hub is down.
+    """
+    envelope = _build_envelope(
+        event_type=event_type,
+        source="compute",
+        subject_type="workspace",
+        subject_identifier=workspace_slug,
+        user_id=user_id,
+        user_email=user_email,
+        module="compute",
+        data={"workspace_id": str(workspace_id), **(data or {})},
+    )
+    _safe_publish("events:compute", envelope)

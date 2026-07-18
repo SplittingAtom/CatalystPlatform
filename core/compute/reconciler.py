@@ -106,6 +106,11 @@ async def reconcile_once(
                         terminated_at_now=True,
                     )
                     stats["marked_terminated"] += 1
+                    from core.event_publishers import publish_compute_event
+                    publish_compute_event(
+                        "workspace.terminated", ws.slug, ws.id,
+                        data={"reason": "namespace missing"},
+                    )
                 except Exception as e:
                     logger.debug("mark_terminated failed for %s: %s", ws.slug, e)
                     stats["errors"] += 1

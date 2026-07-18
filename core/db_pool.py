@@ -79,13 +79,22 @@ class ConnectionPoolManager:
         }
 
     def _build_app_db_uri(self) -> str:
-        """Build the App DB (Supabase) connection URI."""
+        """Build the App DB (Supabase) connection URI.
+
+        APP_DB_SEARCH_PATH (e.g. "compute,public") scopes every pooled
+        connection's schema resolution — how the catalyst-compute deployable
+        owns the compute schema without qualifying each query.
+        """
         host = os.getenv("APP_DB_HOST", os.getenv("SUPABASE_DB_HOST", "localhost"))
         port = os.getenv("APP_DB_PORT", os.getenv("SUPABASE_DB_PORT", "5433"))
         database = os.getenv("APP_DB_DATABASE", "supabase")
         user = os.getenv("APP_DB_USER", "supabase")
         password = os.getenv("APP_DB_PASSWORD", os.getenv("SUPABASE_DB_PASSWORD", ""))
-        return f"postgresql://{user}:{password}@{host}:{port}/{database}"
+        uri = f"postgresql://{user}:{password}@{host}:{port}/{database}"
+        search_path = os.getenv("APP_DB_SEARCH_PATH", "").strip()
+        if search_path:
+            uri += f"?options=-csearch_path%3D{search_path}"
+        return uri
 
     def _build_catalog_db_uri(self) -> str:
         """Build the Catalog DB connection URI."""

@@ -29,14 +29,12 @@ import {
 import {
   adminCreateTemplate,
   adminDeleteTemplate,
-  adminListGitRepos,
   adminListPackages,
   adminListRuntimes,
   adminListTemplates,
   adminUpdateTemplate,
 } from "@/lib/api/compute";
 import type {
-  GitRepo,
   PackageBundle,
   Runtime,
   Template,
@@ -50,7 +48,6 @@ interface FormState {
   description: string;
   runtime_id: string;
   package_id: string;
-  git_repo_id: string;
   cpus: string;
   memory_mb: string;
   storage_gb: string;
@@ -62,7 +59,6 @@ const emptyForm: FormState = {
   description: "",
   runtime_id: "",
   package_id: NONE_VALUE,
-  git_repo_id: NONE_VALUE,
   cpus: "1",
   memory_mb: "1024",
   storage_gb: "5",
@@ -72,7 +68,6 @@ export function TemplatesPanel() {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
   const [packages, setPackages] = useState<PackageBundle[]>([]);
-  const [repos, setRepos] = useState<GitRepo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -81,18 +76,16 @@ export function TemplatesPanel() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [t, r, p, g] = await Promise.all([
+    const [t, r, p] = await Promise.all([
       adminListTemplates(),
       adminListRuntimes(),
       adminListPackages(),
-      adminListGitRepos(),
     ]);
     setLoading(false);
     if (t.error) setError(t.error);
     if (t.data) setTemplates(t.data);
     if (r.data) setRuntimes(r.data);
     if (p.data) setPackages(p.data);
-    if (g.data) setRepos(g.data);
   }, []);
 
   useEffect(() => {
@@ -114,7 +107,6 @@ export function TemplatesPanel() {
       description: t.description ?? "",
       runtime_id: t.runtime_id,
       package_id: t.package_id ?? NONE_VALUE,
-      git_repo_id: t.git_repo_id ?? NONE_VALUE,
       cpus: String(t.cpus),
       memory_mb: String(t.memory_mb),
       storage_gb: String(t.storage_gb),
@@ -129,7 +121,6 @@ export function TemplatesPanel() {
       description: form.description || null,
       runtime_id: form.runtime_id,
       package_id: form.package_id === NONE_VALUE ? null : form.package_id,
-      git_repo_id: form.git_repo_id === NONE_VALUE ? null : form.git_repo_id,
       cpus: Number(form.cpus),
       memory_mb: Number(form.memory_mb),
       storage_gb: Number(form.storage_gb),
@@ -195,9 +186,6 @@ export function TemplatesPanel() {
                   </span>
                   {t.package_name && (
                     <span> · pkg {t.package_name}</span>
-                  )}
-                  {t.git_repo_name && (
-                    <span> · repo {t.git_repo_name}</span>
                   )}
                 </div>
                 <div className="text-muted-foreground">
@@ -270,45 +258,24 @@ export function TemplatesPanel() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Package</Label>
-                <Select
-                  value={form.package_id}
-                  onValueChange={(v) => setForm({ ...form, package_id: v })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NONE_VALUE}>None</SelectItem>
-                    {packages.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label>Git repo</Label>
-                <Select
-                  value={form.git_repo_id}
-                  onValueChange={(v) => setForm({ ...form, git_repo_id: v })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NONE_VALUE}>None</SelectItem>
-                    {repos.map((r) => (
-                      <SelectItem key={r.id} value={r.id}>
-                        {r.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+            <div className="space-y-1">
+              <Label>Package</Label>
+              <Select
+                value={form.package_id}
+                onValueChange={(v) => setForm({ ...form, package_id: v })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>None</SelectItem>
+                  {packages.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">

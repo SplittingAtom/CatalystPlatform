@@ -12,7 +12,6 @@ import { useAuth } from "@/components/auth/auth-provider";
 import {
   RuntimesPanel,
   PackagesPanel,
-  GitReposPanel,
   TemplatesPanel,
   StorageContainersPanel,
   ClusterPanel,
@@ -74,9 +73,8 @@ export default function ComputeAdminPage() {
         <div className="mb-4">
           <p className="text-sm text-muted-foreground max-w-2xl">
             Manage the catalog of workspace runtimes, reusable package bundles,
-            git repos cloned on startup, and workspace templates. Users launch
-            workspaces from the <b>Workspaces</b> tab using what you configure
-            here.
+            and workspace templates. Users launch workspaces from the{" "}
+            <b>Workspaces</b> tab using what you configure here.
           </p>
         </div>
 
@@ -84,7 +82,6 @@ export default function ComputeAdminPage() {
           <TabsList className="w-fit">
             <TabsTrigger value="runtimes">Runtimes</TabsTrigger>
             <TabsTrigger value="packages">Packages</TabsTrigger>
-            <TabsTrigger value="git-repos">Git repos</TabsTrigger>
             <TabsTrigger value="templates">Templates</TabsTrigger>
             <TabsTrigger value="storage">Storage</TabsTrigger>
             <TabsTrigger value="cluster">Cluster</TabsTrigger>
@@ -95,9 +92,6 @@ export default function ComputeAdminPage() {
             </TabsContent>
             <TabsContent value="packages" className="mt-0">
               <PackagesPanel />
-            </TabsContent>
-            <TabsContent value="git-repos" className="mt-0">
-              <GitReposPanel />
             </TabsContent>
             <TabsContent value="templates" className="mt-0">
               <TemplatesPanel />

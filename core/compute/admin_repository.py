@@ -20,7 +20,6 @@ from uuid import UUID
 from core.compute.repository import (
     ComputeRepository,
     _row_to_build,
-    _row_to_git_repo,
     _row_to_package,
     _row_to_template,
 )
@@ -29,7 +28,6 @@ from models.compute import (
     ComputeBuildStatus,
     ComputeRuntimeSourceType,
     ComputeRuntimeStatus,
-    GitRepo,
     PackageBundle,
     PackageRequirement,
     Runtime,
@@ -225,87 +223,6 @@ class ComputeAdminRepository(ComputeRepository):
             return cursor.rowcount > 0
 
     # =====================================================================
-    # Git repos
-    # =====================================================================
-
-    def list_git_repos(self) -> list[GitRepo]:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT g.*, u.display_name AS owner_name
-                FROM compute_git_repos g
-                LEFT JOIN public.users u ON u.id = g.owner_id
-                ORDER BY g.name
-                """
-            )
-            return [_row_to_git_repo(r) for r in cursor.fetchall()]
-
-    def create_git_repo(
-        self,
-        *,
-        name: str,
-        url: str,
-        branch: str,
-        credentials_secret_ref: Optional[str],
-        owner_id: Optional[UUID],
-    ) -> GitRepo:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO compute_git_repos
-                    (name, url, branch, credentials_secret_ref, owner_id)
-                VALUES (%s, %s, %s, %s, %s)
-                RETURNING id
-                """,
-                (
-                    name, url, branch, credentials_secret_ref,
-                    str(owner_id) if owner_id else None,
-                ),
-            )
-            repo_id = cursor.fetchone()["id"]
-        repo = self.get_git_repo(repo_id)
-        assert repo is not None
-        return repo
-
-    def update_git_repo(
-        self,
-        repo_id: UUID,
-        *,
-        name: Optional[str] = None,
-        url: Optional[str] = None,
-        branch: Optional[str] = None,
-        credentials_secret_ref: Optional[str] = None,
-    ) -> Optional[GitRepo]:
-        sets: list[str] = []
-        params: list[Any] = []
-        if name is not None:
-            sets.append("name = %s"); params.append(name)
-        if url is not None:
-            sets.append("url = %s"); params.append(url)
-        if branch is not None:
-            sets.append("branch = %s"); params.append(branch)
-        if credentials_secret_ref is not None:
-            sets.append("credentials_secret_ref = %s")
-            params.append(credentials_secret_ref)
-        if not sets:
-            return self.get_git_repo(repo_id)
-        params.append(str(repo_id))
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                f"UPDATE compute_git_repos SET {', '.join(sets)} WHERE id = %s",
-                params,
-            )
-        return self.get_git_repo(repo_id)
-
-    def delete_git_repo(self, repo_id: UUID) -> bool:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "DELETE FROM compute_git_repos WHERE id = %s",
-                (str(repo_id),),
-            )
-            return cursor.rowcount > 0
-
-    # =====================================================================
     # Templates
     # =====================================================================
 
@@ -316,12 +233,10 @@ class ComputeAdminRepository(ComputeRepository):
                 SELECT t.*,
                        r.name AS runtime_name,
                        p.name AS package_name,
-                       g.name AS git_repo_name,
                        u.display_name AS owner_name
                 FROM compute_templates t
                 LEFT JOIN compute_runtimes r   ON r.id = t.runtime_id
                 LEFT JOIN compute_packages p   ON p.id = t.package_id
-                LEFT JOIN compute_git_repos g  ON g.id = t.git_repo_id
                 LEFT JOIN public.users u       ON u.id = t.owner_id
                 ORDER BY t.name
                 """
@@ -335,7 +250,6 @@ class ComputeAdminRepository(ComputeRepository):
         description: Optional[str],
         runtime_id: UUID,
         package_id: Optional[UUID],
-        git_repo_id: Optional[UUID],
         cpus: float,
         memory_mb: int,
         storage_gb: int,
@@ -345,16 +259,15 @@ class ComputeAdminRepository(ComputeRepository):
             cursor.execute(
                 """
                 INSERT INTO compute_templates
-                    (name, description, runtime_id, package_id, git_repo_id,
+                    (name, description, runtime_id, package_id,
                      cpus, memory_mb, storage_gb, owner_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
                     name, description,
                     str(runtime_id),
                     str(package_id) if package_id else None,
-                    str(git_repo_id) if git_repo_id else None,
                     cpus, memory_mb, storage_gb,
                     str(owner_id) if owner_id else None,
                 ),
@@ -372,7 +285,6 @@ class ComputeAdminRepository(ComputeRepository):
         description: Optional[str] = None,
         runtime_id: Optional[UUID] = None,
         package_id: Optional[UUID] = None,
-        git_repo_id: Optional[UUID] = None,
         cpus: Optional[float] = None,
         memory_mb: Optional[int] = None,
         storage_gb: Optional[int] = None,
@@ -387,8 +299,6 @@ class ComputeAdminRepository(ComputeRepository):
             sets.append("runtime_id = %s"); params.append(str(runtime_id))
         if package_id is not None:
             sets.append("package_id = %s"); params.append(str(package_id))
-        if git_repo_id is not None:
-            sets.append("git_repo_id = %s"); params.append(str(git_repo_id))
         if cpus is not None:
             sets.append("cpus = %s"); params.append(cpus)
         if memory_mb is not None:

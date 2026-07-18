@@ -2,7 +2,7 @@
 
 User-facing workspace operations live in ``api/routes/workspaces.py``.
 This file backs the **Compute** page in the user dropdown: runtime
-catalog management, Kaniko builds, package bundles, git repos, templates,
+catalog management, Kaniko builds, package bundles, templates,
 cluster capacity, and a PyPI version-lookup proxy used by the package
 bundle builder UI.
 
@@ -37,9 +37,6 @@ from models.compute import (
     ComputeBuild,
     ComputeRuntimeStatus,
     DockerfileUpdateRequest,
-    GitRepo,
-    GitRepoCreate,
-    GitRepoUpdate,
     NodeInfo,
     PackageBundle,
     PackageBundleCreate,
@@ -555,67 +552,6 @@ def delete_package(
 
 
 # ---------------------------------------------------------------------------
-# Git repos
-# ---------------------------------------------------------------------------
-
-
-@router.get("/git-repos", response_model=list[GitRepo])
-def list_git_repos(
-    user: CurrentUser = Depends(get_current_user),
-    _: None = Depends(require_compute_enabled),
-):
-    _require_read(user)
-    return get_repository().list_git_repos()
-
-
-@router.post("/git-repos", response_model=GitRepo, status_code=201)
-def create_git_repo(
-    payload: GitRepoCreate,
-    user: CurrentUser = Depends(get_current_user),
-    _: None = Depends(require_compute_enabled),
-):
-    _require_write(user)
-    return get_repository().create_git_repo(
-        name=payload.name,
-        url=payload.url,
-        branch=payload.branch,
-        credentials_secret_ref=payload.credentials_secret_ref,
-        owner_id=user.id,
-    )
-
-
-@router.patch("/git-repos/{repo_id}", response_model=GitRepo)
-def update_git_repo(
-    repo_id: UUID,
-    payload: GitRepoUpdate,
-    user: CurrentUser = Depends(get_current_user),
-    _: None = Depends(require_compute_enabled),
-):
-    _require_write(user)
-    updated = get_repository().update_git_repo(
-        repo_id,
-        name=payload.name,
-        url=payload.url,
-        branch=payload.branch,
-        credentials_secret_ref=payload.credentials_secret_ref,
-    )
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Git repo not found")
-    return updated
-
-
-@router.delete("/git-repos/{repo_id}", status_code=204)
-def delete_git_repo(
-    repo_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
-    _: None = Depends(require_compute_enabled),
-):
-    _require_write(user)
-    if not get_repository().delete_git_repo(repo_id):
-        raise HTTPException(status_code=404, detail="Git repo not found")
-
-
-# ---------------------------------------------------------------------------
 # Templates
 # ---------------------------------------------------------------------------
 
@@ -644,7 +580,6 @@ def create_template(
         description=payload.description,
         runtime_id=payload.runtime_id,
         package_id=payload.package_id,
-        git_repo_id=payload.git_repo_id,
         cpus=payload.cpus,
         memory_mb=payload.memory_mb,
         storage_gb=payload.storage_gb,
@@ -666,7 +601,6 @@ def update_template(
         description=payload.description,
         runtime_id=payload.runtime_id,
         package_id=payload.package_id,
-        git_repo_id=payload.git_repo_id,
         cpus=payload.cpus,
         memory_mb=payload.memory_mb,
         storage_gb=payload.storage_gb,

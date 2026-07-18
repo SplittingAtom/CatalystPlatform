@@ -5,7 +5,7 @@ Supabase App DB. Kept separate from the k8s client so business logic
 (provisioner, routes) can mock the DB layer without standing up a cluster.
 
 Phase 2 surface: workspaces CRUD + access grants + audit + read-only
-accessors for runtimes/packages/git_repos/templates (needed when composing
+accessors for runtimes/packages/templates (needed when composing
 workspace configs). Full admin CRUD for runtimes/packages/etc lives in
 :mod:`core.compute.admin_repository`.
 """
@@ -23,7 +23,6 @@ from models.compute import (
     ComputeBuildStatus,
     ComputeRuntimeSourceType,
     ComputeRuntimeStatus,
-    GitRepo,
     InitProgress,
     PackageBundle,
     PackageRequirement,
@@ -42,7 +41,7 @@ logger = logging.getLogger(__name__)
 # stay in sync.
 _WORKSPACE_COLUMNS = """
     w.id, w.slug, w.name, w.description, w.status, w.status_message,
-    w.runtime_id, w.package_id, w.git_repo_id, w.template_id,
+    w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc,
     w.annotations, w.locked,
@@ -51,7 +50,6 @@ _WORKSPACE_COLUMNS = """
     w.last_started_at, w.last_stopped_at, w.terminated_at,
     r.slug AS runtime_slug, r.name AS runtime_name, r.app_port AS runtime_app_port,
     p.name AS package_name,
-    g.name AS git_repo_name,
     u.display_name AS owner_name
 """
 
@@ -59,7 +57,6 @@ _WORKSPACE_JOINS = """
     FROM compute_workspaces w
     JOIN compute_runtimes r ON r.id = w.runtime_id
     LEFT JOIN compute_packages p ON p.id = w.package_id
-    LEFT JOIN compute_git_repos g ON g.id = w.git_repo_id
     LEFT JOIN public.users u ON u.id = w.owner_id
 """
 
@@ -79,7 +76,6 @@ class ComputeRepository(BaseRepository):
         description: Optional[str],
         runtime_id: UUID,
         package_id: Optional[UUID],
-        git_repo_id: Optional[UUID],
         template_id: Optional[UUID],
         cpus: float,
         memory_mb: int,
@@ -100,12 +96,12 @@ class ComputeRepository(BaseRepository):
                 INSERT INTO compute_workspaces
                     (slug, name, description, status,
                      runtime_id, runtime_version_id,
-                     package_id, git_repo_id, template_id,
+                     package_id, template_id,
                      cpus, memory_mb, storage_gb,
                      namespace, ingress_host, access_token_enc, owner_id)
                 VALUES (%s, %s, %s, 'pending',
                         %s, %s,
-                        %s, %s, %s,
+                        %s, %s,
                         %s, %s, %s,
                         %s, %s, %s, %s)
                 RETURNING id
@@ -115,7 +111,6 @@ class ComputeRepository(BaseRepository):
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
                     str(package_id) if package_id else None,
-                    str(git_repo_id) if git_repo_id else None,
                     str(template_id) if template_id else None,
                     cpus, memory_mb, storage_gb,
                     namespace, ingress_host, access_token_enc, str(owner_id),
@@ -486,20 +481,6 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return _row_to_package(row) if row else None
 
-    def get_git_repo(self, git_repo_id: UUID) -> Optional[GitRepo]:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT g.*, u.display_name AS owner_name
-                FROM compute_git_repos g
-                LEFT JOIN public.users u ON u.id = g.owner_id
-                WHERE g.id = %s
-                """,
-                (str(git_repo_id),),
-            )
-            row = cursor.fetchone()
-            return _row_to_git_repo(row) if row else None
-
     def get_template(self, template_id: UUID) -> Optional[Template]:
         with self._get_cursor() as cursor:
             cursor.execute(
@@ -507,12 +488,10 @@ class ComputeRepository(BaseRepository):
                 SELECT t.*,
                        r.name AS runtime_name,
                        p.name AS package_name,
-                       g.name AS git_repo_name,
-                       u.display_name AS owner_name
+                                          u.display_name AS owner_name
                 FROM compute_templates t
                 LEFT JOIN compute_runtimes r   ON r.id = t.runtime_id
                 LEFT JOIN compute_packages p   ON p.id = t.package_id
-                LEFT JOIN compute_git_repos g  ON g.id = t.git_repo_id
                 LEFT JOIN public.users u       ON u.id = t.owner_id
                 WHERE t.id = %s
                 """,
@@ -573,8 +552,6 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         runtime_app_port=row.get("runtime_app_port"),
         package_id=row.get("package_id"),
         package_name=row.get("package_name"),
-        git_repo_id=row.get("git_repo_id"),
-        git_repo_name=row.get("git_repo_name"),
         template_id=row.get("template_id"),
         cpus=float(row["cpus"]),
         memory_mb=int(row["memory_mb"]),
@@ -640,19 +617,6 @@ def _row_to_package(row: dict[str, Any]) -> PackageBundle:
     )
 
 
-def _row_to_git_repo(row: dict[str, Any]) -> GitRepo:
-    return GitRepo(
-        id=row["id"],
-        name=row["name"],
-        url=row["url"],
-        branch=row["branch"],
-        credentials_secret_ref=row.get("credentials_secret_ref"),
-        owner_id=row.get("owner_id"),
-        owner_name=row.get("owner_name"),
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
-    )
-
 
 def _row_to_build(row: dict[str, Any]) -> ComputeBuild:
     return ComputeBuild(
@@ -681,8 +645,6 @@ def _row_to_template(row: dict[str, Any]) -> Template:
         runtime_name=row.get("runtime_name"),
         package_id=row.get("package_id"),
         package_name=row.get("package_name"),
-        git_repo_id=row.get("git_repo_id"),
-        git_repo_name=row.get("git_repo_name"),
         cpus=float(row["cpus"]),
         memory_mb=int(row["memory_mb"]),
         storage_gb=int(row["storage_gb"]),

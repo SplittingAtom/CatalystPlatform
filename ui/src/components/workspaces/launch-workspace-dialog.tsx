@@ -23,12 +23,10 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   adminListRuntimeVersions,
   createWorkspace,
-  listAvailableGitRepos,
   listAvailablePackages,
 } from "@/lib/api/compute";
 import type {
   ComputeBuild,
-  GitRepo,
   PackageBundle,
   Runtime,
   Workspace,
@@ -55,8 +53,6 @@ export function LaunchWorkspaceDialog({
   const [loadingVersions, setLoadingVersions] = useState(false);
   const [packages, setPackages] = useState<PackageBundle[]>([]);
   const [packageId, setPackageId] = useState<string>("__none__");
-  const [gitRepos, setGitRepos] = useState<GitRepo[]>([]);
-  const [gitRepoId, setGitRepoId] = useState<string>("__none__");
   const [cpus, setCpus] = useState("1");
   const [memoryMb, setMemoryMb] = useState("1024");
   const [storageGb, setStorageGb] = useState("5");
@@ -71,19 +67,15 @@ export function LaunchWorkspaceDialog({
     }
   }, [runtimes, runtimeId]);
 
-  // Lazy-load packages and git repos when the dialog opens so the launch
-  // experience doesn't pay the cost on every app mount.
+  // Lazy-load packages when the dialog opens so the launch experience
+  // doesn't pay the cost on every app mount.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     (async () => {
-      const [p, g] = await Promise.all([
-        listAvailablePackages(),
-        listAvailableGitRepos(),
-      ]);
+      const p = await listAvailablePackages();
       if (cancelled) return;
       if (p.data) setPackages(p.data);
-      if (g.data) setGitRepos(g.data);
     })();
     return () => {
       cancelled = true;
@@ -122,7 +114,6 @@ export function LaunchWorkspaceDialog({
     setVersions([]);
     setVersionId("active");
     setPackageId("__none__");
-    setGitRepoId("__none__");
     setCpus("1");
     setMemoryMb("1024");
     setStorageGb("5");
@@ -138,7 +129,6 @@ export function LaunchWorkspaceDialog({
       runtime_id: runtimeId,
       runtime_version_id: versionId === "active" ? null : versionId,
       package_id: packageId === "__none__" ? null : packageId,
-      git_repo_id: gitRepoId === "__none__" ? null : gitRepoId,
       cpus: Number(cpus),
       memory_mb: Number(memoryMb),
       storage_gb: Number(storageGb),
@@ -233,30 +223,6 @@ export function LaunchWorkspaceDialog({
             <p className="text-xs text-muted-foreground">
               Libraries are installed with <code className="font-mono">uv</code>{" "}
               before the workspace starts.
-            </p>
-          </div>
-
-          <div className="space-y-1">
-            <Label>Git repo (optional)</Label>
-            <Select value={gitRepoId} onValueChange={setGitRepoId}>
-              <SelectTrigger>
-                <SelectValue placeholder="None" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">None</SelectItem>
-                {gitRepos.map((g) => (
-                  <SelectItem key={g.id} value={g.id}>
-                    {g.name}
-                    <span className="ml-2 text-xs text-muted-foreground">
-                      ({g.branch})
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              Contents are cloned directly into the home directory (no
-              subfolder).
             </p>
           </div>
 
