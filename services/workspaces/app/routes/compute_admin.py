@@ -71,6 +71,43 @@ async def volumes(request: Request, user: CatalystUser = Depends(require_user)):
     return await _proxy(request, "GET", "/volumes")
 
 
+@router.delete("/volumes/{namespace}", status_code=204)
+async def delete_volume(namespace: str, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    """Delete an orphaned volume (compute enforces orphan + ownership)."""
+    await _proxy(request, "DELETE", f"/volumes/{namespace}")
+
+
+@router.get("/volumes/longhorn")
+async def longhorn(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "GET", "/volumes/longhorn")
+
+
+@router.get("/admin/reaper")
+async def get_reaper(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "GET", "/admin/reaper")
+
+
+@router.put("/admin/reaper")
+async def put_reaper(request: Request, user: CatalystUser = Depends(require_user)):
+    body = await request.json()
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.put(f"{COMPUTE_SERVICE_URL}/admin/reaper",
+                                    headers={"Authorization": token}, json=body)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="reaper update failed")
+    return resp.json()
+
+
+@router.get("/admin/reaper/preview")
+async def reaper_preview(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "GET", "/admin/reaper/preview")
+
+
 @router.get("/instances")
 async def all_instances(request: Request, user: CatalystUser = Depends(require_user)):
     """All instances (every member, owner-labeled) for the landing-page

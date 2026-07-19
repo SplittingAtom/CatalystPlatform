@@ -24,6 +24,56 @@ async def get_tree(owner: str, repo: str, request: Request, ref: str = "main",
     return {"sha": sha, "tree": cached.get("tree", [])}
 
 
+@router.get("/tree-meta")
+async def get_tree_meta(owner: str, repo: str, request: Request, ref: str = "main",
+                        user: CatalystUser = Depends(require_user)):
+    """Tree entries enriched for the Files listing: size (from the git tree)
+    plus each path's newest commit message + date, resolved server-side in
+    one batched pass (capped) so the browser makes a single request."""
+    import asyncio as _asyncio
+
+    sudo = user.forgejo_username
+    sha = await _resolved_sha(request, owner, repo, ref, sudo)
+    cache = request.app.state.cache
+    key = ("tree-meta", owner, repo, sha)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+
+    fj = request.app.state.forgejo
+    tree = (await fj.get_tree(owner, repo, sha, sudo)).get("tree", [])
+    entries = tree[:100]  # cap the per-path commit lookups
+
+    sem = _asyncio.Semaphore(8)
+
+    async def newest(path: str):
+        async with sem:
+            try:
+                commits = await fj.list_commits(owner, repo, sudo, limit=1, path=path)
+                if commits:
+                    c = commits[0]
+                    return {
+                        "message": (c.get("commit", {}).get("message") or "").split("\n")[0][:120],
+                        "date": (c.get("commit", {}).get("committer") or {}).get("date")
+                                 or c.get("created"),
+                    }
+            except Exception:
+                pass
+            return {"message": "", "date": None}
+
+    metas = await _asyncio.gather(*(newest(e["path"]) for e in entries))
+    out = {"sha": sha, "tree": [
+        {
+            "path": e["path"], "type": e.get("type", "blob"),
+            "size": e.get("size"),
+            "last_commit_message": m["message"], "last_commit_at": m["date"],
+        }
+        for e, m in zip(entries, metas)
+    ], "truncated": len(tree) > len(entries)}
+    cache.set(key, out)
+    return out
+
+
 @router.get("/readme")
 async def get_readme(owner: str, repo: str, request: Request, ref: str = "main",
                      user: CatalystUser = Depends(require_user)):

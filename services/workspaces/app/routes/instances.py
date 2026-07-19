@@ -114,6 +114,7 @@ async def provision_instance(owner: str, repo: str, request: Request,
     payload = {
         "name": name,
         "runtime_id": container_id,
+        "package_id": body.get("package_id"),
         "cpus": body.get("cpus"),
         "memory_mb": body.get("memory_mb"),
         "storage_gb": body.get("storage_gb", 5),
@@ -161,6 +162,18 @@ async def instance_metrics(owner: str, repo: str, instance_id: str, request: Req
     resp = await _compute(request, "GET", f"/instances/{instance_id}/metrics")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="no metrics")
+    return resp.json()
+
+
+@router.post("/instances/{instance_id}/commit")
+async def commit_instance(owner: str, repo: str, instance_id: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    """Commit & push the container's project files back to the repo."""
+    body = await request.json()
+    resp = await _compute(request, "POST", f"/instances/{instance_id}/commit", json=body)
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code,
+                            detail=_detail(resp, "commit failed"))
     return resp.json()
 
 

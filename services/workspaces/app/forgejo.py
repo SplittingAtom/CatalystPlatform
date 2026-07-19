@@ -76,9 +76,11 @@ class ForgejoClient:
         return await self._get_ok(f"/repos/{owner}/{repo}/raw/{path}", sudo, {"ref": ref})
 
     async def list_commits(self, owner: str, repo: str, sudo: str,
-                           page: int = 1, limit: int = 30) -> Any:
-        return await self._get_ok(f"/repos/{owner}/{repo}/commits", sudo,
-                                  {"page": page, "limit": limit})
+                           page: int = 1, limit: int = 30, path: str | None = None) -> Any:
+        params: dict[str, Any] = {"page": page, "limit": limit}
+        if path:
+            params["path"] = path
+        return await self._get_ok(f"/repos/{owner}/{repo}/commits", sudo, params)
 
     async def get_commit_diff(self, owner: str, repo: str, sha: str, sudo: str) -> str:
         return await self._get_ok(f"/repos/{owner}/{repo}/git/commits/{sha}.diff", sudo)

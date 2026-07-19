@@ -77,6 +77,14 @@ async def reconcile_once(
         repository=repository, k8s=k8s, settings=settings,
     )
 
+    # Admin-tunable reclamation rules (compute_reaper_config). Falls back
+    # to defaults (hibernate on, delete off) if the read fails.
+    try:
+        reaper = repository.get_reaper_config()
+    except Exception as e:
+        logger.debug("reconcile: reaper config read failed: %s", e)
+        reaper = dict(ComputeRepository.REAPER_DEFAULTS)
+
     # --- 1. Refresh per-workspace status --------------------------------
     try:
         workspaces = repository.list_workspaces_for_user(
@@ -127,8 +135,13 @@ async def reconcile_once(
         # --- Auto-hibernate idle READY instances (decision 5) -----------
         # Idle = low CPU AND ready longer than the idle window. Hibernate
         # (= stop) removes the deployment but keeps the PV, so resume is
-        # fast and uncommitted work survives. Never auto-deletes.
-        idle_seconds = settings.idle_hibernate_seconds
+        # fast and uncommitted work survives. Admin rules (reaper config)
+        # override the env default and can disable the sweep entirely.
+        if reaper.get("hibernate_enabled"):
+            idle_seconds = (int(float(reaper.get("idle_hibernate_hours") or 0) * 3600)
+                            or settings.idle_hibernate_seconds)
+        else:
+            idle_seconds = 0
         if idle_seconds and refreshed.status == WorkspaceStatus.READY:
             try:
                 if await _is_idle(k8s, refreshed, idle_seconds):
@@ -142,6 +155,31 @@ async def reconcile_once(
                     )
             except Exception as e:
                 logger.debug("idle check/hibernate(%s): %s", refreshed.slug, e)
+                stats["errors"] += 1
+
+        # --- Auto-delete long-hibernated instances (admin rule) ---------
+        # Off by default; when enabled, delete instances that have been
+        # STOPPED longer than the configured window. Volume goes with the
+        # namespace — the Storage page commit-and-push is the rescue path.
+        if (reaper.get("delete_enabled")
+                and refreshed.status == WorkspaceStatus.STOPPED):
+            try:
+                from datetime import datetime, timedelta, timezone
+                cutoff = datetime.now(timezone.utc) - timedelta(
+                    days=float(reaper.get("delete_after_hibernated_days", 14)))
+                stopped_at = refreshed.last_stopped_at or refreshed.updated_at
+                if stopped_at and stopped_at < cutoff:
+                    await provisioner.delete_workspace(refreshed.id, _SYSTEM_USER)
+                    stats["reaped"] = stats.get("reaped", 0) + 1
+                    logger.info("auto-deleted long-hibernated instance %s "
+                                "(stopped since %s)", refreshed.slug, stopped_at)
+                    from core.event_publishers import publish_compute_event
+                    publish_compute_event(
+                        "workspace.terminated", refreshed.slug, refreshed.id,
+                        data={"reason": "reaper", "stopped_at": str(stopped_at)},
+                    )
+            except Exception as e:
+                logger.debug("reaper delete(%s): %s", refreshed.slug, e)
                 stats["errors"] += 1
 
     # --- 2. Orphan namespace cleanup ------------------------------------

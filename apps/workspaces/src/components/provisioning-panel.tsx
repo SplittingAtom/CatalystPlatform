@@ -6,8 +6,9 @@ import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
   connectUrl, deleteInstance, getAdminContainers, getContainers, getInstanceLogs,
-  getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, hibernateInstance,
-  provisionInstance, resumeInstance, type Container, type Instance, type LakeColumn,
+  getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, getPackages,
+  hibernateInstance, provisionInstance, resumeInstance,
+  type Container, type Instance, type LakeColumn, type Package,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
 
@@ -182,6 +183,8 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [instances, setInstances] = useState<Instance[] | null>(null);
   const [containerId, setContainerId] = useState("");
   const [runtimeStatus, setRuntimeStatus] = useState<Record<string, string>>({});
+  const [packages, setPackages] = useState<Package[]>([]);
+  const [packageId, setPackageId] = useState("");
   const [storageGb, setStorageGb] = useState(5);
   const [cpus, setCpus] = useState(1);
   const [memoryMb, setMemoryMb] = useState(2048);
@@ -205,6 +208,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   useEffect(() => {
     getAdminContainers().then((rows) =>
       setRuntimeStatus(Object.fromEntries(rows.map((r) => [r.id, r.status])))).catch(() => {});
+    getPackages().then(setPackages).catch(() => {});
     getContainers().then((c) => { setContainers(c); if (c[0]) setContainerId(c[0].id); })
       .catch((e) => onError((e as Error).message));
     load();
@@ -224,6 +228,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
     try {
       await provisionInstance(owner, repo, {
         container_id: containerId, storage_gb: storageGb, cpus, memory_mb: memoryMb,
+        ...(packageId ? { package_id: packageId } : {}),
       });
       toast.success("Provisioning started");
       load();
@@ -287,6 +292,14 @@ export function ProvisioningPanel({ owner, repo, onError }:
             className="rounded-md border bg-background px-3 py-1.5 text-sm w-28">
             {[[1024, "1 GiB"], [2048, "2 GiB"], [4096, "4 GiB"], [8192, "8 GiB"], [16384, "16 GiB"]].map(
               ([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">
+          <span className="block text-muted-foreground mb-1">Packages</span>
+          <select value={packageId} onChange={(e) => setPackageId(e.target.value)}
+            className="rounded-md border bg-background px-3 py-1.5 text-sm w-36">
+            <option value="">none</option>
+            {packages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
         <label className="text-sm">

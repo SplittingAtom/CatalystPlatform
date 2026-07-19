@@ -54,6 +54,25 @@ async def delete(instance_id: str, request: Request,
         raise HTTPException(status_code=resp.status_code, detail="delete failed")
 
 
+@router.post("/{instance_id}/commit")
+async def commit(instance_id: str, request: Request,
+                 user: CatalystUser = Depends(require_user)):
+    body = await request.json()
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            resp = await client.post(f"{COMPUTE_SERVICE_URL}/instances/{instance_id}/commit",
+                                     headers={"Authorization": token}, json=body)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+    if resp.status_code != 200:
+        detail = "commit failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
 @router.get("/{instance_id}/connect")
 async def connect(instance_id: str, request: Request,
                   user: CatalystUser = Depends(require_user)):

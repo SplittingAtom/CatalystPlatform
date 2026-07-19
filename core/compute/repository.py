@@ -526,6 +526,54 @@ class ComputeRepository(BaseRepository):
             return _row_to_template(row) if row else None
 
     # =====================================================================
+    # Reaper (admin reclamation) config — single JSON row, lazily created
+    # =====================================================================
+
+    REAPER_DEFAULTS = {
+        "hibernate_enabled": True,
+        "idle_hibernate_hours": 4,
+        "delete_enabled": False,
+        "delete_after_hibernated_days": 14,
+    }
+
+    def _ensure_reaper_table(self, cursor) -> None:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS compute_reaper_config (
+                id int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+                config jsonb NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """
+        )
+
+    def get_reaper_config(self) -> dict[str, Any]:
+        with self._get_cursor() as cursor:
+            self._ensure_reaper_table(cursor)
+            cursor.execute("SELECT config FROM compute_reaper_config WHERE id = 1")
+            row = cursor.fetchone()
+            cfg = dict(self.REAPER_DEFAULTS)
+            if row:
+                cfg.update(row["config"] or {})
+            return cfg
+
+    def set_reaper_config(self, config: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(self.REAPER_DEFAULTS)
+        merged.update({k: config[k] for k in self.REAPER_DEFAULTS if k in config})
+        with self._get_cursor() as cursor:
+            self._ensure_reaper_table(cursor)
+            cursor.execute(
+                """
+                INSERT INTO compute_reaper_config (id, config, updated_at)
+                VALUES (1, %s, now())
+                ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config,
+                                               updated_at = now()
+                """,
+                (json.dumps(merged),),
+            )
+        return merged
+
+    # =====================================================================
     # Helpers
     # =====================================================================
 

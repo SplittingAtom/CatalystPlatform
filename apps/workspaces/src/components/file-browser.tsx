@@ -1,14 +1,37 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Folder, FileText, ChevronRight, GitBranch, ArrowLeft, X, FilePlus, Pencil } from "lucide-react";
-import { getBranches, getFile, getTree, type Branch, type TreeEntry } from "@/lib/api";
+import {
+  Folder, FileText, ChevronRight, GitBranch, ArrowLeft, X, FilePlus, Pencil,
+  BookOpen, FileCode2, FileJson, Database, Image as ImageIcon, FileTerminal,
+} from "lucide-react";
+import { getBranches, getFile, getTreeMeta, type Branch, type TreeMetaEntry } from "@/lib/api";
 import { FileEditor } from "@/components/file-editor";
+import { ageFrom } from "@/lib/age";
+
+/** Icon by file extension (notebook, code, data, image, shell, generic). */
+function FileIcon({ name }: { name: string }) {
+  const ext = name.toLowerCase().split(".").pop() || "";
+  if (ext === "ipynb") return <BookOpen className="h-4 w-4 text-purple-400" />;
+  if (["py", "ts", "tsx", "js", "rs", "go"].includes(ext)) return <FileCode2 className="h-4 w-4 text-status-success" />;
+  if (["json", "yaml", "yml", "toml"].includes(ext)) return <FileJson className="h-4 w-4 text-amber-400" />;
+  if (["sql", "csv", "parquet"].includes(ext)) return <Database className="h-4 w-4 text-sky-400" />;
+  if (["png", "jpg", "jpeg", "gif", "svg", "webp"].includes(ext)) return <ImageIcon className="h-4 w-4 text-pink-400" />;
+  if (["sh", "bash", "zsh"].includes(ext)) return <FileTerminal className="h-4 w-4 text-muted-foreground" />;
+  return <FileText className="h-4 w-4 text-muted-foreground" />;
+}
+
+function fmtSize(bytes?: number | null): string {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
 
 interface Node { name: string; path: string; type: "dir" | "file"; }
 
 /** Build the immediate children of `dir` from the flat recursive tree. */
-function childrenOf(tree: TreeEntry[], dir: string): Node[] {
+function childrenOf(tree: TreeMetaEntry[], dir: string): Node[] {
   const prefix = dir ? dir + "/" : "";
   const seen = new Map<string, Node>();
   for (const e of tree) {
@@ -54,7 +77,7 @@ export function FileBrowser({ owner, repo, onError }:
   { owner: string; repo: string; onError: (m: string) => void }) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [ref, setRef] = useState("main");
-  const [tree, setTree] = useState<TreeEntry[] | null>(null);
+  const [tree, setTree] = useState<TreeMetaEntry[] | null>(null);
   const [dir, setDir] = useState("");
   const [openFile, setOpenFile] = useState<{ path: string; content: string } | null>(null);
   const [editor, setEditor] = useState<{ path: string; content: string } | null>(null);
@@ -68,7 +91,7 @@ export function FileBrowser({ owner, repo, onError }:
 
   const loadTree = useCallback(() => {
     setTree(null); setDir(""); setOpenFile(null);
-    getTree(owner, repo, ref).then((t) => setTree(t.tree)).catch((e) => onError((e as Error).message));
+    getTreeMeta(owner, repo, ref).then((t) => setTree(t.tree)).catch((e) => onError((e as Error).message));
   }, [owner, repo, ref, onError]);
   useEffect(loadTree, [loadTree]);
 
@@ -141,18 +164,29 @@ export function FileBrowser({ owner, repo, onError }:
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground">Empty.</p>
       ) : (
-        <ul className="text-sm">
-          {items.map((n) => (
-            <li key={n.path}>
-              <button onClick={() => open(n)}
-                className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-secondary/50 text-left">
-                {n.type === "dir"
-                  ? <Folder className="h-4 w-4 text-primary" />
-                  : <FileText className="h-4 w-4 text-muted-foreground" />}
-                <span className={n.type === "dir" ? "font-medium" : "font-mono"}>{n.name}</span>
-              </button>
-            </li>
-          ))}
+        <ul className="text-sm divide-y divide-border/50">
+          {items.map((n) => {
+            const meta = tree?.find((e) => e.path === n.path);
+            return (
+              <li key={n.path}>
+                <button onClick={() => open(n)}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-secondary/50 text-left">
+                  {n.type === "dir"
+                    ? <Folder className="h-4 w-4 text-primary shrink-0" />
+                    : <span className="shrink-0"><FileIcon name={n.name} /></span>}
+                  <span className={`${n.type === "dir" ? "font-medium" : "font-mono"} shrink-0`}>{n.name}</span>
+                  {meta?.last_commit_message && (
+                    <span className="text-xs text-muted-foreground truncate min-w-0 flex-1"
+                      title={meta.last_commit_message}>{meta.last_commit_message}</span>
+                  )}
+                  <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground shrink-0">
+                    {meta?.last_commit_at && <span title={meta.last_commit_at}>{ageFrom(meta.last_commit_at)}</span>}
+                    {n.type === "file" && <span className="w-14 text-right">{fmtSize(meta?.size)}</span>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 

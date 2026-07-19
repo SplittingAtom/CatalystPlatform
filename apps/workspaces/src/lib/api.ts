@@ -69,7 +69,7 @@ export const getInstances = (owner: string, repo: string) =>
   bff<Instance[]>(`${P(owner, repo)}/instances`);
 export const provisionInstance = (
   owner: string, repo: string,
-  body: { container_id: string; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number },
+  body: { container_id: string; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string },
 ) => bff<Instance>(`${P(owner, repo)}/instances`, { method: "POST", body: JSON.stringify(body) });
 export const hibernateInstance = (owner: string, repo: string, id: string) =>
   bff<Instance>(`${P(owner, repo)}/instances/${id}/hibernate`, { method: "POST", body: "{}" });
@@ -114,8 +114,8 @@ export const removeCollaborator = (owner: string, repo: string, username: string
   bff<void>(`${P(owner, repo)}/collaborators/${encodeURIComponent(username)}`, { method: "DELETE" });
 
 // ── Compute settings: containers (images), packages, storage ──
-export interface Package { id: string; name: string; }
-export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; }
+export interface Package { id: string; name: string; description?: string; requirements?: PackageReq[]; }
+export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; }
 export interface RuntimeImage { id: string; slug: string; name: string; image: string; status: string; }
 export interface BuildStatus { id?: string; status?: string; logs?: string; image_tag?: string; }
 
@@ -176,3 +176,38 @@ export interface LakeColumn { name: string; type: string; }
 export const getLakeTables = () => bff<{ tables: string[] }>("/lake/tables");
 export const getLakeSchema = (ns: string, table: string) =>
   bff<{ columns: LakeColumn[] }>(`/lake/schema?ns=${encodeURIComponent(ns)}&table=${encodeURIComponent(table)}`);
+
+// ── Goal batch 2: packages/files/storage/admin ──
+export interface TreeMetaEntry {
+  path: string; type: string; size?: number | null;
+  last_commit_message: string; last_commit_at?: string | null;
+}
+export const getTreeMeta = (owner: string, repo: string, ref = "main") =>
+  bff<{ sha: string; tree: TreeMetaEntry[]; truncated: boolean }>(`${P(owner, repo)}/tree-meta?ref=${ref}`);
+
+export const commitInstance = (id: string, message: string) =>
+  bff<{ committed: boolean; commit_sha?: string; detail?: string }>(
+    `/instances/${id}/commit`, { method: "POST", body: JSON.stringify({ message }) });
+
+export const deleteVolume = (namespace: string) =>
+  bff<void>(`/volumes/${encodeURIComponent(namespace)}`, { method: "DELETE" });
+
+export interface LonghornMetrics {
+  available: boolean; capacity_gib?: number; available_gib?: number; used_gib?: number;
+  scheduled_gib?: number; volume_count?: number; degraded_count?: number; node_count?: number;
+}
+export const getLonghorn = () => bff<LonghornMetrics>("/volumes/longhorn");
+
+export interface ReaperConfig {
+  hibernate_enabled: boolean; idle_hibernate_hours: number;
+  delete_enabled: boolean; delete_after_hibernated_days: number;
+}
+export interface ReaperPreview {
+  rules: ReaperConfig;
+  would_hibernate: Array<{ id: string; name: string; owner?: string | null }>;
+  would_delete: Array<{ id: string; name: string; owner?: string | null }>;
+}
+export const getReaper = () => bff<ReaperConfig>("/admin/reaper");
+export const putReaper = (cfg: ReaperConfig) =>
+  bff<ReaperConfig>("/admin/reaper", { method: "PUT", body: JSON.stringify(cfg) });
+export const getReaperPreview = () => bff<ReaperPreview>("/admin/reaper/preview");
