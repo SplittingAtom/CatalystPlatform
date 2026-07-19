@@ -255,6 +255,54 @@ async def commit_instance(instance_id: str,
     raise HTTPException(status_code=502, detail=f"git failed: {out[-300:]}")
 
 
+@router.get("/instances/{instance_id}/git")
+async def instance_git_status(instance_id: str,
+                              user: CurrentUser = Depends(get_current_user),
+                              _: None = Depends(require_workspaces_enabled)):
+    """Git status of the container working tree, for the wrapper-page bar:
+    branch, dirty file count, commits ahead of upstream, last commit."""
+    from uuid import UUID
+
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = get_repository().get_workspace(UUID(instance_id))
+    if ws is None:
+        raise HTTPException(status_code=404, detail="instance not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your instance")
+    script = (
+        "cd /home/workspace 2>/dev/null && "
+        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
+        "if [ ! -d .git ]; then echo NOGIT; exit 0; fi; "
+        "echo BRANCH:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
+        "echo DIRTY:$(git status --porcelain 2>/dev/null | wc -l); "
+        "echo AHEAD:$(git rev-list --count @{u}..HEAD 2>/dev/null || echo 0); "
+        "echo LAST:$(git log -1 --format='%h|%s|%cr' 2>/dev/null)"
+    )
+    try:
+        out = await get_k8s_client().exec_in_workspace(
+            ws.namespace, ws.slug, ["sh", "-c", script])
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    result = {"branch": "", "dirty": 0, "ahead": 0,
+              "last_sha": "", "last_message": "", "last_when": "", "repo": ws.name}
+    if "NOGIT" in (out or ""):
+        raise HTTPException(status_code=404, detail="no git repo in this container")
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if line.startswith("BRANCH:"):
+            result["branch"] = line[7:].strip()
+        elif line.startswith("DIRTY:"):
+            result["dirty"] = int(line[6:].strip() or 0)
+        elif line.startswith("AHEAD:"):
+            result["ahead"] = int(line[6:].strip() or 0)
+        elif line.startswith("LAST:"):
+            parts = line[5:].split("|", 2)
+            if len(parts) == 3:
+                result["last_sha"], result["last_message"], result["last_when"] = parts
+    return result
+
+
 @router.get("/volumes/longhorn")
 async def longhorn_metrics(user: CurrentUser = Depends(get_current_user),
                            _: None = Depends(require_workspaces_enabled)):

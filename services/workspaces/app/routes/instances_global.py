@@ -73,6 +73,21 @@ async def commit(instance_id: str, request: Request,
     return resp.json()
 
 
+@router.get("/{instance_id}/git")
+async def git_status(instance_id: str, request: Request,
+                     user: CatalystUser = Depends(require_user)):
+    """Git bar data for the wrapper page (proxy compute)."""
+    resp = await _compute(request, "GET", f"/instances/{instance_id}/git")
+    if resp.status_code != 200:
+        detail = "git status unavailable"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
 @router.get("/{instance_id}/connect")
 async def connect(instance_id: str, request: Request,
                   user: CatalystUser = Depends(require_user)):

@@ -689,6 +689,11 @@ class K8sClient:
                     "traefik.ingress.kubernetes.io/router.entrypoints":
                         self._settings.traefik_entrypoint,
                     "traefik.ingress.kubernetes.io/router.tls": "true",
+                    # Allow the portal wrapper page to iframe the runtime UI
+                    # (middleware replaces the runtimes' frame-blocking
+                    # headers with a portal-only frame-ancestors policy).
+                    "traefik.ingress.kubernetes.io/router.middlewares":
+                        "catalyst-ws-embed-headers@kubernetescrd",
                 },
             ),
             spec=k8s.V1IngressSpec(

@@ -213,3 +213,10 @@ export const getReaper = () => bff<ReaperConfig>("/admin/reaper");
 export const putReaper = (cfg: ReaperConfig) =>
   bff<ReaperConfig>("/admin/reaper", { method: "PUT", body: JSON.stringify(cfg) });
 export const getReaperPreview = () => bff<ReaperPreview>("/admin/reaper/preview");
+
+// ── Wrapper page: embedded instance + git bar ──
+export interface GitStatus {
+  branch: string; dirty: number; ahead: number;
+  last_sha: string; last_message: string; last_when: string; repo: string;
+}
+export const giGit = (id: string) => bff<GitStatus>(`/instances/${id}/git`);

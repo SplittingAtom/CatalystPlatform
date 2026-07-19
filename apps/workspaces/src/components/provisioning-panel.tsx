@@ -235,10 +235,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
     } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
   };
 
-  const connect = async (id: string) => {
-    try { const { url } = await connectUrl(owner, repo, id); if (url) window.open(url, "_blank"); }
-    catch (e) { onError((e as Error).message); }
-  };
+  const connect = (id: string) => { window.location.href = `/instances/${id}/open`; };
 
   const remove = async (inst: Instance) => {
     // Codespaces model: uncommitted work lives on the PV. Warn explicitly.

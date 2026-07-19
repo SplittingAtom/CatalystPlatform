@@ -1,0 +1,17 @@
+# Allows the Workspaces portal to embed instance UIs (JupyterLab, n8n,
+# code-server, ...) in its wrapper page iframe. Runtimes ship frame-blocking
+# headers (Jupyter: CSP frame-ancestors 'self'); this middleware — applied to
+# every per-instance workspace Ingress by the provisioner — replaces them
+# with a frame-ancestors policy that admits only the portal origin, keeping
+# clickjacking protection intact.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: ws-embed-headers
+  namespace: catalyst
+spec:
+  headers:
+    customResponseHeaders:
+      X-Frame-Options: ""
+      Content-Security-Policy: >-
+        frame-ancestors 'self' https://workspaces.atom.splittingatom.io

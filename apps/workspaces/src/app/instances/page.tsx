@@ -6,7 +6,7 @@ import { StatusDot, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import {
-  getAllInstances, getMe, getReaper, getReaperPreview, giConnect, giDelete,
+  getAllInstances, getMe, getReaper, getReaperPreview, giDelete,
   giHibernate, giLogs, giMetrics, giResume, putReaper,
   type Instance, type ReaperConfig, type ReaperPreview,
 } from "@/lib/api";
@@ -44,10 +44,7 @@ export default function InstancesPage() {
     try { await p; toast.success(ok); load(); }
     catch (e) { toast.error((e as Error).message); }
   };
-  const connect = async (id: string) => {
-    try { const { url } = await giConnect(id); window.open(url, "_blank"); }
-    catch (e) { toast.error((e as Error).message); }
-  };
+  const connect = (id: string) => { window.location.href = `/instances/${id}/open`; };
 
   return (
     <SettingsShell active="instances">
