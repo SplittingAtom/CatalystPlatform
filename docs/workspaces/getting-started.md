@@ -1,0 +1,73 @@
+# Getting Started with Catalyst Workspaces
+
+Workspaces gives you a team space, git-backed projects, and one-click
+containers that open in your browser — with your Catalyst Data Lake
+credentials already wired in.
+
+**URL:** https://workspaces.atom.splittingatom.io — you sign in once on the
+Data Lake (https://catalyst.atom.splittingatom.io) and Workspaces reuses that
+session automatically.
+
+## The four steps
+
+### 1. Create a Workspace
+
+A **Workspace** is a team space (backed by a Forgejo organization). From the
+landing page click **New Workspace** and pick a lowercase name. You become
+its Owner; add teammates later via the workspace **Settings** (Owner or
+Member roles).
+
+### 2. Add a Project
+
+A **Project** is a git repository inside a workspace — your notebooks, code,
+and files, with full history. Expand your workspace (or open its page from
+the breadcrumb) and click **New Project**. The Project page shows a README,
+a file browser with per-file commit info, and the provisioning panel.
+
+### 3. Provision a container
+
+In the Project page's provisioning panel pick:
+
+- **Container** — the runtime: JupyterLab, code-server (VS Code), Marimo,
+  Langflow, n8n, or Claude Code. A readiness dot shows each runtime's state.
+- **CPU / RAM** — 0.5–8 vCPU, 1–16 GiB (a workspace quota applies).
+- **Packages** — optionally a package bundle to pip-install at start
+  (create bundles on the top-level **Packages** page, including by dropping
+  a `requirements.txt`).
+- **Volume** — persistent disk size in GiB.
+
+Click **Provision**. The project repo clones into the container, the bundle
+installs, and lake credentials are injected — status streams on the row.
+
+### 4. Connect and work
+
+When the row shows **ready**, click the plug icon to open the container's UI
+in a new tab. Edit, run, commit, push — commits appear back on the Project
+page. Row actions: **Logs**, **Share** (copies a tokened link a teammate can
+open), **Hibernate/Resume**, **Delete**, and **Lake access** (your injected
+credentials + starter snippets + a lake table browser).
+
+## Good to know
+
+- **Your lake access is already configured.** Every container gets
+  `CATALYST_API_URL`, `CATALYST_API_KEY` (user-bound), and
+  `CATALYST_ICEBERG_URI`. In Python runtimes, `import catalyst_lake` and go —
+  see the [developer guide](developer-guide.md).
+- **Idle containers hibernate automatically.** An idle instance (sustained
+  low CPU past the admin-configured window) is stopped with the reason
+  "Auto-hibernated (idle)"; its volume and uncommitted work survive. Resume
+  from the row.
+- **Rescue uncommitted work** any time from the top-level **Storage** page:
+  **Commit & push** commits everything in a running container back to its
+  repo.
+- **Teammates see your instances** in shared projects (owner-labeled); only
+  the owner can act on them, and sharing the served app is an explicit action.
+- Short task guides live in-product at
+  https://workspaces.atom.splittingatom.io/docs.
+
+## Sample projects
+
+The `showcase` workspace holds working examples: `getting-started` (this
+tour), `pkg-demo` (package bundle + lake query), `data-eng` (ETL scaffold),
+`checkpoint-flow` (commit-and-push), plus per-runtime demos in
+`catalyst-demos` (JupyterLab, Marimo, and n8n against real lake tables).

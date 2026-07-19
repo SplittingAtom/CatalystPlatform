@@ -1,0 +1,103 @@
+# Workspaces Developer Guide — Working with Catalyst Data
+
+How to read and process Catalyst Data Lake data from inside a Workspaces
+container. Applies equally to humans and to agents (Claude Code runtime or
+any process running in an instance).
+
+## Credentials are injected — never hardcode any
+
+Every provisioned container carries user-bound credentials as environment
+variables:
+
+| Variable | Meaning |
+|---|---|
+| `CATALYST_API_URL` | Catalyst REST API base (in-cluster URL) |
+| `CATALYST_API_KEY` | Per-instance lake key, acting as **you** |
+| `CATALYST_ICEBERG_URI` | Iceberg REST catalog (`.../v1/catalyst`) |
+
+The **Lake access** button on any instance row shows these names, starter
+snippets, and a live table/column browser.
+
+## Python: `catalyst_lake` (preinstalled in JupyterLab & Marimo)
+
+```python
+import catalyst_lake
+
+# Columnar envelope: {schema, data, row_count, ...}
+res = catalyst_lake.sql("""
+    SELECT player_id, SUM(hr) AS hr
+    FROM mlb.lahman.batting
+    GROUP BY player_id ORDER BY hr DESC LIMIT 10
+""")
+
+catalyst_lake.df("SELECT ...")          # pandas DataFrame (pandas required)
+catalyst_lake.tables()                  # all visible table identifiers
+catalyst_lake.schema("mlb.lahman", "batting")  # real column names/types
+```
+
+Errors raise `catalyst_lake.CatalystError` carrying the API's detail.
+
+## SQL rules that will save you time
+
+- Tables use `catalog.namespace.table` notation: `mlb.lahman.batting`,
+  `sales.raw.orders`.
+- **Columns are snake_cased at ingestion and sometimes renamed** — Lahman's
+  `2B` became `c_2_b`. Don't guess: use `catalyst_lake.schema(...)`, the
+  Lake access browser, or `GET /query/{ns}/{table}?limit=1`.
+- Reserved words need quoting (`"double"`).
+- Long scans over very large tables (e.g. `nyc.taxi.*`) can hit the ~30s
+  API timeout; aggregate/filter server-side and keep result sets small.
+
+## Any language: the REST API
+
+```bash
+curl -s -X POST "$CATALYST_API_URL/query/sql" \
+  -H "X-API-Key: $CATALYST_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT product, SUM(quantity*price) AS revenue
+               FROM sales.raw.orders GROUP BY product"}'
+```
+
+Useful endpoints: `POST /query/sql`, `GET /tables`,
+`GET /query/{ns}/{table}?limit=N` (also reveals the schema),
+`GET /tables/{ns}/{table}/metadata`. Responses use the columnar envelope
+(`schema` + column-oriented `data`).
+
+## n8n automations
+
+The n8n runtime is pre-wired for Catalyst:
+
+- `$env` access is enabled — HTTP Request nodes can use
+  `{{ $env.CATALYST_API_URL }}` / `{{ $env.CATALYST_API_KEY }}`.
+- A **"Catalyst API"** Header-Auth credential (X-API-Key) is imported at
+  container start.
+- Every `workflows/*.json` in the project repo is auto-imported at start —
+  keep workflows in git as the source of truth (an `id` field is derived
+  from the filename if missing).
+
+## Package bundles
+
+Need pandas/scikit-learn/etc.? Create a bundle on the **Packages** page
+(drop a `requirements.txt` or add rows) and select it when provisioning.
+Bundles install to `/home/workspace/.packages` via an init container and are
+importable immediately (`PYTHONPATH` is set).
+
+## Git flow
+
+The project repo is cloned to `/home/workspace` with a push-capable remote
+(your managed token is embedded). Commit and push from inside the container
+normally, or use **Storage → Commit & push** to checkpoint everything in a
+running container from the portal (reports the commit sha, or
+nothing-to-commit).
+
+## For agents
+
+Machine-readable how-to guides are served without markup:
+
+```
+GET https://workspaces.atom.splittingatom.io/docs/raw          # index
+GET https://workspaces.atom.splittingatom.io/docs/raw/{slug}   # one guide
+```
+
+Recommended agent bootstrap inside a container: read `/docs/raw`, then
+`catalyst_lake.tables()` / `.schema()` to discover data before writing SQL.

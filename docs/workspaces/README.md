@@ -1,0 +1,29 @@
+# Catalyst Workspaces
+
+Catalyst Workspaces is the standalone companion product to the Catalyst Data
+Lake: git-backed projects with on-demand containers (JupyterLab, code-server,
+Marimo, Langflow, n8n, Claude Code) that receive per-user lake credentials at
+provision.
+
+**Product URL:** https://workspaces.atom.splittingatom.io
+(sign-in is shared with the Data Lake via the `.atom.splittingatom.io` session cookie)
+
+| Document | Audience | Contents |
+|---|---|---|
+| [getting-started.md](getting-started.md) | New users | First workspace → project → container → connect, in four steps |
+| [overview.md](overview.md) | Operators / contributors | Architecture, services, identity flow, instance model, runtime-image contract, deploy |
+| [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, n8n, packages, commit & push |
+
+## In-product How-to guides
+
+Short task-oriented guides are served by the Workspaces app itself and are
+also fetchable as **raw markdown for agents** working inside containers:
+
+- Human-readable: `https://workspaces.atom.splittingatom.io/docs`
+- Agent index (plain text): `GET https://workspaces.atom.splittingatom.io/docs/raw`
+- Single guide (markdown): `GET https://workspaces.atom.splittingatom.io/docs/raw/{slug}`
+
+> The legacy in-app "Workspaces (Compute) Module" doc that lived at
+> `docs/workspaces.md` described the retired Catalyst-UI tab and has been
+> removed. The compute engine it documented lives on as the `compute`
+> service that powers this product (see [overview.md](overview.md)).

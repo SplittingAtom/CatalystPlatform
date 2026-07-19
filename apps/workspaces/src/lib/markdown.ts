@@ -5,7 +5,15 @@ export function renderMarkdown(md: string): string {
   const lines = esc(md).split("\n");
   const out: string[] = [];
   let inList = false;
+  let inFence = false;
   for (const raw of lines) {
+    if (raw.trim().startsWith("```")) {
+      if (inList) { out.push("</ul>"); inList = false; }
+      out.push(inFence ? "</code></pre>" : '<pre class="md-code"><code>');
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) { out.push(raw); continue; }
     const line = raw
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")

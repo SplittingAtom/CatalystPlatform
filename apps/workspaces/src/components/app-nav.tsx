@@ -3,7 +3,7 @@
 import { AppShell, TopNav, ThemeToggle } from "@catalyst/ui";
 import { UserMenu } from "@/components/user-menu";
 
-export type NavKey = "workspaces" | "instances" | "containers" | "packages" | "storage";
+export type NavKey = "workspaces" | "instances" | "containers" | "packages" | "storage" | "docs";
 
 /** Catalyst-style top navigation shared by every Workspaces page: brand,
  * grouped nav items, and a right-side utility cluster (Data Lake link,
@@ -24,6 +24,7 @@ export function AppNav({ active, children, wide = false }:
         { label: "Containers", href: "/containers", active: active === "containers" },
         { label: "Packages", href: "/packages", active: active === "packages" },
         { label: "Storage", href: "/storage", active: active === "storage" },
+        { label: "Docs", href: "/docs", active: active === "docs" },
       ]}
       right={
         <div className="flex items-center gap-3">
