@@ -137,17 +137,24 @@ async def reconcile_once(
             stats["errors"] += 1
             continue
 
-        # Deferred reaper stamp (see _pending_idle_stamp above).
-        if (refreshed.id in _pending_idle_stamp
-                and refreshed.status == WorkspaceStatus.STOPPED):
-            try:
-                repository.update_workspace_status(
-                    refreshed.id, WorkspaceStatus.STOPPED,
-                    status_message="Auto-hibernated (idle)",
-                )
+        # Deferred reaper stamp (see _pending_idle_stamp above). The stop
+        # flow's async teardown writes its own final message, so re-apply
+        # each sweep until the stamp is observed to stick; drop the pending
+        # mark if the instance leaves STOPPED (e.g. resumed).
+        if refreshed.id in _pending_idle_stamp:
+            if refreshed.status != WorkspaceStatus.STOPPED:
+                if refreshed.status not in (WorkspaceStatus.STOPPING,):
+                    _pending_idle_stamp.discard(refreshed.id)
+            elif refreshed.status_message == "Auto-hibernated (idle)":
                 _pending_idle_stamp.discard(refreshed.id)
-            except Exception:
-                pass
+            else:
+                try:
+                    repository.update_workspace_status(
+                        refreshed.id, WorkspaceStatus.STOPPED,
+                        status_message="Auto-hibernated (idle)",
+                    )
+                except Exception:
+                    pass
 
         # --- Auto-hibernate idle READY instances (decision 5) -----------
         # Idle = low CPU AND ready longer than the idle window. Hibernate
@@ -162,8 +169,10 @@ async def reconcile_once(
         if idle_seconds and refreshed.status == WorkspaceStatus.READY:
             try:
                 if await _is_idle(k8s, refreshed, idle_seconds):
-                    await provisioner.stop_workspace(refreshed.id, _SYSTEM_USER)
+                    # Owner as audit actor: the system UUID has no users row
+                    # and violates the audit-log FK, aborting mid-flow.
                     _pending_idle_stamp.add(refreshed.id)
+                    await provisioner.stop_workspace(refreshed.id, refreshed.owner_id)
                     stats["hibernated"] = stats.get("hibernated", 0) + 1
                     logger.info("auto-hibernated idle instance %s", refreshed.slug)
                     from core.event_publishers import publish_compute_event
@@ -187,7 +196,7 @@ async def reconcile_once(
                     days=float(reaper.get("delete_after_hibernated_days", 14)))
                 stopped_at = refreshed.last_stopped_at or refreshed.updated_at
                 if stopped_at and stopped_at < cutoff:
-                    await provisioner.delete_workspace(refreshed.id, _SYSTEM_USER)
+                    await provisioner.delete_workspace(refreshed.id, refreshed.owner_id)
                     stats["reaped"] = stats.get("reaped", 0) + 1
                     logger.info("auto-deleted long-hibernated instance %s "
                                 "(stopped since %s)", refreshed.slug, stopped_at)
