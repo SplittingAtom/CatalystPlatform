@@ -236,7 +236,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
     } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
   };
 
-  const connect = (id: string) => { window.location.href = `/instances/${id}/open`; };
+  const connect = (id: string) => { window.open(`/instances/${id}/open`, "_blank"); };
 
   const remove = async (inst: Instance) => {
     // Codespaces model: uncommitted work lives on the PV. Warn explicitly.

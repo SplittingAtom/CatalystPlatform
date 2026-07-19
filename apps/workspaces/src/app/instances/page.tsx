@@ -45,7 +45,7 @@ export default function InstancesPage() {
     try { await p; toast.success(ok); load(); }
     catch (e) { toast.error((e as Error).message); }
   };
-  const connect = (id: string) => { window.location.href = `/instances/${id}/open`; };
+  const connect = (id: string) => { window.open(`/instances/${id}/open`, "_blank"); };
 
   return (
     <SettingsShell active="instances">
