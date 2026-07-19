@@ -257,10 +257,12 @@ async def commit_instance(instance_id: str,
 
 @router.get("/instances/{instance_id}/git")
 async def instance_git_status(instance_id: str,
+                              files: bool = False,
                               user: CurrentUser = Depends(get_current_user),
                               _: None = Depends(require_workspaces_enabled)):
-    """Git status of the container working tree, for the wrapper-page bar:
-    branch, dirty file count, commits ahead of upstream, last commit."""
+    """Git status of the container working tree, for the wrapper-page bar
+    and instance-row badges: branch, dirty file count, commits ahead of
+    upstream, last commit — plus the changed-file list when ``files=true``."""
     from uuid import UUID
 
     from core.compute.k8s_client import get_k8s_client
@@ -279,16 +281,31 @@ async def instance_git_status(instance_id: str,
         "echo AHEAD:$(git rev-list --count @{u}..HEAD 2>/dev/null || echo 0); "
         "echo LAST:$(git log -1 --format='%h|%s|%cr' 2>/dev/null)"
     )
+    if files:
+        script += "; echo FILES; git status --porcelain 2>/dev/null | head -200"
     try:
         out = await get_k8s_client().exec_in_workspace(
             ws.namespace, ws.slug, ["sh", "-c", script])
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    result = {"branch": "", "dirty": 0, "ahead": 0,
-              "last_sha": "", "last_message": "", "last_when": "", "repo": ws.name}
+    result: dict = {"branch": "", "dirty": 0, "ahead": 0,
+                    "last_sha": "", "last_message": "", "last_when": "",
+                    "repo": ws.name}
     if "NOGIT" in (out or ""):
         raise HTTPException(status_code=404, detail="no git repo in this container")
-    for line in (out or "").splitlines():
+    lines = (out or "").splitlines()
+    in_files = False
+    file_rows: list[dict] = []
+    for line in lines:
+        if line.strip() == "FILES":
+            in_files = True
+            continue
+        if in_files:
+            # porcelain: XY <path> (XY = staged/unstaged codes)
+            if len(line) > 3:
+                file_rows.append({"status": line[:2].strip() or "??",
+                                  "path": line[3:].strip()})
+            continue
         line = line.strip()
         if line.startswith("BRANCH:"):
             result["branch"] = line[7:].strip()
@@ -300,6 +317,8 @@ async def instance_git_status(instance_id: str,
             parts = line[5:].split("|", 2)
             if len(parts) == 3:
                 result["last_sha"], result["last_message"], result["last_when"] = parts
+    if files:
+        result["files"] = file_rows
     return result
 
 

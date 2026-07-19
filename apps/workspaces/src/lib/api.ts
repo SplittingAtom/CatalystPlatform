@@ -215,8 +215,11 @@ export const putReaper = (cfg: ReaperConfig) =>
 export const getReaperPreview = () => bff<ReaperPreview>("/admin/reaper/preview");
 
 // ── Wrapper page: embedded instance + git bar ──
+export interface GitFile { status: string; path: string; }
 export interface GitStatus {
   branch: string; dirty: number; ahead: number;
   last_sha: string; last_message: string; last_when: string; repo: string;
+  files?: GitFile[];
 }
-export const giGit = (id: string) => bff<GitStatus>(`/instances/${id}/git`);
+export const giGit = (id: string, files = false) =>
+  bff<GitStatus>(`/instances/${id}/git${files ? "?files=true" : ""}`);

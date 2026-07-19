@@ -11,6 +11,7 @@ import {
   type Container, type Instance, type LakeColumn, type Package,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
+import { GitBadge } from "@/components/git-badge";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 function dot(status: string): StatusDotStatus {
@@ -341,6 +342,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
                     <UserIcon className="h-3 w-3" /> {i.owner_name || "teammate"}
                   </span>
                 )}
+                {i.status === "ready" && i.mine !== false && <GitBadge id={i.id} />}
                 {i.status === "ready" && <InstanceSparklines owner={owner} repo={repo} id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
                   <button onClick={() => setLakeFor(i)} title="Lake access"

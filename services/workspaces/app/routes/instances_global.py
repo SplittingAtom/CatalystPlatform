@@ -74,10 +74,11 @@ async def commit(instance_id: str, request: Request,
 
 
 @router.get("/{instance_id}/git")
-async def git_status(instance_id: str, request: Request,
+async def git_status(instance_id: str, request: Request, files: bool = False,
                      user: CatalystUser = Depends(require_user)):
-    """Git bar data for the wrapper page (proxy compute)."""
-    resp = await _compute(request, "GET", f"/instances/{instance_id}/git")
+    """Git bar data for the wrapper page and row badges (proxy compute)."""
+    resp = await _compute(request, "GET",
+                          f"/instances/{instance_id}/git?files={str(files).lower()}")
     if resp.status_code != 200:
         detail = "git status unavailable"
         try:

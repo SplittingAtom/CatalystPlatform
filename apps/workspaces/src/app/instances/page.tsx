@@ -11,6 +11,7 @@ import {
   type Instance, type ReaperConfig, type ReaperPreview,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
+import { GitBadge } from "@/components/git-badge";
 import { Shield } from "lucide-react";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
@@ -82,6 +83,7 @@ export default function InstancesPage() {
                   <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5"
                     title="Provisioned by another member">{i.owner_name || "teammate"}</span>
                 )}
+                {i.status === "ready" && i.mine !== false && <GitBadge id={i.id} />}
                 {i.status === "ready" && <MiniSparks id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
                   {i.mine !== false && (
