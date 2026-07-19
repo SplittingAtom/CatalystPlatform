@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Boxes, Container, HardDrive, LogOut, Package, Settings, User as UserIcon } from "lucide-react";
-import { applyTheme, readTheme, type CatalystTheme } from "@catalyst/ui";
+import {
+  Boxes, Container, HardDrive, LogOut, Package, User as UserIcon,
+} from "lucide-react";
 import { getMe, type Me } from "@/lib/api";
 import { catalystLoginUrl } from "@/lib/session";
-
-const THEMES: CatalystTheme[] = ["light", "dark", "tokyo-night"];
 
 function signOut() {
   document.cookie = "catalyst_token=; Max-Age=0; path=/; domain=.atom.splittingatom.io";
@@ -14,18 +13,17 @@ function signOut() {
   window.location.href = catalystLoginUrl();
 }
 
-/** Right-side user badge: name + initials; click opens a role-aware menu.
- * Admins see the full Workspaces settings surface; users see profile
- * settings and preferences. */
+/** User badge + dropdown, matching the Catalyst Data Lake UI exactly:
+ * a ghost button (User icon + truncated name) opening a w-56 menu with a
+ * name/email/role label block, admin links behind a separator, and a red
+ * sign-out. */
 export function UserMenu() {
   const [me, setMe] = useState<Me | null>(null);
   const [open, setOpen] = useState(false);
-  const [theme, setTheme] = useState<CatalystTheme>("dark");
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     getMe().then(setMe).catch(() => setMe(null));
-    setTheme(readTheme());
   }, []);
 
   useEffect(() => {
@@ -38,8 +36,6 @@ export function UserMenu() {
   }, [open]);
 
   if (!me) return null;
-  const initials = (me.display_name || me.email)
-    .split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((s) => s[0]!.toUpperCase()).join("");
 
   const adminLinks = [
     { label: "Instances", href: "/instances", icon: Boxes },
@@ -48,67 +44,48 @@ export function UserMenu() {
     { label: "Storage", href: "/storage", icon: HardDrive },
   ];
 
+  const item =
+    "relative flex w-full cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground";
+
   return (
     <div className="relative" ref={ref}>
-      <button onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-2 rounded-full border bg-card pl-1 pr-3 py-1 text-sm hover:border-primary"
-        title={me.email}>
-        <span className="h-6 w-6 rounded-full bg-primary/20 text-primary text-xs font-semibold grid place-items-center">
-          {initials}
-        </span>
-        <span className="hidden sm:inline font-medium">{me.display_name}</span>
+      {/* trigger: ghost button, exactly like Catalyst's */}
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="inline-flex h-9 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground"
+      >
+        <UserIcon className="h-4 w-4" />
+        <span className="max-w-[100px] truncate">{me.display_name || me.email}</span>
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-64 rounded-lg border bg-card shadow-lg z-50 p-2 text-sm">
-          <div className="px-3 py-2 border-b mb-1">
-            <p className="font-semibold">{me.display_name}</p>
-            <p className="text-xs text-muted-foreground">{me.email}</p>
-            <p className="text-xs text-muted-foreground">
-              {me.is_admin ? "Administrator" : "Member"} · @{me.forgejo_username}
-            </p>
+        <div className="absolute right-0 mt-1 z-50 w-56 rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+          <div className="px-2 py-1.5 font-normal">
+            <div className="flex flex-col space-y-1">
+              <p className="text-sm font-medium leading-none">{me.display_name || "User"}</p>
+              <p className="text-xs leading-none text-muted-foreground">{me.email}</p>
+              {me.role && (
+                <p className="text-xs leading-none text-muted-foreground">Role: {me.role}</p>
+              )}
+            </div>
           </div>
 
           {me.is_admin && (
             <>
-              <p className="px-3 pt-1 pb-0.5 text-xs uppercase tracking-wide text-muted-foreground">
-                Workspaces administration
-              </p>
+              <div className="-mx-1 my-1 h-px bg-border" />
               {adminLinks.map(({ label, href, icon: Icon }) => (
-                <a key={href} href={href}
-                  className="flex items-center gap-2 rounded px-3 py-1.5 hover:bg-secondary">
-                  <Icon className="h-4 w-4 text-muted-foreground" /> {label}
+                <a key={href} href={href} className={item}>
+                  <Icon className="mr-2 h-4 w-4" />
+                  {label}
                 </a>
               ))}
-              <div className="border-t my-1" />
             </>
           )}
 
-          <p className="px-3 pt-1 pb-0.5 text-xs uppercase tracking-wide text-muted-foreground">
-            Preferences
-          </p>
-          <div className="flex items-center gap-2 px-3 py-1.5">
-            <Settings className="h-4 w-4 text-muted-foreground" />
-            <span className="flex-1">Theme</span>
-            <select value={theme}
-              onChange={(e) => {
-                const t = e.target.value as CatalystTheme;
-                setTheme(t);
-                applyTheme(t);
-              }}
-              className="rounded border bg-background px-1.5 py-0.5 text-xs">
-              {THEMES.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </div>
-          <a href="https://catalyst.atom.splittingatom.io"
-            className="flex items-center gap-2 rounded px-3 py-1.5 hover:bg-secondary">
-            <UserIcon className="h-4 w-4 text-muted-foreground" /> Profile (Data Lake)
-          </a>
-
-          <div className="border-t my-1" />
-          <button onClick={signOut}
-            className="w-full flex items-center gap-2 rounded px-3 py-1.5 hover:bg-secondary text-status-error">
-            <LogOut className="h-4 w-4" /> Sign out
+          <div className="-mx-1 my-1 h-px bg-border" />
+          <button onClick={signOut} className={`${item} text-red-600 hover:text-red-600`}>
+            <LogOut className="mr-2 h-4 w-4" />
+            Sign out
           </button>
         </div>
       )}
