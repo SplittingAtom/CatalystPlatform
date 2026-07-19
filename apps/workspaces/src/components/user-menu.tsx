@@ -81,7 +81,9 @@ export function UserMenu() {
               <p className="text-sm font-medium leading-none">{me.display_name || "User"}</p>
               <p className="text-xs leading-none text-muted-foreground">{me.email}</p>
               {me.role && (
-                <p className="text-xs leading-none text-muted-foreground">Role: {me.role}</p>
+                <p className="text-xs leading-none text-muted-foreground">
+                  Role: {typeof me.role === "string" ? me.role : String((me.role as { name?: string })?.name ?? "user")}
+                </p>
               )}
             </div>
           </div>

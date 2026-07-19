@@ -113,7 +113,13 @@ async def me(request: Request, user: CatalystUser = Depends(require_user)):
         if resp.status_code == 200:
             data = resp.json()
             display_name = data.get("display_name") or data.get("full_name") or ""
-            role = data.get("role") or "user"
+            # /auth/me returns role as an OBJECT ({name, ...}) or null —
+            # normalize to a plain string so clients can render it directly.
+            role_raw = data.get("role")
+            if isinstance(role_raw, dict):
+                role = str(role_raw.get("name") or "user")
+            else:
+                role = str(role_raw or "user")
             is_admin = bool(data.get("is_super_admin")) or role in ("admin", "super_admin")
     except httpx.HTTPError:
         pass
