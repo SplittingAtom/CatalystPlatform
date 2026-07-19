@@ -76,6 +76,10 @@ export default function InstancesPage() {
                     {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
                   </span>
                 )}
+                {i.package && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.package}</span>}
+                {i.status === "stopped" && i.status_message?.includes("idle") && (
+                  <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.status_message}>auto-hibernated</span>
+                )}
                 {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
                 {i.mine === false && (
                   <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5"

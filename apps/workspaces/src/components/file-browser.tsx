@@ -78,6 +78,7 @@ export function FileBrowser({ owner, repo, onError }:
   const [branches, setBranches] = useState<Branch[]>([]);
   const [ref, setRef] = useState("main");
   const [tree, setTree] = useState<TreeMetaEntry[] | null>(null);
+  const [metaTruncated, setMetaTruncated] = useState(false);
   const [dir, setDir] = useState("");
   const [openFile, setOpenFile] = useState<{ path: string; content: string } | null>(null);
   const [editor, setEditor] = useState<{ path: string; content: string } | null>(null);
@@ -91,7 +92,9 @@ export function FileBrowser({ owner, repo, onError }:
 
   const loadTree = useCallback(() => {
     setTree(null); setDir(""); setOpenFile(null);
-    getTreeMeta(owner, repo, ref).then((t) => setTree(t.tree)).catch((e) => onError((e as Error).message));
+    getTreeMeta(owner, repo, ref)
+      .then((t) => { setTree(t.tree); setMetaTruncated(t.truncated); })
+      .catch((e) => onError((e as Error).message));
   }, [owner, repo, ref, onError]);
   useEffect(loadTree, [loadTree]);
 
@@ -164,6 +167,12 @@ export function FileBrowser({ owner, repo, onError }:
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground">Empty.</p>
       ) : (
+        <>
+        {metaTruncated && (
+          <p className="text-xs text-muted-foreground mb-1">
+            Large repo — commit details shown for the first 100 entries only.
+          </p>
+        )}
         <ul className="text-sm divide-y divide-border/50">
           {items.map((n) => {
             const meta = tree?.find((e) => e.path === n.path);
@@ -188,6 +197,7 @@ export function FileBrowser({ owner, repo, onError }:
             );
           })}
         </ul>
+        </>
       )}
 
       {editor && (

@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["compute-native"])
 
 
+def _status_str(status) -> str:
+    """Enum-safe status string: WorkspaceStatus.READY -> 'ready'."""
+    return getattr(status, "value", None) or str(status)
+
+
 def _require_admin(user: CurrentUser) -> None:
     if not getattr(user, "is_super_admin", False):
         raise HTTPException(status_code=403, detail="admin required")
@@ -93,6 +98,8 @@ async def list_instances(
             "owner_id": str(w.owner_id),
             "owner_name": w.owner_name,
             "mine": w.owner_id == user.id,
+            "package": w.package_name,
+            "status_message": w.status_message,
         }
         for w in workspaces
     ]
@@ -172,7 +179,7 @@ async def list_volumes(
         {
             "instance": w.slug, "status": w.status, "namespace": w.namespace,
             "storage_gb": int(w.storage_gb),
-            "orphaned": str(w.status) in ("terminated", "error"),
+            "orphaned": _status_str(w.status) in ("terminated", "error"),
             "owner_name": w.owner_name,
             "mine": w.owner_id == user.id,
             "id": str(w.id),
@@ -197,7 +204,7 @@ async def delete_volume(namespace: str,
         raise HTTPException(status_code=404, detail="volume not found")
     if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
         raise HTTPException(status_code=403, detail="not your volume")
-    if str(ws.status) not in ("terminated", "error"):
+    if _status_str(ws.status) not in ("terminated", "error"):
         raise HTTPException(status_code=409,
                             detail="volume is attached to a live instance")
     await get_k8s_client().delete_namespace(namespace)
@@ -316,7 +323,7 @@ async def reaper_preview(user: CurrentUser = Depends(get_current_user),
     delete_cutoff = now - timedelta(days=cfg["delete_after_hibernated_days"])
     for w in repo.list_workspaces_for_user(user.id, is_super_admin=True,
                                            include_terminated=False):
-        st = str(w.status)
+        st = _status_str(w.status)
         if st == "ready" and cfg["hibernate_enabled"]:
             try:
                 if await _is_idle(k8s, w, idle_secs):

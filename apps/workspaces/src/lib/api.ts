@@ -51,6 +51,8 @@ export interface Instance {
   owner_id?: string;
   owner_name?: string | null;
   mine?: boolean;
+  package?: string | null;
+  status_message?: string | null;
 }
 
 const P = (owner: string, repo: string) =>

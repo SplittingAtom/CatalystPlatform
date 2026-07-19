@@ -39,6 +39,11 @@ from models.compute import WorkspaceStatus
 # ``is_super_admin=True`` (the user id is ignored in that branch).
 _SYSTEM_USER = UUID("00000000-0000-0000-0000-000000000000")
 
+# Instances the reaper hibernated whose "Auto-hibernated (idle)" stamp is
+# still pending — the stop flow's own status update would overwrite an
+# immediate stamp, so we apply it on the next sweep once they are STOPPED.
+_pending_idle_stamp: set[UUID] = set()
+
 logger = logging.getLogger(__name__)
 
 
@@ -132,6 +137,18 @@ async def reconcile_once(
             stats["errors"] += 1
             continue
 
+        # Deferred reaper stamp (see _pending_idle_stamp above).
+        if (refreshed.id in _pending_idle_stamp
+                and refreshed.status == WorkspaceStatus.STOPPED):
+            try:
+                repository.update_workspace_status(
+                    refreshed.id, WorkspaceStatus.STOPPED,
+                    status_message="Auto-hibernated (idle)",
+                )
+                _pending_idle_stamp.discard(refreshed.id)
+            except Exception:
+                pass
+
         # --- Auto-hibernate idle READY instances (decision 5) -----------
         # Idle = low CPU AND ready longer than the idle window. Hibernate
         # (= stop) removes the deployment but keeps the PV, so resume is
@@ -146,6 +163,7 @@ async def reconcile_once(
             try:
                 if await _is_idle(k8s, refreshed, idle_seconds):
                     await provisioner.stop_workspace(refreshed.id, _SYSTEM_USER)
+                    _pending_idle_stamp.add(refreshed.id)
                     stats["hibernated"] = stats.get("hibernated", 0) + 1
                     logger.info("auto-hibernated idle instance %s", refreshed.slug)
                     from core.event_publishers import publish_compute_event

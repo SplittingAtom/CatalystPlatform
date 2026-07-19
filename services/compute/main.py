@@ -26,6 +26,7 @@ from api.routes import compute_admin, compute_ws, workspaces
 from config.settings import is_feature_enabled
 from services.compute.native import router as native_router
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
