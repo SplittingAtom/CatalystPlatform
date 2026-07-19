@@ -1,0 +1,59 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Boxes, Container, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
+import { AppNav } from "@/components/app-nav";
+import { AdminReaperPanel } from "@/components/admin-reaper-panel";
+import { getMe } from "@/lib/api";
+
+const AREAS = [
+  { label: "Instances", href: "/instances", icon: Boxes, desc: "Every running container across users — lifecycle, sparklines, logs" },
+  { label: "Containers", href: "/containers", icon: Container, desc: "Runtime images: import from a registry or build a Dockerfile" },
+  { label: "Packages", href: "/packages", icon: Package, desc: "Python bundles installed into containers at provision" },
+  { label: "Storage", href: "/storage", icon: HardDrive, desc: "Volumes, Longhorn capacity, per-user usage, commit & push" },
+];
+
+/** Admin settings panel for Workspaces, linked from the user badge menu. */
+export default function WorkspacesSettingsPage() {
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    getMe().then((m) => setIsAdmin(m.is_admin)).catch(() => setIsAdmin(false));
+  }, []);
+
+  return (
+    <AppNav>
+      <h1 className="text-2xl font-semibold flex items-center gap-2">
+        <SettingsIcon className="h-6 w-6 text-primary" /> Workspaces Settings
+      </h1>
+
+      {isAdmin === null ? (
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      ) : !isAdmin ? (
+        <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">
+          Workspaces administration requires an administrator account. Your
+          profile and preferences live in the{" "}
+          <a href="https://catalyst.atom.splittingatom.io/settings" className="text-primary hover:underline">
+            Catalyst user settings
+          </a>.
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {AREAS.map(({ label, href, icon: Icon, desc }) => (
+              <a key={href} href={href}
+                className="glow-hover rounded-lg border bg-card p-4 flex items-start gap-3 hover:border-primary">
+                <Icon className="h-5 w-5 text-primary mt-0.5 shrink-0" />
+                <span>
+                  <span className="block font-medium text-sm">{label}</span>
+                  <span className="block text-xs text-muted-foreground mt-0.5">{desc}</span>
+                </span>
+              </a>
+            ))}
+          </div>
+          <AdminReaperPanel onActed={() => {}} />
+        </>
+      )}
+    </AppNav>
+  );
+}
