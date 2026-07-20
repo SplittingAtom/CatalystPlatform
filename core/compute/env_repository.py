@@ -257,6 +257,46 @@ class EnvVarRepository(BaseRepository):
         assert updated is not None
         return updated
 
+    # ------------------------------------------------------------------
+    # Audit (metadata only — never store values)
+    # ------------------------------------------------------------------
+
+    def log_audit(
+        self,
+        *,
+        actor_id: Optional[UUID],
+        action: str,
+        scope_level: EnvScopeLevel,
+        scope_ref: Optional[str],
+        key: str,
+        var_type: EnvVarType,
+    ) -> None:
+        """Append a metadata-only audit row (no values, ever)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO compute_env_var_audit "
+                "(actor_id, action, scope_level, scope_ref, key, type) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    str(actor_id) if actor_id else None,
+                    action,
+                    scope_level.value,
+                    scope_ref,
+                    key,
+                    var_type.value,
+                ),
+            )
+
+    def purge_audit(self, older_than_hours: int) -> int:
+        """Delete audit rows older than the retention window. Returns count."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM compute_env_var_audit "
+                "WHERE created_at < NOW() - (%s || ' hours')::interval",
+                (str(older_than_hours),),
+            )
+            return cursor.rowcount
+
     def delete(self, env_id: UUID) -> bool:
         """Delete a row (and its orphaned secret ciphertext, if any).
         Returns False if the row did not exist."""

@@ -277,6 +277,24 @@ class WorkspaceProvisioner:
 
         return cm_names, secret_names, sorted([*plain, *secret])
 
+    def _emit_injected(
+        self, slug: str, workspace_id: UUID, owner_id: "UUID | None", keys: list[str]
+    ) -> None:
+        """Aggregated audit event per spin-up/resume: instance id, provisioning
+        identity, and the KEYS injected (never values). Fail-safe."""
+        try:
+            from core.event_publishers import publish_compute_event
+
+            publish_compute_event(
+                "compute.envvar.injected",
+                slug,
+                workspace_id,
+                user_id=str(owner_id) if owner_id else "system",
+                data={"instance_id": str(workspace_id), "keys": keys},
+            )
+        except Exception as e:  # pragma: no cover - publisher already fail-safe
+            logger.warning("envvar.injected event failed for %s: %s", slug, e)
+
     def _lake_keys(self):
         """Lazy repository for instance-bound lake credentials (shares the
         app DB connection string with the compute repository)."""
@@ -785,9 +803,10 @@ class WorkspaceProvisioner:
                 self._repo.update_workspace_project_ref(workspace.id, project_ref)
             pod_spec = self._build_pod_spec(
                 cfg, slug=slug, token=token, lake_key=lake_key, model_key=model_key)
-            cm_names, secret_names, _injected = await self._apply_env_injection(
+            cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
+            self._emit_injected(slug, workspace.id, owner_id, injected)
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names)
             await self._k8s.create_workspace_workload(
@@ -970,9 +989,10 @@ class WorkspaceProvisioner:
             ws_scope = project_ref.split("/")[0] if project_ref else None
             pod_spec = self._build_pod_spec(
                 cfg, slug=workspace.slug, token=token, lake_key=lake_key, model_key=model_key)
-            cm_names, secret_names, _injected = await self._apply_env_injection(
+            cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
+            self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names)
             await self._k8s.create_workspace_workload(

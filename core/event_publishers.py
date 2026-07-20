@@ -284,3 +284,37 @@ def publish_compute_event(
         data={"workspace_id": str(workspace_id), **(data or {})},
     )
     _safe_publish("events:compute", envelope)
+
+
+def publish_envvar_event(
+    event_type: str,
+    *,
+    scope_level: str,
+    scope_ref: Optional[str],
+    key: str,
+    var_type: str,
+    user_id: str = "system",
+    user_email: str = "system",
+) -> None:
+    """Publish an env-var MUTATION event (``compute.envvar.created`` /
+    ``.updated`` / ``.deleted``) to ``events:compute``.
+
+    METADATA ONLY — the value is NEVER included (uniform rule so a mislabeled
+    secret can't leak into the event stream). Fail-safe like all publishers.
+    """
+    envelope = _build_envelope(
+        event_type=event_type,
+        source="compute",
+        subject_type="envvar",
+        subject_identifier=f"{scope_level}:{scope_ref or ''}:{key}",
+        user_id=user_id,
+        user_email=user_email,
+        module="compute",
+        data={
+            "scope_level": scope_level,
+            "scope_ref": scope_ref,
+            "key": key,
+            "type": var_type,
+        },
+    )
+    _safe_publish("events:compute", envelope)

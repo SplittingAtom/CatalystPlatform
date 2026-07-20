@@ -331,6 +331,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_env_vars_scope_key
 CREATE INDEX IF NOT EXISTS idx_compute_env_vars_scope
     ON compute_env_vars (scope_level, scope_ref);
 
+-- Metadata-only audit trail for env-var mutations. NO previous values (uniform
+-- rule so a mislabeled secret can never leak into history). Retention is a
+-- Helm value applied by a periodic purge.
+CREATE TABLE IF NOT EXISTS compute_env_var_audit (
+    id BIGSERIAL PRIMARY KEY,
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    action VARCHAR(16) NOT NULL,             -- created | updated | deleted
+    scope_level env_scope_level NOT NULL,
+    scope_ref VARCHAR(512),
+    key VARCHAR(128) NOT NULL,
+    type env_var_type NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_compute_env_var_audit_scope
+    ON compute_env_var_audit (scope_level, scope_ref, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_compute_env_var_audit_created
+    ON compute_env_var_audit USING BRIN(created_at);
+
 -- ============================================================================
 -- HELPER FUNCTIONS
 -- ============================================================================

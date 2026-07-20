@@ -92,7 +92,7 @@ async def create_env_var(
     forgejo: ForgejoAuthz = Depends(get_forgejo_authz),
 ) -> EnvVar:
     await _require_scope_admin(user, payload.scope_level, payload.scope_ref, forgejo)
-    return service.create(payload, actor_id=user.id)
+    return service.create(payload, actor_id=user.id, actor_email=user.email)
 
 
 @router.patch("/{env_id}", response_model=EnvVar)
@@ -105,7 +105,7 @@ async def update_env_var(
 ) -> EnvVar:
     existing = service.get(env_id)  # 404 if missing
     await _require_scope_admin(user, existing.scope_level, existing.scope_ref, forgejo)
-    return service.update(env_id, payload, actor_id=user.id)
+    return service.update(env_id, payload, actor_id=user.id, actor_email=user.email)
 
 
 @router.delete("/{env_id}", status_code=204)
@@ -117,7 +117,7 @@ async def delete_env_var(
 ) -> None:
     existing = service.get(env_id)  # 404 if missing
     await _require_scope_admin(user, existing.scope_level, existing.scope_ref, forgejo)
-    service.delete(env_id)
+    service.delete(env_id, actor_id=user.id, actor_email=user.email)
 
 
 # ---------------------------------------------------------------------------

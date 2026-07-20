@@ -13,6 +13,8 @@ from __future__ import annotations
 from typing import Optional
 from uuid import UUID
 
+import logging
+
 from core.compute import env_crypto, env_validation, reserved_env
 from core.compute.config import ComputeSettings
 from core.compute.env_errors import (
@@ -34,6 +36,8 @@ from models.env_vars import (
     EnvVarUpdate,
 )
 
+logger = logging.getLogger(__name__)
+
 # Shown in place of a secret value in the effective / This-level views.
 SECRET_MASK = "••••••"
 
@@ -54,6 +58,46 @@ class EnvVarService:
     def __init__(self, repo: EnvVarRepository, settings: ComputeSettings):
         self._repo = repo
         self._settings = settings
+
+    # ------------------------------------------------------------------
+    # Audit + events (metadata only — never the value)
+    # ------------------------------------------------------------------
+
+    def _record_mutation(
+        self,
+        action: str,
+        row: EnvVar,
+        *,
+        actor_id: Optional[UUID],
+        actor_email: Optional[str],
+    ) -> None:
+        """Write the DB audit row and emit the events:compute event. Both are
+        best-effort: an audit/event failure must never fail the mutation."""
+        try:
+            self._repo.log_audit(
+                actor_id=actor_id,
+                action=action,
+                scope_level=row.scope_level,
+                scope_ref=row.scope_ref,
+                key=row.key,
+                var_type=row.type,
+            )
+        except Exception as e:  # pragma: no cover - defensive
+            logger.warning("env-var audit write failed (%s %s): %s", action, row.key, e)
+        try:
+            from core.event_publishers import publish_envvar_event
+
+            publish_envvar_event(
+                f"compute.envvar.{action}",
+                scope_level=row.scope_level.value,
+                scope_ref=row.scope_ref,
+                key=row.key,
+                var_type=row.type.value,
+                user_id=str(actor_id) if actor_id else "system",
+                user_email=actor_email or "system",
+            )
+        except Exception as e:  # pragma: no cover - publisher already fail-safe
+            logger.warning("env-var event publish failed (%s %s): %s", action, row.key, e)
 
     # ------------------------------------------------------------------
     # Wrapping key
@@ -86,7 +130,13 @@ class EnvVarService:
     # Mutations
     # ------------------------------------------------------------------
 
-    def create(self, payload: EnvVarCreate, *, actor_id: Optional[UUID]) -> EnvVar:
+    def create(
+        self,
+        payload: EnvVarCreate,
+        *,
+        actor_id: Optional[UUID],
+        actor_email: Optional[str] = None,
+    ) -> EnvVar:
         scope_ref = env_validation.normalize_scope_ref(
             payload.scope_level, payload.scope_ref
         )
@@ -110,7 +160,7 @@ class EnvVarService:
             ciphertext = env_crypto.encrypt(payload.value, self._wrapping_key())
             stored_value = None
 
-        return self._repo.create(
+        created = self._repo.create(
             scope_level=payload.scope_level,
             scope_ref=scope_ref,
             key=payload.key,
@@ -120,8 +170,17 @@ class EnvVarService:
             description=payload.description,
             actor_id=actor_id,
         )
+        self._record_mutation("created", created, actor_id=actor_id, actor_email=actor_email)
+        return created
 
-    def update(self, env_id: UUID, payload: EnvVarUpdate, *, actor_id: Optional[UUID]) -> EnvVar:
+    def update(
+        self,
+        env_id: UUID,
+        payload: EnvVarUpdate,
+        *,
+        actor_id: Optional[UUID],
+        actor_email: Optional[str] = None,
+    ) -> EnvVar:
         existing = self.get(env_id)  # 404 if missing
 
         value: Optional[str] = None
@@ -136,7 +195,7 @@ class EnvVarService:
             else:
                 value = payload.value
 
-        return self._repo.update(
+        updated = self._repo.update(
             env_id,
             value=value,
             ciphertext=ciphertext,
@@ -145,10 +204,20 @@ class EnvVarService:
             set_value=set_value,
             actor_id=actor_id,
         )
+        self._record_mutation("updated", updated, actor_id=actor_id, actor_email=actor_email)
+        return updated
 
-    def delete(self, env_id: UUID) -> None:
+    def delete(
+        self,
+        env_id: UUID,
+        *,
+        actor_id: Optional[UUID] = None,
+        actor_email: Optional[str] = None,
+    ) -> None:
+        existing = self.get(env_id)  # 404 if missing
         if not self._repo.delete(env_id):
             raise EnvNotFoundError(f"env var {env_id} not found")
+        self._record_mutation("deleted", existing, actor_id=actor_id, actor_email=actor_email)
 
     # ------------------------------------------------------------------
     # Resolution (shared by /env/effective and spin-up injection)

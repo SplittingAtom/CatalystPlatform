@@ -56,7 +56,7 @@ class FakeService:
     def list_owned(self, scope_level, scope_ref):
         return [_env_var(scope_level, "API_HOST", scope_ref=scope_ref, value="v")]
 
-    def create(self, payload, *, actor_id):
+    def create(self, payload, *, actor_id, actor_email=None):
         if payload.key.startswith("CATALYST_"):
             raise ReservedKeyError("keys starting with 'CATALYST_' are reserved")
         if payload.key == "DUPE":
@@ -72,10 +72,10 @@ class FakeService:
     def get(self, env_id):
         raise EnvNotFoundError(f"env var {env_id} not found")
 
-    def update(self, env_id, payload, *, actor_id):  # pragma: no cover - unused here
+    def update(self, env_id, payload, *, actor_id, actor_email=None):  # pragma: no cover
         return _env_var(EnvScopeLevel.PLATFORM, "K", value="new")
 
-    def delete(self, env_id):
+    def delete(self, env_id, *, actor_id=None, actor_email=None):
         self.deleted.append(env_id)
 
     def build_effective(self, workspace, project_ref):

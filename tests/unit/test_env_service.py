@@ -40,9 +40,6 @@ def _settings(**over):
 class FakeRepo:
     """In-memory stand-in for EnvVarRepository."""
 
-    def __init__(self):
-        self._rows: dict[str, dict] = {}
-
     def _to_model(self, r: dict) -> EnvVar:
         is_secret = r["type"] == "secret"
         return EnvVar(
@@ -59,6 +56,16 @@ class FakeRepo:
             updated_by=UUID(r["updated_by"]) if r["updated_by"] else None,
             created_at=r["created_at"],
             updated_at=r["updated_at"],
+        )
+
+    def __init__(self):
+        self._rows: dict[str, dict] = {}
+        self.audits: list[dict] = []
+
+    def log_audit(self, *, actor_id, action, scope_level, scope_ref, key, var_type):
+        self.audits.append(
+            {"action": action, "key": key, "level": scope_level.value,
+             "scope_ref": scope_ref, "type": var_type.value}
         )
 
     def count_in_scope(self, scope_level, scope_ref):
