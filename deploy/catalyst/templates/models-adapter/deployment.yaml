@@ -1,0 +1,95 @@
+{{- if and .Values.models.enabled .Values.models.adapter.enabled }}
+{{- $a := .Values.models.adapter }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $a.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $a.serviceName }}
+    app.kubernetes.io/component: models-adapter
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  replicas: {{ $a.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $a.serviceName }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $a.serviceName }}
+        app.kubernetes.io/component: models-adapter
+        app.kubernetes.io/part-of: catalyst
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+    spec:
+      containers:
+        - name: adapter
+          image: {{ $a.image.repository }}:{{ $a.image.tag }}
+          imagePullPolicy: Always
+          command:
+            - python3
+            - -m
+            - uvicorn
+            - services.models.main:app
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ $a.port | quote }}
+          ports:
+            - containerPort: {{ $a.port }}
+              name: http
+          env:
+            - name: MODELS_GATEWAY_URL
+              value: http://{{ .Values.models.serviceName }}
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "catalyst.models.secretName" . }}
+                  key: LITELLM_MASTER_KEY
+            # Platform auth: JWT validation + auth repository (app DB).
+            - name: APP_DB_HOST
+              value: {{ .Values.models.database.host }}
+            - name: APP_DB_PORT
+              value: {{ .Values.models.database.port | quote }}
+            - name: APP_DB_DATABASE
+              value: {{ .Values.models.database.name }}
+            - name: APP_DB_USER
+              value: {{ .Values.models.database.user }}
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.models.database.existingSecret }}
+                  key: {{ .Values.models.database.passwordKey }}
+            - name: SUPABASE_URL
+              value: http://supabase-auth:9999
+            - name: SUPABASE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $a.platformSecret }}
+                  key: SUPABASE_JWT_SECRET
+            - name: SUPABASE_ANON_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $a.platformSecret }}
+                  key: SUPABASE_ANON_KEY
+            - name: SUPABASE_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $a.platformSecret }}
+                  key: SUPABASE_SERVICE_KEY
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $a.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $a.port }}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources:
+            {{- toYaml $a.resources | nindent 12 }}
+{{- end }}

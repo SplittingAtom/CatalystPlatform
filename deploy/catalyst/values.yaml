@@ -86,6 +86,29 @@ models:
     limits:
       memory: 2Gi
 
+  # ------------------------------------------------------------------------
+  # Models adapter (services/models) — the FastAPI authorization owner in
+  # front of the gateway: catalog + usage now, virtual keys in phase 2.
+  # Runs from the shared api image (scheduler-worker/compute precedent).
+  # In-cluster service name "models" (peer to "compute").
+  # ------------------------------------------------------------------------
+  adapter:
+    enabled: true
+    image:
+      repository: localhost:30500/catalyst/api
+      tag: latest
+    serviceName: models
+    port: 8000
+    replicas: 1
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        memory: 768Mi
+    # Platform auth plumbing (mirrors k8s/system/compute.yaml).
+    platformSecret: catalyst-secrets
+
 # ---------------------------------------------------------------------------
 # Opt-in hardening flags (key custody is the default enforcement).
 # ---------------------------------------------------------------------------

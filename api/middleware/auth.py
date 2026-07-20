@@ -44,6 +44,7 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/api-keys": "user_management",
     "/workspaces": "workspaces",
     "/compute": "compute",
+    "/models": "models",
 }
 
 

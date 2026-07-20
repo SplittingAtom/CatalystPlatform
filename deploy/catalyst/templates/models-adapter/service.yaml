@@ -1,0 +1,20 @@
+{{- if and .Values.models.enabled .Values.models.adapter.enabled }}
+{{- $a := .Values.models.adapter }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $a.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $a.serviceName }}
+    app.kubernetes.io/component: models-adapter
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $a.serviceName }}
+  ports:
+    - port: {{ $a.port }}
+      targetPort: {{ $a.port }}
+      name: http
+{{- end }}
