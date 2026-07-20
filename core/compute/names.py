@@ -52,6 +52,19 @@ def workspace_token_secret_name(slug: str) -> str:
     return f"ws-token-{slug}"
 
 
+def workspace_envvars_cm_name(slug: str) -> str:
+    """Per-instance ConfigMap holding resolved PLAIN admin env vars,
+    mounted via envFrom (WS spec 2e20b90c)."""
+    return f"envvars-{slug}"
+
+
+def workspace_envvars_secret_name(slug: str) -> str:
+    """Per-instance Secret holding resolved SECRET admin env vars, mounted
+    via envFrom. Per-instance (not namespace-wide) to avoid cross-project
+    leak; deleted with the instance, rotated on resume."""
+    return f"envvars-{slug}"
+
+
 def workspace_ingress_host(slug: str, domain: str) -> str:
     """Host used in the workspace's Ingress rule."""
     return f"ws-{slug}.{domain}"

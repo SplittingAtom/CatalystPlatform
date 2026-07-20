@@ -21,8 +21,9 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 from uuid import UUID
 
@@ -30,6 +31,9 @@ import httpx
 
 from core.compute import names
 from core.compute.config import ComputeSettings, get_compute_settings
+from core.compute.env_errors import EnvInjectionError, EnvVarError
+from core.compute.env_repository import EnvVarRepository
+from core.compute.env_service import EnvVarService, env_block_size
 from core.compute.k8s_client import (
     ContainerResources,
     InitContainerSpec,
@@ -163,6 +167,25 @@ class ResolvedWorkspaceConfig:
     project_git_token: Optional[str] = None
 
 
+# Parse a Forgejo clone URL (…/{owner}/{repo}.git) into env-var scope refs.
+_CLONE_URL_RE = re.compile(r"/([^/]+)/([^/]+?)(?:\.git)?/?$")
+
+
+def _project_scope(clone_url: "str | None") -> "tuple[str | None, str | None]":
+    """Derive (workspace, project_ref) from a project clone URL.
+
+    workspace = Forgejo org = the WS workspace slug; project_ref =
+    '{owner}/{repo}'. Returns (None, None) when there is no project.
+    """
+    if not clone_url:
+        return None, None
+    m = _CLONE_URL_RE.search(clone_url)
+    if not m:
+        return None, None
+    owner, repo = m.group(1), m.group(2)
+    return owner, f"{owner}/{repo}"
+
+
 # ---------------------------------------------------------------------------
 # Provisioner
 # ---------------------------------------------------------------------------
@@ -181,6 +204,78 @@ class WorkspaceProvisioner:
         self._k8s = k8s
         self._settings = settings or get_compute_settings()
         self._lake_repo = None  # lazy UserApiKeysRepository
+        self._env_svc = None  # lazy EnvVarService
+
+    def _env_service(self) -> EnvVarService:
+        """Lazy env-var service sharing the compute app-DB connection."""
+        if self._env_svc is None:
+            self._env_svc = EnvVarService(
+                EnvVarRepository(self._repo._connection_string),  # noqa: SLF001
+                self._settings,
+            )
+        return self._env_svc
+
+    async def _apply_env_injection(
+        self,
+        *,
+        namespace: str,
+        slug: str,
+        workspace: "str | None",
+        project_ref: "str | None",
+        labels: dict,
+        system_env: dict[str, str],
+    ) -> tuple[list[str], list[str], list[str]]:
+        """Resolve admin env for this instance, enforce the total-size guard,
+        and (re)write the per-instance ConfigMap (plain) + Secret (secret).
+
+        Returns (configmap_names, secret_names, injected_keys) for the pod
+        spec's ``envFrom`` and the aggregated audit event. Rotation-safe:
+        empty tiers delete any stale object so a removed var doesn't linger.
+        """
+        cm_name = names.workspace_envvars_cm_name(slug)
+        secret_name = names.workspace_envvars_secret_name(slug)
+        try:
+            plain, secret = self._env_service().resolve_for_injection(
+                workspace, project_ref
+            )
+        except EnvVarError:
+            # Config error (e.g. secret set but no wrapping key) — surface it.
+            raise
+        except Exception as e:
+            # Transient/DB error — fail soft: boot with system env only rather
+            # than blocking the instance (mirrors lake/model fail-soft).
+            logger.warning(
+                "env-var resolution failed for %s: %s; injecting system env only",
+                slug, e,
+            )
+            return [], [], []
+
+        size = env_block_size(plain, secret, system_env)
+        if size > self._settings.env_total_max_bytes:
+            raise EnvInjectionError(
+                f"environment block exceeds limit of "
+                f"{self._settings.env_total_max_bytes} bytes (got {size}); "
+                "reduce env vars for this workspace/project"
+            )
+
+        cm_names: list[str] = []
+        secret_names: list[str] = []
+        if plain:
+            await self._k8s.apply_configmap(
+                namespace=namespace, name=cm_name, data=plain, labels=labels
+            )
+            cm_names.append(cm_name)
+        else:
+            await self._k8s.delete_configmap(namespace, cm_name)
+        if secret:
+            await self._k8s.apply_secret(
+                namespace=namespace, name=secret_name, string_data=secret, labels=labels
+            )
+            secret_names.append(secret_name)
+        else:
+            await self._k8s.delete_secret(namespace, secret_name)
+
+        return cm_names, secret_names, sorted([*plain, *secret])
 
     def _lake_keys(self):
         """Lazy repository for instance-bound lake credentials (shares the
@@ -441,6 +536,8 @@ class WorkspaceProvisioner:
         token: str,
         lake_key: str = "",
         model_key: str = "",
+        env_from_configmaps: "list[str] | None" = None,
+        env_from_secrets: "list[str] | None" = None,
     ) -> WorkspacePodSpec:
         init_containers: list[InitContainerSpec] = []
         extra_volumes: list[tuple[str, dict]] = []
@@ -519,6 +616,8 @@ class WorkspaceProvisioner:
             env_vars=env_vars,
             init_containers=init_containers,
             extra_volumes=extra_volumes,
+            env_from_configmaps=env_from_configmaps or [],
+            env_from_secrets=env_from_secrets or [],
         )
 
     # ------------------------------------------------------------------
@@ -677,8 +776,20 @@ class WorkspaceProvisioner:
             if model_key_id is not None:
                 self._repo.update_workspace_model_key(workspace.id, model_key_id)
 
+            # Hierarchical env-var injection (WS 2e20b90c): resolve admin vars
+            # for this instance's workspace/project, write the per-instance
+            # ConfigMap (plain) + Secret (secret), mount via envFrom. System
+            # vars stay explicit env so they win structurally.
+            ws_scope, project_ref = _project_scope(cfg.project_clone_url)
+            if project_ref:
+                self._repo.update_workspace_project_ref(workspace.id, project_ref)
             pod_spec = self._build_pod_spec(
                 cfg, slug=slug, token=token, lake_key=lake_key, model_key=model_key)
+            cm_names, secret_names, _injected = await self._apply_env_injection(
+                namespace=namespace, slug=slug, workspace=ws_scope,
+                project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
+            pod_spec = replace(
+                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names)
             await self._k8s.create_workspace_workload(
                 namespace=namespace,
                 spec=pod_spec,
@@ -853,8 +964,17 @@ class WorkspaceProvisioner:
                 workspace_id=workspace.id)
             self._repo.update_workspace_model_key(workspace.id, model_key_id)
 
+            # Rotate the per-instance env-var ConfigMap/Secret on resume so an
+            # edit made while hibernated takes effect now (WS 2e20b90c).
+            project_ref = self._repo.get_workspace_project_ref(workspace_id)
+            ws_scope = project_ref.split("/")[0] if project_ref else None
             pod_spec = self._build_pod_spec(
                 cfg, slug=workspace.slug, token=token, lake_key=lake_key, model_key=model_key)
+            cm_names, secret_names, _injected = await self._apply_env_injection(
+                namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
+                project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
+            pod_spec = replace(
+                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,
@@ -899,6 +1019,17 @@ class WorkspaceProvisioner:
             workspace_id, WorkspaceStatus.TERMINATING,
             status_message="Deleting namespace",
         )
+        # Best-effort teardown of the per-instance env-var objects. The
+        # namespace delete below also removes them; explicit for clarity and
+        # to stay correct if the namespace model ever changes (WS 2e20b90c).
+        try:
+            await self._k8s.delete_configmap(
+                workspace.namespace, names.workspace_envvars_cm_name(workspace.slug))
+            await self._k8s.delete_secret(
+                workspace.namespace, names.workspace_envvars_secret_name(workspace.slug))
+        except Exception as e:
+            logger.warning("env-var teardown failed for %s: %s", workspace.slug, e)
+
         try:
             await self._k8s.delete_namespace(workspace.namespace)
         except Exception as e:

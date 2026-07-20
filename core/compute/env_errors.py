@@ -54,3 +54,11 @@ class SecretStorageDisabledError(EnvVarError):
     """A secret write was attempted with no wrapping key configured."""
 
     status_code = 503
+
+
+class EnvInjectionError(EnvVarError):
+    """The merged env block for an instance exceeds the total-size limit.
+    Surfaced on the provisioning panel rather than yielding an unbootable
+    pod."""
+
+    status_code = 422

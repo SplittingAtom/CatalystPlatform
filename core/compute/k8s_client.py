@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Optional
 
 from kubernetes_asyncio import client as k8s
@@ -53,6 +53,27 @@ class ContainerResources:
     memory_mb: int
 
 
+def build_env_sources(spec: "WorkspacePodSpec") -> "tuple[list, list]":
+    """Render (env, env_from) for a workspace container.
+
+    ``env`` is the explicit system-injected vars (``spec.env_vars``); k8s
+    evaluates these at higher precedence than ``env_from``, so system vars
+    win structurally even if a reserved key slipped past validation.
+    ``env_from`` layers ConfigMap (plain admin) then Secret (secret admin).
+    """
+    env = [k8s.V1EnvVar(name=k, value=v) for k, v in spec.env_vars.items()]
+    env_from: list = []
+    for cm_name in spec.env_from_configmaps:
+        env_from.append(
+            k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name=cm_name))
+        )
+    for secret_name in spec.env_from_secrets:
+        env_from.append(
+            k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name=secret_name))
+        )
+    return env, env_from
+
+
 @dataclass(frozen=True)
 class InitContainerSpec:
     name: str
@@ -72,6 +93,12 @@ class WorkspacePodSpec:
     env_vars: dict[str, str]
     init_containers: list[InitContainerSpec]
     extra_volumes: list[tuple[str, dict[str, Any]]]  # (volume_name, volume_spec_dict)
+    # Per-instance admin env-var sources mounted via envFrom (WS 2e20b90c).
+    # Layering base->top: ConfigMap (plain) -> Secret (secret) -> explicit
+    # ``env`` (system, from ``env_vars``). Kubernetes evaluates explicit env at
+    # higher precedence than envFrom, so system vars win STRUCTURALLY.
+    env_from_configmaps: list[str] = field(default_factory=list)
+    env_from_secrets: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +475,17 @@ class K8sClient:
             else:
                 raise
 
+    async def delete_secret(self, namespace: str, name: str) -> None:
+        """Delete a Secret (best-effort; 404 is ignored)."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        try:
+            await self._core().delete_namespaced_secret(name=name, namespace=namespace)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
     async def copy_secret(
         self,
         *,
@@ -525,7 +563,7 @@ class K8sClient:
         match_labels = labels or names.workspace_labels(spec.slug)
 
         # ---- Container ----
-        env = [k8s.V1EnvVar(name=k, value=v) for k, v in spec.env_vars.items()]
+        env, env_from = build_env_sources(spec)
         container = k8s.V1Container(
             name="workspace",
             image=spec.runtime_image,
@@ -549,6 +587,7 @@ class K8sClient:
                 },
             ),
             env=env or None,
+            env_from=env_from or None,
             volume_mounts=[
                 k8s.V1VolumeMount(name="workspace-data", mount_path="/home/workspace")
             ],

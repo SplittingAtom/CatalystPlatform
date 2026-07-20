@@ -38,6 +38,16 @@ from models.env_vars import (
 SECRET_MASK = "••••••"
 
 
+def env_block_size(*blocks: "dict[str, str]") -> int:
+    """Approximate byte size of one or more env blocks (keys + values). Used
+    for the total merged env-size guard at spin-up."""
+    total = 0
+    for block in blocks:
+        for key, value in block.items():
+            total += len(key.encode("utf-8")) + len((value or "").encode("utf-8"))
+    return total
+
+
 class EnvVarService:
     """Business logic over :class:`EnvVarRepository`."""
 

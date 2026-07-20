@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     access_token_enc TEXT,
     lake_key_id UUID,  -- per-instance user-bound lake credential (WS 69a85b02)
     model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
+    project_ref VARCHAR(512),  -- '{workspace}/{project}' scope for env-var injection (WS 2e20b90c)
     -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
     annotations JSONB NOT NULL DEFAULT '{}'::jsonb,
     locked BOOLEAN NOT NULL DEFAULT FALSE,

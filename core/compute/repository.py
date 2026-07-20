@@ -325,6 +325,27 @@ class ComputeRepository(BaseRepository):
                 (str(key_id) if key_id is not None else None, str(workspace_id)),
             )
 
+    def update_workspace_project_ref(
+        self, workspace_id: UUID, project_ref: "str | None"
+    ) -> None:
+        """Persist the instance's '{workspace}/{project}' scope so env-var
+        injection can re-resolve on resume (WS 2e20b90c)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET project_ref = %s WHERE id = %s",
+                (project_ref, str(workspace_id)),
+            )
+
+    def get_workspace_project_ref(self, workspace_id: UUID) -> "str | None":
+        """Read the persisted project scope (or None)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT project_ref FROM compute_workspaces WHERE id = %s",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            return row["project_ref"] if row else None
+
     def count_running_workspaces_for_owner(self, owner_id: UUID) -> int:
         """Count concurrently RUNNING instances for a user. Hibernated
         (stopped) and terminated instances are excluded — this is the cap
