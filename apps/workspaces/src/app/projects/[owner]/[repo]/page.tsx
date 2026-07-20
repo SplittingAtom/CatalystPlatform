@@ -9,6 +9,7 @@ import { ProvisioningPanel } from "@/components/provisioning-panel";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
 import { SettingsDialog } from "@/components/settings-dialog";
+import { VariablesPanel } from "@/components/variables-panel";
 import { deleteProject, renameProject } from "@/lib/api";
 
 export default function ProjectPage({ params }:
@@ -69,6 +70,7 @@ export default function ProjectPage({ params }:
         )}
         {/* TOP: provisioning panel */}
         <ProvisioningPanel owner={owner} repo={repo} onError={setError} />
+        <VariablesPanel level="project" scopeRef={`${owner}/${repo}`} />
         {/* BOTTOM: the Project's git repo — full file browser + README/commits */}
         <FileBrowser owner={owner} repo={repo} onError={setError} />
         <RepoView owner={owner} repo={repo} onError={setError} />

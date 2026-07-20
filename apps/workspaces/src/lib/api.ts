@@ -239,6 +239,57 @@ export interface ModelsCatalog {
 }
 export const getModelsCatalog = () => bff<ModelsCatalog>("/models");
 
+// ── Env vars & secrets (hierarchical: platform/workspace/project, WS 2e20b90c) ──
+export type EnvScopeLevel = "platform" | "workspace" | "project";
+export type EnvVarType = "plain" | "secret";
+export interface EnvVar {
+  id: string;
+  scope_level: EnvScopeLevel;
+  scope_ref: string | null;
+  key: string;
+  type: EnvVarType;
+  value: string | null; // plain value; ALWAYS null for secrets (write-only)
+  is_set: boolean;
+  enabled: boolean;
+  description: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export interface EnvSource {
+  level: "platform" | "workspace" | "project" | "system";
+  scope_ref: string | null;
+}
+export interface EffectiveEnvVar {
+  key: string;
+  type: "plain" | "secret" | "system-managed";
+  value: string | null; // masked "••••••" for secrets; null for system-managed
+  source: EnvSource;
+  shadows: EnvSource[];
+  system_managed: boolean;
+}
+export interface EffectiveEnvSet {
+  project: string;
+  entries: EffectiveEnvVar[];
+}
+
+export const getEnvVars = (scopeLevel: EnvScopeLevel, scopeRef?: string) =>
+  bff<EnvVar[]>(
+    `/env?scope_level=${scopeLevel}${scopeRef ? `&scope_ref=${encodeURIComponent(scopeRef)}` : ""}`
+  );
+export const createEnvVar = (body: {
+  scope_level: EnvScopeLevel; scope_ref?: string; key: string; type: EnvVarType;
+  value: string; description?: string;
+}) => bff<EnvVar>("/env", { method: "POST", body: JSON.stringify(body) });
+export const updateEnvVar = (
+  id: string, body: { value?: string; enabled?: boolean; description?: string },
+) => bff<EnvVar>(`/env/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+export const deleteEnvVar = (id: string) =>
+  bff<void>(`/env/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const getEffectiveEnv = (project: string) =>
+  bff<EffectiveEnvSet>(`/env/effective?project=${encodeURIComponent(project)}`);
+
 // ── Models usage rollups (events:models via adapter, WS 622b1ff5) ──
 export interface UsageRow {
   requests: number;

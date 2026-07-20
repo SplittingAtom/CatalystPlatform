@@ -5,6 +5,7 @@ import { Boxes, ChevronRight, FolderGit2, Plus, Settings as SettingsIcon } from 
 import { useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SettingsDialog } from "@/components/settings-dialog";
+import { VariablesPanel } from "@/components/variables-panel";
 import {
   createProject, getAllInstances, getProjects,
   type Instance, type Project,
@@ -96,6 +97,8 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
           </ul>
         )}
       </div>
+
+      <VariablesPanel level="workspace" scopeRef={org} />
 
       {settingsOpen && <SettingsDialog org={org} onClose={() => setSettingsOpen(false)} />}
     </AppNav>

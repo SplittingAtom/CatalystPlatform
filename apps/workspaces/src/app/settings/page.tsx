@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Boxes, Container, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
 import { AppNav } from "@/components/app-nav";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
+import { VariablesPanel } from "@/components/variables-panel";
 import { getMe } from "@/lib/api";
 
 const AREAS = [
@@ -51,6 +52,7 @@ export default function WorkspacesSettingsPage() {
               </a>
             ))}
           </div>
+          <VariablesPanel level="platform" />
           <AdminReaperPanel onActed={() => {}} />
         </>
       )}
