@@ -290,6 +290,20 @@ export const deleteEnvVar = (id: string) =>
 export const getEffectiveEnv = (project: string) =>
   bff<EffectiveEnvSet>(`/env/effective?project=${encodeURIComponent(project)}`);
 
+// What a specific running instance actually received at spin-up.
+export interface InjectedEnvEntry {
+  key: string;
+  type: "plain" | "secret" | "system";
+  value: string | null; // present for plain only; null (masked) for secret/system
+}
+export interface InjectedEnvView {
+  instance_id: string;
+  injected: boolean;
+  entries: InjectedEnvEntry[];
+}
+export const getInjectedEnv = (owner: string, repo: string, id: string) =>
+  bff<InjectedEnvView>(`${P(owner, repo)}/instances/${id}/injected-env`);
+
 // ── Models usage rollups (events:models via adapter, WS 622b1ff5) ──
 export interface UsageRow {
   requests: number;

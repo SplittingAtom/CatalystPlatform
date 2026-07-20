@@ -42,6 +42,30 @@ logger = logging.getLogger(__name__)
 SECRET_MASK = "••••••"
 
 
+def build_injected_view(
+    instance_id: str,
+    plain: "dict[str, str] | None",
+    secret_keys: "list[str] | None",
+    system_names: "list[str] | None",
+):
+    """Assemble the per-instance injected-env view from the live k8s objects.
+    Plain admin vars carry values; secret and system vars are masked (None) so
+    no secret material or system credential is ever returned.
+    """
+    from models.env_vars import InjectedEnvEntry, InjectedEnvView
+
+    entries: list[InjectedEnvEntry] = []
+    for key in sorted(plain or {}):
+        entries.append(InjectedEnvEntry(key=key, type="plain", value=(plain or {})[key]))
+    for key in secret_keys or []:
+        entries.append(InjectedEnvEntry(key=key, type="secret", value=None))
+    for key in sorted(set(system_names or [])):
+        entries.append(InjectedEnvEntry(key=key, type="system", value=None))
+    return InjectedEnvView(
+        instance_id=instance_id, injected=bool(entries), entries=entries
+    )
+
+
 def env_block_size(*blocks: "dict[str, str]") -> int:
     """Approximate byte size of one or more env blocks (keys + values). Used
     for the total merged env-size guard at spin-up."""

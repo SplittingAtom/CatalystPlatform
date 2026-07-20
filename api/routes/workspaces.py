@@ -571,6 +571,50 @@ async def get_workspace_logs(
     return {"logs": logs or ""}
 
 
+@router.get("/{workspace_id}/injected-env")
+async def get_workspace_injected_env(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_workspaces_enabled),
+):
+    """The env vars actually injected into this instance (WS 2e20b90c), read
+    from the live per-instance objects: plain admin vars (with values) from the
+    ConfigMap, secret admin var keys (masked) from the Secret, and system vars
+    (masked) from the pod's explicit env. Never returns secret or system
+    values."""
+    from core.compute import names
+    from core.compute.env_service import build_injected_view
+
+    _require_module_read(user)
+    workspace = get_repository().get_workspace(workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+
+    k8s = get_k8s_client()
+    try:
+        plain = await k8s.read_configmap_data(
+            workspace.namespace, names.workspace_envvars_cm_name(workspace.slug)
+        )
+        secret_keys = await k8s.read_secret_keys(
+            workspace.namespace, names.workspace_envvars_secret_name(workspace.slug)
+        )
+        deployment = await k8s.read_workspace_deployment(
+            workspace.namespace, workspace.slug
+        )
+        system_names = (
+            [e.name for e in (deployment.spec.template.spec.containers[0].env or [])]
+            if deployment is not None
+            else []
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=502, detail=f"injected-env read failed: {e}"
+        ) from e
+
+    return build_injected_view(str(workspace_id), plain, secret_keys, system_names)
+
+
 @router.patch("/{workspace_id}", response_model=Workspace)
 async def update_workspace(
     workspace_id: UUID,

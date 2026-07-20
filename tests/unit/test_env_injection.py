@@ -9,7 +9,7 @@ import pytest
 from core.compute import names
 from core.compute.config import get_compute_settings
 from core.compute.env_errors import EnvInjectionError, SecretStorageDisabledError
-from core.compute.env_service import env_block_size
+from core.compute.env_service import build_injected_view, env_block_size
 from core.compute.k8s_client import WorkspacePodSpec, ContainerResources, build_env_sources
 from core.compute.provisioner import WorkspaceProvisioner, _project_scope
 
@@ -31,6 +31,43 @@ def test_envvars_object_names_are_per_instance():
 
 def test_env_block_size_counts_keys_and_values():
     assert env_block_size({"AB": "cde"}, {"X": ""}) == (2 + 3) + (1 + 0)
+
+
+# ---- per-instance injected view (what a running instance received) ---------
+
+
+def test_injected_view_categorizes_and_masks():
+    view = build_injected_view(
+        "inst-1",
+        {"PLAIN_B": "vb", "PLAIN_A": "va"},          # plain admin (from ConfigMap)
+        ["SECRET_TOK"],                                # secret admin (from Secret)
+        ["WORKSPACE_SLUG", "CATALYST_API_KEY", "WORKSPACE_SLUG"],  # system (pod env)
+    )
+    assert view.instance_id == "inst-1" and view.injected is True
+    by_type = {}
+    for e in view.entries:
+        by_type.setdefault(e.type, []).append(e)
+    # plain vars keep values, sorted
+    assert [(e.key, e.value) for e in by_type["plain"]] == [("PLAIN_A", "va"), ("PLAIN_B", "vb")]
+    # secret + system are masked (value None) — never leak plaintext/creds
+    assert all(e.value is None for e in by_type["secret"])
+    assert all(e.value is None for e in by_type["system"])
+    # system deduped + sorted; CATALYST_API_KEY name shown but NO value
+    sys_keys = [e.key for e in by_type["system"]]
+    assert sys_keys == ["CATALYST_API_KEY", "WORKSPACE_SLUG"]
+
+
+def test_injected_view_empty_when_nothing_found():
+    view = build_injected_view("inst-1", None, None, None)
+    assert view.injected is False and view.entries == []
+
+
+def test_injected_view_never_returns_secret_value():
+    view = build_injected_view("i", {"P": "plainval"}, ["S"], ["CATALYST_API_KEY"])
+    dumped = view.model_dump_json()
+    # only the plain value is present; no masked entry carries a value
+    assert "plainval" in dumped
+    assert sum(1 for e in view.entries if e.value is not None) == 1
 
 
 # ---- structural precedence (system wins) ----------------------------------

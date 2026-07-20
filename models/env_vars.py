@@ -136,3 +136,25 @@ class EffectiveEnvSet(BaseModel):
 
     project: str
     entries: list[EffectiveEnvVar] = Field(default_factory=list)
+
+
+# ============================================================================
+# Injected view (what a specific running instance actually received)
+# ============================================================================
+
+
+class InjectedEnvEntry(BaseModel):
+    """One variable injected into a running instance. ``value`` is populated
+    for plain admin vars only; secrets and system vars are masked (None)."""
+
+    key: str
+    type: str  # "plain" | "secret" | "system"
+    value: Optional[str] = None
+
+
+class InjectedEnvView(BaseModel):
+    """Response for the per-instance injected-env view."""
+
+    instance_id: str
+    injected: bool  # whether any per-instance env objects / pod env were found
+    entries: list[InjectedEnvEntry] = Field(default_factory=list)

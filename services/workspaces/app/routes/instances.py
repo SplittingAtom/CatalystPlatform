@@ -196,6 +196,17 @@ async def connect_url(owner: str, repo: str, instance_id: str, request: Request,
     return resp.json()
 
 
+@router.get("/instances/{instance_id}/injected-env")
+async def instance_injected_env(owner: str, repo: str, instance_id: str, request: Request,
+                                user: CatalystUser = Depends(require_user)):
+    """The env vars injected into this running instance (proxy compute)."""
+    resp = await _compute(request, "GET", f"/workspaces/{instance_id}/injected-env")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code,
+                            detail=_detail(resp, "injected env unavailable"))
+    return resp.json()
+
+
 def _detail(resp, fallback: str) -> str:
     try:
         return resp.json().get("detail", fallback)

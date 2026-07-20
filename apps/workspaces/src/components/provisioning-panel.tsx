@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon } from "lucide-react";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock } from "lucide-react";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
-  connectUrl, deleteInstance, getAdminContainers, getContainers, getInstanceLogs,
+  connectUrl, deleteInstance, getAdminContainers, getContainers, getInjectedEnv, getInstanceLogs,
   getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, getPackages,
   hibernateInstance, provisionInstance, resumeInstance,
-  type Container, type Instance, type LakeColumn, type Package,
+  type Container, type Instance, type InjectedEnvEntry, type LakeColumn, type Package,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
@@ -153,6 +153,72 @@ function LogsModal({ owner, repo, instance, onClose }:
   );
 }
 
+/** Modal listing the env vars injected into a running instance. */
+function EnvInjectedModal({ owner, repo, instance, onClose }:
+  { owner: string; repo: string; instance: Instance; onClose: () => void }) {
+  const [entries, setEntries] = useState<InjectedEnvEntry[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    setError("");
+    getInjectedEnv(owner, repo, instance.id)
+      .then((r) => setEntries(r.entries))
+      .catch((e) => setError((e as Error).message));
+  }, [owner, repo, instance.id]);
+  useEffect(() => { load(); }, [load]);
+
+  const groups: { type: InjectedEnvEntry["type"]; label: string; hint: string }[] = [
+    { type: "plain", label: "Variables", hint: "plain admin values" },
+    { type: "secret", label: "Secrets", hint: "values hidden" },
+    { type: "system", label: "System", hint: "platform-injected, values hidden" },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[85vh] flex flex-col">
+        <div className="flex items-center gap-2 p-3 border-b">
+          <Braces className="h-4 w-4 text-primary" />
+          <span className="font-semibold">Environment — {instance.name}</span>
+          <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
+          <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
+        </div>
+        <div className="flex-1 overflow-auto p-3 text-sm">
+          {error && <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error">{error}</div>}
+          {!error && entries === null && <p className="text-muted-foreground">Loading…</p>}
+          {!error && entries !== null && entries.length === 0 && (
+            <p className="text-muted-foreground">No variables were injected into this instance.</p>
+          )}
+          {!error && entries && entries.length > 0 && groups.map((g) => {
+            const rows = entries.filter((e) => e.type === g.type);
+            if (rows.length === 0) return null;
+            return (
+              <div key={g.type} className="mb-4">
+                <div className="flex items-center gap-2 mb-1 text-xs uppercase tracking-wide text-muted-foreground">
+                  {g.label} <span className="normal-case">· {g.hint}</span>
+                </div>
+                <ul className="divide-y border rounded-md">
+                  {rows.map((e) => (
+                    <li key={`${e.type}:${e.key}`} className="flex items-center gap-3 px-3 py-1.5 font-mono text-xs">
+                      <span className="font-medium text-primary shrink-0">{e.key}</span>
+                      <span className="ml-auto text-muted-foreground truncate">
+                        {e.type === "plain"
+                          ? e.value
+                          : <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> ••••••</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+          <p className="text-xs text-muted-foreground mt-2">
+            Shows what was injected at this instance&apos;s last spin-up/resume. Edits apply on the next resume.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Per-instance CPU/Memory sparklines (accumulated client-side from polls). */
 function InstanceSparklines({ owner, repo, id }: { owner: string; repo: string; id: string }) {
   const [cpu, setCpu] = useState<number[]>([]);
@@ -192,6 +258,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [busy, setBusy] = useState(false);
   const [logsFor, setLogsFor] = useState<Instance | null>(null);
   const [lakeFor, setLakeFor] = useState<Instance | null>(null);
+  const [envFor, setEnvFor] = useState<Instance | null>(null);
   const toast = useToast();
 
   const share = async (id: string) => {
@@ -352,6 +419,10 @@ export function ProvisioningPanel({ owner, repo, onError }:
                       <button onClick={() => setLogsFor(i)} title="Logs"
                         className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
                       {i.status === "ready" && (
+                        <button onClick={() => setEnvFor(i)} title="Environment variables"
+                          className="p-1.5 rounded hover:bg-secondary"><Braces className="h-4 w-4" /></button>
+                      )}
+                      {i.status === "ready" && (
                         <button onClick={() => share(i.id)} title="Copy share link"
                           className="p-1.5 rounded hover:bg-secondary"><Share2 className="h-4 w-4" /></button>
                       )}
@@ -379,6 +450,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
       </div>
       {logsFor && <LogsModal owner={owner} repo={repo} instance={logsFor} onClose={() => setLogsFor(null)} />}
       {lakeFor && <LakeAccessModal instance={lakeFor} onClose={() => setLakeFor(null)} />}
+      {envFor && <EnvInjectedModal owner={owner} repo={repo} instance={envFor} onClose={() => setEnvFor(null)} />}
     </div>
   );
 }

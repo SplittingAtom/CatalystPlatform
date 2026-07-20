@@ -818,6 +818,40 @@ class K8sClient:
                 return None
             raise
 
+    async def read_configmap_data(
+        self, namespace: str, name: str
+    ) -> Optional[dict[str, str]]:
+        """Return a ConfigMap's data map, or None if it doesn't exist."""
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            cm = await self._core().read_namespaced_config_map(
+                name=name, namespace=namespace
+            )
+            return dict(cm.data or {})
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def read_secret_keys(
+        self, namespace: str, name: str
+    ) -> Optional[list[str]]:
+        """Return a Secret's data KEYS (never values), or None if absent."""
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            sec = await self._core().read_namespaced_secret(
+                name=name, namespace=namespace
+            )
+            return sorted((sec.data or {}).keys())
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+
     async def read_ssh_nodeport(self, namespace: str, slug: str) -> Optional[int]:
         if self._settings.dry_run:
             return None
