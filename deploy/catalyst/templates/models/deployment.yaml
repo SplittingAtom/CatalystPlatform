@@ -54,9 +54,10 @@ spec:
             # DB (Prisma ?schema= — migrations run at startup).
             - name: DATABASE_URL
               value: "postgresql://{{ .Values.models.database.user }}:$(MODELS_DB_PASSWORD)@{{ .Values.models.database.host }}:{{ .Values.models.database.port }}/{{ .Values.models.database.name }}?schema={{ .Values.models.database.schema }}"
-            # Attribution bridge: the mounted callback POSTs here.
+            # Attribution bridge: the callback (in the config ConfigMap at
+            # /etc/litellm) POSTs here.
             - name: PYTHONPATH
-              value: /catalyst
+              value: /etc/litellm
             - name: CATALYST_MODELS_CALLBACK_URL
               value: http://{{ .Values.models.adapter.serviceName }}:{{ .Values.models.adapter.port }}/internal/litellm/callback
             - name: MODELS_INTERNAL_TOKEN
@@ -67,9 +68,6 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/litellm
-              readOnly: true
-            - name: callback
-              mountPath: /catalyst
               readOnly: true
           readinessProbe:
             httpGet:
@@ -91,7 +89,4 @@ spec:
         - name: config
           configMap:
             name: {{ .Values.models.serviceName }}-config
-        - name: callback
-          configMap:
-            name: {{ .Values.models.serviceName }}-callback
 {{- end }}

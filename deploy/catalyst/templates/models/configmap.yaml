@@ -9,6 +9,11 @@ metadata:
   labels:
     {{- include "catalyst.models.labels" . | nindent 4 }}
 data:
+  # LiteLLM resolves custom-callback modules from the config file's own
+  # directory, so the callback ships in this same ConfigMap (both land in
+  # /etc/litellm). Referenced as catalyst_callback.proxy_handler_instance.
+  catalyst_callback.py: |
+{{ .Files.Get "litellm/catalyst_callback.py" | indent 4 }}
   config.yaml: |
     model_list:
       # The four stable catalyst/* aliases (tier pins in values.yaml).
