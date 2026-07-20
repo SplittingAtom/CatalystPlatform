@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from typing import Optional
 from uuid import UUID
 
+import httpx
+
 from core.compute import names
 from core.compute.config import ComputeSettings, get_compute_settings
 from core.compute.k8s_client import (
@@ -225,6 +227,74 @@ class WorkspaceProvisioner:
             "CATALYST_ICEBERG_URI": f"{api_base}/v1/catalyst",
         }
 
+    # -- Model Gateway per-instance keys (WS 29c90b93) ---------------------
+    # Same lifecycle shape as the lake credential (decision 8): mint at
+    # spin-up, rotate on resume, revoke on hibernate/delete. Fail-soft on
+    # mint (a models outage must not block provisioning); LOUD on revoke
+    # failure (a lingering valid key is a security concern — ac-3).
+
+    def _models_enabled(self) -> bool:
+        return bool(self._settings.models_adapter_url
+                    and self._settings.models_internal_token)
+
+    async def _mint_model_key(
+        self, *, owner_id: UUID, owner_name: str, slug: str, workspace_id: UUID,
+    ) -> tuple[str, "str | None"]:
+        """Mint an interactive instance key via the adapter keys API.
+        Returns (raw_key, key_id) or ("", None) on failure."""
+        if not self._models_enabled():
+            return "", None
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(
+                    f"{self._settings.models_adapter_url.rstrip('/')}/keys",
+                    headers={"X-Internal-Token": self._settings.models_internal_token},
+                    json={
+                        "key_type": "instance",
+                        "workspace": slug,
+                        "instance_id": str(workspace_id),
+                        "owner_id": str(owner_id),
+                        "owner_name": owner_name or "",
+                    },
+                )
+            resp.raise_for_status()
+            data = resp.json()
+            return data["key"], data["key_id"]
+        except Exception as e:
+            logger.warning("model key mint failed for %s: %s", slug, e)
+            return "", None
+
+    async def _revoke_model_key(self, key_id: "str | None") -> None:
+        if not key_id or not self._models_enabled():
+            return
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.delete(
+                    f"{self._settings.models_adapter_url.rstrip('/')}/keys/{key_id}",
+                    headers={"X-Internal-Token": self._settings.models_internal_token},
+                )
+            if resp.status_code not in (204, 404):
+                # Not swallowed: surface loudly (ac-3). Teardown continues so
+                # a models hiccup can't strand a namespace.
+                logger.error("model key revoke for key_id=%s returned %s: %s",
+                             key_id, resp.status_code, resp.text[:200])
+        except Exception as e:
+            logger.error("model key revoke FAILED for key_id=%s: %s", key_id, e)
+
+    def _model_env(self, model_key: str) -> dict[str, str]:
+        """The five env vars that give a container zero-setup model access.
+        OpenAI + Anthropic SDKs and Claude Code all read these directly."""
+        if not model_key:
+            return {}
+        gw = self._settings.models_gateway_url.rstrip("/")
+        return {
+            "CATALYST_MODELS_URL": gw,
+            "OPENAI_BASE_URL": f"{gw}/v1",
+            "OPENAI_API_KEY": model_key,
+            "ANTHROPIC_BASE_URL": gw,
+            "ANTHROPIC_AUTH_TOKEN": model_key,
+        }
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -370,11 +440,13 @@ class WorkspaceProvisioner:
         slug: str,
         token: str,
         lake_key: str = "",
+        model_key: str = "",
     ) -> WorkspacePodSpec:
         init_containers: list[InitContainerSpec] = []
         extra_volumes: list[tuple[str, dict]] = []
         env_vars: dict[str, str] = {"WORKSPACE_SLUG": slug}
         env_vars.update(self._lake_env(lake_key))
+        env_vars.update(self._model_env(model_key))
         # Only inject the token for runtimes that support URL-based auth.
         # code-server has no `?token=` equivalent — its entrypoint falls
         # through to `--auth=none` when the env is absent. For
@@ -596,7 +668,17 @@ class WorkspaceProvisioner:
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
-            pod_spec = self._build_pod_spec(cfg, slug=slug, token=token, lake_key=lake_key)
+            # Per-instance Model Gateway key (WS 29c90b93): same lifecycle,
+            # injected as the OpenAI/Anthropic env so model access is
+            # zero-setup inside the container.
+            model_key, model_key_id = await self._mint_model_key(
+                owner_id=owner_id, owner_name="", slug=slug,
+                workspace_id=workspace.id)
+            if model_key_id is not None:
+                self._repo.update_workspace_model_key(workspace.id, model_key_id)
+
+            pod_spec = self._build_pod_spec(
+                cfg, slug=slug, token=token, lake_key=lake_key, model_key=model_key)
             await self._k8s.create_workspace_workload(
                 namespace=namespace,
                 spec=pod_spec,
@@ -646,6 +728,12 @@ class WorkspaceProvisioner:
                 status_message=f"Stop failed: {e}",
             )
             raise
+
+        # Revoke the Model Gateway key on hibernate (WS 29c90b93 ac-2): a
+        # hibernated instance's key must stop working. Resume mints a fresh
+        # one. Cleared so resume's revoke is a no-op.
+        await self._revoke_model_key(getattr(workspace, "model_key_id", None))
+        self._repo.update_workspace_model_key(workspace_id, None)
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.STOPPED,
@@ -757,8 +845,16 @@ class WorkspaceProvisioner:
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
+            # Rotate the Model Gateway key on resume (WS 29c90b93): revoke the
+            # pre-hibernate key and mint a fresh one.
+            await self._revoke_model_key(getattr(workspace, "model_key_id", None))
+            model_key, model_key_id = await self._mint_model_key(
+                owner_id=workspace.owner_id, owner_name="", slug=workspace.slug,
+                workspace_id=workspace.id)
+            self._repo.update_workspace_model_key(workspace.id, model_key_id)
+
             pod_spec = self._build_pod_spec(
-                cfg, slug=workspace.slug, token=token, lake_key=lake_key)
+                cfg, slug=workspace.slug, token=token, lake_key=lake_key, model_key=model_key)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,
@@ -796,6 +892,8 @@ class WorkspaceProvisioner:
 
         # Revoke the instance-bound lake credential (decision 8).
         self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
+        # Revoke the Model Gateway key (WS 29c90b93).
+        await self._revoke_model_key(getattr(workspace, "model_key_id", None))
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.TERMINATING,

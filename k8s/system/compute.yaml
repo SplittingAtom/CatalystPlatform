@@ -195,6 +195,20 @@ spec:
               optional: true
         - name: APP_DB_SEARCH_PATH
           value: compute,public
+        # Model Gateway integration (WS 29c90b93): mint/rotate/revoke
+        # per-instance keys via the models adapter and inject model env into
+        # containers. Token is optional so compute still starts if the model
+        # gateway isn't deployed (model-key lifecycle is then skipped).
+        - name: MODELS_ADAPTER_URL
+          value: http://models:8000
+        - name: COMPUTE_MODELS_GATEWAY_URL
+          value: http://catalyst-models.catalyst.svc.cluster.local
+        - name: MODELS_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-models-secrets
+              key: MODELS_INTERNAL_TOKEN
+              optional: true
         readinessProbe:
           httpGet:
             path: /healthz

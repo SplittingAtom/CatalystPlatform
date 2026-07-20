@@ -159,6 +159,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     -- Opaque blob: either base64(fernet) or plaintext if encryption unavailable.
     access_token_enc TEXT,
     lake_key_id UUID,  -- per-instance user-bound lake credential (WS 69a85b02)
+    model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
     -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
     annotations JSONB NOT NULL DEFAULT '{}'::jsonb,
     locked BOOLEAN NOT NULL DEFAULT FALSE,

@@ -79,6 +79,15 @@ class ComputeSettings:
     # warning — OK for self-hosted single-tenant, not OK for production.
     token_encryption_key: str
 
+    # Model Gateway integration (WS 29c90b93). The adapter mints/rotates/
+    # revokes per-instance virtual keys; the gateway URL is what containers
+    # target for model calls. If models_adapter_url/token are empty, the
+    # model-key lifecycle is skipped (fail-soft) and containers spin up
+    # without model env.
+    models_adapter_url: str
+    models_internal_token: str
+    models_gateway_url: str
+
 
 def _env_int(key: str, default: int) -> int:
     raw = os.environ.get(key)
@@ -168,6 +177,14 @@ def get_compute_settings() -> ComputeSettings:
         ),
         registry_pull_secret=os.environ.get(
             "COMPUTE_REGISTRY_PULL_SECRET", "forgejo-registry"
+        ),
+        models_adapter_url=os.environ.get(
+            "MODELS_ADAPTER_URL", "http://models:8000"
+        ),
+        models_internal_token=os.environ.get("MODELS_INTERNAL_TOKEN", ""),
+        models_gateway_url=os.environ.get(
+            "COMPUTE_MODELS_GATEWAY_URL",
+            "http://catalyst-models.catalyst.svc.cluster.local",
         ),
     )
 
