@@ -88,6 +88,21 @@ class ComputeSettings:
     models_internal_token: str
     models_gateway_url: str
 
+    # Environment Variables — Hierarchical Injection (WS spec 2e20b90c).
+    # Wrapping key for AES-256-GCM envelope encryption of env-var secrets,
+    # sourced from a Helm-provisioned k8s Secret (base64/hex/raw 32 bytes).
+    # Empty => secret storage is disabled and creating a type=secret var
+    # fails loudly rather than storing plaintext.
+    env_wrapping_key: str
+
+    # Validation / capacity limits. These are Helm values (not code
+    # constants) so operators can tune them without a rebuild.
+    env_key_max_len: int          # max env key length (chars)
+    env_value_max_bytes: int      # max per-value size (UTF-8 bytes)
+    env_per_level_cap: int        # max rows per (scope_level, scope_ref)
+    env_total_max_bytes: int      # max merged effective-set size at spin-up
+    env_audit_retention_hours: int  # env-var audit-log retention
+
 
 def _env_int(key: str, default: int) -> int:
     raw = os.environ.get(key)
@@ -185,6 +200,14 @@ def get_compute_settings() -> ComputeSettings:
         models_gateway_url=os.environ.get(
             "COMPUTE_MODELS_GATEWAY_URL",
             "http://catalyst-models.catalyst.svc.cluster.local",
+        ),
+        env_wrapping_key=os.environ.get("COMPUTE_ENV_WRAPPING_KEY", ""),
+        env_key_max_len=_env_int("COMPUTE_ENV_KEY_MAX_LEN", 128),
+        env_value_max_bytes=_env_int("COMPUTE_ENV_VALUE_MAX_BYTES", 32768),
+        env_per_level_cap=_env_int("COMPUTE_ENV_PER_LEVEL_CAP", 100),
+        env_total_max_bytes=_env_int("COMPUTE_ENV_TOTAL_MAX_BYTES", 1048576),
+        env_audit_retention_hours=_env_int(
+            "COMPUTE_ENV_AUDIT_RETENTION_HOURS", 720
         ),
     )
 
