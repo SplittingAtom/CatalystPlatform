@@ -151,3 +151,27 @@ network:
   # policy at namespace creation is part of the phase-2 compute lifecycle
   # integration.
   restrict_model_egress: false
+
+# ---------------------------------------------------------------------------
+# Compute — hierarchical env-var subsystem (WS spec 2e20b90c).
+# The compute service is NOT otherwise Helm-managed (its Deployment lives at
+# k8s/system/compute.yaml). This block only provisions the wrapping-key Secret
+# and limits ConfigMap that deployment consumes. Enable to manage via Helm.
+# ---------------------------------------------------------------------------
+compute:
+  enabled: false
+  secretName: catalyst-compute-secrets
+  configName: catalyst-compute-config
+
+  envVars:
+    # AES-256 wrapping key for env-var secret encryption (base64/hex/raw 32B).
+    # Explicit value (untracked override / --set-string) wins; else preserved
+    # across upgrades; else auto-generated once. BACK THIS UP — losing it makes
+    # every stored secret undecryptable. NEVER commit a real value.
+    wrappingKey: ""
+    # Validation / capacity limits (see docs). Tune without a rebuild.
+    keyMaxLength: 128
+    valueMaxBytes: 32768          # ~32 KB per value
+    perLevelCap: 100              # max rows per (scope_level, scope_ref)
+    totalMaxBytes: 1048576        # ~1 MB merged effective-set at spin-up
+    auditRetentionHours: 720      # 30 days

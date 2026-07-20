@@ -1,0 +1,22 @@
+{{- if .Values.compute.enabled }}
+# Env-var subsystem limits (WS spec 2e20b90c) as Helm values, consumed by the
+# compute deployment via envFrom. Kept out of code so operators can tune them
+# without a rebuild.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.compute.configName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-compute
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  # int64 coercion: Helm parses values.yaml numbers as float, so a bare
+  # `| quote` renders large ints in scientific notation (1.048576e+06).
+  COMPUTE_ENV_KEY_MAX_LEN: {{ .Values.compute.envVars.keyMaxLength | int64 | quote }}
+  COMPUTE_ENV_VALUE_MAX_BYTES: {{ .Values.compute.envVars.valueMaxBytes | int64 | quote }}
+  COMPUTE_ENV_PER_LEVEL_CAP: {{ .Values.compute.envVars.perLevelCap | int64 | quote }}
+  COMPUTE_ENV_TOTAL_MAX_BYTES: {{ .Values.compute.envVars.totalMaxBytes | int64 | quote }}
+  COMPUTE_ENV_AUDIT_RETENTION_HOURS: {{ .Values.compute.envVars.auditRetentionHours | int64 | quote }}
+{{- end }}

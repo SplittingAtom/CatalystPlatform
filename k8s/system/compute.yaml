@@ -209,6 +209,31 @@ spec:
               name: catalyst-models-secrets
               key: MODELS_INTERNAL_TOKEN
               optional: true
+        # Env-var subsystem (WS 2e20b90c). Compute owns ALL authz, so it needs
+        # its own Forgejo admin token to check workspace-admin (org Owners) and
+        # project-admin (repo admin). Reuses the BFF's token + Forgejo service.
+        - name: FORGEJO_URL
+          value: http://forgejo-http:3000
+        - name: FORGEJO_ADMIN_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: workspaces-bff-secrets
+              key: FORGEJO_ADMIN_TOKEN
+              optional: true
+        # Wrapping key for env-var secret encryption (Helm-provisioned Secret;
+        # see deploy/catalyst compute.enabled). Optional so compute still boots
+        # if unset — creating a type=secret var then fails loudly (503).
+        - name: COMPUTE_ENV_WRAPPING_KEY
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-compute-secrets
+              key: COMPUTE_ENV_WRAPPING_KEY
+              optional: true
+        # Env-var limits from the Helm-provisioned ConfigMap (tunable values).
+        envFrom:
+        - configMapRef:
+            name: catalyst-compute-config
+            optional: true
         readinessProbe:
           httpGet:
             path: /healthz
