@@ -21,18 +21,36 @@ from api.middleware.auth import AuthMiddleware
 from api.middleware.timeout import TimeoutMiddleware
 from services.models.catalog import router as catalog_router
 from services.models.gateway import GatewayClient
+from services.models.keys import router as keys_router
+from services.models.keys_repository import ModelKeysRepository
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def create_app(gateway: GatewayClient | None = None) -> FastAPI:
+def create_app(
+    gateway: GatewayClient | None = None,
+    keys_repo: ModelKeysRepository | None = None,
+) -> FastAPI:
     app = FastAPI(
         title="Catalyst Models Service",
-        description="Model catalog, usage, and (phase 2) virtual keys for the Model Gateway",
+        description="Model catalog, usage, and virtual keys for the Model Gateway",
         version="0.1.0",
     )
     app.state.gateway = gateway or GatewayClient()
+
+    if keys_repo is None:
+        from config.settings import get_app_db_uri
+        dsn = get_app_db_uri()
+        if dsn:
+            keys_repo = ModelKeysRepository(dsn)
+            try:
+                keys_repo.ensure_schema()
+            except Exception as e:
+                logger.error("models: could not ensure virtual-keys schema: %s", e)
+        else:
+            logger.warning("models: no app DB configured; keys API disabled")
+    app.state.keys_repo = keys_repo
 
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(TimeoutMiddleware)
@@ -43,6 +61,7 @@ def create_app(gateway: GatewayClient | None = None) -> FastAPI:
         return {"status": "ok", "service": "models-adapter"}
 
     app.include_router(catalog_router)
+    app.include_router(keys_router)
     return app
 
 

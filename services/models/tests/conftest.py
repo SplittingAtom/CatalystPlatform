@@ -23,8 +23,16 @@ VALID_JWT = "valid-jwt-token"
 VALID_SK = "sk_live_valid_service_key"
 
 
+INTERNAL_TOKEN = "internal-token-for-tests"
+
+
 class FakeGateway:
     base_url = "http://catalyst-models"
+
+    def __init__(self):
+        self.generated: list[dict] = []   # alias/limits/metadata per mint
+        self.deleted: list[str] = []      # aliases revoked
+        self._seq = 0
 
     async def alive(self) -> bool:
         return True
@@ -36,6 +44,49 @@ class FakeGateway:
             {"model_name": "catalyst/code", "backing_model": "ollama_chat/kimi-k2.7-code:cloud"},
             {"model_name": "*", "backing_model": "ollama_chat/*"},
         ]
+
+    async def generate_key(self, *, alias, tpm_limit, rpm_limit, metadata, duration=None):
+        self._seq += 1
+        self.generated.append({"alias": alias, "tpm": tpm_limit, "rpm": rpm_limit,
+                               "metadata": metadata})
+        return f"sk-fake-{self._seq}"
+
+    async def delete_key_alias(self, alias):
+        self.deleted.append(alias)
+
+
+class FakeKeysRepo:
+    """In-memory ModelKeysRepository stand-in (no DB)."""
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+
+    def ensure_schema(self):
+        pass
+
+    def create(self, *, key_type, tpm_limit, rpm_limit, workspace,
+               instance_id, owner_id, owner_name):
+        import uuid
+        kid = uuid.uuid4()
+        row = {"id": kid, "current_alias": f"{kid}-r0", "rotation": 0,
+               "key_type": key_type, "workspace": workspace, "instance_id": instance_id,
+               "owner_id": owner_id, "owner_name": owner_name, "tpm_limit": tpm_limit,
+               "rpm_limit": rpm_limit, "status": "active"}
+        self.rows[str(kid)] = row
+        return dict(row)
+
+    def get(self, key_id):
+        row = self.rows.get(str(key_id))
+        return dict(row) if row else None
+
+    def bump_rotation(self, key_id):
+        row = self.rows[str(key_id)]
+        row["rotation"] += 1
+        row["current_alias"] = f"{key_id}-r{row['rotation']}"
+        return row["current_alias"]
+
+    def mark_revoked(self, key_id):
+        self.rows[str(key_id)]["status"] = "revoked"
 
 
 def _repo_user():
@@ -80,7 +131,17 @@ class FakeSupabase:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def gateway():
+    return FakeGateway()
+
+
+@pytest.fixture
+def keys_repo():
+    return FakeKeysRepo()
+
+
+@pytest.fixture
+def client(monkeypatch, gateway, keys_repo):
     monkeypatch.setattr(auth_mw, "is_auth_enabled", lambda: True)
     monkeypatch.setattr(auth_mw, "is_dev_super_admin_bypass", lambda: False)
     monkeypatch.setattr(auth_mw, "get_supabase_client", lambda: FakeSupabase())
@@ -90,5 +151,6 @@ def client(monkeypatch):
     async def no_mode(self, module):
         return None
     monkeypatch.setattr(auth_mw.AuthMiddleware, "_get_module_auth_mode", no_mode)
+    monkeypatch.setenv("MODELS_INTERNAL_TOKEN", INTERNAL_TOKEN)
 
-    return TestClient(create_app(gateway=FakeGateway()))
+    return TestClient(create_app(gateway=gateway, keys_repo=keys_repo))

@@ -53,3 +53,39 @@ class GatewayClient:
         except httpx.HTTPError as e:
             logger.warning("gateway liveliness check failed: %s", e)
             return False
+
+    # -- virtual key management (master-key-scoped admin surface) ----------
+
+    def _admin_headers(self) -> dict:
+        return {"Authorization": f"Bearer {self._master_key}"}
+
+    async def generate_key(
+        self, *, alias: str, tpm_limit: int, rpm_limit: int,
+        metadata: dict, duration: str | None = None,
+    ) -> str:
+        """Mint a LiteLLM virtual key; return the raw key string.
+
+        The raw key is returned to the caller and never persisted — the
+        adapter tracks keys by their stable ``alias`` only.
+        """
+        body: dict = {
+            "key_alias": alias,
+            "tpm_limit": tpm_limit,
+            "rpm_limit": rpm_limit,
+            "metadata": metadata,
+        }
+        if duration:
+            body["duration"] = duration
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            resp = await client.post(
+                f"{self._base_url}/key/generate", headers=self._admin_headers(), json=body)
+        resp.raise_for_status()
+        return resp.json()["key"]
+
+    async def delete_key_alias(self, alias: str) -> None:
+        """Revoke a virtual key by its alias (idempotent)."""
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            resp = await client.post(
+                f"{self._base_url}/key/delete", headers=self._admin_headers(),
+                json={"key_aliases": [alias]})
+        resp.raise_for_status()

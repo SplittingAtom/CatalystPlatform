@@ -160,6 +160,12 @@ PUBLIC_PREFIXES = [
     # authorization happens there (and the mount itself 404s unless the
     # mcp_enabled feature flag is on).
     "/mcp/",
+    # Models adapter virtual-keys API (services/models). Not user-authed:
+    # it is an internal service-to-service surface guarded by an internal
+    # token inside the router (MODELS_INTERNAL_TOKEN), consumed by compute
+    # across the instance lifecycle including reaper teardown (no user
+    # context). The main API mounts no /keys routes, so this is inert there.
+    "/keys",
 ]
 
 

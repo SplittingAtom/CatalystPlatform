@@ -109,6 +109,24 @@ models:
     # Platform auth plumbing (mirrors k8s/system/compute.yaml).
     platformSecret: catalyst-secrets
 
+    # Virtual-key TPM/RPM tiers (token-based fairness; no dollar layer).
+    # instance = interactive per-user key; service = jobs/Actions key.
+    keys:
+      duration: 168h
+      instance:
+        tpm: 200000
+        rpm: 600
+      service:
+        tpm: 20000
+        rpm: 60
+      # Shared internal token for the compute->adapter keys API. Same
+      # custody rules as the provider key: set via the untracked override
+      # (models.adapter.keys.internalToken) or point existingSecret at a
+      # pre-created secret with key MODELS_INTERNAL_TOKEN. Compute reads the
+      # same value from its own env.
+      internalToken: ""
+      existingSecret: ""
+
 # ---------------------------------------------------------------------------
 # Opt-in hardening flags (key custody is the default enforcement).
 # ---------------------------------------------------------------------------

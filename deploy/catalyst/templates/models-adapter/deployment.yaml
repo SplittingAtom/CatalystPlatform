@@ -82,6 +82,29 @@ spec:
                 secretKeyRef:
                   name: {{ $a.platformSecret }}
                   key: SUPABASE_SERVICE_KEY
+            # Virtual-key tiers (Helm values) + internal service token.
+            - name: MODELS_KEY_DURATION
+              value: {{ $a.keys.duration | quote }}
+            - name: MODELS_KEY_INSTANCE_TPM
+              value: {{ $a.keys.instance.tpm | quote }}
+            - name: MODELS_KEY_INSTANCE_RPM
+              value: {{ $a.keys.instance.rpm | quote }}
+            - name: MODELS_KEY_SERVICE_TPM
+              value: {{ $a.keys.service.tpm | quote }}
+            - name: MODELS_KEY_SERVICE_RPM
+              value: {{ $a.keys.service.rpm | quote }}
+            - name: MODELS_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $a.keys.existingSecret | default (include "catalyst.models.secretName" .) }}
+                  key: MODELS_INTERNAL_TOKEN
+            # Event Hub (phase 3 bridge) publishes to Valkey streams.
+            - name: VALKEY_HOST
+              value: valkey
+            - name: VALKEY_PORT
+              value: "6379"
+            - name: VALKEY_ENABLED
+              value: "true"
           readinessProbe:
             httpGet:
               path: /healthz
