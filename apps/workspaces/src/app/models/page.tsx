@@ -41,7 +41,7 @@ msg = client.messages.create(
     max_tokens=800,
     messages=[{"role": "user", "content": "Write a haiku about Iceberg tables"}],
 )
-print(msg.content[-1].text)`,
+print("".join(b.text for b in msg.content if b.type == "text"))`,
   },
   {
     key: "claude-code",
