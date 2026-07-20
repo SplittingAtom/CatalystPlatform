@@ -4,7 +4,10 @@ import { useEffect, useState } from "react";
 import { BrainCircuit, Check, Copy } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
-import { getModelsCatalog, type ModelsCatalog } from "@/lib/api";
+import {
+  getModelsCatalog, getModelsUsage,
+  type ModelsCatalog, type ModelsUsage, type UsageRow,
+} from "@/lib/api";
 
 const TIER_LABELS: Record<string, string> = {
   small: "Fast",
@@ -61,6 +64,7 @@ claude --model catalyst/code`,
 ];
 
 export default function ModelsPage() {
+  const [view, setView] = useState<"catalog" | "usage">("catalog");
   const [catalog, setCatalog] = useState<ModelsCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -83,6 +87,29 @@ export default function ModelsPage() {
         )}
       </div>
 
+      {/* Catalog / Usage tabs */}
+      <div className="flex items-center gap-1 border-b">
+        {(["catalog", "usage"] as const).map((v) => (
+          <button key={v} onClick={() => setView(v)}
+            aria-current={view === v ? "page" : undefined}
+            className={`px-3 py-2 text-sm font-medium capitalize border-b-2 transition-colors ${
+              view === v ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}>
+            {v}
+          </button>
+        ))}
+      </div>
+
+      {view === "catalog"
+        ? <CatalogView catalog={catalog} error={error} />
+        : <UsageView />}
+    </AppNav>
+  );
+}
+
+function CatalogView({ catalog, error }: { catalog: ModelsCatalog | null; error: string | null }) {
+  return (
+    <>
       <p className="text-sm text-muted-foreground max-w-3xl">
         Every container gets these aliases at spin-up — no accounts, no keys to paste.
         Target the alias; the backing model can be upgraded platform-wide without
@@ -119,7 +146,98 @@ export default function ModelsPage() {
       )}
 
       <Snippets />
-    </AppNav>
+    </>
+  );
+}
+
+type Grouping = "workspace" | "alias" | "owner";
+
+function UsageView() {
+  const [usage, setUsage] = useState<ModelsUsage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [group, setGroup] = useState<Grouping>("workspace");  // workspace = default/authoritative
+
+  useEffect(() => {
+    getModelsUsage().then(setUsage).catch((e) => setError((e as Error).message));
+  }, []);
+
+  if (error) return <p className="text-sm text-status-error">{error}</p>;
+  if (usage === null) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  if (!usage.available)
+    return <p className="text-sm text-muted-foreground">{usage.detail || "Usage is unavailable."}</p>;
+
+  const GROUPS: Array<{ key: Grouping; label: string }> = [
+    { key: "workspace", label: "Workspace" },
+    { key: "alias", label: "Alias" },
+    { key: "owner", label: "Instance owner" },  // instance-level attribution by design
+  ];
+  const rows: UsageRow[] =
+    group === "workspace" ? usage.by_workspace : group === "alias" ? usage.by_alias : usage.by_owner;
+  const firstColLabel = GROUPS.find((g) => g.key === group)!.label;
+  const rowKey = (r: UsageRow) =>
+    group === "workspace" ? (r.workspace ?? "") : group === "alias" ? (r.alias ?? "") : (r.owner_id ?? "");
+  const rowName = (r: UsageRow) =>
+    group === "owner" ? (r.owner_name || r.owner_id || "—") : rowKey(r);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-4">
+        <StatTile label="Total tokens" value={usage.total_tokens.toLocaleString()} />
+        <StatTile label="Requests" value={usage.total_requests.toLocaleString()} />
+        <StatTile label="Events scanned" value={usage.event_count.toLocaleString()} />
+      </div>
+
+      <div className="flex items-center gap-1">
+        {GROUPS.map((g) => (
+          <button key={g.key} onClick={() => setGroup(g.key)}
+            className={`px-3 py-1.5 text-sm rounded-md transition-colors ${
+              group === g.key ? "bg-secondary text-foreground font-medium" : "text-muted-foreground hover:text-foreground"
+            }`}>
+            {g.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="rounded-lg border bg-card overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b text-left text-muted-foreground">
+              <th className="px-4 py-2 font-medium">{firstColLabel}</th>
+              <th className="px-4 py-2 font-medium text-right">Requests</th>
+              <th className="px-4 py-2 font-medium text-right">Prompt</th>
+              <th className="px-4 py-2 font-medium text-right">Completion</th>
+              <th className="px-4 py-2 font-medium text-right">Total tokens</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr><td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">No usage recorded yet.</td></tr>
+            ) : rows.map((r) => (
+              <tr key={rowKey(r)} className="border-b last:border-0">
+                <td className="px-4 py-2 font-mono">{rowName(r)}</td>
+                <td className="px-4 py-2 text-right tabular-nums">{r.requests.toLocaleString()}</td>
+                <td className="px-4 py-2 text-right tabular-nums text-muted-foreground">{r.prompt_tokens.toLocaleString()}</td>
+                <td className="px-4 py-2 text-right tabular-nums text-muted-foreground">{r.completion_tokens.toLocaleString()}</td>
+                <td className="px-4 py-2 text-right tabular-nums font-medium">{r.total_tokens.toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Attribution is instance-level by design — a shared container is one instance owner.
+        Workspace rollups are the authoritative layer.
+      </p>
+    </div>
+  );
+}
+
+function StatTile({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border bg-card px-4 py-3">
+      <div className="text-2xl font-semibold tabular-nums">{value}</div>
+      <div className="text-xs text-muted-foreground">{label}</div>
+    </div>
   );
 }
 

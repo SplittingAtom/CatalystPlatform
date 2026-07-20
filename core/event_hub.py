@@ -216,6 +216,25 @@ class EventHub:
             logger.warning("Event Hub read error on %s: %s", stream, e)
             return []
 
+    def read_recent(
+        self,
+        stream: str,
+        count: int = 1000,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Read the ``count`` MOST RECENT entries (XREVRANGE), newest first.
+
+        Unlike ``read`` (oldest-first XREAD), this is what usage/rollup
+        consumers want. Returns ``(entry_id, fields)`` tuples or [] on error.
+        """
+        client = self._valkey.client
+        if client is None:
+            return []
+        try:
+            return client.xrevrange(stream, "+", "-", count=count)
+        except Exception as e:
+            logger.warning("Event Hub read_recent error on %s: %s", stream, e)
+            return []
+
     # -- consumer groups ---------------------------------------------------
 
     def create_consumer_group(

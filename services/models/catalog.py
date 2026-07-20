@@ -80,9 +80,7 @@ async def list_models(
 
 @router.get("/usage")
 async def usage(user: CurrentUser = Depends(get_current_user)):
-    """Usage rollups. Stub until the Event Hub bridge lands (phase 3)."""
-    return {
-        "available": False,
-        "detail": "Usage rollups arrive with the LiteLLM callbacks -> Event Hub bridge.",
-        "workspaces": [],
-    }
+    """Token usage rollups from the events:models stream — by workspace
+    (default/authoritative), by alias, and by instance owner."""
+    from services.models.usage import compute_usage
+    return compute_usage()

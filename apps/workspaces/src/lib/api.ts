@@ -238,3 +238,26 @@ export interface ModelsCatalog {
   gateway: { healthy: boolean; url: string };
 }
 export const getModelsCatalog = () => bff<ModelsCatalog>("/models");
+
+// ── Models usage rollups (events:models via adapter, WS 622b1ff5) ──
+export interface UsageRow {
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  workspace?: string;
+  alias?: string;
+  owner_id?: string;
+  owner_name?: string;
+}
+export interface ModelsUsage {
+  available: boolean;
+  detail?: string;
+  by_workspace: UsageRow[];
+  by_alias: UsageRow[];
+  by_owner: UsageRow[];
+  total_tokens: number;
+  total_requests: number;
+  event_count: number;
+}
+export const getModelsUsage = () => bff<ModelsUsage>("/models/usage");
