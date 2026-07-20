@@ -59,6 +59,9 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
     "events:workloads": StreamRetention(max_length=25_000, max_age_days=7),
     "events:storage": StreamRetention(max_length=5_000, max_age_days=30),
     "events:system": StreamRetention(max_length=10_000, max_age_days=7),
+    # Model Gateway usage/attribution stream (WS 3a9ef509). Sized for busy
+    # notebook/agent traffic; the Usage page rolls up from here.
+    "events:models": StreamRetention(max_length=50_000, max_age_days=14),
     # Agent coordination streams (spec §4.2). Logical topics ride these
     # via subject.identifier — see docs/event-hub-agent-development.md.
     "agents:tasks": StreamRetention(max_length=25_000, max_age_days=7),

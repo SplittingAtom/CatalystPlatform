@@ -48,6 +48,9 @@ data:
 
     litellm_settings:
       drop_params: true
+      # Attribution/usage bridge (WS 3a9ef509): POST success/failure to the
+      # adapter, which owns Event Hub emission.
+      callbacks: ["catalyst_callback.proxy_handler_instance"]
 {{- if .Values.cache.enabled }}
       # Exact-match response cache on the existing Valkey (opt-in flag).
       cache: true

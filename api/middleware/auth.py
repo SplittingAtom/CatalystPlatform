@@ -166,6 +166,9 @@ PUBLIC_PREFIXES = [
     # across the instance lifecycle including reaper teardown (no user
     # context). The main API mounts no /keys routes, so this is inert there.
     "/keys",
+    # Models adapter internal callback surface (LiteLLM -> adapter). Same
+    # internal-token guard; the main API mounts no /internal routes.
+    "/internal/litellm",
 ]
 
 

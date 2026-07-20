@@ -16,8 +16,9 @@ spec:
       labels:
         {{- include "catalyst.models.labels" . | nindent 8 }}
       annotations:
-        # Roll pods when the LiteLLM config changes.
+        # Roll pods when the LiteLLM config or callback changes.
         checksum/config: {{ include (print $.Template.BasePath "/models/configmap.yaml") . | sha256sum }}
+        checksum/callback: {{ .Files.Get "litellm/catalyst_callback.py" | sha256sum }}
     spec:
       containers:
         - name: litellm
@@ -53,9 +54,22 @@ spec:
             # DB (Prisma ?schema= — migrations run at startup).
             - name: DATABASE_URL
               value: "postgresql://{{ .Values.models.database.user }}:$(MODELS_DB_PASSWORD)@{{ .Values.models.database.host }}:{{ .Values.models.database.port }}/{{ .Values.models.database.name }}?schema={{ .Values.models.database.schema }}"
+            # Attribution bridge: the mounted callback POSTs here.
+            - name: PYTHONPATH
+              value: /catalyst
+            - name: CATALYST_MODELS_CALLBACK_URL
+              value: http://{{ .Values.models.adapter.serviceName }}:{{ .Values.models.adapter.port }}/internal/litellm/callback
+            - name: MODELS_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.models.adapter.keys.existingSecret | default (include "catalyst.models.secretName" .) }}
+                  key: MODELS_INTERNAL_TOKEN
           volumeMounts:
             - name: config
               mountPath: /etc/litellm
+              readOnly: true
+            - name: callback
+              mountPath: /catalyst
               readOnly: true
           readinessProbe:
             httpGet:
@@ -77,4 +91,7 @@ spec:
         - name: config
           configMap:
             name: {{ .Values.models.serviceName }}-config
+        - name: callback
+          configMap:
+            name: {{ .Values.models.serviceName }}-callback
 {{- end }}

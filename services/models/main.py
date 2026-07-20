@@ -19,7 +19,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from api.middleware.auth import AuthMiddleware
 from api.middleware.timeout import TimeoutMiddleware
+from services.models.callback_api import router as callback_router
 from services.models.catalog import router as catalog_router
+from services.models.events import ModelsEventBridge
 from services.models.gateway import GatewayClient
 from services.models.keys import router as keys_router
 from services.models.keys_repository import ModelKeysRepository
@@ -51,6 +53,7 @@ def create_app(
         else:
             logger.warning("models: no app DB configured; keys API disabled")
     app.state.keys_repo = keys_repo
+    app.state.events = ModelsEventBridge(keys_repo)
 
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(TimeoutMiddleware)
@@ -60,8 +63,23 @@ def create_app(
     async def healthz():
         return {"status": "ok", "service": "models-adapter"}
 
+    @app.on_event("startup")
+    async def _start_flusher():
+        import asyncio
+
+        async def loop():
+            while True:
+                await asyncio.sleep(20)
+                try:
+                    app.state.events.flush_rate_limits()
+                except Exception as e:
+                    logger.warning("rate-limit flush error: %s", e)
+
+        app.state._flush_task = asyncio.create_task(loop())
+
     app.include_router(catalog_router)
     app.include_router(keys_router)
+    app.include_router(callback_router)
     return app
 
 

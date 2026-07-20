@@ -1,0 +1,14 @@
+{{- if .Values.models.enabled }}
+# LiteLLM custom callback module, mounted into the proxy container and
+# referenced from the config as catalyst_callback.proxy_handler_instance.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.models.serviceName }}-callback
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "catalyst.models.labels" . | nindent 4 }}
+data:
+  catalyst_callback.py: |
+{{ .Files.Get "litellm/catalyst_callback.py" | indent 4 }}
+{{- end }}
