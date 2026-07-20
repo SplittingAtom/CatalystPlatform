@@ -57,6 +57,83 @@ curl -s -X POST "$CATALYST_API_URL/query/sql" \\
 Rules: tables are \`catalog.namespace.table\`; columns are snake_cased and sometimes renamed at ingestion (Lahman \`2B\` → \`c_2_b\`) — check the schema instead of guessing; quote reserved words (\`"double"\`); keep scans on huge tables filtered (≈30s API timeout).`,
   },
   {
+    slug: "environment-variables",
+    title: "Set environment variables & secrets",
+    body: `# Environment variables & secrets
+
+Admins can define environment variables and secrets that are injected into
+**every** container at spin-up — no per-user setup. They live at three levels
+that inherit, so you set a value once at the broadest level that fits:
+
+- **Platform** — applies to every container everywhere (platform admins).
+- **Workspace** — applies to every project in that workspace (workspace owners).
+- **Project** — applies to that project's containers only (project admins).
+
+Open the **Variables** panel under **Settings** at the level you administer.
+
+## Add a variable
+
+1. In the **This level** view, use **Add variable**: enter a \`KEY\`, pick **plain** or **secret**, and a value.
+2. **plain** values are shown in the panel; **secret** values are **write-only** — stored encrypted and never shown again (you'll see \`••••••\`). To change a secret, use **Replace secret**.
+3. Keys must match \`^[A-Za-z_][A-Za-z0-9_]*$\`. Empty string is a real value (\`KEY=\`).
+
+## Which value wins
+
+Finer level beats broader on the same key: **project > workspace > platform**.
+The **Effective** view (project settings) shows the resolved set with where each
+value came from and what it overrode.
+
+Platform **system** variables always win and can't be overridden — the
+\`CATALYST_*\` lake credentials and the model-gateway keys
+(\`OPENAI_BASE_URL\`, \`OPENAI_API_KEY\`, \`ANTHROPIC_BASE_URL\`,
+\`ANTHROPIC_AUTH_TOKEN\`) are reserved; trying to create one is rejected.
+
+## When changes take effect
+
+There is **no hot-reload**. A running container keeps the values it started
+with; an edit applies on that instance's **next spin-up or resume**. Hibernate
+and resume (or reprovision) to pick up new values.
+
+## Using them in a container
+
+They are ordinary environment variables:
+
+\`\`\`bash
+printenv | sort
+echo "$MY_VARIABLE"
+\`\`\`
+
+\`\`\`python
+import os
+os.environ["MY_VARIABLE"]
+\`\`\`
+
+## Built-in variables (set by default)
+
+Every container also receives these **system-managed** variables automatically.
+They always win over admin variables and cannot be created or overridden — the
+\`CATALYST_*\` and \`WORKSPACE_*\` prefixes plus the four model-gateway keys are
+reserved.
+
+| Variable | When | What it is |
+|---|---|---|
+| \`WORKSPACE_SLUG\` | always | This instance's short id (its namespace / hostname stem) |
+| \`WORKSPACE_ACCESS_TOKEN\` | JupyterLab, Marimo | Notebook auth token embedded in the in-app **Open** URL |
+| \`CATALYST_API_URL\` | always | Base URL of the Catalyst lake / REST API |
+| \`CATALYST_API_KEY\` | always | Per-instance, **user-bound** lake key — queries run as you (rotated on resume, revoked on delete) |
+| \`CATALYST_ICEBERG_URI\` | always | Iceberg REST catalog endpoint (\`$CATALYST_API_URL/v1/catalyst\`) |
+| \`CATALYST_MODELS_URL\` | model gateway on | Base URL of the Catalyst model gateway |
+| \`OPENAI_BASE_URL\` | model gateway on | OpenAI-compatible endpoint (\`$CATALYST_MODELS_URL/v1\`) — point the OpenAI SDK here |
+| \`OPENAI_API_KEY\` | model gateway on | Per-instance model-gateway key (OpenAI SDK) |
+| \`ANTHROPIC_BASE_URL\` | model gateway on | Anthropic-format endpoint (the gateway) — point the Anthropic SDK here |
+| \`ANTHROPIC_AUTH_TOKEN\` | model gateway on | Per-instance model-gateway key (Anthropic SDK) |
+| \`PYTHONPATH\` | package bundle attached | Bundle install dir (\`/home/workspace/.packages\`) so imports resolve |
+
+Because \`CATALYST_API_KEY\`, \`OPENAI_API_KEY\`, and \`ANTHROPIC_AUTH_TOKEN\` are
+minted per instance, you get zero-setup lake queries and model access — see
+**Query Catalyst data**. No provider key to paste; use the built-ins.`,
+  },
+  {
     slug: "package-bundles",
     title: "Use package bundles",
     body: `# Use package bundles
