@@ -35,6 +35,9 @@ COPY reactor/ ./reactor/
 COPY mcp_server/ ./mcp_server/
 # catalyst-compute entrypoint (same image, services.compute.main:app)
 COPY services/compute/ ./services/compute/
+# models adapter entrypoint (same image, services.models.main:app)
+COPY services/models/ ./services/models/
+COPY services/__init__.py ./services/__init__.py
 
 # Build provenance for GET /health/build — GIT_SHA comes from the deploy
 # script (the build context has no .git); the stamp records image build time.
