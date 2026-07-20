@@ -23,6 +23,10 @@ spec:
         app.kubernetes.io/part-of: catalyst
         app.kubernetes.io/managed-by: {{ .Release.Service }}
     spec:
+      # k8s service links inject FLIGHT_RUST_PORT=tcp://... style vars that
+      # config.settings parses as ints (compute.yaml works around this with
+      # explicit overrides; we switch the injection off instead).
+      enableServiceLinks: false
       containers:
         - name: adapter
           image: {{ $a.image.repository }}:{{ $a.image.tag }}
