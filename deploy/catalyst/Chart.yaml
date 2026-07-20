@@ -1,0 +1,14 @@
+apiVersion: v2
+name: catalyst
+description: >-
+  Catalyst platform umbrella chart (Design Decision 10: ONE Helm umbrella
+  chart, single-node k3s floor). The Model Gateway (catalyst-models) is the
+  first service templated here; existing services in k8s/ migrate into this
+  chart incrementally.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - catalyst
+  - workspaces
+  - model-gateway

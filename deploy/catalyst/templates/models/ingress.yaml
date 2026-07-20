@@ -1,0 +1,28 @@
+{{- if .Values.models.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Values.models.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "catalyst.models.labels" . | nindent 4 }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - {{ include "catalyst.models.host" . }}
+      secretName: {{ .Values.global.tlsSecretName }}
+  rules:
+    - host: {{ include "catalyst.models.host" . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.models.serviceName }}
+                port:
+                  number: {{ .Values.models.servicePort }}
+{{- end }}

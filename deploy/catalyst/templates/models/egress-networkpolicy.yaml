@@ -1,0 +1,46 @@
+{{- if .Values.network.restrict_model_egress }}
+{{- /*
+Opt-in hardening (network.restrict_model_egress, default false): deny-with-
+allowlist egress at the workspace-namespace boundary. Rendered into every
+namespace the compute provisioner labeled as a workspace namespace
+(app.kubernetes.io/component=workspace). Allowlist keeps DNS + Traefik
+(kube-system), intra-namespace traffic, and the catalyst namespace — which
+carries the model gateway, api, and git — while everything else, including
+direct internet egress to model providers, is denied. k3s enforces this via
+kube-router (see core/compute/k8s_client.py apply_network_policy).
+Covers namespaces existing at install/upgrade time; creation-time stamping
+lands with the phase-2 compute lifecycle integration.
+*/ -}}
+{{- range $ns := (lookup "v1" "Namespace" "" "").items }}
+{{- if eq (index $ns.metadata.labels "app.kubernetes.io/component" | default "") "workspace" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-model-egress
+  namespace: {{ $ns.metadata.name }}
+  labels:
+    {{- include "catalyst.models.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    # DNS + ingress/LoadBalancer plumbing (kube-system).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+    # Same workspace namespace.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns.metadata.name }}
+    # Platform namespace: model gateway (catalyst-models), api, git.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}

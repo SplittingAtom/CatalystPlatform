@@ -1,0 +1,17 @@
+{{- if .Values.models.enabled }}
+# Port 80 -> 4000 so in-cluster clients use http://catalyst-models/v1.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.models.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "catalyst.models.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ .Values.models.serviceName }}
+  ports:
+    - port: {{ .Values.models.servicePort }}
+      targetPort: {{ .Values.models.containerPort }}
+      name: http
+{{- end }}

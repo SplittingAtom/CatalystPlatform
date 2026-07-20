@@ -1,0 +1,65 @@
+{{- if .Values.models.enabled }}
+# LiteLLM proxy config. Secret-free by construction: credentials are
+# referenced as os.environ/<VAR> and resolved from the pod env (Secret).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.models.serviceName }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "catalyst.models.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    model_list:
+      # The four stable catalyst/* aliases (tier pins in values.yaml).
+      - model_name: catalyst/fast
+        litellm_params:
+          model: ollama_chat/{{ .Values.models.aliases.fast }}
+          api_base: {{ .Values.models.provider.apiBase }}
+          api_key: os.environ/OLLAMA_CLOUD_API_KEY
+      - model_name: catalyst/reasoning
+        litellm_params:
+          model: ollama_chat/{{ .Values.models.aliases.reasoning }}
+          api_base: {{ .Values.models.provider.apiBase }}
+          api_key: os.environ/OLLAMA_CLOUD_API_KEY
+      - model_name: catalyst/code
+        litellm_params:
+          model: ollama_chat/{{ .Values.models.aliases.code }}
+          api_base: {{ .Values.models.provider.apiBase }}
+          api_key: os.environ/OLLAMA_CLOUD_API_KEY
+{{- if .Values.models.aliases.embed }}
+      - model_name: catalyst/embed
+        litellm_params:
+          model: ollama_chat/{{ .Values.models.aliases.embed }}
+          api_base: {{ .Values.models.provider.apiBase }}
+          api_key: os.environ/OLLAMA_CLOUD_API_KEY
+{{- else if and .Values.models.localOllama.enabled .Values.models.localOllama.embedModel }}
+      - model_name: catalyst/embed
+        litellm_params:
+          model: ollama_chat/{{ .Values.models.localOllama.embedModel }}
+          api_base: {{ .Values.models.localOllama.apiBase }}
+{{- end }}
+      # Raw model names pass through unchanged to Ollama Cloud.
+      - model_name: "*"
+        litellm_params:
+          model: ollama_chat/*
+          api_base: {{ .Values.models.provider.apiBase }}
+          api_key: os.environ/OLLAMA_CLOUD_API_KEY
+
+    litellm_settings:
+      drop_params: true
+{{- if .Values.cache.enabled }}
+      # Exact-match response cache on the existing Valkey (opt-in flag).
+      cache: true
+      cache_params:
+        type: redis
+        host: {{ .Values.cache.valkey.host }}
+        port: {{ .Values.cache.valkey.port }}
+        ttl: {{ .Values.cache.valkey.ttl }}
+{{- end }}
+
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+      # Config is the source of truth; the admin UI/API must not add models.
+      store_model_in_db: false
+{{- end }}

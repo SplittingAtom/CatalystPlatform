@@ -84,3 +84,7 @@ ui/screenshot.mjs
 # Node (monorepo workspaces)
 node_modules/
 .next/
+
+# Helm secret overrides (deploy/catalyst) — never commit real keys
+secrets.values.yaml
+*.secrets.values.yaml

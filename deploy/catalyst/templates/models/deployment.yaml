@@ -1,0 +1,80 @@
+{{- if .Values.models.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.models.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "catalyst.models.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.models.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.models.serviceName }}
+  template:
+    metadata:
+      labels:
+        {{- include "catalyst.models.labels" . | nindent 8 }}
+      annotations:
+        # Roll pods when the LiteLLM config changes.
+        checksum/config: {{ include (print $.Template.BasePath "/models/configmap.yaml") . | sha256sum }}
+    spec:
+      containers:
+        - name: litellm
+          image: {{ include "catalyst.models.image" . }}
+          args:
+            - --config
+            - /etc/litellm/config.yaml
+            - --port
+            - {{ .Values.models.containerPort | quote }}
+          ports:
+            - containerPort: {{ .Values.models.containerPort }}
+              name: http
+          env:
+            # Headless engine: the LiteLLM admin UI is never exposed.
+            - name: DISABLE_ADMIN_UI
+              value: "True"
+            - name: OLLAMA_CLOUD_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "catalyst.models.secretName" . }}
+                  key: OLLAMA_CLOUD_API_KEY
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "catalyst.models.secretName" . }}
+                  key: LITELLM_MASTER_KEY
+            - name: MODELS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.models.database.existingSecret }}
+                  key: {{ .Values.models.database.passwordKey }}
+            # LiteLLM state lives in the `models` schema of the shared app
+            # DB (Prisma ?schema= — migrations run at startup).
+            - name: DATABASE_URL
+              value: "postgresql://{{ .Values.models.database.user }}:$(MODELS_DB_PASSWORD)@{{ .Values.models.database.host }}:{{ .Values.models.database.port }}/{{ .Values.models.database.name }}?schema={{ .Values.models.database.schema }}"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: {{ .Values.models.containerPort }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: {{ .Values.models.containerPort }}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.models.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Values.models.serviceName }}-config
+{{- end }}

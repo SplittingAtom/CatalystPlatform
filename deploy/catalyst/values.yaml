@@ -1,0 +1,112 @@
+# Catalyst umbrella chart values.
+#
+# SECRETS ARE NEVER SET IN THIS FILE. Provider/master keys enter via an
+# untracked values override (-f secrets.values.yaml) or --set-string at
+# install time, and land ONLY in a k8s Secret. See README.md.
+
+global:
+  domain: atom.splittingatom.io
+  tlsSecretName: wildcard-atom-tls
+
+# ---------------------------------------------------------------------------
+# Model Gateway — LiteLLM proxy (headless engine; admin UI disabled).
+# In-cluster service: http://catalyst-models/v1 (OpenAI-compatible) and
+# /v1/messages (Anthropic format). External: https://models.<domain>.
+# ---------------------------------------------------------------------------
+models:
+  enabled: true
+
+  image:
+    repository: ghcr.io/berriai/litellm
+    # Upgrade = bump tag AND digest together (forgejo pin convention).
+    tag: v1.93.0
+    digest: sha256:a1745e629abfb17d434426ff48b115f54f4f4c4a0f5af241de569e93c63c411e
+
+  serviceName: catalyst-models
+  # Service listens on 80 so clients use http://catalyst-models/v1 unported.
+  servicePort: 80
+  containerPort: 4000
+  subdomain: models
+
+  replicas: 1
+
+  provider:
+    # Ollama Cloud — sole default provider (spec decision). Bearer auth.
+    apiBase: https://ollama.com
+    # The real key: set apiKey via an untracked override file / --set-string
+    # (rendered into the chart-managed Secret), or point existingSecret at a
+    # pre-created Secret carrying key OLLAMA_CLOUD_API_KEY. One of the two is
+    # required. NEVER commit a real value here.
+    apiKey: ""
+    existingSecret: ""
+
+  # LiteLLM master key (admin surface + key minting in phase 2). Same rules
+  # as provider.apiKey: untracked override or existingSecret with key
+  # LITELLM_MASTER_KEY. Must start with "sk-".
+  masterKey: ""
+
+  # Local Ollama — values-file option, same provider type, different
+  # api_base. Off by default (16 GB floor: no local inference in the
+  # default story). When enabled, embedModel lights up catalyst/embed
+  # against the local endpoint (Ollama Cloud serves no embedding models
+  # as of 2026-07-19, so catalyst/embed ships dark on the default config).
+  localOllama:
+    enabled: false
+    apiBase: http://ollama:11434
+    embedModel: ""
+
+  # The four stable aliases (spec decision: exactly these). Pins chosen
+  # from the live Ollama Cloud catalog 2026-07-19; raw model names still
+  # pass through via the wildcard route.
+  aliases:
+    fast: "gpt-oss:20b-cloud"
+    reasoning: "deepseek-v4-pro:cloud"
+    code: "kimi-k2.7-code:cloud"
+    # No cloud embedding model on the plan — catalyst/embed ships dark
+    # ("requires local provider") unless localOllama.embedModel is set.
+    embed: ""
+
+  # LiteLLM state (virtual keys, key metadata) — `models` schema in the
+  # shared Supabase app DB (compute-service precedent: schema-per-service
+  # in the shared DB). Password comes from an existing Secret; the chart
+  # composes DATABASE_URL in the pod env, never in a ConfigMap.
+  database:
+    host: supabase-db
+    port: 5432
+    name: supabase
+    user: supabase
+    schema: models
+    existingSecret: catalyst-secrets
+    passwordKey: SUPABASE_DB_PASSWORD
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
+# ---------------------------------------------------------------------------
+# Opt-in hardening flags (key custody is the default enforcement).
+# ---------------------------------------------------------------------------
+cache:
+  # When true, wires LiteLLM exact-match response caching to the existing
+  # in-cluster Valkey. Semantic caching is a non-goal.
+  enabled: false
+  valkey:
+    host: valkey
+    port: 6379
+    ttl: 300
+
+network:
+  # When true, applies a deny-with-allowlist egress NetworkPolicy to every
+  # namespace labeled app.kubernetes.io/component=workspace (the compute
+  # provisioner's workspace-namespace label). Allowlist: intra-namespace,
+  # DNS + ingress (kube-system), and the catalyst namespace (model gateway,
+  # api, git). Everything else — including direct internet egress to model
+  # providers — is denied, forcing model traffic through the gateway.
+  # NOTE (phase-1 limitation): rendered via Helm `lookup`, so it covers
+  # workspace namespaces that exist at install/upgrade time; stamping the
+  # policy at namespace creation is part of the phase-2 compute lifecycle
+  # integration.
+  restrict_model_egress: false
