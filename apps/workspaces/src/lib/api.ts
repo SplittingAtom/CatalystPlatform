@@ -223,3 +223,18 @@ export interface GitStatus {
 }
 export const giGit = (id: string, files = false) =>
   bff<GitStatus>(`/instances/${id}/git${files ? "?files=true" : ""}`);
+
+// ── Models: gateway catalog (adapter via BFF, WS 9ef270c6) ──
+export interface ModelAlias {
+  alias: string;
+  tier: string;
+  description: string;
+  backing_model: string | null;
+  available: boolean;
+}
+export interface ModelsCatalog {
+  aliases: ModelAlias[];
+  passthrough: boolean;
+  gateway: { healthy: boolean; url: string };
+}
+export const getModelsCatalog = () => bff<ModelsCatalog>("/models");
