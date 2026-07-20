@@ -10,7 +10,7 @@ provision.
 
 | Document | Audience | Contents |
 |---|---|---|
-| [getting-started.md](getting-started.md) | New users | First workspace → project → container → connect, in four steps |
+| [getting-started.md](getting-started.md) | New users | Workspace → project → container → the embedded view with its git bar, in four steps |
 | [overview.md](overview.md) | Operators / contributors | Architecture, services, identity flow, instance model, runtime-image contract, deploy |
 | [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, n8n, packages, commit & push |
 

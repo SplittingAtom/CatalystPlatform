@@ -41,9 +41,16 @@ installs, and lake credentials are injected — status streams on the row.
 
 ### 4. Connect and work
 
-When the row shows **ready**, click the plug icon to open the container's UI
-in a new tab. Edit, run, commit, push — commits appear back on the Project
-page. Row actions: **Logs**, **Share** (copies a tokened link a teammate can
+When the row shows **ready**, click the plug icon — the container opens **in
+its own browser tab** inside the embedded view: the runtime UI with a **git
+bar** across the top. The bar shows your branch, the last commit, and a live
+sync badge — green **Up to date**, amber **N uncommitted** (click it to see
+the changed files), or blue **N to push** — plus a commit-message box and
+**Commit & push** button, so saving work back to the repo never leaves the
+page. Instance rows show the same sync badge at a glance; clicking one jumps
+into the embedded view.
+
+Other row actions: **Logs**, **Share** (copies a tokened link a teammate can
 open), **Hibernate/Resume**, **Delete**, and **Lake access** (your injected
 credentials + starter snippets + a lake table browser).
 
@@ -62,6 +69,9 @@ credentials + starter snippets + a lake table browser).
   repo.
 - **Teammates see your instances** in shared projects (owner-labeled); only
   the owner can act on them, and sharing the served app is an explicit action.
+- The **user badge** (top right) has My Gists and your Catalyst User
+  Settings; administrators also get **Workspaces Settings** — area shortcuts
+  plus the idle-reclamation rules.
 - Short task guides live in-product at
   https://workspaces.atom.splittingatom.io/docs.
 

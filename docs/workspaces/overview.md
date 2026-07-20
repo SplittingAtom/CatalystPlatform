@@ -78,6 +78,26 @@ preinstall `catalyst_lake`. The n8n image enables `$env` access, imports a
 at start. Admins can add runtimes from the **Containers** page: import an
 image reference or build an inline Dockerfile (Kaniko → Forgejo registry).
 
+## Embedded instance view & git integration
+
+Connect opens `/instances/{id}/open` in its own tab: the runtime UI in an
+iframe under a git-status bar. A shared Traefik Middleware
+(`catalyst/ws-embed-headers`, applied to every workspace Ingress by the
+provisioner) replaces the runtimes' frame-blocking headers with
+`frame-ancestors 'self' https://workspaces.atom.splittingatom.io` — only the
+portal may embed, clickjacking protection stays. Git data comes from compute
+`GET /instances/{id}/git` (owner-gated pod exec: branch, dirty count, commits
+ahead, last commit; `?files=true` adds the changed-file list) and commits go
+through `POST /instances/{id}/commit` (in-pod `git add/commit/push` on the
+token-embedded remote). Instance rows surface the same state as sync badges
+(green synced / amber uncommitted / blue to-push, 60s poll).
+
+The portal chrome matches the Catalyst Data Lake design (atom logo, underline
+tabs with active glow, muted-pill utility cluster). The user badge mirrors
+Catalyst's menu — My Gists, User Settings, and for admins a **Workspaces
+Settings** page (`/settings`) hosting area shortcuts and the reaper rules.
+The BFF `/me` normalizes the Catalyst role object to its name string.
+
 ## Reclamation (admin reaper)
 
 The compute reconciler (60s sweep) enforces admin-tunable rules stored in

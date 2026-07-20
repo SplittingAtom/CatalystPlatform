@@ -24,9 +24,9 @@ export const HOWTOS: HowTo[] = [
    - **Packages** — optional bundle to pip-install at start
    - **Volume** — persistent disk in GiB
 3. Click **Provision**. The repo clones in, the bundle installs, and lake credentials are injected.
-4. When the row shows **ready**, use the plug icon to open the app.
+4. When the row shows **ready**, click the plug icon — the container opens **in its own tab** with a git-status bar above the app (branch, sync badge, Commit & push).
 
-Idle instances auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, and the attached bundle.`,
+Idle instances auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, the attached bundle, and a git sync badge (green synced / amber uncommitted / blue to-push — click it to open the container and commit).`,
   },
   {
     slug: "query-the-lake",
@@ -76,6 +76,8 @@ Packages land in \`/home/workspace/.packages\` (already on \`PYTHONPATH\`) — i
     body: `# Save work back to the repo
 
 Work inside a container lives on its volume until committed.
+
+**From the git bar (easiest):** every open container shows a git bar on top — the sync badge tells you if you owe a commit (click the amber badge to list the changed files), type a message, hit **Commit & push**.
 
 **From inside the container:** the repo is cloned to \`/home/workspace\` with a push-capable remote — use normal \`git add/commit/push\`.
 

@@ -85,10 +85,14 @@ importable immediately (`PYTHONPATH` is set).
 ## Git flow
 
 The project repo is cloned to `/home/workspace` with a push-capable remote
-(your managed token is embedded). Commit and push from inside the container
-normally, or use **Storage → Commit & push** to checkpoint everything in a
-running container from the portal (reports the commit sha, or
-nothing-to-commit).
+(your managed token is embedded). Three ways to get work back to the repo:
+
+1. Normal `git add/commit/push` from inside the container.
+2. The **git bar** on the embedded instance view — live synced/uncommitted/
+   to-push badge (click for the changed-file list), commit message box, and
+   Commit & push.
+3. **Storage → Commit & push** — checkpoint a running container from the
+   portal (reports the commit sha, or nothing-to-commit).
 
 ## For agents
 
