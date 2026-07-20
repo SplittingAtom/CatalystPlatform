@@ -17,13 +17,16 @@ code resolves the compute-owned tables in their own schema.
 
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 
 from api.middleware.auth import AuthMiddleware
 from api.middleware.timeout import TimeoutMiddleware
 from api.routes import compute_admin, compute_ws, workspaces
 from config.settings import is_feature_enabled
+from core.compute.env_errors import EnvVarError
+from services.compute.env_routes import router as env_router
 from services.compute.native import router as native_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -46,6 +49,16 @@ app.include_router(compute_ws.router)
 
 # Native nouns per the Workspaces terminology
 app.include_router(native_router)
+
+# Hierarchical env-vars & secrets (WS spec 2e20b90c).
+app.include_router(env_router)
+
+
+@app.exception_handler(EnvVarError)
+async def _env_var_error_handler(request: Request, exc: EnvVarError) -> JSONResponse:
+    """Map typed env-var errors to their HTTP status (422 reserved/validation,
+    409 duplicate, 404 not-found, 403 forbidden, 503 secret-storage-off)."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
 @app.get("/healthz")

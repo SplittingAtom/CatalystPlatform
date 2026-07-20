@@ -103,6 +103,14 @@ class ComputeSettings:
     env_total_max_bytes: int      # max merged effective-set size at spin-up
     env_audit_retention_hours: int  # env-var audit-log retention
 
+    # Forgejo admin-token client used ONLY for env-var authorization: the
+    # compute service owns all authz decisions (WS spec 2e20b90c decision),
+    # so it checks workspace-admin (org 'Owners' team) and project-admin
+    # (repo .permissions.admin) itself. Empty admin token => those two tiers
+    # deny (platform super-admin still works without Forgejo).
+    forgejo_url: str
+    forgejo_admin_token: str
+
 
 def _env_int(key: str, default: int) -> int:
     raw = os.environ.get(key)
@@ -209,6 +217,10 @@ def get_compute_settings() -> ComputeSettings:
         env_audit_retention_hours=_env_int(
             "COMPUTE_ENV_AUDIT_RETENTION_HOURS", 720
         ),
+        forgejo_url=os.environ.get(
+            "FORGEJO_URL", "http://forgejo-http.catalyst.svc.cluster.local:3000"
+        ),
+        forgejo_admin_token=os.environ.get("FORGEJO_ADMIN_TOKEN", ""),
     )
 
 
