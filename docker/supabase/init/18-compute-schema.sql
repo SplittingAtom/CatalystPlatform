@@ -252,6 +252,85 @@ CREATE INDEX IF NOT EXISTS idx_compute_audit_created
     ON compute_audit_log USING BRIN(created_at);
 
 -- ============================================================================
+-- ENVIRONMENT VARIABLES — Hierarchical Injection (WS spec 2e20b90c)
+-- ============================================================================
+-- Admin-managed env vars/secrets at three levels (platform -> workspace ->
+-- project) that resolve by inheritance and inject into every
+-- compute-provisioned container at spin-up. Secret material is
+-- envelope-encrypted (AES-256-GCM) in compute_env_var_secrets and NEVER
+-- stored in compute_env_vars.value.
+
+DO $$ BEGIN
+    CREATE TYPE env_scope_level AS ENUM ('platform', 'workspace', 'project');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+    CREATE TYPE env_var_type AS ENUM ('plain', 'secret');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+-- Ciphertext store for secret values (envelope-encrypted). Referenced by
+-- compute_env_vars.secret_ref. Kept separate so the value column stays
+-- plaintext-only and a mislabeled write can never leak secret material.
+CREATE TABLE IF NOT EXISTS compute_env_var_secrets (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    ciphertext TEXT NOT NULL,               -- gcm1:<base64url(nonce||ct+tag)>
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_env_var_secrets_updated_at ON compute_env_var_secrets;
+CREATE TRIGGER trigger_compute_env_var_secrets_updated_at
+    BEFORE UPDATE ON compute_env_var_secrets
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+-- One discriminated table for plain + secret vars across all three levels.
+CREATE TABLE IF NOT EXISTS compute_env_vars (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    scope_level env_scope_level NOT NULL,
+    -- NULL for platform; workspace slug for workspace;
+    -- '{workspace}/{project}' for project.
+    scope_ref VARCHAR(512),
+    key VARCHAR(128) NOT NULL,
+    type env_var_type NOT NULL DEFAULT 'plain',
+    value TEXT,                             -- plaintext for plain; NULL for secret
+    secret_ref UUID REFERENCES compute_env_var_secrets(id) ON DELETE RESTRICT,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    description TEXT,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+
+    CONSTRAINT valid_env_key CHECK (key ~ '^[A-Za-z_][A-Za-z0-9_]*$'),
+    -- platform rows carry no scope_ref; workspace/project rows require one.
+    CONSTRAINT env_scope_ref_shape CHECK (
+        (scope_level = 'platform' AND scope_ref IS NULL)
+        OR (scope_level IN ('workspace', 'project') AND scope_ref IS NOT NULL)
+    ),
+    -- plain: value optional, no secret_ref. secret: secret_ref set, value NULL.
+    CONSTRAINT env_type_shape CHECK (
+        (type = 'plain' AND secret_ref IS NULL)
+        OR (type = 'secret' AND value IS NULL AND secret_ref IS NOT NULL)
+    )
+);
+
+DROP TRIGGER IF EXISTS trigger_compute_env_vars_updated_at ON compute_env_vars;
+CREATE TRIGGER trigger_compute_env_vars_updated_at
+    BEFORE UPDATE ON compute_env_vars
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+-- Duplicate-within-a-level is a DB-level violation (surfaced as 409). NULL
+-- scope_ref (platform) is coalesced to '' so two platform rows with the same
+-- key still collide.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_env_vars_scope_key
+    ON compute_env_vars (scope_level, COALESCE(scope_ref, ''), key);
+
+CREATE INDEX IF NOT EXISTS idx_compute_env_vars_scope
+    ON compute_env_vars (scope_level, scope_ref);
+
+-- ============================================================================
 -- HELPER FUNCTIONS
 -- ============================================================================
 
