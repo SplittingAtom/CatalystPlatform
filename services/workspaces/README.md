@@ -1,6 +1,6 @@
-# services/workspaces — Workspaces BFF
+# services/workspaces — Foundry BFF
 
-FastAPI backend-for-frontend: **the only path between the Workspaces app and
+FastAPI backend-for-frontend: **the only path between the Foundry app and
 Forgejo**. It owns the Forgejo admin token and impersonates the Catalyst user
 on every request via the `Sudo` header (pattern validated in
 `spike/FINDINGS.md`), so Forgejo remains the permission-enforcement point

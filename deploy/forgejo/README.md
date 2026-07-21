@@ -4,7 +4,7 @@ Stock, unmodified Forgejo deployed as a pinned dependency (same category as
 Postgres/MinIO/Valkey — see ADR "Repo & Project Organization"). No fork, no
 Forgejo source in this repo; config only. It provides git hosting, the OCI
 container registry + package registries, LFS-on-S3, Actions, webhooks, and
-the admin API that the Workspaces BFF drives via Sudo impersonation.
+the admin API that the Foundry BFF drives via Sudo impersonation.
 
 ## Surfaces
 
