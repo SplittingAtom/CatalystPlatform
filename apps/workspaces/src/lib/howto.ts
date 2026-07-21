@@ -1,7 +1,7 @@
 /** In-product How-to guides.
  *
  * Rendered at /docs (HTML) and served raw at /docs/raw[/{slug}] as
- * text/markdown so agents working inside Workspaces containers can fetch
+ * text/markdown so agents working inside Foundry containers can fetch
  * them without scraping HTML. Keep each guide short and task-oriented;
  * deep material lives in the repo docs (docs/workspaces/). */
 
@@ -190,10 +190,10 @@ Flow: provision an n8n container → open it → your repo workflows are already
   },
   {
     slug: "for-agents",
-    title: "For agents building in Workspaces",
-    body: `# For agents building in Workspaces
+    title: "For agents building in Foundry",
+    body: `# For agents building in Foundry
 
-You are (probably) running inside a Workspaces container. Facts you can rely on:
+You are (probably) running inside a Foundry container. Facts you can rely on:
 
 - The project repo is at \`/home/workspace\` with a push-capable git remote.
 - Lake credentials are in env: \`CATALYST_API_URL\`, \`CATALYST_API_KEY\` (acts as the provisioning user), \`CATALYST_ICEBERG_URI\`. Never print the key.

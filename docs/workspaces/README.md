@@ -23,7 +23,7 @@ also fetchable as **raw markdown for agents** working inside containers:
 - Agent index (plain text): `GET https://foundry.atom.splittingatom.io/docs/raw`
 - Single guide (markdown): `GET https://foundry.atom.splittingatom.io/docs/raw/{slug}`
 
-> The legacy in-app "Workspaces (Compute) Module" doc that lived at
+> The legacy in-app "Foundry (Compute) Module" doc that lived at
 > `docs/workspaces.md` described the retired Catalyst-UI tab and has been
 > removed. The compute engine it documented lives on as the `compute`
 > service that powers this product (see [overview.md](overview.md)).

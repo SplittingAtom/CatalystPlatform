@@ -35,7 +35,7 @@ export default function DocsIndexPage() {
         <p className="text-muted-foreground">
           Every guide is served as raw markdown: <code>GET /docs/raw</code> for the
           index, <code>GET /docs/raw/&#123;slug&#125;</code> for one guide — fetchable from
-          inside any Workspaces container.
+          inside any Foundry container.
         </p>
       </div>
     </AppNav>

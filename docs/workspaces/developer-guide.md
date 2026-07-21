@@ -1,6 +1,6 @@
 # Foundry Developer Guide — Working with Catalyst Data
 
-How to read and process Catalyst Data Lake data from inside a Workspaces
+How to read and process Catalyst Data Lake data from inside a Foundry
 container. Applies equally to humans and to agents (Claude Code runtime or
 any process running in an instance).
 
