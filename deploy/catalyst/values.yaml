@@ -232,6 +232,27 @@ observability:
     # Enable Traefik Prometheus metrics with per-router labels via a k3s
     # HelmChartConfig (kube-system). Turn off if Traefik is managed elsewhere.
     metrics: true
+
+# ---------------------------------------------------------------------------
+# Applications (Foundry Runtime type v1.3, spec 1f94d8b3 D7/D8/D9).
+# Apps are served at <sub>.app.foundry.<domain> ROOT. The wildcard cert here is
+# a HARD PREREQUISITE for the Application type (D8) — issued via the existing
+# letsencrypt-prod ClusterIssuer's Cloudflare DNS-01 solver.
+# ---------------------------------------------------------------------------
+apps:
+  enabled: true
+  # Subdomain segment under global.domain: <sub>.<baseDomain>.<domain>.
+  baseDomain: app.foundry
+  wildcardCert:
+    enabled: true
+    issuer: letsencrypt-prod          # ClusterIssuer with a Cloudflare DNS-01 solver
+    secretName: app-foundry-wildcard-tls
+  # D9 public double-gate (Helm side): a Workspace admin still gates per app.
+  allow_public: false
+  # sslip.io magic-DNS eval mode: when no wildcard DNS A record exists, apps are
+  # reachable at <sub>.app.foundry.<nodeIP>.sslip.io (HTTP eval). Wired by the
+  # app-URL ticket; documented here as the no-DNS fallback.
+  sslipEval: false
     # Full valuesContent for the Traefik HelmChartConfig. HelmChartConfig
     # REPLACES (not merges) the Traefik values, so this must reproduce every
     # cluster setting AND the metrics block. providers.kubernetescrd is required

@@ -62,6 +62,8 @@ async def _list_runtimes(all: bool, user: CurrentUser):
         {
             "id": str(w.id), "slug": w.slug, "name": w.name, "status": w.status,
             "type": getattr(w.type, "value", w.type),
+            "subdomain": w.subdomain,
+            "access_tier": getattr(w.access_tier, "value", w.access_tier),
             "container_id": str(w.runtime_id), "container": w.runtime_name,
             "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
             "storage_gb": int(w.storage_gb), "namespace": w.namespace,

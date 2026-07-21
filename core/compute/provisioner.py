@@ -166,6 +166,13 @@ class ResolvedWorkspaceConfig:
     runtime_version_number: Optional[int] = None
     project_clone_url: Optional[str] = None
     project_git_token: Optional[str] = None
+    # Application-type fields (v1.3). None/default for development Runtimes.
+    subdomain: Optional[str] = None
+    app_command: Optional[str] = None
+    app_port: Optional[int] = None
+    app_health_path: Optional[str] = None
+    access_tier: str = "workspace"
+    config_source: Optional[str] = None
 
 
 # Parse a Forgejo clone URL (…/{owner}/{repo}.git) into env-var scope refs.
@@ -462,6 +469,11 @@ class WorkspaceProvisioner:
         runtime_version_id: Optional[UUID] = None,
         project_clone_url: Optional[str] = None,
         project_git_token: Optional[str] = None,
+        subdomain: Optional[str] = None,
+        app_command: Optional[str] = None,
+        app_port: Optional[int] = None,
+        app_health_path: Optional[str] = None,
+        access_tier: Optional[str] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -489,8 +501,8 @@ class WorkspaceProvisioner:
 
         # Foundry Runtime type validation (D1/D2). Order matters:
         #   1. type must be declared by the Container (mismatch → 400, ac-1)
-        #   2. only 'development' is provisionable in v1 (app/agent → clear
-        #      "not yet available", never a 500, ac-3)
+        #   2. development + application are live; agent stays dark until v1.4
+        #      ("not yet available", never a 500).
         req_type = str(getattr(runtime_type, "value", runtime_type) or "development")
         supported = [str(getattr(t, "value", t)) for t in runtime.supported_types]
         if req_type not in supported:
@@ -498,11 +510,9 @@ class WorkspaceProvisioner:
                 f"Container '{runtime.name}' does not support the '{req_type}' "
                 f"Runtime type (supported: {', '.join(supported) or 'none'})."
             )
-        if req_type != "development":
-            label = {"application": "v1.3", "agent": "v1.4"}.get(req_type, "a future release")
+        if req_type == "agent":
             raise ValueError(
-                f"The '{req_type}' Runtime type is not yet available "
-                f"(coming in {label})."
+                "The 'agent' Runtime type is not yet available (coming in v1.4)."
             )
 
         # Resolve effective image + version. If the caller pinned a specific
@@ -582,6 +592,12 @@ class WorkspaceProvisioner:
             storage_gb=storage_gb if storage_gb is not None else self._settings.default_storage_gb,
             project_clone_url=project_clone_url,
             project_git_token=project_git_token,
+            subdomain=subdomain,
+            app_command=app_command,
+            app_port=app_port,
+            app_health_path=app_health_path,
+            access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
+            config_source=("panel" if (app_command or app_port) else None),
         )
 
     def _build_pod_spec(
@@ -712,6 +728,12 @@ class WorkspaceProvisioner:
             runtime_id=cfg.runtime_id,
             runtime_version_id=cfg.runtime_version_id,
             runtime_type=cfg.runtime_type,
+            subdomain=cfg.subdomain,
+            app_command=cfg.app_command,
+            app_port=cfg.app_port,
+            app_health_path=cfg.app_health_path,
+            access_tier=cfg.access_tier,
+            config_source=cfg.config_source,
             package_id=cfg.package_id,
             template_id=cfg.template_id,
             cpus=cfg.cpus,

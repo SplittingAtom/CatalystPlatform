@@ -86,13 +86,11 @@ def test_undeclared_type_names_the_mismatch():
     assert "does not support" in msg and "application" in msg
 
 
-def test_declared_but_dark_type_is_not_yet_available():
-    # ac-3: Container declares application, but v1 rejects it clearly (not 500).
+def test_application_on_app_container_ok():
+    # v1.3: application is now live; a Container declaring it provisions.
     p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION])
-    with pytest.raises(ValueError) as exc:
-        _resolve(p, "application")
-    msg = str(exc.value).lower()
-    assert "not yet available" in msg and "v1.3" in msg
+    cfg = _resolve(p, "application")
+    assert cfg.runtime_type == "application"
 
 
 def test_agent_type_not_yet_available():

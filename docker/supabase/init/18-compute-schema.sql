@@ -157,6 +157,15 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     -- Immutable Foundry Runtime type (D2). Never updated after creation.
     type runtime_type NOT NULL DEFAULT 'development',
 
+    -- Application-type fields (v1.3, spec D5/D7/D9). NULL for development
+    -- Runtimes; populated by the app process-model / subdomain / access tickets.
+    subdomain VARCHAR(63),                           -- <sub>.app.foundry.<domain>
+    app_command TEXT,                                -- resolved run command
+    app_port INTEGER,                                -- app serving port
+    app_health_path VARCHAR(512),                    -- HTTP liveness path
+    access_tier VARCHAR(20) NOT NULL DEFAULT 'workspace',  -- private|workspace|authenticated|public
+    config_source VARCHAR(20),                       -- foundry_yaml|panel|container
+
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
     template_id UUID REFERENCES compute_templates(id) ON DELETE SET NULL,
@@ -190,7 +199,10 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     CONSTRAINT valid_workspace_cpus CHECK (cpus > 0 AND cpus <= 64),
     CONSTRAINT valid_workspace_memory CHECK (memory_mb >= 128 AND memory_mb <= 262144),
     CONSTRAINT valid_workspace_storage CHECK (storage_gb >= 1 AND storage_gb <= 1024),
-    CONSTRAINT valid_ssh_port CHECK (ssh_nodeport IS NULL OR ssh_nodeport BETWEEN 1 AND 65535)
+    CONSTRAINT valid_ssh_port CHECK (ssh_nodeport IS NULL OR ssh_nodeport BETWEEN 1 AND 65535),
+    CONSTRAINT valid_access_tier CHECK (access_tier IN ('private','workspace','authenticated','public')),
+    CONSTRAINT valid_subdomain CHECK (subdomain IS NULL OR subdomain ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
+    CONSTRAINT valid_config_source CHECK (config_source IS NULL OR config_source IN ('foundry_yaml','panel','container'))
 );
 
 DROP TRIGGER IF EXISTS trigger_compute_workspaces_updated_at ON compute_workspaces;
@@ -206,6 +218,9 @@ CREATE INDEX IF NOT EXISTS idx_compute_workspaces_updated ON compute_workspaces(
 CREATE INDEX IF NOT EXISTS idx_compute_workspaces_active
     ON compute_workspaces(owner_id, status)
     WHERE status NOT IN ('terminated');
+-- App subdomains are globally unique when set (D7).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_workspaces_subdomain
+    ON compute_workspaces(subdomain) WHERE subdomain IS NOT NULL;
 
 -- ============================================================================
 -- PER-WORKSPACE GROUP ACCESS (GBAC overlay)

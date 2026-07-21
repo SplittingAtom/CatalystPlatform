@@ -464,7 +464,7 @@ async def create_workspace(
     if (effective_type == "development"
             and settings.max_running_per_user
             and not getattr(user, "is_super_admin", False)):
-        running = repo.count_running_workspaces_for_owner(user.id)
+        running = repo.count_running_workspaces_for_owner(user.id, runtime_type="development")
         if running >= settings.max_running_per_user:
             record_quota_rejection()
             raise HTTPException(
@@ -475,6 +475,31 @@ async def create_workspace(
                     "running instance, or resume an existing one."
                 ),
             )
+
+    # Application per-user cap (D3): max_application_runtimes, counted over
+    # running application Runtimes only. Development cap does not apply.
+    if (effective_type == "application"
+            and settings.max_application_runtimes
+            and not getattr(user, "is_super_admin", False)):
+        running_apps = repo.count_running_workspaces_for_owner(user.id, runtime_type="application")
+        if running_apps >= settings.max_application_runtimes:
+            record_quota_rejection()
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Application limit reached ({running_apps} of "
+                    f"{settings.max_application_runtimes}). Delete an Application "
+                    "Runtime first."
+                ),
+            )
+
+    # Project association is mandatory for Applications (D4) — an app is always
+    # a deploy of a repo.
+    if effective_type == "application" and not payload.project_clone_url:
+        raise HTTPException(
+            status_code=400,
+            detail="Application Runtimes require a Project (project_clone_url).",
+        )
 
     # Legacy total cap (0 = disabled).
     if settings.max_workspaces_per_user and not getattr(user, "is_super_admin", False):
@@ -499,6 +524,11 @@ async def create_workspace(
             runtime_id=payload.runtime_id,
             runtime_type=effective_type,
             runtime_version_id=payload.runtime_version_id,
+            subdomain=payload.subdomain,
+            app_command=payload.app_command,
+            app_port=payload.app_port,
+            app_health_path=payload.app_health_path,
+            access_tier=(payload.access_tier.value if payload.access_tier else None),
             package_id=payload.package_id,
             cpus=payload.cpus,
             memory_mb=payload.memory_mb,

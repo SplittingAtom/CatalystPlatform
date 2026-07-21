@@ -56,6 +56,15 @@ class ComputeBuildStatus(str, Enum):
     FAILED = "failed"
 
 
+class AccessTier(str, Enum):
+    """Application access tier (v1.3, spec D9). Default ``workspace``."""
+
+    PRIVATE = "private"          # owner only
+    WORKSPACE = "workspace"      # workspace members (default)
+    AUTHENTICATED = "authenticated"  # any Catalyst user
+    PUBLIC = "public"            # unauthenticated (double-gated)
+
+
 class RuntimeType(str, Enum):
     """The first-class type of a provisioned Foundry Runtime.
 
@@ -292,8 +301,20 @@ class WorkspaceCreate(BaseModel):
     # POST /runtimes route requires it explicitly.
     type: Optional[RuntimeType] = Field(
         default=None,
-        description="Runtime type (development in v1; application/agent reserved).",
+        description="Runtime type (development, application; agent reserved).",
     )
+
+    # Application-type inputs (v1.3). Optional; populated by the app process /
+    # subdomain / access tickets. Ignored for development Runtimes.
+    subdomain: Optional[str] = Field(
+        default=None, max_length=63,
+        pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        description="App subdomain -> <sub>.app.foundry.<domain>",
+    )
+    app_command: Optional[str] = None
+    app_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    app_health_path: Optional[str] = Field(default=None, max_length=512)
+    access_tier: Optional[AccessTier] = None
 
     template_id: Optional[UUID] = Field(
         default=None,
@@ -373,6 +394,14 @@ class Workspace(BaseModel):
     # Immutable Foundry Runtime type. Backfilled to ``development`` for rows
     # that predate the type system; never changed after creation.
     type: RuntimeType = RuntimeType.DEVELOPMENT
+
+    # Application-type fields (v1.3). None for development Runtimes.
+    subdomain: Optional[str] = None
+    app_command: Optional[str] = None
+    app_port: Optional[int] = None
+    app_health_path: Optional[str] = None
+    access_tier: AccessTier = AccessTier.WORKSPACE
+    config_source: Optional[str] = None
 
     runtime_id: UUID
     runtime_name: Optional[str] = None

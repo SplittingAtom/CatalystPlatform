@@ -25,6 +25,7 @@ from models.compute import (
     ComputeRuntimeStatus,
     InitProgress,
     PackageBundle,
+    AccessTier,
     PackageRequirement,
     Runtime,
     RuntimeType,
@@ -42,6 +43,8 @@ logger = logging.getLogger(__name__)
 # stay in sync.
 _WORKSPACE_COLUMNS = """
     w.id, w.slug, w.name, w.description, w.status, w.status_message, w.type,
+    w.subdomain, w.app_command, w.app_port, w.app_health_path,
+    w.access_tier, w.config_source,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
@@ -88,22 +91,34 @@ class ComputeRepository(BaseRepository):
         owner_id: UUID,
         runtime_version_id: Optional[UUID] = None,
         runtime_type: str = "development",
+        subdomain: Optional[str] = None,
+        app_command: Optional[str] = None,
+        app_port: Optional[int] = None,
+        app_health_path: Optional[str] = None,
+        access_tier: str = "workspace",
+        config_source: Optional[str] = None,
     ) -> Workspace:
         """Insert a new workspace row in ``pending`` status.
 
         The provisioner then updates status as k8s objects come up.
-        ``runtime_type`` is the immutable Foundry Runtime type (D2).
+        ``runtime_type`` is the immutable Foundry Runtime type (D2); the
+        ``subdomain``/``app_*``/``access_tier``/``config_source`` fields are the
+        Application-type fields (v1.3, NULL for development Runtimes).
         """
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO compute_workspaces
                     (slug, name, description, status, type,
+                     subdomain, app_command, app_port, app_health_path,
+                     access_tier, config_source,
                      runtime_id, runtime_version_id,
                      package_id, template_id,
                      cpus, memory_mb, storage_gb,
                      namespace, ingress_host, access_token_enc, owner_id)
                 VALUES (%s, %s, %s, 'pending', %s,
+                        %s, %s, %s, %s,
+                        %s, %s,
                         %s, %s,
                         %s, %s,
                         %s, %s, %s,
@@ -113,6 +128,9 @@ class ComputeRepository(BaseRepository):
                 (
                     slug, name, description,
                     str(getattr(runtime_type, "value", runtime_type)),
+                    subdomain, app_command, app_port, app_health_path,
+                    str(getattr(access_tier, "value", access_tier) or "workspace"),
+                    config_source,
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
                     str(package_id) if package_id else None,
@@ -350,20 +368,24 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return row["project_ref"] if row else None
 
-    def count_running_workspaces_for_owner(self, owner_id: UUID) -> int:
+    def count_running_workspaces_for_owner(
+        self, owner_id: UUID, runtime_type: Optional[str] = None,
+    ) -> int:
         """Count concurrently RUNNING instances for a user. Hibernated
         (stopped) and terminated instances are excluded — this is the cap
-        that limits live cluster load (decision 5)."""
+        that limits live cluster load (decision 5). Optionally scope to a
+        single Runtime ``type`` (development cap vs application cap)."""
         with self._get_cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT COUNT(*) AS c
-                FROM compute_workspaces
-                WHERE owner_id = %s
-                  AND status IN ('pending', 'provisioning', 'starting', 'ready')
-                """,
-                (str(owner_id),),
+            sql = (
+                "SELECT COUNT(*) AS c FROM compute_workspaces "
+                "WHERE owner_id = %s "
+                "AND status IN ('pending', 'provisioning', 'starting', 'ready')"
             )
+            params: list[Any] = [str(owner_id)]
+            if runtime_type is not None:
+                sql += " AND type = %s"
+                params.append(runtime_type)
+            cursor.execute(sql, params)
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
 
@@ -656,6 +678,12 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         provision_phase=(annotations.get("provision_phase")
                          if isinstance(annotations, dict) else None),
         type=RuntimeType(row.get("type") or "development"),
+        subdomain=row.get("subdomain"),
+        app_command=row.get("app_command"),
+        app_port=row.get("app_port"),
+        app_health_path=row.get("app_health_path"),
+        access_tier=AccessTier(row.get("access_tier") or "workspace"),
+        config_source=row.get("config_source"),
         runtime_id=row["runtime_id"],
         runtime_name=row.get("runtime_name"),
         runtime_slug=row.get("runtime_slug"),

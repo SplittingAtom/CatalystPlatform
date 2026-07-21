@@ -1,0 +1,23 @@
+{{- if and .Values.apps.enabled .Values.apps.wildcardCert.enabled }}
+# Wildcard TLS for the Application type (spec 1f94d8b3 D8) — HARD PREREQUISITE.
+# Covers <sub>.app.foundry.<domain> for every app's per-app Ingress. Issued by
+# the letsencrypt-prod ClusterIssuer via its Cloudflare DNS-01 solver (wildcards
+# require DNS-01). The apex app.foundry.<domain> is included for a landing host.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: app-foundry-wildcard-tls
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: apps
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  secretName: {{ .Values.apps.wildcardCert.secretName }}
+  issuerRef:
+    name: {{ .Values.apps.wildcardCert.issuer }}
+    kind: ClusterIssuer
+  dnsNames:
+    - "*.{{ include "catalyst.apps.baseDomain" . }}"
+    - "{{ include "catalyst.apps.baseDomain" . }}"
+{{- end }}

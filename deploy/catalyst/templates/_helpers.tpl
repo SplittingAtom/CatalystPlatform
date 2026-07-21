@@ -37,3 +37,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "catalyst.grafana.host" -}}
 {{ .Values.observability.grafana.subdomain }}.{{ .Values.global.domain }}
 {{- end }}
+
+{{/* App base domain: app.foundry.<domain> (apps live at <sub>.<this>). */}}
+{{- define "catalyst.apps.baseDomain" -}}
+{{ .Values.apps.baseDomain }}.{{ .Values.global.domain }}
+{{- end }}
