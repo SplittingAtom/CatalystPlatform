@@ -1129,8 +1129,15 @@ class K8sClient:
             }
         return out
 
-    async def cluster_metrics(self) -> dict[str, Any]:
-        """Aggregate cluster stats (capacity, usage, pod counts)."""
+    async def cluster_metrics(self, include_pod_counts: bool = True) -> dict[str, Any]:
+        """Aggregate cluster stats (capacity, usage, pod counts).
+
+        ``include_pod_counts`` gates a cluster-wide
+        ``list_pod_for_all_namespaces`` — a large, slow call (tens of seconds
+        on a busy cluster) that only the background reconciler gauge and the
+        admin dashboard need. Latency-sensitive callers (the landing-page
+        cluster tiles /capacity, the /workspaces dashboard) pass ``False`` so
+        the tiles don't time out behind the BFF (WS capacity-tiles fix)."""
         if self._settings.dry_run:
             return {
                 "nodes": [], "nodes_ready": 0, "nodes_total": 0,
@@ -1190,15 +1197,16 @@ class K8sClient:
         result["used_memory_gib"] = round(result["used_memory_gib"], 2)
         result["total_memory_gib"] = round(result["total_memory_gib"], 2)
 
-        try:
-            pods = await self._core().list_pod_for_all_namespaces()
-            result["total_pods"] = len(pods.items)
-            result["workspace_pods"] = sum(
-                1 for p in pods.items
-                if (p.metadata.labels or {}).get("app") == names.WORKSPACE_LABELS_APP
-            )
-        except ApiException as e:
-            logger.warning("cluster_metrics: list_pod_for_all_namespaces failed: %s", e)
+        if include_pod_counts:
+            try:
+                pods = await self._core().list_pod_for_all_namespaces()
+                result["total_pods"] = len(pods.items)
+                result["workspace_pods"] = sum(
+                    1 for p in pods.items
+                    if (p.metadata.labels or {}).get("app") == names.WORKSPACE_LABELS_APP
+                )
+            except ApiException as e:
+                logger.warning("cluster_metrics: list_pod_for_all_namespaces failed: %s", e)
 
         return result
 

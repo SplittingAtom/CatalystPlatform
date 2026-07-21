@@ -234,18 +234,27 @@ spec:
         - configMapRef:
             name: catalyst-compute-config
             optional: true
+        # Probes are generous on timeout/failures: the single uvicorn event
+        # loop is briefly starved by synchronous k8s metrics calls (frequent
+        # /capacity + /instances/*/metrics polling), and the 1s default timeout
+        # made readiness flap → the pod dropped out of the Service endpoints →
+        # /capacity 502'd and the landing-page cluster tiles went blank.
         readinessProbe:
           httpGet:
             path: /healthz
             port: 8000
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
         livenessProbe:
           httpGet:
             path: /healthz
             port: 8000
           initialDelaySeconds: 20
           periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 6
         resources:
           requests:
             cpu: 100m

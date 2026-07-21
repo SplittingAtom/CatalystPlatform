@@ -44,7 +44,9 @@ async def capacity(
     from core.compute.k8s_client import get_k8s_client
 
     k8s = get_k8s_client()
-    raw = await asyncio.shield(k8s.cluster_metrics())
+    # Cluster tiles need CPU/RAM/nodes only — skip the slow cluster-wide pod
+    # scan so this stays well under the BFF timeout.
+    raw = await asyncio.shield(k8s.cluster_metrics(include_pod_counts=False))
 
     repo = get_repository()
     all_workspaces = repo.list_workspaces_for_user(

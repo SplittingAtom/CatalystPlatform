@@ -255,7 +255,9 @@ async def workspaces_dashboard(
 
     k8s = get_k8s_client()
     raw, cpu_history_raw, mem_history_raw = await asyncio.gather(
-        k8s.cluster_metrics(),
+        # Dashboard uses CPU/RAM/nodes only — skip the slow cluster-wide pod
+        # scan (WS capacity-tiles fix).
+        k8s.cluster_metrics(include_pod_counts=False),
         fetch_range(CPU_PERCENT_QUERY),
         fetch_range(MEM_PERCENT_QUERY),
         return_exceptions=True,
