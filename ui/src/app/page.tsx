@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
-  Boxes,
+  Anvil,
   Calendar,
   Code,
   Cpu,
@@ -315,7 +315,7 @@ export default function Home() {
               className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm hover:bg-muted/80 transition-colors cursor-pointer"
               title="Open Catalyst Foundry (notebooks, agents, apps)"
             >
-              <Boxes className="h-4 w-4 text-muted-foreground" />
+              <Anvil className="h-4 w-4 text-muted-foreground" />
               <span className="hidden lg:inline text-muted-foreground font-medium">Foundry</span>
             </a>
             <button
