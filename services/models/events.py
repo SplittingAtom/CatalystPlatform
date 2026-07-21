@@ -96,16 +96,27 @@ class ModelsEventBridge:
 
     # -- callback entry points --------------------------------------------
 
-    def record_success(self, *, alias, model, prompt_tokens, completion_tokens):
+    def record_success(self, *, alias, model, prompt_tokens, completion_tokens,
+                       resolved_model=None, latency_ms=None, cache_hit=None,
+                       empty_completion=None, body_preview=None):
         a = self._attrib(alias)
         total = int(prompt_tokens or 0) + int(completion_tokens or 0)
-        self._publish("models.request.completed", model or "", {
+        data = {
             **a, "alias": model or "", "prompt_tokens": int(prompt_tokens or 0),
             "completion_tokens": int(completion_tokens or 0), "total_tokens": total,
-        })
+            "status_code": 200,
+        }
+        # AI-debug enrichment (WS c3839763): only include what the gateway
+        # callback actually captured, so old callbacks stay compatible.
+        self._merge_debug(data, resolved_model=resolved_model, latency_ms=latency_ms,
+                          cache_hit=cache_hit, empty_completion=empty_completion,
+                          body_preview=body_preview)
+        self._publish("models.request.completed", model or "", data)
         self._account_quota(a["workspace"], total)
 
-    def record_failure(self, *, alias, model, status_code, error_class):
+    def record_failure(self, *, alias, model, status_code, error_class,
+                       resolved_model=None, latency_ms=None, retry_after=None,
+                       error_detail=None):
         # Rate limits are aggregated, not emitted per request.
         if int(status_code or 0) == 429 or (error_class or "").endswith("RateLimitError"):
             with self._lock:
@@ -113,10 +124,21 @@ class ModelsEventBridge:
                 self._rl_buckets[key] = self._rl_buckets.get(key, 0) + 1
             return
         a = self._attrib(alias)
-        self._publish("models.request.failed", model or "", {
+        data = {
             **a, "alias": model or "", "status_code": int(status_code or 0),
             "error_class": error_class or "",
-        })
+        }
+        self._merge_debug(data, resolved_model=resolved_model, latency_ms=latency_ms,
+                          retry_after=retry_after, error_detail=error_detail)
+        self._publish("models.request.failed", model or "", data)
+
+    @staticmethod
+    def _merge_debug(data: dict, **fields) -> None:
+        """Attach only the debug fields the callback actually provided
+        (None -> omitted), keeping the metadata-only default clean."""
+        for k, v in fields.items():
+            if v is not None:
+                data[k] = v
 
     def key_event(self, event_type: str, row: dict):
         """key.minted / key.revoked from the keys router."""

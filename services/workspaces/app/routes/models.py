@@ -18,6 +18,9 @@ MODELS_SERVICE_URL = os.getenv("MODELS_SERVICE_URL", "http://models:8000").rstri
 
 
 async def _adapter(request: Request, path: str) -> JSONResponse:
+    # Preserve the caller's query string (observability filters/window).
+    if request.url.query:
+        path = f"{path}?{request.url.query}"
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(
@@ -39,3 +42,15 @@ async def catalog(request: Request):
 async def usage(request: Request):
     """Token usage rollups (phase-3 stub until the Event Hub bridge)."""
     return await _adapter(request, "/usage")
+
+
+@router.get("/observe/summary")
+async def observe_summary(request: Request):
+    """Live Model-Hub traffic snapshot (admin-only; adapter enforces)."""
+    return await _adapter(request, "/observe/summary")
+
+
+@router.get("/observe/logs")
+async def observe_logs(request: Request):
+    """Recent per-request log entries / session drill-down (admin-only)."""
+    return await _adapter(request, "/observe/logs")

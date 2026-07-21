@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, Check, Copy } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import {
-  getModelsCatalog, getModelsUsage,
+  getMe, getModelsCatalog, getModelsUsage,
+  getModelsObserveSummary, getModelsObserveLogs,
   type ModelsCatalog, type ModelsUsage, type UsageRow,
+  type ModelsObserveSummary, type ModelsLogEntry,
 } from "@/lib/api";
 
 const TIER_LABELS: Record<string, string> = {
@@ -64,13 +66,19 @@ claude --model catalyst/code`,
 ];
 
 export default function ModelsPage() {
-  const [view, setView] = useState<"catalog" | "usage">("catalog");
+  const [view, setView] = useState<"catalog" | "usage" | "live">("catalog");
   const [catalog, setCatalog] = useState<ModelsCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
 
   useEffect(() => {
     getModelsCatalog().then(setCatalog).catch((e) => setError((e as Error).message));
+    getMe().then((m) => setIsAdmin(m.is_admin)).catch(() => setIsAdmin(false));
   }, []);
+
+  // "Live" is admin-only — hide the tab entirely for non-admins.
+  const tabs: Array<"catalog" | "usage" | "live"> =
+    isAdmin ? ["catalog", "usage", "live"] : ["catalog", "usage"];
 
   return (
     <AppNav active="models">
@@ -87,9 +95,9 @@ export default function ModelsPage() {
         )}
       </div>
 
-      {/* Catalog / Usage tabs */}
+      {/* Catalog / Usage / Live tabs */}
       <div className="flex items-center gap-1 border-b">
-        {(["catalog", "usage"] as const).map((v) => (
+        {tabs.map((v) => (
           <button key={v} onClick={() => setView(v)}
             aria-current={view === v ? "page" : undefined}
             className={`px-3 py-2 text-sm font-medium capitalize border-b-2 transition-colors ${
@@ -100,9 +108,9 @@ export default function ModelsPage() {
         ))}
       </div>
 
-      {view === "catalog"
-        ? <CatalogView catalog={catalog} error={error} />
-        : <UsageView />}
+      {view === "catalog" ? <CatalogView catalog={catalog} error={error} />
+        : view === "usage" ? <UsageView />
+        : <LiveView />}
     </AppNav>
   );
 }
@@ -232,11 +240,209 @@ function UsageView() {
   );
 }
 
-function StatTile({ label, value }: { label: string; value: string }) {
+function StatTile({ label, value, tone }: { label: string; value: string; tone?: "error" | "warning" }) {
+  const color = tone === "error" ? "text-status-error" : tone === "warning" ? "text-status-warning" : "";
   return (
     <div className="rounded-lg border bg-card px-4 py-3">
-      <div className="text-2xl font-semibold tabular-nums">{value}</div>
+      <div className={`text-2xl font-semibold tabular-nums ${color}`}>{value}</div>
       <div className="text-xs text-muted-foreground">{label}</div>
+    </div>
+  );
+}
+
+// ── Live tab (admin-only): real-time Model-Hub traffic + session logs ──
+
+function timeAgo(ms: number): string {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return `${Math.floor(s)}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  return `${Math.floor(s / 3600)}h ago`;
+}
+
+const KIND_STATUS: Record<string, "success" | "error" | "warning" | "neutral"> = {
+  ok: "success", error: "error", rate_limited: "warning", quota: "warning", info: "neutral",
+};
+
+function LiveView() {
+  const [summary, setSummary] = useState<ModelsObserveSummary | null>(null);
+  const [logs, setLogs] = useState<ModelsLogEntry[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [windowMin, setWindowMin] = useState(15);
+  const [paused, setPaused] = useState(false);
+  const [filters, setFilters] = useState({ instance_id: "", workspace: "", alias: "", kind: "" });
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const [s, l] = await Promise.all([
+          getModelsObserveSummary(windowMin),
+          getModelsObserveLogs({ ...filters, limit: 200 }),
+        ]);
+        if (!alive) return;
+        setSummary(s);
+        setLogs(l.entries || []);
+        setError(null);
+      } catch (e) {
+        if (alive) setError((e as Error).message);
+      }
+    };
+    tick();
+    if (!paused) timer.current = setInterval(tick, 2500);
+    return () => { alive = false; if (timer.current) clearInterval(timer.current); };
+  }, [paused, windowMin, filters]);
+
+  const setFilter = (k: keyof typeof filters, v: string) => setFilters((f) => ({ ...f, [k]: v }));
+
+  if (error && !summary) return <p className="text-sm text-status-error">{error}</p>;
+  if (summary && !summary.available)
+    return <p className="text-sm text-muted-foreground">{summary.detail || "Live traffic is unavailable."}</p>;
+
+  return (
+    <div className="space-y-4">
+      {/* live header */}
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="inline-flex items-center gap-2 text-sm font-medium">
+          <StatusDot status={paused ? "neutral" : "success"} pulse={!paused} label="live" />
+          {paused ? "Paused" : "Live"}
+        </span>
+        <select value={windowMin} onChange={(e) => setWindowMin(Number(e.target.value))}
+          className="rounded-md border bg-card px-2 py-1 text-sm">
+          <option value={5}>last 5 min</option>
+          <option value={15}>last 15 min</option>
+          <option value={60}>last 60 min</option>
+        </select>
+        <button onClick={() => setPaused((p) => !p)}
+          className="rounded-md border px-2.5 py-1 text-sm hover:bg-secondary">
+          {paused ? "Resume" : "Pause"}
+        </button>
+        {summary && (
+          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <StatusDot status={summary.gateway.healthy ? "success" : "error"} label="gateway" />
+            Gateway {summary.gateway.healthy ? "online" : "offline"}
+          </span>
+        )}
+        <span className="ml-auto text-xs text-muted-foreground">
+          {summary ? `updated ${timeAgo(summary.as_of_ms)}` : "loading…"}
+        </span>
+      </div>
+
+      {/* health tiles */}
+      {summary && (
+        <div className="flex flex-wrap items-center gap-3">
+          <StatTile label={`Requests (${summary.window_minutes}m)`} value={summary.requests.toLocaleString()} />
+          <StatTile label="Requests / min" value={summary.requests_per_min.toLocaleString()} />
+          <StatTile label={`Failed (${(summary.error_rate * 100).toFixed(1)}%)`}
+            value={summary.failed.toLocaleString()} tone={summary.failed ? "error" : undefined} />
+          <StatTile label="Rate-limited" value={summary.rate_limited.toLocaleString()}
+            tone={summary.rate_limited ? "warning" : undefined} />
+          <StatTile label="Cache hits" value={summary.cache_hits.toLocaleString()} />
+          <StatTile label="p95 latency"
+            value={summary.latency_ms.p95 != null ? `${Math.round(summary.latency_ms.p95)} ms` : "—"} />
+          {summary.empty_completions > 0 && (
+            <StatTile label="Empty completions" value={summary.empty_completions.toLocaleString()} tone="warning" />
+          )}
+        </div>
+      )}
+
+      {/* top errors — the fastest path to "why are AI features failing?" */}
+      {summary && summary.top_errors.length > 0 && (
+        <div className="rounded-lg border bg-card p-3 space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">Top errors ({summary.window_minutes}m)</div>
+          {summary.top_errors.map((e, i) => (
+            <div key={i} className="flex items-center gap-2 text-sm">
+              <span className="rounded bg-status-error/10 text-status-error px-1.5 py-0.5 text-xs font-mono">
+                {e.status_code || "ERR"} {e.error_class}
+              </span>
+              <span className="font-mono text-muted-foreground">{e.alias || "—"}
+                {e.resolved_model ? ` → ${e.resolved_model}` : ""}</span>
+              {e.detail && <span className="truncate text-muted-foreground">{e.detail}</span>}
+              <span className="ml-auto tabular-nums text-muted-foreground">×{e.count}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* session / request-log filters */}
+      <div className="flex flex-wrap items-center gap-2">
+        <input value={filters.instance_id} onChange={(e) => setFilter("instance_id", e.target.value)}
+          placeholder="filter by instance id (session)…"
+          className="rounded-md border bg-card px-2 py-1 text-sm font-mono w-64" />
+        <input value={filters.workspace} onChange={(e) => setFilter("workspace", e.target.value)}
+          placeholder="workspace" className="rounded-md border bg-card px-2 py-1 text-sm w-40" />
+        <input value={filters.alias} onChange={(e) => setFilter("alias", e.target.value)}
+          placeholder="model (catalyst/code)" className="rounded-md border bg-card px-2 py-1 text-sm font-mono w-48" />
+        <select value={filters.kind} onChange={(e) => setFilter("kind", e.target.value)}
+          className="rounded-md border bg-card px-2 py-1 text-sm">
+          <option value="">all</option>
+          <option value="ok">ok</option>
+          <option value="error">error</option>
+          <option value="rate_limited">rate-limited</option>
+        </select>
+        {(filters.instance_id || filters.workspace || filters.alias || filters.kind) && (
+          <button onClick={() => setFilters({ instance_id: "", workspace: "", alias: "", kind: "" })}
+            className="rounded-md border px-2 py-1 text-xs hover:bg-secondary">clear</button>
+        )}
+      </div>
+
+      {/* live request log */}
+      <div className="rounded-lg border bg-card overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b text-left text-muted-foreground">
+              <th className="px-3 py-2 font-medium">When</th>
+              <th className="px-3 py-2 font-medium">Status</th>
+              <th className="px-3 py-2 font-medium">Model</th>
+              <th className="px-3 py-2 font-medium text-right">Tokens</th>
+              <th className="px-3 py-2 font-medium text-right">Latency</th>
+              <th className="px-3 py-2 font-medium">Workspace / instance</th>
+              <th className="px-3 py-2 font-medium">Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {logs.length === 0 ? (
+              <tr><td colSpan={7} className="px-3 py-6 text-center text-muted-foreground">
+                No requests in view yet.</td></tr>
+            ) : logs.map((r) => (
+              <tr key={r.id} className="border-b last:border-0 align-top">
+                <td className="px-3 py-1.5 whitespace-nowrap text-muted-foreground">{timeAgo(r.ts_ms)}</td>
+                <td className="px-3 py-1.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <StatusDot status={KIND_STATUS[r.kind] || "neutral"} label={r.kind} />
+                    <span className="tabular-nums">{r.status_code ?? (r.kind === "rate_limited" ? "429" : "")}</span>
+                  </span>
+                </td>
+                <td className="px-3 py-1.5 font-mono">
+                  {r.alias || "—"}
+                  {r.resolved_model && <span className="text-muted-foreground"> → {r.resolved_model}</span>}
+                  {r.cache_hit && <span className="ml-1 rounded bg-secondary px-1 text-xs">cache</span>}
+                  {r.empty_completion && <span className="ml-1 rounded bg-status-warning/10 text-status-warning px-1 text-xs">empty</span>}
+                </td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-muted-foreground">
+                  {r.kind === "ok" ? `${r.prompt_tokens}/${r.completion_tokens}` : r.count ? `×${r.count}` : "—"}
+                </td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-muted-foreground">
+                  {r.latency_ms != null ? `${Math.round(r.latency_ms)} ms` : "—"}
+                </td>
+                <td className="px-3 py-1.5 font-mono text-xs text-muted-foreground">
+                  {r.workspace || "—"}{r.instance_id ? ` / ${r.instance_id.slice(0, 10)}` : ""}
+                </td>
+                <td className="px-3 py-1.5 text-xs">
+                  {r.kind === "error"
+                    ? <span className="text-status-error">{r.error_class}{r.error_detail ? `: ${r.error_detail}` : ""}
+                        {r.retry_after ? ` (retry ${r.retry_after}s)` : ""}</span>
+                    : <span className="text-muted-foreground">{r.owner_name || ""}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Metadata only — prompts and responses are never shown unless an operator enables body capture
+        {summary?.bodies_captured ? " (currently ON)" : ""}. Attribution is instance-level; a session is one instance id.
+      </p>
     </div>
   );
 }

@@ -326,3 +326,73 @@ export interface ModelsUsage {
   event_count: number;
 }
 export const getModelsUsage = () => bff<ModelsUsage>("/models/usage");
+
+// ── Model Hub observability: live traffic + session logs (admin, WS c3839763) ──
+export interface ModelsObserveSummary {
+  available: boolean;
+  detail?: string;
+  as_of_ms: number;
+  window_minutes: number;
+  gateway: { healthy: boolean; url: string };
+  requests: number;
+  completed: number;
+  failed: number;
+  error_rate: number;
+  requests_per_min: number;
+  total_tokens: number;
+  rate_limited: number;
+  quota_warnings: number;
+  cache_hits: number;
+  empty_completions: number;
+  latency_ms: { p50: number | null; p95: number | null; max: number | null; samples: number };
+  top_errors: Array<{
+    error_class: string; alias: string; status_code: number | null;
+    resolved_model: string; detail: string; count: number;
+  }>;
+  by_alias: Array<{ alias: string; requests: number }>;
+  by_workspace: Array<{ workspace: string; requests: number }>;
+  by_owner: Array<{ owner_id: string; requests: number; owner_name: string }>;
+  bodies_captured: boolean;
+}
+export interface ModelsLogEntry {
+  id: string;
+  ts_ms: number;
+  event_type: string;
+  kind: "ok" | "error" | "rate_limited" | "quota" | "info";
+  alias: string;
+  resolved_model: string;
+  status_code: number | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  latency_ms: number | null;
+  cache_hit: boolean | null;
+  retry_after: number | null;
+  empty_completion: boolean | null;
+  error_class: string;
+  error_detail: string;
+  workspace: string;
+  instance_id: string;
+  owner_id: string;
+  owner_name: string;
+  key_type: string;
+  count: number | null;
+  minute: number | null;
+  body_preview?: { prompt: string; completion: string };
+}
+export interface ModelsLogs {
+  available: boolean;
+  detail?: string;
+  entries: ModelsLogEntry[];
+  count: number;
+  bodies_captured: boolean;
+}
+export const getModelsObserveSummary = (windowMinutes = 15) =>
+  bff<ModelsObserveSummary>(`/models/observe/summary?window=${windowMinutes}`);
+export const getModelsObserveLogs = (filters: {
+  instance_id?: string; workspace?: string; alias?: string; kind?: string; limit?: number;
+} = {}) => {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(filters)) if (v) qs.set(k, String(v));
+  return bff<ModelsLogs>(`/models/observe/logs${qs.toString() ? `?${qs}` : ""}`);
+};

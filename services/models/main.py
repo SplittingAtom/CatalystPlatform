@@ -25,6 +25,7 @@ from services.models.events import ModelsEventBridge
 from services.models.gateway import GatewayClient
 from services.models.keys import router as keys_router
 from services.models.keys_repository import ModelKeysRepository
+from services.models.observability import router as observability_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ def create_app(
     app.include_router(catalog_router)
     app.include_router(keys_router)
     app.include_router(callback_router)
+    app.include_router(observability_router)
     return app
 
 
