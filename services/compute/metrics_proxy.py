@@ -1,0 +1,314 @@
+"""Named-query metrics proxy — the ONLY path between users and Prometheus
+(spec 1f94d8b3 D18/D19).
+
+The browser never talks to Prometheus. Callers pick from a FIXED vocabulary of
+named queries and a window; the label selector is injected server-side from the
+caller's GBAC scope (a Runtime's namespace, a Workspace's namespaces, or nothing
+for cluster capacity). There is NO raw PromQL passthrough — unknown query names
+return 400, non-members 403. Live charts use the SSE variants (5–10 s ticks).
+
+This proxy serves OPERATIONAL signals only. Token/usage accounting stays on the
+gateway-DB REST path (D19) and is never sourced here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from uuid import UUID
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+
+from api.middleware.auth import get_current_user
+from api.routes.workspaces import get_repository, require_workspaces_enabled
+from models.auth import CurrentUser
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["metrics"])
+
+PROM_URL = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090").rstrip("/")
+
+# window -> (range_seconds, step_seconds)
+WINDOWS: dict[str, tuple[int, int]] = {
+    "1h": (3600, 30),
+    "24h": (86400, 300),
+    "7d": (604800, 1800),
+}
+
+# ── Fixed query vocabulary ──────────────────────────────────────────────────
+# {ns} is a namespace label-matcher fragment injected server-side (e.g.
+# 'namespace="catalyst-ws-abc"' or 'namespace=~"a|b"'). Callers NEVER supply it.
+RUNTIME_QUERIES: dict[str, str] = {
+    "runtime_cpu": 'sum(rate(container_cpu_usage_seconds_total{{{ns},container!="",image!=""}}[5m]))',
+    "runtime_memory": 'sum(container_memory_working_set_bytes{{{ns},container!="",image!=""}})',
+    "runtime_network": (
+        'sum(rate(container_network_receive_bytes_total{{{ns}}}[5m]))'
+        ' + sum(rate(container_network_transmit_bytes_total{{{ns}}}[5m]))'
+    ),
+    "runtime_pv_usage": 'sum(kubelet_volume_stats_used_bytes{{{ns}}})',
+}
+RUNTIME_UNITS = {
+    "runtime_cpu": "cores", "runtime_memory": "bytes",
+    "runtime_network": "bytes/s", "runtime_pv_usage": "bytes",
+}
+
+# Instant snapshots (multi-value dicts), not time series.
+SCOPE_QUERIES = {"workspace_rollup", "cluster_capacity"}
+
+# Names reserved for the not-yet-live types (D18) — accepted into the vocabulary
+# check but rejected with a clear "reserved" 400 until v1.3/v1.4.
+RESERVED_QUERIES = {
+    "app_request_rate", "app_latency", "app_error_rate",
+    "agent_invocations", "agent_run_duration", "agent_queue_depth",
+}
+
+ALL_KNOWN = set(RUNTIME_QUERIES) | SCOPE_QUERIES | RESERVED_QUERIES
+
+
+def _validate_query_name(query: str, allowed: set[str]) -> None:
+    if query in RESERVED_QUERIES:
+        raise HTTPException(status_code=400,
+                            detail=f"Query '{query}' is reserved for a future release.")
+    if query not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown metrics query '{query}'. Allowed: {', '.join(sorted(allowed))}.",
+        )
+
+
+def _validate_window(window: str) -> tuple[int, int]:
+    if window not in WINDOWS:
+        raise HTTPException(status_code=400,
+                            detail=f"Unknown window '{window}'. Allowed: {', '.join(WINDOWS)}.")
+    return WINDOWS[window]
+
+
+# ── GBAC scope resolution (server-side selector injection) ──────────────────
+
+def _runtime_or_403(runtime_id: UUID, user: CurrentUser):
+    """Load a Runtime the caller may view, else 404/403. Returns the Workspace."""
+    repo = get_repository()
+    ws = repo.get_workspace(runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if getattr(user, "is_super_admin", False) or ws.owner_id == user.id:
+        return ws
+    visible = {w.id for w in repo.list_workspaces_for_user(user.id, include_terminated=True)}
+    if ws.id in visible:
+        return ws
+    raise HTTPException(status_code=403, detail="not a member of this runtime's workspace")
+
+
+def _workspace_namespaces(workspace: str, user: CurrentUser) -> list[str]:
+    """Namespaces of the caller's visible Runtimes in a Workspace (org).
+
+    Workspace membership is derived from project_ref = '<org>/<repo>'. A caller
+    with zero visible Runtimes in the org gets 403.
+    """
+    repo = get_repository()
+    rows = repo.list_workspaces_for_user(
+        user.id, is_super_admin=getattr(user, "is_super_admin", False),
+        include_terminated=False)
+    prefix = f"{workspace}/"
+    ns = [w.namespace for w in rows
+          if (getattr(w, "project_ref", "") or "").startswith(prefix)]
+    if not ns:
+        raise HTTPException(status_code=403,
+                            detail="no visible runtimes in this workspace")
+    return ns
+
+
+def _ns_selector(namespaces: list[str]) -> str:
+    if len(namespaces) == 1:
+        return f'namespace="{namespaces[0]}"'
+    escaped = "|".join(namespaces)
+    return f'namespace=~"{escaped}"'
+
+
+# ── Prometheus execution ────────────────────────────────────────────────────
+
+async def _prom(path: str, params: dict) -> dict:
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            r = await client.get(f"{PROM_URL}{path}", params=params)
+        if r.status_code != 200:
+            return {}
+        d = r.json()
+        return d if d.get("status") == "success" else {}
+    except Exception as e:
+        logger.debug("prometheus query failed: %s", e)
+        return {}
+
+
+async def _range_series(promql: str, window_s: int, step_s: int) -> list[list[float]]:
+    end = time.time()
+    d = await _prom("/api/v1/query_range", {
+        "query": promql, "start": str(end - window_s), "end": str(end), "step": str(step_s),
+    })
+    result = (d.get("data") or {}).get("result") or []
+    if not result:
+        return []
+    out: list[list[float]] = []
+    for t, v in result[0].get("values", []):
+        try:
+            out.append([float(t), float(v)])
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+async def _scalar(promql: str) -> float:
+    d = await _prom("/api/v1/query", {"query": promql})
+    result = (d.get("data") or {}).get("result") or []
+    if not result:
+        return 0.0
+    try:
+        return float(result[0]["value"][1])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0.0
+
+
+# ── Query builders ──────────────────────────────────────────────────────────
+
+async def runtime_series(namespace: str, query: str, window: str) -> dict:
+    """One per-Runtime named query over a window, scoped to its namespace."""
+    _validate_query_name(query, set(RUNTIME_QUERIES))
+    window_s, step_s = _validate_window(window)
+    promql = RUNTIME_QUERIES[query].format(ns=f'namespace="{namespace}"')
+    series = await _range_series(promql, window_s, step_s)
+    return {"query": query, "window": window, "unit": RUNTIME_UNITS[query], "series": series}
+
+
+async def runtime_instant(namespace: str, query: str) -> float:
+    _validate_query_name(query, set(RUNTIME_QUERIES))
+    promql = RUNTIME_QUERIES[query].format(ns=f'namespace="{namespace}"')
+    return await _scalar(promql)
+
+
+async def cluster_capacity() -> dict:
+    """Cluster CPU / RAM / node-health / PV rollup (the landing-tile source)."""
+    cpu_used = await _scalar('sum(rate(node_cpu_seconds_total{mode!="idle"}[2m]))')
+    cpu_total = await _scalar('count(node_cpu_seconds_total{mode="idle"})')
+    mem_total = await _scalar('sum(node_memory_MemTotal_bytes)')
+    mem_avail = await _scalar('sum(node_memory_MemAvailable_bytes)')
+    nodes_ready = await _scalar('count(kube_node_status_condition{condition="Ready",status="true"})')
+    nodes_total = await _scalar('count(kube_node_info)')
+    pv_used = await _scalar('sum(kubelet_volume_stats_used_bytes)')
+    pv_cap = await _scalar('sum(kubelet_volume_stats_capacity_bytes)')
+    mem_used = max(0.0, mem_total - mem_avail)
+    return {
+        "query": "cluster_capacity",
+        "nodes": {"ready": int(nodes_ready), "total": int(nodes_total)},
+        "cpu": {"used": round(cpu_used, 2), "total": round(cpu_total, 2), "unit": "cores",
+                "percent": round(cpu_used / cpu_total * 100.0, 1) if cpu_total else 0.0},
+        "memory": {"used_gib": round(mem_used / 2**30, 1), "total_gib": round(mem_total / 2**30, 1),
+                   "unit": "GiB",
+                   "percent": round(mem_used / mem_total * 100.0, 1) if mem_total else 0.0},
+        "pv": {"used_gib": round(pv_used / 2**30, 1), "capacity_gib": round(pv_cap / 2**30, 1)},
+    }
+
+
+async def workspace_rollup(namespaces: list[str]) -> dict:
+    """Aggregate current usage across a Workspace's Runtimes + a per-Runtime
+    top list (by CPU) for the Workspace metrics tab."""
+    sel = _ns_selector(namespaces)
+    cpu = await _scalar(f'sum(rate(container_cpu_usage_seconds_total{{{sel},container!="",image!=""}}[5m]))')
+    mem = await _scalar(f'sum(container_memory_working_set_bytes{{{sel},container!="",image!=""}})')
+    # Top Runtimes by CPU (grouped by namespace = one per Runtime).
+    d = await _prom("/api/v1/query", {
+        "query": f'sort_desc(sum by (namespace) (rate(container_cpu_usage_seconds_total{{{sel},container!="",image!=""}}[5m])))'
+    })
+    top = []
+    for r in ((d.get("data") or {}).get("result") or [])[:10]:
+        try:
+            top.append({"namespace": r["metric"].get("namespace", ""),
+                        "cpu_cores": round(float(r["value"][1]), 3)})
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return {
+        "query": "workspace_rollup",
+        "runtime_count": len(namespaces),
+        "cpu_cores": round(cpu, 3),
+        "memory_bytes": round(mem, 0),
+        "top_runtimes": top,
+    }
+
+
+# ── SSE helper ──────────────────────────────────────────────────────────────
+
+async def _sse(request: Request, tick):
+    """Stream ``data: {json}`` frames every ~7 s until the client disconnects.
+    ``tick`` is an async callable returning the payload dict."""
+    async def gen():
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                payload = await tick()
+                yield f"data: {json.dumps(payload)}\n\n"
+            except Exception as e:  # never kill the stream on a transient error
+                yield f"event: error\ndata: {json.dumps({'detail': str(e)[:200]})}\n\n"
+            await asyncio.sleep(7)
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive",
+    })
+
+
+# ── Routes: per-Runtime ─────────────────────────────────────────────────────
+
+@router.get("/runtimes/{runtime_id}/metrics/series")
+async def runtime_metric_series(runtime_id: UUID, query: str, window: str = "1h",
+                                user: CurrentUser = Depends(get_current_user),
+                                _: None = Depends(require_workspaces_enabled)):
+    ws = _runtime_or_403(runtime_id, user)
+    return await runtime_series(ws.namespace, query, window)
+
+
+@router.get("/runtimes/{runtime_id}/metrics/stream")
+async def runtime_metric_stream(runtime_id: UUID, request: Request, query: str,
+                                window: str = "1h",
+                                user: CurrentUser = Depends(get_current_user),
+                                _: None = Depends(require_workspaces_enabled)):
+    ws = _runtime_or_403(runtime_id, user)
+    _validate_query_name(query, set(RUNTIME_QUERIES))
+    _validate_window(window)
+
+    async def tick():
+        return {"query": query, "unit": RUNTIME_UNITS[query], "t": time.time(),
+                "value": await runtime_instant(ws.namespace, query)}
+    return await _sse(request, tick)
+
+
+# ── Routes: scope-level (workspace rollup + cluster capacity) ───────────────
+
+@router.get("/metrics/query")
+async def scope_metric_query(query: str, workspace: str | None = None,
+                             user: CurrentUser = Depends(get_current_user),
+                             _: None = Depends(require_workspaces_enabled)):
+    _validate_query_name(query, SCOPE_QUERIES)
+    if query == "cluster_capacity":
+        return await cluster_capacity()
+    if not workspace:
+        raise HTTPException(status_code=400, detail="workspace_rollup requires ?workspace=<org>")
+    return await workspace_rollup(_workspace_namespaces(workspace, user))
+
+
+@router.get("/metrics/stream")
+async def scope_metric_stream(request: Request, query: str, workspace: str | None = None,
+                              user: CurrentUser = Depends(get_current_user),
+                              _: None = Depends(require_workspaces_enabled)):
+    _validate_query_name(query, SCOPE_QUERIES)
+    if query == "workspace_rollup" and not workspace:
+        raise HTTPException(status_code=400, detail="workspace_rollup requires ?workspace=<org>")
+    namespaces = _workspace_namespaces(workspace, user) if query == "workspace_rollup" else []
+
+    async def tick():
+        return await (cluster_capacity() if query == "cluster_capacity"
+                      else workspace_rollup(namespaces))
+    return await _sse(request, tick)
