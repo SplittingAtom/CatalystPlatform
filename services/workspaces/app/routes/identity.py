@@ -52,6 +52,53 @@ async def forward_auth(request: Request):
     })
 
 
+@router.get("/auth/forward-admin")
+async def forward_auth_admin(request: Request):
+    """Forward-auth for OPERATOR-ONLY surfaces (Grafana). 200 only for platform
+    super-admins; 401 without a session, 403 for non-admins. Validates the
+    Catalyst session then confirms super-admin via the api /auth/me (GBAC).
+    """
+    import os
+
+    import httpx
+
+    settings = request.app.state.settings
+    token = ""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.removeprefix("Bearer ")
+    if not token:
+        token = request.cookies.get(settings.auth_cookie_name, "")
+    if not token:
+        raise HTTPException(status_code=401, detail="no catalyst session")
+    try:
+        payload = decode_token(token, settings.supabase_jwt_secret)
+    except pyjwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    email = payload.get("email", "")
+    if not email:
+        raise HTTPException(status_code=401, detail="token missing claims")
+
+    api_base = os.getenv("CATALYST_API_URL", "http://api:8000").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(f"{api_base}/auth/me",
+                                    headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="admin check unavailable")
+    is_admin = False
+    if resp.status_code == 200:
+        data = resp.json()
+        role_raw = data.get("role")
+        role = str((role_raw.get("name") if isinstance(role_raw, dict) else role_raw) or "user")
+        is_admin = bool(data.get("is_super_admin")) or role in ("admin", "super_admin")
+    if not is_admin:
+        raise HTTPException(status_code=403, detail="platform admin required")
+    return Response(status_code=200, headers={
+        "X-WEBAUTH-USER": email, "X-WEBAUTH-EMAIL": email,
+    })
+
+
 class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9-]*$")
 

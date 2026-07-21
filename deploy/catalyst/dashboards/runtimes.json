@@ -1,0 +1,42 @@
+{
+  "uid": "catalyst-runtimes",
+  "title": "Runtimes",
+  "tags": ["catalyst", "foundry"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "Running Runtimes",
+      "gridPos": { "h": 4, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "catalyst-prom" },
+      "targets": [ { "expr": "count(count by (namespace) (container_cpu_usage_seconds_total{namespace=~\"catalyst-ws-.*\",container!=\"\",image!=\"\"}))", "refId": "A" } ],
+      "fieldConfig": { "defaults": { "unit": "none" } }
+    },
+    {
+      "id": 2, "type": "stat", "title": "Container Restarts (workspace ns)",
+      "gridPos": { "h": 4, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "catalyst-prom" },
+      "targets": [ { "expr": "sum(kube_pod_container_status_restarts_total{namespace=~\"catalyst-ws-.*\"})", "refId": "A" } ],
+      "fieldConfig": { "defaults": { "unit": "none", "color": { "mode": "thresholds" }, "thresholds": { "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 3 } ] } } }
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "CPU by Runtime (cores)",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "catalyst-prom" },
+      "targets": [ { "expr": "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"catalyst-ws-.*\",container!=\"\",image!=\"\"}[5m]))", "refId": "A", "legendFormat": "{{namespace}}" } ],
+      "fieldConfig": { "defaults": { "unit": "none", "min": 0 } }
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Memory by Runtime",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "catalyst-prom" },
+      "targets": [ { "expr": "sum by (namespace) (container_memory_working_set_bytes{namespace=~\"catalyst-ws-.*\",container!=\"\",image!=\"\"})", "refId": "A", "legendFormat": "{{namespace}}" } ],
+      "fieldConfig": { "defaults": { "unit": "bytes", "min": 0 } }
+    }
+  ]
+}

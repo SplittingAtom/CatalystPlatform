@@ -222,10 +222,11 @@ observability:
     # commit a real value. Grafana is operator-only (no user-facing link).
     adminPassword: ""
     existingSecret: ""
-    # Expose Grafana via an admin-gated Ingress. Left off until the forward-auth
-    # + dashboards land (T9); until then Grafana is ClusterIP-only.
+    # Expose Grafana via an admin-gated Ingress (Traefik forward-auth to the BFF
+    # /auth/forward-admin — platform super-admins only). Never linked from the
+    # user-facing UI.
     ingress:
-      enabled: false
+      enabled: true
 
   traefik:
     # Enable Traefik Prometheus metrics with per-router labels via a k3s
