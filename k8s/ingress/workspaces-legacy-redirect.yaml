@@ -1,0 +1,36 @@
+# Legacy-host redirect: 301 workspaces.atom.splittingatom.io -> foundry.atom.splittingatom.io
+# Added after the Workspaces -> Foundry product rename hard cutover so old
+# bookmarks / links keep working (path is preserved). The primary IngressRoute
+# (workspaces-ingress.yaml) now matches only the foundry host; this route owns
+# the old host purely to redirect. Retire once the old host is decommissioned.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-legacy-foundry
+  namespace: catalyst
+spec:
+  redirectRegex:
+    regex: "^https://workspaces\\.atom\\.splittingatom\\.io/(.*)"
+    replacement: "https://foundry.atom.splittingatom.io/${1}"
+    permanent: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: workspaces-legacy-redirect
+  namespace: catalyst
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`workspaces.atom.splittingatom.io`)
+      middlewares:
+        - name: redirect-legacy-foundry
+      # A backend service is required syntactically; the redirect middleware
+      # fires first, so requests never actually reach it.
+      services:
+        - name: workspaces-app
+          port: 3000
+  tls:
+    secretName: wildcard-atom-tls
