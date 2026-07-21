@@ -192,25 +192,32 @@ async def runtime_instant(namespace: str, query: str) -> float:
 
 
 async def cluster_capacity() -> dict:
-    """Cluster CPU / RAM / node-health / PV rollup (the landing-tile source)."""
+    """Cluster CPU / RAM / node-health / volume rollup — the SINGLE source for
+    both GET /capacity and the landing-page cluster tiles (D18). Shape matches
+    the legacy /capacity response so consumers need no change; every number now
+    comes from Prometheus rather than a bespoke k8s computation.
+    """
     cpu_used = await _scalar('sum(rate(node_cpu_seconds_total{mode!="idle"}[2m]))')
     cpu_total = await _scalar('count(node_cpu_seconds_total{mode="idle"})')
     mem_total = await _scalar('sum(node_memory_MemTotal_bytes)')
     mem_avail = await _scalar('sum(node_memory_MemAvailable_bytes)')
     nodes_ready = await _scalar('count(kube_node_status_condition{condition="Ready",status="true"})')
     nodes_total = await _scalar('count(kube_node_info)')
-    pv_used = await _scalar('sum(kubelet_volume_stats_used_bytes)')
-    pv_cap = await _scalar('sum(kubelet_volume_stats_capacity_bytes)')
+    # Workspace (Runtime) volumes: count + provisioned GiB, across all workspace
+    # namespaces (mounted or not) via kube-state-metrics.
+    vol_count = await _scalar('count(kube_persistentvolumeclaim_info{namespace=~"catalyst-ws-.*"})')
+    vol_bytes = await _scalar(
+        'sum(kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace=~"catalyst-ws-.*"})')
     mem_used = max(0.0, mem_total - mem_avail)
     return {
         "query": "cluster_capacity",
         "nodes": {"ready": int(nodes_ready), "total": int(nodes_total)},
         "cpu": {"used": round(cpu_used, 2), "total": round(cpu_total, 2), "unit": "cores",
                 "percent": round(cpu_used / cpu_total * 100.0, 1) if cpu_total else 0.0},
-        "memory": {"used_gib": round(mem_used / 2**30, 1), "total_gib": round(mem_total / 2**30, 1),
+        "memory": {"used": round(mem_used / 2**30, 1), "total": round(mem_total / 2**30, 1),
                    "unit": "GiB",
                    "percent": round(mem_used / mem_total * 100.0, 1) if mem_total else 0.0},
-        "pv": {"used_gib": round(pv_used / 2**30, 1), "capacity_gib": round(pv_cap / 2**30, 1)},
+        "volumes": {"count": int(vol_count), "provisioned_gib": round(vol_bytes / 2**30, 1)},
     }
 
 

@@ -9,7 +9,6 @@ The Foundry **Runtime** surface (the provisioned instance) lives in
 users), unlike the quota-scoped /workspaces/dashboard.
 """
 
-import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -39,37 +38,13 @@ async def capacity(
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_workspaces_enabled),
 ):
-    """Cluster-wide CPU / RAM / node-health / PV rollup for landing tiles."""
-    from core.compute.k8s_client import get_k8s_client
+    """Cluster-wide CPU / RAM / node-health / volume rollup for the landing
+    tiles. Converged on the ``cluster_capacity`` named query (spec D18) — the
+    single source of truth; the bespoke k8s computation is retired.
+    """
+    from services.compute.metrics_proxy import cluster_capacity
 
-    k8s = get_k8s_client()
-    # Cluster tiles need CPU/RAM/nodes only — skip the slow cluster-wide pod
-    # scan so this stays well under the BFF timeout.
-    raw = await asyncio.shield(k8s.cluster_metrics(include_pod_counts=False))
-
-    repo = get_repository()
-    all_workspaces = repo.list_workspaces_for_user(
-        user.id, is_super_admin=True, include_terminated=False,
-    )
-    cpu_total = float(raw.get("total_cpu_cores", 0.0) or 0.0)
-    cpu_used = float(raw.get("used_cpu_cores", 0.0) or 0.0)
-    mem_total = float(raw.get("total_memory_gib", 0.0) or 0.0)
-    mem_used = float(raw.get("used_memory_gib", 0.0) or 0.0)
-    return {
-        "nodes": {"ready": int(raw.get("nodes_ready", 0)), "total": int(raw.get("nodes_total", 0))},
-        "cpu": {
-            "used": round(cpu_used, 2), "total": round(cpu_total, 2), "unit": "cores",
-            "percent": round(cpu_used / cpu_total * 100.0, 1) if cpu_total else 0.0,
-        },
-        "memory": {
-            "used": round(mem_used, 1), "total": round(mem_total, 1), "unit": "GiB",
-            "percent": round(mem_used / mem_total * 100.0, 1) if mem_total else 0.0,
-        },
-        "volumes": {
-            "count": len(all_workspaces),
-            "provisioned_gib": round(sum(float(w.storage_gb or 0) for w in all_workspaces), 1),
-        },
-    }
+    return await cluster_capacity()
 
 
 @router.get("/containers")
