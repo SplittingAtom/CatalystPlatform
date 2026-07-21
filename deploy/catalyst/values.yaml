@@ -175,3 +175,69 @@ compute:
     perLevelCap: 100              # max rows per (scope_level, scope_ref)
     totalMaxBytes: 1048576        # ~1 MB merged effective-set at spin-up
     auditRetentionHours: 720      # 30 days
+
+# ---------------------------------------------------------------------------
+# Observability (Foundry Runtimes metrics — spec 1f94d8b3 D17/D20).
+# Absorbs the previously hand-managed Prometheus (k8s/observability/) and adds
+# kube-state-metrics, kubelet/cAdvisor + Traefik scrapes, plus an in-cluster
+# Grafana (operator-only). Enabled by default. The migration adopts the
+# existing Prometheus StatefulSet + PVC in place (no TSDB loss).
+# ---------------------------------------------------------------------------
+observability:
+  enabled: true
+
+  prometheus:
+    enabled: true
+    image: prom/prometheus:v2.48.0
+    # TSDB retention — Helm-configurable, default 15 days (D20).
+    retention: 15d
+    storage: 15Gi
+    storageClass: longhorn
+    nodePort: 30090          # external Grafana reads Prometheus here
+    resources:
+      requests: { memory: 256Mi, cpu: 250m }
+      limits: { memory: 1Gi, cpu: "1" }
+
+  kubeStateMetrics:
+    enabled: true
+    image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.13.0
+    # Pod labels exposed on kube_pod_labels for the cAdvisor join. Keep in sync
+    # with core/compute/names.py runtime_labels().
+    podLabelsAllowlist:
+      - catalyst.io/runtime-id
+      - catalyst.io/runtime-type
+      - catalyst.io/workspace
+      - catalyst.io/project
+
+  grafana:
+    enabled: true
+    image: grafana/grafana:11.3.0
+    subdomain: grafana
+    adminUser: admin
+    # Admin password: prefer an existingSecret with key admin-password; else
+    # set observability.grafana.adminPassword via untracked override. Never
+    # commit a real value. Grafana is operator-only (no user-facing link).
+    adminPassword: ""
+    existingSecret: ""
+    # Expose Grafana via an admin-gated Ingress. Left off until the forward-auth
+    # + dashboards land (T9); until then Grafana is ClusterIP-only.
+    ingress:
+      enabled: false
+
+  traefik:
+    # Enable Traefik Prometheus metrics with per-router labels via a k3s
+    # HelmChartConfig (kube-system). Turn off if Traefik is managed elsewhere.
+    metrics: true
+    # Full valuesContent for the Traefik HelmChartConfig. HelmChartConfig
+    # REPLACES (not merges) the Traefik values, so this must reproduce every
+    # cluster setting AND the metrics block. providers.kubernetescrd is required
+    # by the Forgejo/Workspaces cross-namespace IngressRoutes.
+    valuesContent: |
+      providers:
+        kubernetescrd:
+          allowCrossNamespace: true
+      metrics:
+        prometheus:
+          addEntryPointsLabels: true
+          addRoutersLabels: true
+          addServicesLabels: true

@@ -1,0 +1,18 @@
+{{- if and .Values.observability.enabled .Values.observability.prometheus.enabled }}
+# Scrape config + alert rules, embedded verbatim from chart files so Prometheus
+# ($labels/$value) templating never collides with Helm's. Absorbs the old
+# hand-managed prometheus-config ConfigMap (same name → Helm adopts it).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: prometheus
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+{{ .Files.Get "observability/prometheus.yml" | indent 4 }}
+  alerts.yml: |
+{{ .Files.Get "observability/alerts.yml" | indent 4 }}
+{{- end }}

@@ -1,30 +1,17 @@
-apiVersion: v1
-kind: Service
-metadata:
-  name: prometheus
-  namespace: catalyst
-  labels:
-    app.kubernetes.io/name: prometheus
-    app.kubernetes.io/component: monitoring
-    app.kubernetes.io/part-of: catalyst
-spec:
-  type: NodePort
-  selector:
-    app.kubernetes.io/name: prometheus
-  ports:
-    - port: 9090
-      targetPort: 9090
-      nodePort: 30090
-      name: http
----
+{{- if and .Values.observability.enabled .Values.observability.prometheus.enabled }}
+{{- $o := .Values.observability.prometheus }}
+# Prometheus — absorbed from k8s/observability/prometheus.yaml into the
+# observability sub-chart. Names + immutable fields (selector, serviceName,
+# volumeClaimTemplates) match the pre-Helm manifest so `helm upgrade` adopts the
+# existing StatefulSet and PVC (data-prometheus-0) in place — no TSDB loss.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: prometheus
-  namespace: catalyst
+  namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: prometheus
-    app.kubernetes.io/part-of: catalyst
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -32,11 +19,17 @@ metadata:
   name: catalyst-prometheus
   labels:
     app.kubernetes.io/name: prometheus
-    app.kubernetes.io/part-of: catalyst
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["pods", "nodes", "endpoints", "services"]
     verbs: ["get", "list", "watch"]
+  # cAdvisor + kubelet scrapes go through the API server node proxy.
+  - apiGroups: [""]
+    resources: ["nodes/proxy", "nodes/metrics"]
+    verbs: ["get", "list"]
+  - nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -44,7 +37,7 @@ metadata:
   name: catalyst-prometheus
   labels:
     app.kubernetes.io/name: prometheus
-    app.kubernetes.io/part-of: catalyst
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -52,17 +45,36 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: prometheus
-    namespace: catalyst
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: monitoring
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090
+      nodePort: {{ $o.nodePort }}
+      name: http
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: prometheus
-  namespace: catalyst
+  namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: prometheus
     app.kubernetes.io/component: monitoring
-    app.kubernetes.io/part-of: catalyst
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
 spec:
   serviceName: prometheus
   replicas: 1
@@ -75,6 +87,9 @@ spec:
         app.kubernetes.io/name: prometheus
         app.kubernetes.io/component: monitoring
         app.kubernetes.io/part-of: catalyst
+      annotations:
+        # Roll the pod when the scrape config changes.
+        checksum/config: {{ (.Files.Get "observability/prometheus.yml") | sha256sum }}
     spec:
       serviceAccountName: prometheus
       securityContext:
@@ -83,11 +98,11 @@ spec:
         runAsUser: 65534
       containers:
         - name: prometheus
-          image: prom/prometheus:v2.48.0
+          image: {{ $o.image }}
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
-            - --storage.tsdb.retention.time=15d
+            - --storage.tsdb.retention.time={{ $o.retention }}
             - --web.enable-lifecycle
           ports:
             - containerPort: 9090
@@ -104,22 +119,13 @@ spec:
             - name: data
               mountPath: /prometheus
           resources:
-            requests:
-              memory: 256Mi
-              cpu: 250m
-            limits:
-              memory: 1Gi
-              cpu: "1"
+            {{- toYaml $o.resources | nindent 12 }}
           readinessProbe:
-            httpGet:
-              path: /-/ready
-              port: 9090
+            httpGet: { path: /-/ready, port: 9090 }
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
-            httpGet:
-              path: /-/healthy
-              port: 9090
+            httpGet: { path: /-/healthy, port: 9090 }
             initialDelaySeconds: 30
             periodSeconds: 30
       volumes:
@@ -135,9 +141,9 @@ spec:
         annotations:
           longhorn.io/number-of-replicas: "1"
       spec:
-        accessModes:
-          - ReadWriteOnce
-        storageClassName: longhorn
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ $o.storageClass }}
         resources:
           requests:
-            storage: 15Gi
+            storage: {{ $o.storage }}
+{{- end }}

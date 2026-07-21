@@ -25,7 +25,8 @@ registry: namespace ## Deploy container registry
 
 .PHONY: configmaps
 configmaps: namespace configmap-postgres-init configmap-supabase-init ## Create all ConfigMaps
-	$(KUBECTL) apply -f configmaps/prometheus-config.yaml
+	# prometheus-config is now managed by the observability sub-chart of the
+	# deploy/catalyst Helm umbrella chart (spec 1f94d8b3 T5). Do not apply it here.
 	$(KUBECTL) apply -f configmaps/alertmanager-config.yaml
 
 .PHONY: configmap-postgres-init
@@ -145,8 +146,10 @@ phase4: ## Phase 4: Deploy application services
 
 .PHONY: phase5
 phase5: ## Phase 5: Deploy observability stack
+	# Prometheus + Grafana + kube-state-metrics are now managed by the
+	# observability sub-chart (deploy/catalyst, spec 1f94d8b3 T5):
+	#   helm upgrade --install catalyst deploy/catalyst -n catalyst -f secrets.values.yaml
 	$(KUBECTL) apply -f observability/alertmanager.yaml
-	$(KUBECTL) apply -f observability/prometheus.yaml
 	$(KUBECTL) apply -f observability/node-exporter.yaml
 
 # =============================================================================

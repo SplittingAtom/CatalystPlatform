@@ -26,3 +26,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "catalyst.models.host" -}}
 {{ .Values.models.subdomain }}.{{ .Values.global.domain }}
 {{- end }}
+
+{{/* Observability sub-chart labels (spec 1f94d8b3 D17/D20). */}}
+{{- define "catalyst.observability.labels" -}}
+app.kubernetes.io/part-of: catalyst
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/* Grafana external hostname. */}}
+{{- define "catalyst.grafana.host" -}}
+{{ .Values.observability.grafana.subdomain }}.{{ .Values.global.domain }}
+{{- end }}

@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 
 from api.middleware.auth import AuthMiddleware
 from api.middleware.timeout import TimeoutMiddleware
-from api.routes import compute_admin, compute_ws, workspaces
+from api.routes import compute_admin, compute_ws, metrics, workspaces
 from config.settings import is_feature_enabled
 from core.compute.env_errors import EnvVarError
 from services.compute.env_routes import router as env_router
@@ -66,6 +66,10 @@ app.include_router(instances_alias_router)
 
 # Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)
+
+# Prometheus scrape endpoint. The reconciler + gauges (catalyst_compute_*) run
+# in THIS process now, so expose them here for the 'catalyst-compute' job.
+app.include_router(metrics.router)
 
 # Hierarchical env-vars & secrets (WS spec 2e20b90c).
 app.include_router(env_router)
