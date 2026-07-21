@@ -238,11 +238,20 @@ async def workspace_rollup(namespaces: list[str]) -> dict:
                         "cpu_cores": round(float(r["value"][1]), 3)})
         except (KeyError, IndexError, TypeError, ValueError):
             continue
+    # Quota consumption vs the namespaces' ResourceQuotas (kube-state-metrics).
+    cpu_hard = await _scalar(
+        f'sum(kube_resourcequota{{{sel},resource="requests.cpu",type="hard"}})')
+    mem_hard = await _scalar(
+        f'sum(kube_resourcequota{{{sel},resource="requests.memory",type="hard"}})')
     return {
         "query": "workspace_rollup",
         "runtime_count": len(namespaces),
         "cpu_cores": round(cpu, 3),
         "memory_bytes": round(mem, 0),
+        "quota": {
+            "cpu_cores": round(cpu_hard, 2),
+            "memory_bytes": round(mem_hard, 0),
+        },
         "top_runtimes": top,
     }
 

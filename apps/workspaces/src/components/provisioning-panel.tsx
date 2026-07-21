@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock } from "lucide-react";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock, Activity } from "lucide-react";
+import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
@@ -277,6 +278,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [logsFor, setLogsFor] = useState<Instance | null>(null);
   const [lakeFor, setLakeFor] = useState<Instance | null>(null);
   const [envFor, setEnvFor] = useState<Instance | null>(null);
+  const [metricsFor, setMetricsFor] = useState<Instance | null>(null);
   const toast = useToast();
 
   const share = async (id: string) => {
@@ -478,6 +480,10 @@ export function ProvisioningPanel({ owner, repo, onError }:
                       <button onClick={() => setLogsFor(i)} title="Logs"
                         className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
                       {i.status === "ready" && (
+                        <button onClick={() => setMetricsFor(i)} title="Metrics"
+                          className="p-1.5 rounded hover:bg-secondary"><Activity className="h-4 w-4" /></button>
+                      )}
+                      {i.status === "ready" && (
                         <button onClick={() => setEnvFor(i)} title="Environment variables"
                           className="p-1.5 rounded hover:bg-secondary"><Braces className="h-4 w-4" /></button>
                       )}
@@ -510,6 +516,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
       {logsFor && <LogsModal owner={owner} repo={repo} instance={logsFor} onClose={() => setLogsFor(null)} />}
       {lakeFor && <LakeAccessModal instance={lakeFor} onClose={() => setLakeFor(null)} />}
       {envFor && <EnvInjectedModal owner={owner} repo={repo} instance={envFor} onClose={() => setEnvFor(null)} />}
+      {metricsFor && <RuntimeMetricsModal instance={metricsFor} onClose={() => setMetricsFor(null)} />}
     </div>
   );
 }

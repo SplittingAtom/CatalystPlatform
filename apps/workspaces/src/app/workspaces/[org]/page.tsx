@@ -6,6 +6,7 @@ import { useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { VariablesPanel } from "@/components/variables-panel";
+import { WorkspaceMetrics } from "@/components/workspace-metrics";
 import {
   createProject, getAllInstances, getProjects,
   type Instance, type Project,
@@ -97,6 +98,8 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
           </ul>
         )}
       </div>
+
+      <WorkspaceMetrics org={org} />
 
       <VariablesPanel level="workspace" scopeRef={org} />
 

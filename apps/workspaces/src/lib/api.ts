@@ -140,6 +140,23 @@ export const buildContainer = (body: { name: string; dockerfile: string; app_por
   bff<RuntimeImage>("/admin/containers/build", { method: "POST", body: JSON.stringify(body) });
 export const getBuildStatus = (id: string) => bff<BuildStatus>(`/admin/containers/${id}/build`);
 
+// ── Runtime metrics (named-query proxy) ──
+export type MetricQuery =
+  | "runtime_cpu" | "runtime_memory" | "runtime_network" | "runtime_pv_usage";
+export type MetricWindow = "1h" | "24h" | "7d";
+export interface MetricSeries {
+  query: string; window: string; unit: string; series: [number, number][];
+}
+export interface WorkspaceRollup {
+  query: string; runtime_count: number; cpu_cores: number; memory_bytes: number;
+  quota: { cpu_cores: number; memory_bytes: number };
+  top_runtimes: { namespace: string; cpu_cores: number }[];
+}
+export const getRuntimeSeries = (id: string, query: MetricQuery, window: MetricWindow = "1h") =>
+  bff<MetricSeries>(`/runtimes/${id}/metrics/series?query=${query}&window=${window}`);
+export const getWorkspaceRollup = (org: string) =>
+  bff<WorkspaceRollup>(`/metrics/query?query=workspace_rollup&workspace=${encodeURIComponent(org)}`);
+
 // ── Observability ──
 export interface InstanceMetrics { cpu_millicores: number; memory_mib: number; cpus?: number; memory_mb?: number; }
 export const getInstanceMetrics = (owner: string, repo: string, id: string) =>
