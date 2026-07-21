@@ -408,6 +408,23 @@ class WorkspaceProvisioner:
             "ANTHROPIC_AUTH_TOKEN": model_key,
         }
 
+    def _agent_env(self) -> dict[str, str]:
+        """API-awareness endpoints for agent runtimes (opencode).
+
+        The MCP server (platform, mounted at /mcp on the API) and the Foundry
+        compute service, so a lake-aware agent can attach the governed MCP
+        tools and read its own self-context. Credentials are NOT here — the
+        agent authenticates MCP/Foundry with the per-instance user-bound
+        CATALYST_API_KEY set by :meth:`_lake_env` (Shield governs per-user).
+        Injected for every runtime: harmless to those that ignore it, and the
+        keys are CATALYST_*-reserved so an admin var can't shadow them."""
+        api_base = self._settings.api_internal_url.rstrip("/")
+        mcp_url = self._settings.mcp_url or f"{api_base}/mcp"
+        return {
+            "CATALYST_MCP_URL": mcp_url,
+            "CATALYST_FOUNDRY_API_URL": self._settings.foundry_api_url.rstrip("/"),
+        }
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -560,8 +577,16 @@ class WorkspaceProvisioner:
         init_containers: list[InitContainerSpec] = []
         extra_volumes: list[tuple[str, dict]] = []
         env_vars: dict[str, str] = {"WORKSPACE_SLUG": slug}
+        # Runtime self-context. CATALYST_RUNTIME lets a shared image (e.g. the
+        # one opencode image backing both opencode-web and opencode-tui) pick
+        # its entrypoint mode; CATALYST_EDITOR_PORT is the port the app must
+        # bind (the readiness probe gates on it) — the web serve command reads
+        # it directly. Generic + harmless to runtimes that ignore them.
+        env_vars["CATALYST_RUNTIME"] = cfg.runtime_slug
+        env_vars["CATALYST_EDITOR_PORT"] = str(cfg.runtime_app_port)
         env_vars.update(self._lake_env(lake_key))
         env_vars.update(self._model_env(model_key))
+        env_vars.update(self._agent_env())
         # Only inject the token for runtimes that support URL-based auth.
         # code-server has no `?token=` equivalent — its entrypoint falls
         # through to `--auth=none` when the env is absent. For

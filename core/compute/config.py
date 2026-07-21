@@ -111,6 +111,13 @@ class ComputeSettings:
     forgejo_url: str
     forgejo_admin_token: str
 
+    # Agent runtimes (opencode) — API awareness endpoints injected at spin-up.
+    # mcp_url: the platform MCP server (mounted at /mcp on the API). Empty =>
+    # derive as ``{api_internal_url}/mcp``. foundry_api_url: the Foundry
+    # compute service, injected READ-ONLY for agent self-context.
+    mcp_url: str
+    foundry_api_url: str
+
 
 def _env_int(key: str, default: int) -> int:
     raw = os.environ.get(key)
@@ -221,6 +228,11 @@ def get_compute_settings() -> ComputeSettings:
             "FORGEJO_URL", "http://forgejo-http.catalyst.svc.cluster.local:3000"
         ),
         forgejo_admin_token=os.environ.get("FORGEJO_ADMIN_TOKEN", ""),
+        mcp_url=os.environ.get("COMPUTE_MCP_URL", ""),
+        foundry_api_url=os.environ.get(
+            "COMPUTE_FOUNDRY_API_URL",
+            "http://compute.catalyst.svc.cluster.local:8000",
+        ),
     )
 
 

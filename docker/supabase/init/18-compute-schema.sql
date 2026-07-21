@@ -435,27 +435,39 @@ ON CONFLICT (flag_key) DO NOTHING;
 -- ============================================================================
 
 -- Slugs here match the Dockerfile directory names under docker/compute-runtimes/.
--- Images point at the in-cluster registry (configurable via env var at provisioning time).
+-- Images point at the Forgejo OCI registry (git.atom.splittingatom.io); the
+-- legacy localhost:30500 in-cluster registry is retired. The registry host is
+-- still overridable per-deployment via COMPUTE_IMAGE_REGISTRY.
+--
+-- The two opencode Container definitions intentionally share ONE image
+-- (workspace-opencode): they differ only by entrypoint (web serve vs TUI over
+-- the terminal), selected at runtime from the injected CATALYST_RUNTIME slug.
 INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status)
 VALUES
     ('jupyterlab',  'JupyterLab (Python 3.12)', 'JupyterLab with Python 3.12 and sshd',
-        'localhost:30500/workspace-jupyterlab:latest',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-jupyterlab:latest',
         8888, 'builtin', 'ready'),
     ('code-server', 'VS Code (code-server)',     'Browser-based VS Code with sshd',
-        'localhost:30500/workspace-code-server:latest',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-code-server:latest',
         8080, 'builtin', 'ready'),
     ('marimo',      'Marimo Notebook',           'Marimo reactive notebook (Python 3.12)',
-        'localhost:30500/workspace-marimo:latest',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-marimo:latest',
         2718, 'builtin', 'ready'),
     ('langflow',    'Langflow',                  'Langflow visual LLM builder (Python 3.12)',
-        'localhost:30500/workspace-langflow:latest',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-langflow:latest',
         7860, 'builtin', 'ready'),
     ('claude-code', 'Claude Code CLI',           'Debian workspace with Claude Code CLI preinstalled',
-        'localhost:30500/workspace-claude-code:latest',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-claude-code:latest',
         7681, 'builtin', 'ready'),
     ('n8n',         'n8n Workflow Automation',   'Visual workflow builder with 400+ integrations (Node.js)',
-        'localhost:30500/workspace-n8n:latest',
-        5678, 'builtin', 'ready')
+        'git.atom.splittingatom.io/catalyst-containers/workspace-n8n:latest',
+        5678, 'builtin', 'ready'),
+    ('opencode-tui', 'opencode (Agent · TUI)',   'Lake-aware opencode coding agent in a terminal (TUI over the web terminal)',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-opencode:latest',
+        7681, 'builtin', 'ready'),
+    ('opencode-web', 'opencode (Agent · Web)',   'Lake-aware opencode coding agent, web client (opencode serve)',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-opencode:latest',
+        4096, 'builtin', 'ready')
 ON CONFLICT (slug) DO NOTHING;
 
 -- ============================================================================
