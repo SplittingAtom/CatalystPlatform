@@ -52,6 +52,11 @@ class ComputeSettings:
     # Per-user concurrent workspace cap (0 = unlimited). Legacy total cap.
     max_workspaces_per_user: int
 
+    # Per-Workspace caps for the not-yet-live Runtime types (D3). Scaffolding
+    # only in v1 — enforced when Application (v1.3) / Agent (v1.4) light up.
+    max_application_runtimes: int
+    max_agent_runtimes: int
+
     # Auto-hibernate an idle READY instance after this many seconds of
     # inactivity (0 = never). PV persists; resume is fast.
     idle_hibernate_seconds: int
@@ -193,6 +198,8 @@ def get_compute_settings() -> ComputeSettings:
         default_storage_gb=_env_int("COMPUTE_DEFAULT_STORAGE_GB", 5),
         max_running_per_user=_env_int("COMPUTE_MAX_RUNNING_PER_USER", 3),
         max_workspaces_per_user=_env_int("COMPUTE_MAX_WORKSPACES_PER_USER", 0),
+        max_application_runtimes=_env_int("COMPUTE_MAX_APPLICATION_RUNTIMES", 5),
+        max_agent_runtimes=_env_int("COMPUTE_MAX_AGENT_RUNTIMES", 5),
         idle_hibernate_seconds=_env_int("COMPUTE_IDLE_HIBERNATE_SECONDS", 7200),
         ns_quota_cpu=os.environ.get("COMPUTE_NS_QUOTA_CPU", "16"),
         ns_quota_memory=os.environ.get("COMPUTE_NS_QUOTA_MEMORY", "32Gi"),

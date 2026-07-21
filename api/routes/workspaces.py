@@ -454,9 +454,16 @@ async def create_workspace(
     repo = get_repository()
     settings = get_compute_settings()
 
+    # Foundry Runtime type (D2). Legacy /workspaces callers omit it → development.
+    effective_type = (payload.type.value if payload.type else "development")
+
     # Per-user cap on concurrently RUNNING instances (0 = disabled).
+    # Decision-5 (3-running cap / 2h hibernate) is scoped to Development
+    # Runtimes only (D3); Application/Agent get Workspace-level quotas instead.
     # Hibernated (stopped) instances don't count — resume one instead.
-    if settings.max_running_per_user and not getattr(user, "is_super_admin", False):
+    if (effective_type == "development"
+            and settings.max_running_per_user
+            and not getattr(user, "is_super_admin", False)):
         running = repo.count_running_workspaces_for_owner(user.id)
         if running >= settings.max_running_per_user:
             record_quota_rejection()
@@ -490,6 +497,7 @@ async def create_workspace(
             description=payload.description,
             template_id=payload.template_id,
             runtime_id=payload.runtime_id,
+            runtime_type=effective_type,
             runtime_version_id=payload.runtime_version_id,
             package_id=payload.package_id,
             cpus=payload.cpus,

@@ -161,6 +161,7 @@ class ResolvedWorkspaceConfig:
     cpus: float
     memory_mb: int
     storage_gb: int
+    runtime_type: str = "development"
     runtime_version_id: Optional[UUID] = None
     runtime_version_number: Optional[int] = None
     project_clone_url: Optional[str] = None
@@ -457,6 +458,7 @@ class WorkspaceProvisioner:
         memory_mb: Optional[int],
         storage_gb: Optional[int],
         requested_slug: Optional[str],
+        runtime_type: str = "development",
         runtime_version_id: Optional[UUID] = None,
         project_clone_url: Optional[str] = None,
         project_git_token: Optional[str] = None,
@@ -484,6 +486,24 @@ class WorkspaceProvisioner:
             raise ValueError(f"Runtime {runtime_id} not found")
         if runtime.status.value != "ready":
             raise ValueError(f"Runtime {runtime.name} is not ready (status={runtime.status.value})")
+
+        # Foundry Runtime type validation (D1/D2). Order matters:
+        #   1. type must be declared by the Container (mismatch → 400, ac-1)
+        #   2. only 'development' is provisionable in v1 (app/agent → clear
+        #      "not yet available", never a 500, ac-3)
+        req_type = str(getattr(runtime_type, "value", runtime_type) or "development")
+        supported = [str(getattr(t, "value", t)) for t in runtime.supported_types]
+        if req_type not in supported:
+            raise ValueError(
+                f"Container '{runtime.name}' does not support the '{req_type}' "
+                f"Runtime type (supported: {', '.join(supported) or 'none'})."
+            )
+        if req_type != "development":
+            label = {"application": "v1.3", "agent": "v1.4"}.get(req_type, "a future release")
+            raise ValueError(
+                f"The '{req_type}' Runtime type is not yet available "
+                f"(coming in {label})."
+            )
 
         # Resolve effective image + version. If the caller pinned a specific
         # version_id, override runtime.image with that version's tag. Otherwise
@@ -556,6 +576,7 @@ class WorkspaceProvisioner:
             package_name=package_name,
             package_requirements=package_requirements,
             template_id=template_id,
+            runtime_type=req_type,
             cpus=cpus if cpus is not None else self._settings.default_cpus,
             memory_mb=memory_mb if memory_mb is not None else self._settings.default_memory_mb,
             storage_gb=storage_gb if storage_gb is not None else self._settings.default_storage_gb,
@@ -690,6 +711,7 @@ class WorkspaceProvisioner:
             description=cfg.description,
             runtime_id=cfg.runtime_id,
             runtime_version_id=cfg.runtime_version_id,
+            runtime_type=cfg.runtime_type,
             package_id=cfg.package_id,
             template_id=cfg.template_id,
             cpus=cfg.cpus,

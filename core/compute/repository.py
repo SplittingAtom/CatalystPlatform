@@ -27,6 +27,7 @@ from models.compute import (
     PackageBundle,
     PackageRequirement,
     Runtime,
+    RuntimeType,
     Template,
     Workspace,
     WorkspaceAccessLevel,
@@ -40,7 +41,7 @@ logger = logging.getLogger(__name__)
 # Columns selected for full workspace rows. Keep in one place so list/get
 # stay in sync.
 _WORKSPACE_COLUMNS = """
-    w.id, w.slug, w.name, w.description, w.status, w.status_message,
+    w.id, w.slug, w.name, w.description, w.status, w.status_message, w.type,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
@@ -86,21 +87,23 @@ class ComputeRepository(BaseRepository):
         access_token_enc: Optional[str],
         owner_id: UUID,
         runtime_version_id: Optional[UUID] = None,
+        runtime_type: str = "development",
     ) -> Workspace:
         """Insert a new workspace row in ``pending`` status.
 
         The provisioner then updates status as k8s objects come up.
+        ``runtime_type`` is the immutable Foundry Runtime type (D2).
         """
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO compute_workspaces
-                    (slug, name, description, status,
+                    (slug, name, description, status, type,
                      runtime_id, runtime_version_id,
                      package_id, template_id,
                      cpus, memory_mb, storage_gb,
                      namespace, ingress_host, access_token_enc, owner_id)
-                VALUES (%s, %s, %s, 'pending',
+                VALUES (%s, %s, %s, 'pending', %s,
                         %s, %s,
                         %s, %s,
                         %s, %s, %s,
@@ -109,6 +112,7 @@ class ComputeRepository(BaseRepository):
                 """,
                 (
                     slug, name, description,
+                    str(getattr(runtime_type, "value", runtime_type)),
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
                     str(package_id) if package_id else None,
@@ -651,6 +655,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         status_message=row.get("status_message"),
         provision_phase=(annotations.get("provision_phase")
                          if isinstance(annotations, dict) else None),
+        type=RuntimeType(row.get("type") or "development"),
         runtime_id=row["runtime_id"],
         runtime_name=row.get("runtime_name"),
         runtime_slug=row.get("runtime_slug"),
@@ -681,6 +686,26 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
     )
 
 
+def _parse_supported_types(raw: Any) -> list[RuntimeType]:
+    """Normalize a Postgres ``runtime_type[]`` value into RuntimeType list.
+
+    psycopg may hand back a Python list or the ``{a,b}`` array literal string
+    depending on whether the enum-array OID is registered. Fall back to
+    ``[development]`` for anything unrecognized so reads never fail.
+    """
+    if isinstance(raw, str):
+        raw = [t for t in raw.strip("{}").split(",") if t]
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return [RuntimeType.DEVELOPMENT]
+    out: list[RuntimeType] = []
+    for t in raw:
+        try:
+            out.append(RuntimeType(str(t).strip('"')))
+        except ValueError:
+            continue
+    return out or [RuntimeType.DEVELOPMENT]
+
+
 def _row_to_runtime(row: dict[str, Any]) -> Runtime:
     return Runtime(
         id=row["id"],
@@ -689,6 +714,7 @@ def _row_to_runtime(row: dict[str, Any]) -> Runtime:
         description=row.get("description"),
         image=row["image"],
         app_port=int(row["app_port"]),
+        supported_types=_parse_supported_types(row.get("supported_types")),
         source_type=ComputeRuntimeSourceType(row["source_type"]),
         source_image=row.get("source_image"),
         has_dockerfile=bool(row.get("has_dockerfile", False)),

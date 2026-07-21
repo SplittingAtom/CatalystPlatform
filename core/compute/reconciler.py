@@ -166,7 +166,11 @@ async def reconcile_once(
                             or settings.idle_hibernate_seconds)
         else:
             idle_seconds = 0
-        if idle_seconds and refreshed.status == WorkspaceStatus.READY:
+        # Decision-5 auto-hibernate applies to Development Runtimes only (D3).
+        # Application/Agent Runtimes are governed by Workspace quotas instead.
+        _rt = str(getattr(getattr(refreshed, "type", None), "value",
+                          getattr(refreshed, "type", "development")) or "development")
+        if idle_seconds and refreshed.status == WorkspaceStatus.READY and _rt == "development":
             try:
                 if await _is_idle(k8s, refreshed, idle_seconds):
                     # Owner as audit actor: the system UUID has no users row

@@ -42,6 +42,13 @@ DO $$ BEGIN
     CREATE TYPE compute_build_status AS ENUM ('pending', 'building', 'complete', 'failed');
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
+-- Foundry Runtime type system (spec 1f94d8b3 D1/D2). Containers declare
+-- supported_types; each Runtime (instance) carries an immutable type. Only
+-- 'development' is provisionable in v1; 'application'/'agent' are reserved.
+DO $$ BEGIN
+    CREATE TYPE runtime_type AS ENUM ('development', 'application', 'agent');
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
 -- ============================================================================
 -- RUNTIMES
 -- ============================================================================
@@ -53,6 +60,9 @@ CREATE TABLE IF NOT EXISTS compute_runtimes (
     description TEXT,
     image VARCHAR(500) NOT NULL,                     -- pullable image ref, e.g. registry.local:5000/workspace-jupyterlab:latest
     app_port INTEGER NOT NULL,                       -- primary application port (8888 for Jupyter, 8080 for code-server, ...)
+    -- Runtime types this Container can be provisioned as (D1). Existing
+    -- definitions are all development-only in v1.
+    supported_types runtime_type[] NOT NULL DEFAULT ARRAY['development']::runtime_type[],
     source_type compute_runtime_source_type NOT NULL DEFAULT 'imported',
     source_image VARCHAR(500),                       -- for imported runtimes: the original image
     dockerfile TEXT,                                 -- for built runtimes: the Dockerfile content
@@ -143,6 +153,9 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     description TEXT,
     status workspace_status NOT NULL DEFAULT 'pending',
     status_message TEXT,                             -- provisioning phase or error detail
+
+    -- Immutable Foundry Runtime type (D2). Never updated after creation.
+    type runtime_type NOT NULL DEFAULT 'development',
 
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,

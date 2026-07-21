@@ -56,6 +56,21 @@ class ComputeBuildStatus(str, Enum):
     FAILED = "failed"
 
 
+class RuntimeType(str, Enum):
+    """The first-class type of a provisioned Foundry Runtime.
+
+    Containers (definitions) declare which of these they ``supported_types``;
+    each Runtime (instance) carries an immutable ``type``. Only ``development``
+    is provisionable in v1 — ``application`` (v1.3) and ``agent`` (v1.4) exist
+    in the enum but provisioning them is rejected with a clear
+    "not yet available" error, never a 500.
+    """
+
+    DEVELOPMENT = "development"
+    APPLICATION = "application"
+    AGENT = "agent"
+
+
 # ============================================================================
 # Package bundles
 # ============================================================================
@@ -162,6 +177,10 @@ class Runtime(BaseModel):
     description: Optional[str]
     image: str
     app_port: int
+    supported_types: list[RuntimeType] = Field(
+        default_factory=lambda: [RuntimeType.DEVELOPMENT],
+        description="Runtime types this Container can be provisioned as.",
+    )
     source_type: ComputeRuntimeSourceType
     source_image: Optional[str]
     has_dockerfile: bool = False
@@ -268,6 +287,14 @@ class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
 
+    # Foundry Runtime type. Optional here so the legacy /workspaces create
+    # path keeps working (defaults to ``development``); the canonical
+    # POST /runtimes route requires it explicitly.
+    type: Optional[RuntimeType] = Field(
+        default=None,
+        description="Runtime type (development in v1; application/agent reserved).",
+    )
+
     template_id: Optional[UUID] = Field(
         default=None,
         description="If set, fills defaults for runtime/package/resources",
@@ -342,6 +369,10 @@ class Workspace(BaseModel):
     status: WorkspaceStatus
     status_message: Optional[str]
     provision_phase: Optional[str] = None
+
+    # Immutable Foundry Runtime type. Backfilled to ``development`` for rows
+    # that predate the type system; never changed after creation.
+    type: RuntimeType = RuntimeType.DEVELOPMENT
 
     runtime_id: UUID
     runtime_name: Optional[str] = None

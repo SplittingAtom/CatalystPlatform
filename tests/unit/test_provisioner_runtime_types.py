@@ -1,0 +1,102 @@
+"""Foundry Runtimes T1: (type, Container) validation in resolve_config.
+
+Covers spec 1f94d8b3 acceptance criteria ac-1 (undeclared type → 4xx naming
+the mismatch) and ac-3 (application/agent → clear "not yet available", not 500).
+"""
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+
+from core.compute.config import get_compute_settings
+from core.compute.provisioner import WorkspaceProvisioner
+from models.compute import (
+    ComputeRuntimeSourceType,
+    ComputeRuntimeStatus,
+    Runtime,
+    RuntimeType,
+)
+
+
+def _runtime(supported):
+    now = datetime.now(timezone.utc)
+    return Runtime(
+        id=uuid4(),
+        slug="jupyterlab",
+        name="JupyterLab",
+        description=None,
+        image="registry/workspace-jupyterlab:latest",
+        app_port=8888,
+        supported_types=supported,
+        source_type=ComputeRuntimeSourceType.BUILTIN,
+        source_image=None,
+        status=ComputeRuntimeStatus.READY,
+        owner_id=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class _FakeRepo:
+    def __init__(self, runtime):
+        self._runtime = runtime
+
+    def get_runtime(self, _id):
+        return self._runtime
+
+    def get_workspace_by_slug(self, _slug):
+        return None
+
+
+def _provisioner(supported):
+    return WorkspaceProvisioner(
+        repository=_FakeRepo(_runtime(supported)),
+        k8s=object(),
+        settings=get_compute_settings(),
+    )
+
+
+def _resolve(p, runtime_type):
+    return p.resolve_config(
+        name="test",
+        description=None,
+        template_id=None,
+        runtime_id=uuid4(),
+        runtime_type=runtime_type,
+        package_id=None,
+        cpus=None,
+        memory_mb=None,
+        storage_gb=None,
+        requested_slug="ws-test",
+    )
+
+
+def test_development_on_dev_container_ok():
+    cfg = _resolve(_provisioner([RuntimeType.DEVELOPMENT]), "development")
+    assert cfg.runtime_type == "development"
+
+
+def test_undeclared_type_names_the_mismatch():
+    # ac-1: requesting application on a development-only Container.
+    p = _provisioner([RuntimeType.DEVELOPMENT])
+    with pytest.raises(ValueError) as exc:
+        _resolve(p, "application")
+    msg = str(exc.value).lower()
+    assert "does not support" in msg and "application" in msg
+
+
+def test_declared_but_dark_type_is_not_yet_available():
+    # ac-3: Container declares application, but v1 rejects it clearly (not 500).
+    p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION])
+    with pytest.raises(ValueError) as exc:
+        _resolve(p, "application")
+    msg = str(exc.value).lower()
+    assert "not yet available" in msg and "v1.3" in msg
+
+
+def test_agent_type_not_yet_available():
+    p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.AGENT])
+    with pytest.raises(ValueError) as exc:
+        _resolve(p, "agent")
+    assert "not yet available" in str(exc.value).lower()
