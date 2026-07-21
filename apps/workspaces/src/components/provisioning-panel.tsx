@@ -9,11 +9,28 @@ import {
   getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, getPackages,
   hibernateInstance, provisionInstance, resumeInstance,
   type Container, type Instance, type InjectedEnvEntry, type LakeColumn, type Package,
+  type RuntimeType,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
+
+// Foundry Runtime types (spec 1f94d8b3). Only Development is provisionable in
+// v1; Application/Agent are shown but disabled until their releases.
+const RUNTIME_TYPES: {
+  id: RuntimeType; label: string; available: boolean; blurb: string;
+}[] = [
+  { id: "development", label: "Development", available: true,
+    blurb: "Interactive dev environments — notebooks, editors, agents." },
+  { id: "application", label: "Application", available: false,
+    blurb: "Deploy a repo as a running app (coming in v1.3)." },
+  { id: "agent", label: "Agent", available: false,
+    blurb: "Headless invokable services (coming in v1.4)." },
+];
+
+const supportsType = (c: Container, t: RuntimeType) =>
+  (c.supported_types ?? ["development"]).includes(t);
 function dot(status: string): StatusDotStatus {
   if (status === "ready") return "success";
   if (status === "error") return "error";
@@ -98,12 +115,12 @@ function LakeAccessModal({ instance, onClose }: { instance: Instance; onClose: (
         </div>
         <div className="p-4 space-y-3 text-sm">
           <p className="text-muted-foreground">
-            This container was provisioned with <strong>user-bound Catalyst credentials</strong> as
-            environment variables (values are injected in-container, never shown here):
+            This Runtime was provisioned with <strong>user-bound Catalyst credentials</strong> as
+            environment variables (values are injected into the Runtime, never shown here):
           </p>
           <ul className="font-mono text-xs space-y-1">
             <li>CATALYST_API_URL <span className="text-muted-foreground">— REST API base</span></li>
-            <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-instance lake key</span></li>
+            <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-Runtime lake key</span></li>
             <li>CATALYST_ICEBERG_URI <span className="text-muted-foreground">— Iceberg REST catalog</span></li>
           </ul>
           <div>
@@ -124,7 +141,7 @@ function LakeAccessModal({ instance, onClose }: { instance: Instance; onClose: (
   );
 }
 
-/** Modal streaming a running container's recent logs. */
+/** Modal streaming a Runtime's recent logs. */
 function LogsModal({ owner, repo, instance, onClose }:
   { owner: string; repo: string; instance: Instance; onClose: () => void }) {
   const [logs, setLogs] = useState("Loading…");
@@ -153,7 +170,7 @@ function LogsModal({ owner, repo, instance, onClose }:
   );
 }
 
-/** Modal listing the env vars injected into a running instance. */
+/** Modal listing the env vars injected into a Runtime. */
 function EnvInjectedModal({ owner, repo, instance, onClose }:
   { owner: string; repo: string; instance: Instance; onClose: () => void }) {
   const [entries, setEntries] = useState<InjectedEnvEntry[] | null>(null);
@@ -185,7 +202,7 @@ function EnvInjectedModal({ owner, repo, instance, onClose }:
           {error && <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error">{error}</div>}
           {!error && entries === null && <p className="text-muted-foreground">Loading…</p>}
           {!error && entries !== null && entries.length === 0 && (
-            <p className="text-muted-foreground">No variables were injected into this instance.</p>
+            <p className="text-muted-foreground">No variables were injected into this Runtime.</p>
           )}
           {!error && entries && entries.length > 0 && groups.map((g) => {
             const rows = entries.filter((e) => e.type === g.type);
@@ -211,7 +228,7 @@ function EnvInjectedModal({ owner, repo, instance, onClose }:
             );
           })}
           <p className="text-xs text-muted-foreground mt-2">
-            Shows what was injected at this instance&apos;s last spin-up/resume. Edits apply on the next resume.
+            Shows what was injected at this Runtime&apos;s last spin-up/resume. Edits apply on the next resume.
           </p>
         </div>
       </div>
@@ -248,6 +265,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   { owner: string; repo: string; onError: (m: string) => void }) {
   const [containers, setContainers] = useState<Container[]>([]);
   const [instances, setInstances] = useState<Instance[] | null>(null);
+  const [rtype, setRtype] = useState<RuntimeType>("development");
   const [containerId, setContainerId] = useState("");
   const [runtimeStatus, setRuntimeStatus] = useState<Record<string, string>>({});
   const [packages, setPackages] = useState<Package[]>([]);
@@ -277,10 +295,19 @@ export function ProvisioningPanel({ owner, repo, onError }:
     getAdminContainers().then((rows) =>
       setRuntimeStatus(Object.fromEntries(rows.map((r) => [r.id, r.status])))).catch(() => {});
     getPackages().then(setPackages).catch(() => {});
-    getContainers().then((c) => { setContainers(c); if (c[0]) setContainerId(c[0].id); })
+    getContainers().then(setContainers)
       .catch((e) => onError((e as Error).message));
     load();
   }, [load, onError]);
+
+  // Containers available for the selected type. Keep the selection valid when
+  // the type (or the fetched list) changes.
+  const visibleContainers = containers.filter((c) => supportsType(c, rtype));
+  useEffect(() => {
+    if (!visibleContainers.some((c) => c.id === containerId)) {
+      setContainerId(visibleContainers[0]?.id ?? "");
+    }
+  }, [rtype, containers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live-ish refresh while anything is transitioning.
   useEffect(() => {
@@ -295,7 +322,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
     setBusy(true);
     try {
       await provisionInstance(owner, repo, {
-        container_id: containerId, storage_gb: storageGb, cpus, memory_mb: memoryMb,
+        container_id: containerId, type: rtype, storage_gb: storageGb, cpus, memory_mb: memoryMb,
         ...(packageId ? { package_id: packageId } : {}),
       });
       toast.success("Provisioning started");
@@ -303,14 +330,14 @@ export function ProvisioningPanel({ owner, repo, onError }:
     } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
   };
 
-  const connect = (id: string) => { window.open(`/instances/${id}/open`, "_blank"); };
+  const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
   const remove = async (inst: Instance) => {
     // Codespaces model: uncommitted work lives on the PV. Warn explicitly.
     if (!window.confirm(
-      `Delete instance "${inst.name}"?\n\nUncommitted changes on its volume will be lost. ` +
+      `Delete Runtime "${inst.name}"?\n\nUncommitted changes on its volume will be lost. ` +
       `Commit and push first if you want to keep them.`)) return;
-    try { await deleteInstance(owner, repo, inst.id); toast.success("Instance deleted"); load(); }
+    try { await deleteInstance(owner, repo, inst.id); toast.success("Runtime deleted"); load(); }
     catch (e) { const m = (e as Error).message; onError(m); toast.error(m); }
   };
 
@@ -321,16 +348,48 @@ export function ProvisioningPanel({ owner, repo, onError }:
   return (
     <div className="glow-hover rounded-lg border bg-card p-4">
       <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
-        <Cpu className="h-5 w-5 text-primary" /> Compute
+        <Cpu className="h-5 w-5 text-primary" /> Runtimes
       </h2>
 
+      {/* Step 1 — pick a Runtime type. Only Development is selectable in v1. */}
+      <div className="mb-3">
+        <span className="block text-sm text-muted-foreground mb-1.5">Runtime type</span>
+        <div className="flex flex-wrap gap-2">
+          {RUNTIME_TYPES.map((t) => (
+            <button key={t.id} type="button" disabled={!t.available}
+              onClick={() => t.available && setRtype(t.id)}
+              title={t.blurb}
+              aria-pressed={rtype === t.id}
+              className={
+                "rounded-md border px-3 py-1.5 text-sm text-left transition " +
+                (rtype === t.id
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : t.available
+                    ? "bg-background hover:bg-secondary"
+                    : "bg-background opacity-50 cursor-not-allowed")
+              }>
+              <span className="font-medium">{t.label}</span>
+              {!t.available && (
+                <span className="ml-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                  {t.id === "application" ? "v1.3" : "v1.4"}
+                </span>
+              )}
+              <span className="block text-xs text-muted-foreground">{t.blurb}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Step 2 — pick a Container that supports the selected type. */}
       <div className="flex flex-wrap items-end gap-3 pb-4 border-b">
         <label className="text-sm">
           <span className="block text-muted-foreground mb-1">Container</span>
           <div className="flex items-center gap-2">
             <select value={containerId} onChange={(e) => setContainerId(e.target.value)}
-              className="rounded-md border bg-background px-3 py-1.5 text-sm min-w-48">
-              {containers.map((c) => {
+              disabled={visibleContainers.length === 0}
+              className="rounded-md border bg-background px-3 py-1.5 text-sm min-w-48 disabled:opacity-50">
+              {visibleContainers.length === 0 && <option value="">No Containers for this type</option>}
+              {visibleContainers.map((c) => {
                 const s = runtimeStatus[c.id];
                 return <option key={c.id} value={c.id}>{c.name}{s && s !== "ready" ? ` — ${s}` : ""}</option>;
               })}
@@ -381,9 +440,9 @@ export function ProvisioningPanel({ owner, repo, onError }:
 
       <div className="pt-3">
         {instances === null ? (
-          <p className="text-sm text-muted-foreground">Loading instances…</p>
+          <p className="text-sm text-muted-foreground">Loading Runtimes…</p>
         ) : instances.length === 0 ? (
-          <EmptyState icon={<Cpu />} title="No running containers"
+          <EmptyState icon={<Cpu />} title="No Runtimes"
             description="Provision one above to start working in this Project." />
         ) : (
           <ul className="space-y-2">

@@ -120,7 +120,7 @@ export function SettingsDialog({ org, repo, onClose }:
               <button
                 onClick={async () => {
                   const cascade = window.confirm(
-                    `Delete workspace "${org}"?\n\nOK = delete it AND all its projects + running containers.\nCancel to abort.`);
+                    `Delete workspace "${org}"?\n\nOK = delete it AND all its projects + Runtimes.\nCancel to abort.`);
                   if (!cascade) return;
                   try { await deleteWorkspace(org, true); toast.success("Workspace deleted"); window.location.href = "/"; }
                   catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }

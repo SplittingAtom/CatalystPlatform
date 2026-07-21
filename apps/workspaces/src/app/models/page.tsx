@@ -177,7 +177,7 @@ function UsageView() {
   const GROUPS: Array<{ key: Grouping; label: string }> = [
     { key: "workspace", label: "Workspace" },
     { key: "alias", label: "Alias" },
-    { key: "owner", label: "Instance owner" },  // instance-level attribution by design
+    { key: "owner", label: "Runtime owner" },  // instance-level attribution by design
   ];
   const rows: UsageRow[] =
     group === "workspace" ? usage.by_workspace : group === "alias" ? usage.by_alias : usage.by_owner;
@@ -233,7 +233,7 @@ function UsageView() {
         </table>
       </div>
       <p className="text-xs text-muted-foreground">
-        Attribution is instance-level by design — a shared container is one instance owner.
+        Attribution is Runtime-level by design — a shared Runtime is one owner.
         Workspace rollups are the authoritative layer.
       </p>
     </div>
@@ -367,7 +367,7 @@ function LiveView() {
       {/* session / request-log filters */}
       <div className="flex flex-wrap items-center gap-2">
         <input value={filters.instance_id} onChange={(e) => setFilter("instance_id", e.target.value)}
-          placeholder="filter by instance id (session)…"
+          placeholder="filter by Runtime id (session)…"
           className="rounded-md border bg-card px-2 py-1 text-sm font-mono w-64" />
         <input value={filters.workspace} onChange={(e) => setFilter("workspace", e.target.value)}
           placeholder="workspace" className="rounded-md border bg-card px-2 py-1 text-sm w-40" />
@@ -396,7 +396,7 @@ function LiveView() {
               <th className="px-3 py-2 font-medium">Model</th>
               <th className="px-3 py-2 font-medium text-right">Tokens</th>
               <th className="px-3 py-2 font-medium text-right">Latency</th>
-              <th className="px-3 py-2 font-medium">Workspace / instance</th>
+              <th className="px-3 py-2 font-medium">Workspace / Runtime</th>
               <th className="px-3 py-2 font-medium">Detail</th>
             </tr>
           </thead>
@@ -441,7 +441,7 @@ function LiveView() {
       </div>
       <p className="text-xs text-muted-foreground">
         Metadata only — prompts and responses are never shown unless an operator enables body capture
-        {summary?.bodies_captured ? " (currently ON)" : ""}. Attribution is instance-level; a session is one instance id.
+        {summary?.bodies_captured ? " (currently ON)" : ""}. Attribution is Runtime-level; a session is one Runtime id.
       </p>
     </div>
   );

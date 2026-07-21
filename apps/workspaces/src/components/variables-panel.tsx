@@ -327,7 +327,7 @@ export function VariablesPanel({ level, scopeRef }: { level: EnvScopeLevel; scop
       )}
 
       <p className="text-xs text-muted-foreground mt-3 pt-3 border-t">
-        Environment changes apply on next resume — running instances keep the values they started
+        Environment changes apply on next resume — running Runtimes keep the values they started
         with until hibernated and resumed (or reprovisioned).
       </p>
     </div>

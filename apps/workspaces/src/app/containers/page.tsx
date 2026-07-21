@@ -54,6 +54,14 @@ export default function ContainersPage() {
                 <StatusDot status={c.status === "ready" ? "success" : c.status === "error" ? "error" : "warning"} />
                 <span className="font-medium">{c.name}</span>
                 <span className="text-xs text-muted-foreground">{c.status}</span>
+                <span className="flex items-center gap-1" title="Runtime types this Container can be provisioned as">
+                  {(c.supported_types ?? ["development"]).map((t) => (
+                    <span key={t}
+                      className="text-[10px] uppercase tracking-wide rounded-full border px-1.5 py-0.5 text-muted-foreground">
+                      {t}
+                    </span>
+                  ))}
+                </span>
                 <span className="ml-auto text-xs font-mono text-muted-foreground truncate max-w-md">{c.image}</span>
               </li>
             ))}

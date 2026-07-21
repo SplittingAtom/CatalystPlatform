@@ -68,20 +68,20 @@ export default function StoragePage() {
           value={lh?.available ? `${lh.volume_count}` : `${vols?.length ?? "—"}`}
           footer={lh?.available
             ? (lh.degraded_count ? `⚠ ${lh.degraded_count} degraded` : "all healthy")
-            : "from instance records"} />
+            : "from Runtime records"} />
         <Tile title="Provisioned" icon={<HardDrive />}
           value={`${(vols ?? []).reduce((s, v) => s + v.storage_gb, 0)} GiB`}
           footer={`${(vols ?? []).filter((v) => v.orphaned).length} orphaned`} />
         <Tile title="Top user" icon={<Users />}
           value={userRows[0] ? `${userRows[0][1]} GiB` : "—"}
-          footer={userRows[0] ? userRows[0][0] : "no live instances"} />
+          footer={userRows[0] ? userRows[0][0] : "no live Runtimes"} />
       </div>
 
       {/* per-user breakdown */}
       {userRows.length > 0 && (
         <div className="glow-hover rounded-lg border bg-card p-4">
           <h2 className="text-sm font-semibold mb-2 flex items-center gap-2">
-            <Users className="h-4 w-4 text-primary" /> Storage by user (live instances)
+            <Users className="h-4 w-4 text-primary" /> Storage by user (live Runtimes)
           </h2>
           <ul className="text-sm space-y-1">
             {userRows.map(([user, gib]) => {

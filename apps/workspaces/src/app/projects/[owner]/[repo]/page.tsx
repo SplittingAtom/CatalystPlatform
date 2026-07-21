@@ -27,7 +27,7 @@ export default function ProjectPage({ params }:
     catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
   };
   const onDelete = async () => {
-    if (!window.confirm(`Delete project "${owner}/${repo}"?\n\nThe repo and its running containers will be permanently removed.`)) return;
+    if (!window.confirm(`Delete project "${owner}/${repo}"?\n\nThe repo and its Runtimes will be permanently removed.`)) return;
     try { await deleteProject(owner, repo); toast.success("Project deleted"); router.push("/"); }
     catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
   };

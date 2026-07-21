@@ -26,7 +26,7 @@ export const HOWTOS: HowTo[] = [
 3. Click **Provision**. The repo clones in, the bundle installs, and lake credentials are injected.
 4. When the row shows **ready**, click the plug icon — the container opens **in its own tab** with a git-status bar above the app (branch, sync badge, Commit & push).
 
-Idle instances auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, the attached bundle, and a git sync badge (green synced / amber uncommitted / blue to-push — click it to open the container and commit).`,
+Idle Runtimes auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, the attached bundle, and a git sync badge (green synced / amber uncommitted / blue to-push — click it to open the Runtime and commit).`,
   },
   {
     slug: "query-the-lake",
@@ -35,7 +35,7 @@ Idle instances auto-hibernate (volume and uncommitted work survive) — resume f
 
 Every container has user-bound credentials injected as env vars:
 \`CATALYST_API_URL\`, \`CATALYST_API_KEY\`, \`CATALYST_ICEBERG_URI\`.
-The **Lake access** button on an instance row shows snippets and a live table browser.
+The **Lake access** button on an Runtime row shows snippets and a live table browser.
 
 **Python (JupyterLab / Marimo — preinstalled):**
 
@@ -90,8 +90,8 @@ Platform **system** variables always win and can't be overridden — the
 
 ## When changes take effect
 
-There is **no hot-reload**. A running container keeps the values it started
-with; an edit applies on that instance's **next spin-up or resume**. Hibernate
+There is **no hot-reload**. A Runtime keeps the values it started
+with; an edit applies on that Runtime's **next spin-up or resume**. Hibernate
 and resume (or reprovision) to pick up new values.
 
 ## Using them in a container
@@ -117,20 +117,20 @@ reserved.
 
 | Variable | When | What it is |
 |---|---|---|
-| \`WORKSPACE_SLUG\` | always | This instance's short id (its namespace / hostname stem) |
+| \`WORKSPACE_SLUG\` | always | This Runtime's short id (its namespace / hostname stem) |
 | \`WORKSPACE_ACCESS_TOKEN\` | JupyterLab, Marimo | Notebook auth token embedded in the in-app **Open** URL |
 | \`CATALYST_API_URL\` | always | Base URL of the Catalyst lake / REST API |
-| \`CATALYST_API_KEY\` | always | Per-instance, **user-bound** lake key — queries run as you (rotated on resume, revoked on delete) |
+| \`CATALYST_API_KEY\` | always | Per-Runtime, **user-bound** lake key — queries run as you (rotated on resume, revoked on delete) |
 | \`CATALYST_ICEBERG_URI\` | always | Iceberg REST catalog endpoint (\`$CATALYST_API_URL/v1/catalyst\`) |
 | \`CATALYST_MODELS_URL\` | model gateway on | Base URL of the Catalyst model gateway |
 | \`OPENAI_BASE_URL\` | model gateway on | OpenAI-compatible endpoint (\`$CATALYST_MODELS_URL/v1\`) — point the OpenAI SDK here |
-| \`OPENAI_API_KEY\` | model gateway on | Per-instance model-gateway key (OpenAI SDK) |
+| \`OPENAI_API_KEY\` | model gateway on | Per-Runtime model-gateway key (OpenAI SDK) |
 | \`ANTHROPIC_BASE_URL\` | model gateway on | Anthropic-format endpoint (the gateway) — point the Anthropic SDK here |
-| \`ANTHROPIC_AUTH_TOKEN\` | model gateway on | Per-instance model-gateway key (Anthropic SDK) |
+| \`ANTHROPIC_AUTH_TOKEN\` | model gateway on | Per-Runtime model-gateway key (Anthropic SDK) |
 | \`PYTHONPATH\` | package bundle attached | Bundle install dir (\`/home/workspace/.packages\`) so imports resolve |
 
 Because \`CATALYST_API_KEY\`, \`OPENAI_API_KEY\`, and \`ANTHROPIC_AUTH_TOKEN\` are
-minted per instance, you get zero-setup lake queries and model access — see
+minted per Runtime, you get zero-setup lake queries and model access — see
 **Query Catalyst data**. No provider key to paste; use the built-ins.`,
   },
   {
@@ -158,9 +158,9 @@ Work inside a container lives on its volume until committed.
 
 **From inside the container:** the repo is cloned to \`/home/workspace\` with a push-capable remote — use normal \`git add/commit/push\`.
 
-**From the portal (rescue path):** open **Storage** in the top nav, find the running instance's volume, click **Commit & push**, enter a message. Everything in the working tree is committed and pushed; you get the commit sha (or "nothing to commit").
+**From the portal (rescue path):** open **Storage** in the top nav, find the running Runtime's volume, click **Commit & push**, enter a message. Everything in the working tree is committed and pushed; you get the commit sha (or "nothing to commit").
 
-Do this before deleting an instance — deletes remove the volume. Auto-hibernation does NOT delete anything.`,
+Do this before deleting an Runtime — deletes remove the volume. Auto-hibernation does NOT delete anything.`,
   },
   {
     slug: "share-and-team",
@@ -169,9 +169,9 @@ Do this before deleting an instance — deletes remove the volume. Auto-hibernat
 
 **Team:** workspace **Settings** (gear on the workspace row or page) adds Catalyst users as Owner/Member. Project **Settings** manages per-repo collaborators (read/write/admin).
 
-**Visibility:** members see every instance in a shared project, labeled with its owner. Only the owner gets lifecycle buttons.
+**Visibility:** members see every Runtime in a shared project, labeled with its owner. Only the owner gets lifecycle buttons.
 
-**Share a running app:** the owner clicks the share icon on a ready instance — a tokened link is copied; anyone with it can open the served app (JupyterLab, n8n editor, etc.).
+**Share a running app:** the owner clicks the share icon on a ready Runtime — a tokened link is copied; anyone with it can open the served app (JupyterLab, n8n editor, etc.).
 
 **Rename/delete:** project rename & delete live on the Project page header; workspace delete (with cascade confirmation) is in workspace Settings.`,
   },

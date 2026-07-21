@@ -32,7 +32,7 @@ export function GitBadge({ id }: { id: string }) {
       : { cls: "border-status-success/50 bg-status-success/10 text-status-success", label: "synced" };
 
   return (
-    <a href={`/instances/${id}/open`} target="_blank" rel="noreferrer"
+    <a href={`/runtimes/${id}/open`} target="_blank" rel="noreferrer"
       title={`${git.branch} — last: ${git.last_sha} ${git.last_message} (${git.last_when}). Click to open and commit.`}
       onClick={(e) => e.stopPropagation()}
       className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs hover:opacity-80 ${state.cls}`}>

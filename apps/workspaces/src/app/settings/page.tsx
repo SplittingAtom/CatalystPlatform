@@ -8,7 +8,7 @@ import { VariablesPanel } from "@/components/variables-panel";
 import { getMe } from "@/lib/api";
 
 const AREAS = [
-  { label: "Instances", href: "/instances", icon: Boxes, desc: "Every running container across users — lifecycle, sparklines, logs" },
+  { label: "Runtimes", href: "/runtimes", icon: Boxes, desc: "Every Runtime across users — lifecycle, sparklines, logs" },
   { label: "Containers", href: "/containers", icon: Container, desc: "Runtime images: import from a registry or build a Dockerfile" },
   { label: "Packages", href: "/packages", icon: Package, desc: "Python bundles installed into containers at provision" },
   { label: "Storage", href: "/storage", icon: HardDrive, desc: "Volumes, Longhorn capacity, per-user usage, commit & push" },

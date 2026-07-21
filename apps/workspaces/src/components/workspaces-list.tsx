@@ -109,8 +109,8 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
   const steps = [
     ["Create a Workspace", "A Workspace is your team space (a Forgejo org). Start with one below."],
     ["Add a Project", "A Project is a git repo inside the workspace — your code, notebooks, and files."],
-    ["Provision a Container", "Pick a runtime (JupyterLab, code-server, marimo, n8n, Langflow, Claude Code), size CPU/RAM/disk, and Provision. Your repo clones in."],
-    ["Connect & work", "Open the in-container UI, edit and run, commit — your commits appear back on the Project page."],
+    ["Provision a Runtime", "Pick a Container (JupyterLab, code-server, marimo, n8n, Langflow, Claude Code), size CPU/RAM/disk, and Provision. Your repo clones in."],
+    ["Connect & work", "Open the Runtime UI, edit and run, commit — your commits appear back on the Project page."],
   ];
   return (
     <div className="glow-hover rounded-lg border bg-card p-6">
@@ -119,7 +119,7 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
         <h3 className="text-lg font-semibold">Welcome to Catalyst Foundry</h3>
       </div>
       <p className="text-sm text-muted-foreground mb-4">
-        Notebooks, agents, and apps on the Catalyst platform. Four steps to your first container:
+        Notebooks, agents, and apps on the Catalyst platform. Four steps to your first Runtime:
       </p>
       <ol className="space-y-3 mb-5">
         {steps.map(([title, body], idx) => (

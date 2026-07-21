@@ -86,7 +86,7 @@ export default function InstanceOpenPage({ params }: { params: Promise<{ id: str
     <div className="h-screen flex flex-col bg-background text-foreground">
       {/* ── git bar ── */}
       <div className="flex items-center gap-3 border-b bg-card px-3 py-1.5 text-sm shrink-0">
-        <a href="/instances" title="Back to Instances"
+        <a href="/runtimes" title="Back to Runtimes"
           className="p-1 rounded hover:bg-secondary"><ArrowLeft className="h-4 w-4" /></a>
         <span className="font-medium truncate max-w-48">{instance?.name ?? "…"}</span>
 

@@ -21,7 +21,7 @@ function dot(s: string): StatusDotStatus {
   return "warning";
 }
 
-export default function InstancesPage() {
+export default function RuntimesPage() {
   const [rows, setRows] = useState<Instance[] | null>(null);
   const [logsFor, setLogsFor] = useState<Instance | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -44,13 +44,13 @@ export default function InstancesPage() {
     try { await p; toast.success(ok); load(); }
     catch (e) { toast.error((e as Error).message); }
   };
-  const connect = (id: string) => { window.open(`/instances/${id}/open`, "_blank"); };
+  const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
   return (
-    <SettingsShell active="instances">
+    <SettingsShell active="runtimes">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
-          <Boxes className="h-6 w-6 text-primary" /> Instances
+          <Boxes className="h-6 w-6 text-primary" /> Runtimes
         </h1>
         <button onClick={load} className="p-1.5 rounded hover:bg-secondary" title="Refresh">
           <RefreshCw className="h-4 w-4" />
@@ -60,7 +60,7 @@ export default function InstancesPage() {
         {rows === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No running instances. Provision one from a project.</p>
+          <p className="text-sm text-muted-foreground">No Runtimes. Provision one from a project.</p>
         ) : (
           <ul className="divide-y">
             {rows.map((i) => (
@@ -96,7 +96,7 @@ export default function InstancesPage() {
                       ) : (
                         <button onClick={() => act(giResume(i.id), "Resuming")} title="Resume" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
                       )}
-                      <button onClick={() => { if (window.confirm(`Delete instance "${i.name}"?`)) act(giDelete(i.id), "Deleted"); }}
+                      <button onClick={() => { if (window.confirm(`Delete Runtime "${i.name}"?`)) act(giDelete(i.id), "Deleted"); }}
                         title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
                     </>
                   )}

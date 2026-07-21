@@ -37,12 +37,22 @@ export const createProject = (org: string, name: string) =>
 // ── Project page: repo view + instances ──
 
 export interface TreeEntry { path: string; type: string; }
-export interface Container { id: string; slug: string; name: string; image: string; }
+
+// Foundry Runtime types (spec 1f94d8b3). Only "development" is provisionable
+// in v1; application (v1.3) and agent (v1.4) are reserved.
+export type RuntimeType = "development" | "application" | "agent";
+
+export interface Container {
+  id: string; slug: string; name: string; image: string;
+  supported_types?: RuntimeType[];
+}
+// A provisioned Foundry Runtime (formerly "instance"/"running container").
 export interface Instance {
   id: string;
   slug: string;
   name: string;
   status: string;
+  type?: RuntimeType;
   container?: string;
   cpus?: number;
   memory_mb?: number;
@@ -68,19 +78,19 @@ export const getCommits = (owner: string, repo: string) =>
 export const getContainers = () => bff<Container[]>("/containers");
 
 export const getInstances = (owner: string, repo: string) =>
-  bff<Instance[]>(`${P(owner, repo)}/instances`);
+  bff<Instance[]>(`${P(owner, repo)}/runtimes`);
 export const provisionInstance = (
   owner: string, repo: string,
-  body: { container_id: string; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string },
-) => bff<Instance>(`${P(owner, repo)}/instances`, { method: "POST", body: JSON.stringify(body) });
+  body: { container_id: string; type?: RuntimeType; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string },
+) => bff<Instance>(`${P(owner, repo)}/runtimes`, { method: "POST", body: JSON.stringify(body) });
 export const hibernateInstance = (owner: string, repo: string, id: string) =>
-  bff<Instance>(`${P(owner, repo)}/instances/${id}/hibernate`, { method: "POST", body: "{}" });
+  bff<Instance>(`${P(owner, repo)}/runtimes/${id}/hibernate`, { method: "POST", body: "{}" });
 export const resumeInstance = (owner: string, repo: string, id: string) =>
-  bff<Instance>(`${P(owner, repo)}/instances/${id}/resume`, { method: "POST", body: "{}" });
+  bff<Instance>(`${P(owner, repo)}/runtimes/${id}/resume`, { method: "POST", body: "{}" });
 export const deleteInstance = (owner: string, repo: string, id: string) =>
-  bff<void>(`${P(owner, repo)}/instances/${id}`, { method: "DELETE" });
+  bff<void>(`${P(owner, repo)}/runtimes/${id}`, { method: "DELETE" });
 export const connectUrl = (owner: string, repo: string, id: string) =>
-  bff<{ url: string }>(`${P(owner, repo)}/instances/${id}/connect`);
+  bff<{ url: string }>(`${P(owner, repo)}/runtimes/${id}/connect`);
 
 // ── File browser ──
 export interface Branch { name: string; sha: string; }
@@ -118,7 +128,7 @@ export const removeCollaborator = (owner: string, repo: string, username: string
 // ── Compute settings: containers (images), packages, storage ──
 export interface Package { id: string; name: string; description?: string; requirements?: PackageReq[]; }
 export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; }
-export interface RuntimeImage { id: string; slug: string; name: string; image: string; status: string; }
+export interface RuntimeImage { id: string; slug: string; name: string; image: string; status: string; supported_types?: RuntimeType[]; }
 export interface BuildStatus { id?: string; status?: string; logs?: string; image_tag?: string; }
 
 export const getPackages = () => bff<Package[]>("/packages");
@@ -133,7 +143,7 @@ export const getBuildStatus = (id: string) => bff<BuildStatus>(`/admin/container
 // ── Observability ──
 export interface InstanceMetrics { cpu_millicores: number; memory_mib: number; cpus?: number; memory_mb?: number; }
 export const getInstanceMetrics = (owner: string, repo: string, id: string) =>
-  bff<InstanceMetrics>(`${P(owner, repo)}/instances/${id}/metrics`);
+  bff<InstanceMetrics>(`${P(owner, repo)}/runtimes/${id}/metrics`);
 
 // ── Cycle 1: delete/rename, logs, package mgmt ──
 export const deleteProject = (owner: string, repo: string) =>
@@ -143,7 +153,7 @@ export const renameProject = (owner: string, repo: string, name: string) =>
 export const deleteWorkspace = (org: string, cascade = false) =>
   bff<void>(`/workspaces/${encodeURIComponent(org)}?cascade=${cascade}`, { method: "DELETE" });
 export const getInstanceLogs = (owner: string, repo: string, id: string, tail = 300) =>
-  bff<{ logs: string }>(`${P(owner, repo)}/instances/${id}/logs?tail=${tail}`);
+  bff<{ logs: string }>(`${P(owner, repo)}/runtimes/${id}/logs?tail=${tail}`);
 export interface PackageReq { name: string; version?: string; }
 export const createPackage = (body: { name: string; description?: string; requirements: PackageReq[] }) =>
   bff<Package>("/packages", { method: "POST", body: JSON.stringify(body) });
@@ -153,15 +163,15 @@ export const deletePackage = (id: string) =>
   bff<void>(`/packages/${id}`, { method: "DELETE" });
 
 // ── Landing workspace cards ──
-export const getAllInstances = () => bff<Instance[]>("/instances");
+export const getAllInstances = () => bff<Instance[]>("/runtimes");
 
 // ── Cycle 2: global instance actions (by id) ──
-export const giHibernate = (id: string) => bff<Instance>(`/instances/${id}/hibernate`, { method: "POST" });
-export const giResume = (id: string) => bff<Instance>(`/instances/${id}/resume`, { method: "POST" });
-export const giDelete = (id: string) => bff<void>(`/instances/${id}`, { method: "DELETE" });
-export const giConnect = (id: string) => bff<{ url: string }>(`/instances/${id}/connect`);
-export const giLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/instances/${id}/logs?tail=${tail}`);
-export const giMetrics = (id: string) => bff<InstanceMetrics>(`/instances/${id}/metrics`);
+export const giHibernate = (id: string) => bff<Instance>(`/runtimes/${id}/hibernate`, { method: "POST" });
+export const giResume = (id: string) => bff<Instance>(`/runtimes/${id}/resume`, { method: "POST" });
+export const giDelete = (id: string) => bff<void>(`/runtimes/${id}`, { method: "DELETE" });
+export const giConnect = (id: string) => bff<{ url: string }>(`/runtimes/${id}/connect`);
+export const giLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/runtimes/${id}/logs?tail=${tail}`);
+export const giMetrics = (id: string) => bff<InstanceMetrics>(`/runtimes/${id}/metrics`);
 
 // ── Identity (nav user menu) ──
 export interface Me {
@@ -189,7 +199,7 @@ export const getTreeMeta = (owner: string, repo: string, ref = "main") =>
 
 export const commitInstance = (id: string, message: string) =>
   bff<{ committed: boolean; commit_sha?: string; detail?: string }>(
-    `/instances/${id}/commit`, { method: "POST", body: JSON.stringify({ message }) });
+    `/runtimes/${id}/commit`, { method: "POST", body: JSON.stringify({ message }) });
 
 export const deleteVolume = (namespace: string) =>
   bff<void>(`/volumes/${encodeURIComponent(namespace)}`, { method: "DELETE" });
@@ -222,7 +232,7 @@ export interface GitStatus {
   files?: GitFile[];
 }
 export const giGit = (id: string, files = false) =>
-  bff<GitStatus>(`/instances/${id}/git${files ? "?files=true" : ""}`);
+  bff<GitStatus>(`/runtimes/${id}/git${files ? "?files=true" : ""}`);
 
 // ── Models: gateway catalog (adapter via BFF, WS 9ef270c6) ──
 export interface ModelAlias {
@@ -302,7 +312,7 @@ export interface InjectedEnvView {
   entries: InjectedEnvEntry[];
 }
 export const getInjectedEnv = (owner: string, repo: string, id: string) =>
-  bff<InjectedEnvView>(`${P(owner, repo)}/instances/${id}/injected-env`);
+  bff<InjectedEnvView>(`${P(owner, repo)}/runtimes/${id}/injected-env`);
 
 // ── Models usage rollups (events:models via adapter, WS 622b1ff5) ──
 export interface UsageRow {

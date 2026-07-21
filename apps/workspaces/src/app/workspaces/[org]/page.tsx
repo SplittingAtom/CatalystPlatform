@@ -69,7 +69,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
 
       <p className="text-sm text-muted-foreground">
         {projects?.length ?? "…"} project{projects?.length === 1 ? "" : "s"}
-        {mine.length > 0 && <> · <span className="text-status-success">{running} running</span> of {mine.length} instance{mine.length === 1 ? "" : "s"} · {totCpu} vCPU · {Math.round(totMem / 1024)} GiB</>}
+        {mine.length > 0 && <> · <span className="text-status-success">{running} running</span> of {mine.length} Runtime{mine.length === 1 ? "" : "s"} · {totCpu} vCPU · {Math.round(totMem / 1024)} GiB</>}
       </p>
 
       <div className="glow-hover rounded-lg border bg-card p-4">

@@ -5,11 +5,11 @@ import { AppShell, ThemeToggle } from "@catalyst/ui";
 import { CatalystLogo } from "@/components/catalyst-logo";
 import { UserMenu } from "@/components/user-menu";
 
-export type NavKey = "workspaces" | "instances" | "containers" | "packages" | "models" | "storage" | "docs";
+export type NavKey = "workspaces" | "runtimes" | "containers" | "packages" | "models" | "storage" | "docs";
 
 const NAV_ITEMS: Array<{ key: NavKey; label: string; href: string; icon: typeof Boxes }> = [
   { key: "workspaces", label: "Workspaces", href: "/", icon: FolderGit2 },
-  { key: "instances", label: "Instances", href: "/instances", icon: Boxes },
+  { key: "runtimes", label: "Runtimes", href: "/runtimes", icon: Boxes },
   { key: "containers", label: "Containers", href: "/containers", icon: Container },
   { key: "packages", label: "Packages", href: "/packages", icon: Package },
   { key: "models", label: "Models", href: "/models", icon: BrainCircuit },

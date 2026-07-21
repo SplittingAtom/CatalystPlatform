@@ -30,7 +30,7 @@ export function AdminReaperPanel({ onActed }: { onActed: () => void }) {
   };
   const bulk = async (ids: string[], action: "hibernate" | "delete") => {
     if (!ids.length) return;
-    if (!window.confirm(`${action === "hibernate" ? "Hibernate" : "DELETE"} ${ids.length} instance(s) now?`)) return;
+    if (!window.confirm(`${action === "hibernate" ? "Hibernate" : "DELETE"} ${ids.length} Runtime(s) now?`)) return;
     setBusy(true);
     let ok = 0;
     for (const id of ids) {
