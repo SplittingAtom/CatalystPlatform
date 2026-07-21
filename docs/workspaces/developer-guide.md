@@ -1,4 +1,4 @@
-# Workspaces Developer Guide — Working with Catalyst Data
+# Foundry Developer Guide — Working with Catalyst Data
 
 How to read and process Catalyst Data Lake data from inside a Workspaces
 container. Applies equally to humans and to agents (Claude Code runtime or
@@ -99,8 +99,8 @@ The project repo is cloned to `/home/workspace` with a push-capable remote
 Machine-readable how-to guides are served without markup:
 
 ```
-GET https://workspaces.atom.splittingatom.io/docs/raw          # index
-GET https://workspaces.atom.splittingatom.io/docs/raw/{slug}   # one guide
+GET https://foundry.atom.splittingatom.io/docs/raw          # index
+GET https://foundry.atom.splittingatom.io/docs/raw/{slug}   # one guide
 ```
 
 Recommended agent bootstrap inside a container: read `/docs/raw`, then

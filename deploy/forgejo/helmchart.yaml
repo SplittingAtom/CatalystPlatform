@@ -1,4 +1,4 @@
-# Headless Forgejo — the forge engine behind Catalyst Workspaces.
+# Headless Forgejo — the forge engine behind Catalyst Foundry.
 # Stock upstream chart + pinned LTS image digest; config only, no fork.
 # Deployed by the k3s helm-controller (HelmChart CR). See README.md.
 #
@@ -50,7 +50,7 @@ spec:
         passwordMode: keepUpdated
 
       config:
-        APP_NAME: Catalyst Workspaces
+        APP_NAME: Catalyst Foundry
         RUN_MODE: prod
 
         server:

@@ -311,12 +311,12 @@ export default function Home() {
               </TabsList>
             )}
             <a
-              href={process.env.NEXT_PUBLIC_WORKSPACES_URL || "https://workspaces.atom.splittingatom.io"}
+              href={process.env.NEXT_PUBLIC_WORKSPACES_URL || "https://foundry.atom.splittingatom.io"}
               className="bg-muted inline-flex h-9 items-center justify-center rounded-lg px-3 gap-2 text-sm hover:bg-muted/80 transition-colors cursor-pointer"
-              title="Open Catalyst Workspaces (notebooks, agents, apps)"
+              title="Open Catalyst Foundry (notebooks, agents, apps)"
             >
               <Boxes className="h-4 w-4 text-muted-foreground" />
-              <span className="hidden lg:inline text-muted-foreground font-medium">Workspaces</span>
+              <span className="hidden lg:inline text-muted-foreground font-medium">Foundry</span>
             </a>
             <button
               onClick={() => setStorageDialogOpen(true)}

@@ -42,7 +42,7 @@ export default function StoragePage() {
   };
 
   const onCommit = async (v: Volume) => {
-    const message = window.prompt("Commit message:", "checkpoint from Catalyst Workspaces");
+    const message = window.prompt("Commit message:", "checkpoint from Catalyst Foundry");
     if (message === null) return;
     setBusyNs(v.namespace);
     try {

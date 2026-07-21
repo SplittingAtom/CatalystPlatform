@@ -1,13 +1,13 @@
-# Workspaces — Technical Overview
+# Foundry — Technical Overview
 
-Architecture and operations reference for the standalone Catalyst Workspaces
+Architecture and operations reference for the standalone Catalyst Foundry
 product. For the user tour see [getting-started.md](getting-started.md); for
 lake access from containers see [developer-guide.md](developer-guide.md).
 
 ## Services
 
 ```
-Browser ── workspaces.atom.splittingatom.io
+Browser ── foundry.atom.splittingatom.io
    │            │
    │      Next.js portal (apps/workspaces, deployment: workspaces-app)
    │            │  same-origin /bff
@@ -84,7 +84,7 @@ Connect opens `/instances/{id}/open` in its own tab: the runtime UI in an
 iframe under a git-status bar. A shared Traefik Middleware
 (`catalyst/ws-embed-headers`, applied to every workspace Ingress by the
 provisioner) replaces the runtimes' frame-blocking headers with
-`frame-ancestors 'self' https://workspaces.atom.splittingatom.io` — only the
+`frame-ancestors 'self' https://foundry.atom.splittingatom.io` — only the
 portal may embed, clickjacking protection stays. Git data comes from compute
 `GET /instances/{id}/git` (owner-gated pod exec: branch, dirty count, commits
 ahead, last commit; `?files=true` adds the changed-file list) and commits go

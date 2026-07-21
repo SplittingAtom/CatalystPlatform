@@ -1,4 +1,4 @@
-# Catalyst Workspaces app (workspaces.atom.splittingatom.io).
+# Catalyst Foundry app (foundry.atom.splittingatom.io).
 # Separate Next.js app sharing packages/tokens + packages/ui; SSO via the
 # shared .atom.splittingatom.io session cookie. Talks to the BFF same-origin
 # under /bff (see ingress).

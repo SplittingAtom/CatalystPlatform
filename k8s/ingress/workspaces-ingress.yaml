@@ -1,4 +1,4 @@
-# workspaces.atom.splittingatom.io — the Workspaces app, with the BFF
+# foundry.atom.splittingatom.io — the Foundry app, with the BFF
 # served same-origin under /bff so the browser can reach it with the
 # shared-domain Catalyst session cookie (sent as a bearer by the app).
 apiVersion: traefik.io/v1alpha1
@@ -21,14 +21,14 @@ spec:
     - websecure
   routes:
     - kind: Rule
-      match: Host(`workspaces.atom.splittingatom.io`) && PathPrefix(`/bff`)
+      match: Host(`foundry.atom.splittingatom.io`) && PathPrefix(`/bff`)
       middlewares:
         - name: strip-bff-prefix
       services:
         - name: workspaces-bff
           port: 8000
     - kind: Rule
-      match: Host(`workspaces.atom.splittingatom.io`)
+      match: Host(`foundry.atom.splittingatom.io`)
       services:
         - name: workspaces-app
           port: 3000

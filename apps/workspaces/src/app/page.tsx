@@ -22,7 +22,7 @@ export default function LandingPage() {
           <div className="rounded-lg border bg-card p-8 text-center">
             <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
             <p className="text-sm text-muted-foreground mt-2">
-              Workspaces uses your Catalyst session. Sign in to the Data Lake, then return here.
+              Foundry uses your Catalyst session. Sign in to the Data Lake, then return here.
             </p>
             <a
               href={catalystLoginUrl()}

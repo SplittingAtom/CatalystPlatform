@@ -29,7 +29,7 @@ export function AppNav({ active, children, wide = false }:
         <a href="/" className="flex items-center gap-2 hover:opacity-80 transition-opacity px-2 py-1 rounded-md hover:bg-muted">
           <CatalystLogo className="h-6 w-6 text-primary" />
           <h1 className="text-xl font-semibold whitespace-nowrap">
-            Catalyst <span className="text-muted-foreground font-normal">Workspaces</span>
+            Catalyst <span className="text-muted-foreground font-normal">Foundry</span>
           </h1>
         </a>
         <nav className="text-muted-foreground inline-flex h-10 w-fit items-center justify-center gap-1 border-b border-border">

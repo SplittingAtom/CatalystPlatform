@@ -66,7 +66,7 @@ export default function InstanceOpenPage({ params }: { params: Promise<{ id: str
   const commit = async () => {
     setBusy(true);
     try {
-      const r = await commitInstance(id, message.trim() || "checkpoint from Catalyst Workspaces");
+      const r = await commitInstance(id, message.trim() || "checkpoint from Catalyst Foundry");
       if (r.committed) { toast.success(`Pushed ${r.commit_sha}`); setMessage(""); setFilesOpen(false); }
       else toast.toast("Nothing to commit — working tree clean");
       pollGit();

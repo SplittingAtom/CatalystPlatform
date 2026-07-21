@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Catalyst Compute Service",
-    description="Kubernetes-backed container provisioning for Catalyst Workspaces",
+    description="Kubernetes-backed container provisioning for Catalyst Foundry",
     version="0.1.0",
 )
 

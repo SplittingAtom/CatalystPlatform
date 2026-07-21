@@ -3,7 +3,7 @@ import { HOWTOS } from "@/lib/howto";
 /** Agent-facing index of the how-to guides, llms.txt style. */
 export function GET() {
   const lines = [
-    "# Catalyst Workspaces — how-to guides (raw markdown)",
+    "# Catalyst Foundry — how-to guides (raw markdown)",
     "#",
     "# One guide per line: slug<TAB>title. Fetch a guide at /docs/raw/{slug}",
     "",

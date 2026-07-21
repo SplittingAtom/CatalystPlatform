@@ -480,7 +480,7 @@ All data endpoints return JSON with columnar data:
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
-| [docs/workspaces/](docs/workspaces/README.md) | Catalyst Workspaces (standalone product): overview, getting started, developer guide for lake access |
+| [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |
 | [docs/event-hub.md](docs/event-hub.md) | Event Hub real-time event publishing (Valkey Streams) |

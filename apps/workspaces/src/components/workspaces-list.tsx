@@ -116,7 +116,7 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
     <div className="glow-hover rounded-lg border bg-card p-6">
       <div className="flex items-center gap-2 mb-1">
         <Boxes className="h-5 w-5 text-primary" />
-        <h3 className="text-lg font-semibold">Welcome to Catalyst Workspaces</h3>
+        <h3 className="text-lg font-semibold">Welcome to Catalyst Foundry</h3>
       </div>
       <p className="text-sm text-muted-foreground mb-4">
         Notebooks, agents, and apps on the Catalyst platform. Four steps to your first container:

@@ -9,7 +9,7 @@ const outfit = Outfit({ variable: "--font-outfit", subsets: ["latin"], weight: [
 const jetbrainsMono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Catalyst Workspaces",
+  title: "Catalyst Foundry",
   description: "Notebooks, agents, and applications on the Catalyst platform",
 };
 

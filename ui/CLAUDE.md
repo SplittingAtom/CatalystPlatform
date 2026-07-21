@@ -92,14 +92,14 @@ ui/src/
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ [Menu] │ Ingestion │ Query │ Workspaces │ │ Catalog │ Logs │ 💾 │ ● │ >_ │ ☀ │
+│ [Menu] │ Ingestion │ Query │ Foundry │ │ Catalog │ Logs │ 💾 │ ● │ >_ │ ☀ │
 │        └──────────────────────────────────┘ └────────────┘ └──┘└──┘└──┘ └──┘
 │                  Workload Bar                  System Bar   Storage API Term Theme
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Catalyst Logo**: Click to return to Home page
-- **Workload Bar**: Ingestion, Query, Workspaces
+- **Workload Bar**: Ingestion, Query, Foundry
 - **System Bar**: Catalog, Logs, Scheduler
 - **Storage**: Total storage across all buckets (clickable to view breakdown)
 - **API Status**: API connection (green=online, red=offline, yellow=checking)

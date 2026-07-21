@@ -32,7 +32,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
         import redis.asyncio as redis
         stream = redis.from_url(settings.valkey_url, decode_responses=True)
 
-    app = FastAPI(title="Catalyst Workspaces BFF", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Catalyst Foundry BFF", docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.forgejo = ForgejoClient(
         settings.forgejo_url, settings.forgejo_admin_token,

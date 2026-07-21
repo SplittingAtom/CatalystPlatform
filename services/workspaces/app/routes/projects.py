@@ -144,7 +144,7 @@ async def write_file(owner: str, repo: str, payload: FileWrite, request: Request
     sha = await forgejo.get_file_sha(owner, repo, payload.path, payload.branch, sudo)
     content_b64 = base64.b64encode(payload.content.encode("utf-8")).decode("ascii")
     message = payload.message or (
-        f"{'Update' if sha else 'Create'} {payload.path} via Catalyst Workspaces")
+        f"{'Update' if sha else 'Create'} {payload.path} via Catalyst Foundry")
     resp = await forgejo.put_file(
         owner, repo, payload.path, content_b64=content_b64, message=message,
         branch=payload.branch, sudo=sudo, sha=sha)

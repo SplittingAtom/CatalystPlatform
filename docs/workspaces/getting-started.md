@@ -1,11 +1,11 @@
-# Getting Started with Catalyst Workspaces
+# Getting Started with Catalyst Foundry
 
-Workspaces gives you a team space, git-backed projects, and one-click
+Foundry gives you a team space, git-backed projects, and one-click
 containers that open in your browser — with your Catalyst Data Lake
 credentials already wired in.
 
-**URL:** https://workspaces.atom.splittingatom.io — you sign in once on the
-Data Lake (https://catalyst.atom.splittingatom.io) and Workspaces reuses that
+**URL:** https://foundry.atom.splittingatom.io — you sign in once on the
+Data Lake (https://catalyst.atom.splittingatom.io) and Foundry reuses that
 session automatically.
 
 ## The four steps
@@ -73,7 +73,7 @@ credentials + starter snippets + a lake table browser).
   Settings; administrators also get **Workspaces Settings** — area shortcuts
   plus the idle-reclamation rules.
 - Short task guides live in-product at
-  https://workspaces.atom.splittingatom.io/docs.
+  https://foundry.atom.splittingatom.io/docs.
 
 ## Sample projects
 

@@ -2,7 +2,7 @@ import { BookOpen, Bot } from "lucide-react";
 import { AppNav } from "@/components/app-nav";
 import { HOWTOS } from "@/lib/howto";
 
-export const metadata = { title: "How-to guides — Catalyst Workspaces" };
+export const metadata = { title: "How-to guides — Catalyst Foundry" };
 
 export default function DocsIndexPage() {
   return (
@@ -11,7 +11,7 @@ export default function DocsIndexPage() {
         <BookOpen className="h-6 w-6 text-primary" /> How-to guides
       </h1>
       <p className="text-sm text-muted-foreground">
-        Short, task-oriented guides for working in Catalyst Workspaces. Deeper
+        Short, task-oriented guides for working in Catalyst Foundry. Deeper
         material lives in the platform docs (<code>docs/workspaces/</code> in the repo).
       </p>
       <div className="glow-hover rounded-lg border bg-card p-4">

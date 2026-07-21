@@ -228,7 +228,7 @@ async def commit_instance(instance_id: str,
         raise HTTPException(status_code=404, detail="instance not found")
     if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
         raise HTTPException(status_code=403, detail="not your instance")
-    message = str(body.get("message") or "checkpoint from Catalyst Workspaces")[:200]
+    message = str(body.get("message") or "checkpoint from Catalyst Foundry")[:200]
     email = getattr(user, "email", "") or "workspaces@catalyst.local"
     script = (
         "cd /home/workspace && "

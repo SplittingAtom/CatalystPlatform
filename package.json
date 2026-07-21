@@ -2,7 +2,7 @@
   "name": "catalyst-platform",
   "version": "0.1.0",
   "private": true,
-  "description": "Catalyst platform monorepo \u2014 Data Lake + Workspaces products (see ADR: Repo & Project Organization)",
+  "description": "Catalyst platform monorepo \u2014 Data Lake + Foundry products (see ADR: Repo & Project Organization)",
   "workspaces": [
     "apps/workspaces",
     "packages/tokens",
