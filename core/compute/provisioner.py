@@ -743,9 +743,13 @@ class WorkspaceProvisioner:
             status_message="Creating namespace and workload",
         )
         try:
-            labels = names.workspace_labels(
+            _org, _proj = _project_scope(cfg.project_clone_url)
+            labels = names.runtime_labels(
                 slug,
-                extra={"catalyst.io/workspace-id": str(workspace.id)},
+                runtime_id=str(workspace.id),
+                runtime_type=cfg.runtime_type,
+                workspace=_org,
+                project=(_proj.split("/", 1)[1] if _proj and "/" in _proj else _proj),
             )
 
             await self._k8s.ensure_namespace(namespace, labels=labels)
@@ -978,7 +982,16 @@ class WorkspaceProvisioner:
             token = self._mint_bootstrap_token()
 
         try:
-            labels = names.workspace_labels(workspace.slug)
+            _pref = workspace.project_ref or ""
+            _org = _pref.split("/", 1)[0] if _pref else None
+            _proj = _pref.split("/", 1)[1] if "/" in _pref else None
+            labels = names.runtime_labels(
+                workspace.slug,
+                runtime_id=str(workspace.id),
+                runtime_type=getattr(workspace.type, "value", workspace.type),
+                workspace=_org,
+                project=_proj,
+            )
             await self._k8s.ensure_namespace(workspace.namespace, labels=labels)
             try:
                 await self._k8s.copy_secret(

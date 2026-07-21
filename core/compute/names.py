@@ -93,9 +93,28 @@ def runtime_image(slug: str, registry: str, tag: str = "latest") -> str:
 # Labels applied to all workspace objects so we can list / query them easily.
 WORKSPACE_LABELS_APP = "catalyst-workspace"
 
+# Foundry Runtime identity labels (spec D21) — carried on pods/PVCs so the
+# metrics pipeline can attribute container series to workspace/project/runtime.
+# The legacy identity label is ``catalyst.io/workspace-slug``; the reconciler
+# tolerates both old and new during one upgrade cycle.
+RUNTIME_ID_LABEL = "catalyst.io/runtime-id"
+RUNTIME_TYPE_LABEL = "catalyst.io/runtime-type"
+WORKSPACE_LABEL = "catalyst.io/workspace"
+PROJECT_LABEL = "catalyst.io/project"
+
+
+def _label_value(v: str | None) -> str:
+    """Coerce an arbitrary string to a Kubernetes label value.
+
+    Label values must be <=63 chars and begin/end alphanumeric, with
+    ``-_.`` allowed between. Anything else is replaced with ``-``.
+    """
+    s = re.sub(r"[^A-Za-z0-9_.-]", "-", str(v or ""))[:63]
+    return s.strip("-_.")
+
 
 def workspace_labels(slug: str, extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Standard labels for objects belonging to a workspace."""
+    """Standard labels for objects belonging to a workspace (Runtime)."""
     labels = {
         "app.kubernetes.io/part-of": "catalyst",
         "app.kubernetes.io/component": "workspace",
@@ -106,3 +125,33 @@ def workspace_labels(slug: str, extra: dict[str, str] | None = None) -> dict[str
     if extra:
         labels.update(extra)
     return labels
+
+
+def runtime_labels(
+    slug: str,
+    *,
+    runtime_id: str,
+    runtime_type: str = "development",
+    workspace: str | None = None,
+    project: str | None = None,
+) -> dict[str, str]:
+    """Full label set for a Runtime's k8s objects, including the four metrics
+    identity labels. ``catalyst.io/workspace-id`` is kept one cycle for the
+    reconciler's mixed-label tolerance."""
+    extra = {
+        "catalyst.io/workspace-id": str(runtime_id),
+        RUNTIME_ID_LABEL: str(runtime_id),
+        RUNTIME_TYPE_LABEL: _label_value(runtime_type),
+    }
+    if workspace:
+        extra[WORKSPACE_LABEL] = _label_value(workspace)
+    if project:
+        extra[PROJECT_LABEL] = _label_value(project)
+    return workspace_labels(slug, extra=extra)
+
+
+def workspace_selector_labels(slug: str) -> dict[str, str]:
+    """Minimal, STABLE label set for the Deployment selector (immutable once
+    created). Keeps volatile identity labels out of the selector while the pod
+    template still carries the full set."""
+    return {"app": WORKSPACE_LABELS_APP, "catalyst.io/workspace-slug": slug}

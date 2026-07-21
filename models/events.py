@@ -41,6 +41,9 @@ class EventMetadata(BaseModel):
     module: str = "catalog"
     access_level_required: str = "reader"
     ttl_hours: int = 168
+    # True on deprecated dual-emit duplicates (e.g. legacy workspace.* events
+    # shadowing canonical compute.runtime.*). Consumers should ignore these.
+    deprecated: bool = False
 
 
 class EventEnvelope(BaseModel):

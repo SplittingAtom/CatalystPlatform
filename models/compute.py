@@ -392,6 +392,7 @@ class Workspace(BaseModel):
     ingress_host: Optional[str]
     workspace_url: Optional[str] = None
     ssh_nodeport: Optional[int]
+    project_ref: Optional[str] = None
     lake_key_id: Optional[UUID] = None
     model_key_id: Optional[UUID] = None
     locked: bool

@@ -33,6 +33,7 @@ def _build_envelope(
     subject_catalog: str = "",
     subject_namespace: str = "",
     data: Optional[dict[str, Any]] = None,
+    deprecated: bool = False,
 ) -> Any:
     """Build an EventEnvelope."""
     from models.events import Actor, ActorType, EventEnvelope, EventMetadata, Subject
@@ -49,7 +50,7 @@ def _build_envelope(
             namespace=subject_namespace,
         ),
         data=data or {},
-        metadata=EventMetadata(module=module),
+        metadata=EventMetadata(module=module, deprecated=deprecated),
     )
 
 
@@ -284,6 +285,50 @@ def publish_compute_event(
         data={"workspace_id": str(workspace_id), **(data or {})},
     )
     _safe_publish("events:compute", envelope)
+
+
+def publish_runtime_event(
+    verb: str,
+    workspace_slug: str,
+    workspace_id: str,
+    *,
+    runtime_type: str = "development",
+    legacy_event: Optional[str] = None,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish a canonical Foundry Runtime lifecycle event (spec D21).
+
+    Emits ``compute.runtime.<verb>`` on ``events:compute`` with ``runtime_type``
+    in the payload, then — for one release — dual-emits the legacy
+    ``workspace.*`` name (``legacy_event``) flagged ``deprecated: true`` in the
+    envelope metadata so internal consumers can migrate to the new names.
+
+    ``verb`` is one of created|started|hibernated|woken|deleted. Fail-safe.
+    """
+    rt = str(getattr(runtime_type, "value", runtime_type) or "development")
+    payload = {"workspace_id": str(workspace_id), "runtime_type": rt, **(data or {})}
+
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"compute.runtime.{verb}",
+        source="compute",
+        subject_type="runtime",
+        subject_identifier=workspace_slug,
+        user_id=user_id, user_email=user_email, module="compute",
+        data=payload,
+    ))
+
+    if legacy_event:
+        _safe_publish("events:compute", _build_envelope(
+            event_type=legacy_event,
+            source="compute",
+            subject_type="workspace",
+            subject_identifier=workspace_slug,
+            user_id=user_id, user_email=user_email, module="compute",
+            data=payload,
+            deprecated=True,
+        ))
 
 
 def publish_envvar_event(

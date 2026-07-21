@@ -45,7 +45,7 @@ _WORKSPACE_COLUMNS = """
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
-    w.model_key_id,
+    w.model_key_id, w.project_ref,
     w.annotations, w.locked,
     w.owner_id,
     w.created_at, w.updated_at, w.ready_at,
@@ -671,6 +671,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         workspace_url=(f"https://{row['ingress_host']}"
                        if row.get("ingress_host") else None),
         ssh_nodeport=row.get("ssh_nodeport"),
+        project_ref=row.get("project_ref"),
         lake_key_id=row.get("lake_key_id"),
         model_key_id=row.get("model_key_id"),
         locked=bool(row["locked"]),

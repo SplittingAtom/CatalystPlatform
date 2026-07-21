@@ -560,7 +560,12 @@ class K8sClient:
         retry each step independently).
         """
         app_name = names.workspace_app_name(spec.slug)
-        match_labels = labels or names.workspace_labels(spec.slug)
+        # Pod template + object metadata carry the FULL identity label set
+        # (runtime-id/type/workspace/project) for metrics attribution; the
+        # Deployment selector stays minimal + stable (it is immutable once
+        # created). k8s requires the selector to be a subset of template labels.
+        pod_labels = labels or names.workspace_labels(spec.slug)
+        selector_labels = names.workspace_selector_labels(spec.slug)
 
         # ---- Container ----
         env, env_from = build_env_sources(spec)
@@ -658,14 +663,14 @@ class K8sClient:
             metadata=k8s.V1ObjectMeta(
                 name=app_name,
                 namespace=namespace,
-                labels=match_labels,
+                labels=pod_labels,
                 annotations=annotations or {},
             ),
             spec=k8s.V1DeploymentSpec(
                 replicas=1,
-                selector=k8s.V1LabelSelector(match_labels=match_labels),
+                selector=k8s.V1LabelSelector(match_labels=selector_labels),
                 template=k8s.V1PodTemplateSpec(
-                    metadata=k8s.V1ObjectMeta(labels=match_labels),
+                    metadata=k8s.V1ObjectMeta(labels=pod_labels),
                     spec=k8s.V1PodSpec(
                         containers=[container],
                         init_containers=init_containers or None,
@@ -690,12 +695,15 @@ class K8sClient:
         )
 
         # ---- Services ----
+        # Service selectors use the stable minimal label set (same as the
+        # Deployment selector) so they keep matching pods regardless of the
+        # extra identity labels; metadata labels carry the full set.
         http_service = k8s.V1Service(
             metadata=k8s.V1ObjectMeta(
-                name=app_name, namespace=namespace, labels=match_labels
+                name=app_name, namespace=namespace, labels=pod_labels
             ),
             spec=k8s.V1ServiceSpec(
-                selector=match_labels,
+                selector=selector_labels,
                 ports=[
                     k8s.V1ServicePort(
                         port=80, target_port=spec.runtime_app_port, protocol="TCP",
@@ -708,11 +716,11 @@ class K8sClient:
             metadata=k8s.V1ObjectMeta(
                 name=names.workspace_ssh_service_name(spec.slug),
                 namespace=namespace,
-                labels=match_labels,
+                labels=pod_labels,
             ),
             spec=k8s.V1ServiceSpec(
                 type="NodePort",
-                selector=match_labels,
+                selector=selector_labels,
                 ports=[k8s.V1ServicePort(port=22, target_port=22, protocol="TCP", name="ssh")],
             ),
         )
@@ -723,7 +731,7 @@ class K8sClient:
             metadata=k8s.V1ObjectMeta(
                 name=app_name,
                 namespace=namespace,
-                labels=match_labels,
+                labels=pod_labels,
                 annotations={
                     "traefik.ingress.kubernetes.io/router.entrypoints":
                         self._settings.traefik_entrypoint,

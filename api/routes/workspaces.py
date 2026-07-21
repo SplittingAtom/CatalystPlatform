@@ -26,7 +26,7 @@ from api.middleware.auth import get_current_user
 from config.settings import get_app_db_uri
 from core.compute.config import get_compute_settings
 from core.compute.k8s_client import get_k8s_client
-from core.event_publishers import publish_compute_event
+from core.event_publishers import publish_runtime_event
 from core.compute.metrics import (
     observe_workspace_counts,
     record_action,
@@ -518,8 +518,9 @@ async def create_workspace(
         raise HTTPException(status_code=500, detail=f"Provisioning failed: {e}") from e
 
     record_action("create", success=True)
-    publish_compute_event(
-        "workspace.created", workspace.slug, workspace.id,
+    publish_runtime_event(
+        "created", workspace.slug, workspace.id,
+        runtime_type=workspace.type, legacy_event="workspace.created",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
         data={"runtime_id": str(workspace.runtime_id)},
     )
@@ -698,8 +699,9 @@ async def start_workspace(
         logger.exception("start_workspace failed")
         raise HTTPException(status_code=500, detail=f"Start failed: {e}") from e
     record_action("start", success=True)
-    publish_compute_event(
-        "workspace.started", refreshed.slug, refreshed.id,
+    publish_runtime_event(
+        "woken", refreshed.slug, refreshed.id,
+        runtime_type=refreshed.type, legacy_event="workspace.started",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
     )
     return _hydrate_workspace_effective(user, refreshed)
@@ -726,8 +728,9 @@ async def stop_workspace(
         logger.exception("stop_workspace failed")
         raise HTTPException(status_code=500, detail=f"Stop failed: {e}") from e
     record_action("stop", success=True)
-    publish_compute_event(
-        "workspace.stopped", workspace.slug, workspace.id,
+    publish_runtime_event(
+        "hibernated", workspace.slug, workspace.id,
+        runtime_type=workspace.type, legacy_event="workspace.stopped",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
     )
     refreshed = get_repository().get_workspace(workspace_id)
@@ -756,8 +759,9 @@ async def delete_workspace(
         logger.exception("delete_workspace failed")
         raise HTTPException(status_code=500, detail=f"Delete failed: {e}") from e
     record_action("delete", success=True)
-    publish_compute_event(
-        "workspace.deleted", workspace.slug, workspace.id,
+    publish_runtime_event(
+        "deleted", workspace.slug, workspace.id,
+        runtime_type=workspace.type, legacy_event="workspace.deleted",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
     )
 

@@ -119,9 +119,11 @@ async def reconcile_once(
                         terminated_at_now=True,
                     )
                     stats["marked_terminated"] += 1
-                    from core.event_publishers import publish_compute_event
-                    publish_compute_event(
-                        "workspace.terminated", ws.slug, ws.id,
+                    from core.event_publishers import publish_runtime_event
+                    publish_runtime_event(
+                        "deleted", ws.slug, ws.id,
+                        runtime_type=getattr(ws, "type", "development"),
+                        legacy_event="workspace.terminated",
                         data={"reason": "namespace missing"},
                     )
                 except Exception as e:
@@ -179,9 +181,11 @@ async def reconcile_once(
                     await provisioner.stop_workspace(refreshed.id, refreshed.owner_id)
                     stats["hibernated"] = stats.get("hibernated", 0) + 1
                     logger.info("auto-hibernated idle instance %s", refreshed.slug)
-                    from core.event_publishers import publish_compute_event
-                    publish_compute_event(
-                        "workspace.hibernated", refreshed.slug, refreshed.id,
+                    from core.event_publishers import publish_runtime_event
+                    publish_runtime_event(
+                        "hibernated", refreshed.slug, refreshed.id,
+                        runtime_type=getattr(refreshed, "type", "development"),
+                        legacy_event="workspace.hibernated",
                         data={"reason": "idle", "idle_seconds": idle_seconds},
                     )
             except Exception as e:
@@ -204,9 +208,11 @@ async def reconcile_once(
                     stats["reaped"] = stats.get("reaped", 0) + 1
                     logger.info("auto-deleted long-hibernated instance %s "
                                 "(stopped since %s)", refreshed.slug, stopped_at)
-                    from core.event_publishers import publish_compute_event
-                    publish_compute_event(
-                        "workspace.terminated", refreshed.slug, refreshed.id,
+                    from core.event_publishers import publish_runtime_event
+                    publish_runtime_event(
+                        "deleted", refreshed.slug, refreshed.id,
+                        runtime_type=getattr(refreshed, "type", "development"),
+                        legacy_event="workspace.terminated",
                         data={"reason": "reaper", "stopped_at": str(stopped_at)},
                     )
             except Exception as e:
