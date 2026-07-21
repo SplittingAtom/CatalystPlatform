@@ -1,0 +1,329 @@
+"""Canonical Foundry Runtime API surface — ``/runtimes``.
+
+A provisioned compute instance is a **Foundry Runtime** (spec 1f94d8b3 D21).
+This module is the single canonical surface the BFF + portal call for the
+Runtime lifecycle and reads. It supersedes two legacy paths, both kept mounted
+as deprecated aliases (emitting a ``Deprecation`` header) for one minor release:
+
+  * ``/instances``  — the native read routes (list / metrics / commit / git),
+    re-exposed here verbatim by the alias router below.
+  * ``/workspaces`` — the lifecycle routes in ``api/routes/workspaces.py``;
+    the canonical verbs here delegate to those same handler functions so there
+    is exactly one implementation of create / start / stop / delete.
+
+Nouns that are NOT the instance (Container definitions, Packages, Storage,
+Capacity) stay in ``native.py`` unchanged.
+"""
+
+import logging
+import shlex
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
+
+from api.middleware.auth import get_current_user
+from api.routes import workspaces as ws_routes
+from api.routes.workspaces import get_repository, require_workspaces_enabled
+from models.auth import CurrentUser
+from models.compute import WorkspaceCreate
+
+logger = logging.getLogger(__name__)
+
+# Canonical surface.
+router = APIRouter(prefix="/runtimes", tags=["runtimes"])
+
+
+def _deprecation(response: Response) -> None:
+    """Stamp the one-release deprecation notice on legacy-alias responses."""
+    response.headers["Deprecation"] = "true"
+    response.headers["Link"] = '</runtimes>; rel="successor-version"'
+
+
+# Deprecated alias for the old native reads: identical bodies + Deprecation hdr.
+alias_router = APIRouter(prefix="/instances", tags=["runtimes-deprecated"],
+                         dependencies=[Depends(_deprecation)])
+
+
+# ── Reads (canonical; also re-exposed on the /instances alias) ──────────────
+
+async def _list_runtimes(all: bool, user: CurrentUser):
+    """Runtimes visible to the caller.
+
+    With ``all=true`` every user's Runtimes are returned (with owner labels)
+    so shared-project members get visibility; lifecycle routes still enforce
+    per-Runtime ownership, and the portal checks project access first.
+    """
+    workspaces = get_repository().list_workspaces_for_user(
+        user.id,
+        is_super_admin=all or getattr(user, "is_super_admin", False),
+        include_terminated=False,
+    )
+    return [
+        {
+            "id": str(w.id), "slug": w.slug, "name": w.name, "status": w.status,
+            "type": getattr(w.type, "value", w.type),
+            "container_id": str(w.runtime_id), "container": w.runtime_name,
+            "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
+            "storage_gb": int(w.storage_gb), "namespace": w.namespace,
+            "created_at": w.created_at.isoformat() if w.created_at else None,
+            "owner_id": str(w.owner_id),
+            "owner_name": w.owner_name,
+            "mine": w.owner_id == user.id,
+            "package": w.package_name,
+            "status_message": w.status_message,
+        }
+        for w in workspaces
+    ]
+
+
+async def _runtime_metrics(runtime_id: str, user: CurrentUser):
+    """Instantaneous CPU (millicores) + memory (MiB) for one Runtime, from
+    metrics-server. The portal accumulates a rolling sparkline client-side."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = get_repository().get_workspace(UUID(runtime_id))
+    if ws is None:
+        return {"cpu_millicores": 0.0, "memory_mib": 0.0}
+    metrics = await get_k8s_client().workspace_pod_metrics(ws.namespace)
+    usage = metrics.get(ws.slug) or {}
+    return {
+        "cpu_millicores": usage.get("cpu_millicores", 0.0),
+        "memory_mib": usage.get("memory_mib", 0.0),
+        "cpus": float(ws.cpus),
+        "memory_mb": int(ws.memory_mb),
+    }
+
+
+async def _commit_runtime(runtime_id: str, body: dict, user: CurrentUser):
+    """Commit & push the project files inside a RUNNING Runtime back to its
+    repo (rescues uncommitted work). Owner only."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = get_repository().get_workspace(UUID(runtime_id))
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    message = str(body.get("message") or "checkpoint from Catalyst Foundry")[:200]
+    email = getattr(user, "email", "") or "workspaces@catalyst.local"
+    script = (
+        "cd /home/workspace && "
+        "git config --global --add safe.directory /home/workspace && "
+        "git config user.email " + shlex.quote(email) + " && "
+        "git config user.name " + shlex.quote(email.split("@")[0]) + " && "
+        "git add -A && "
+        "if git diff --cached --quiet; then echo NOTHING_TO_COMMIT; else "
+        "git commit -q -m " + shlex.quote(message) + " && git push -q origin HEAD && "
+        "echo COMMITTED:$(git rev-parse --short HEAD); fi"
+    )
+    try:
+        out = await get_k8s_client().exec_in_workspace(
+            ws.namespace, ws.slug, ["sh", "-c", script])
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    out = (out or "").strip()
+    if "NOTHING_TO_COMMIT" in out:
+        return {"committed": False, "detail": "nothing to commit"}
+    if "COMMITTED:" in out:
+        sha = out.rsplit("COMMITTED:", 1)[1].strip().splitlines()[0]
+        return {"committed": True, "commit_sha": sha}
+    raise HTTPException(status_code=502, detail=f"git failed: {out[-300:]}")
+
+
+async def _runtime_git_status(runtime_id: str, files: bool, user: CurrentUser):
+    """Git status of the Runtime working tree (branch, dirty count, ahead,
+    last commit) — plus the changed-file list when ``files=true``."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = get_repository().get_workspace(UUID(runtime_id))
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    script = (
+        "cd /home/workspace 2>/dev/null && "
+        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
+        "if [ ! -d .git ]; then echo NOGIT; exit 0; fi; "
+        "echo BRANCH:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
+        "echo DIRTY:$(git status --porcelain 2>/dev/null | wc -l); "
+        "echo AHEAD:$(git rev-list --count @{u}..HEAD 2>/dev/null || echo 0); "
+        "echo LAST:$(git log -1 --format='%h|%s|%cr' 2>/dev/null)"
+    )
+    if files:
+        script += "; echo FILES; git status --porcelain 2>/dev/null | head -200"
+    try:
+        out = await get_k8s_client().exec_in_workspace(
+            ws.namespace, ws.slug, ["sh", "-c", script])
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    result: dict = {"branch": "", "dirty": 0, "ahead": 0,
+                    "last_sha": "", "last_message": "", "last_when": "",
+                    "repo": ws.name}
+    if "NOGIT" in (out or ""):
+        raise HTTPException(status_code=404, detail="no git repo in this runtime")
+    lines = (out or "").splitlines()
+    in_files = False
+    file_rows: list[dict] = []
+    for line in lines:
+        if line.strip() == "FILES":
+            in_files = True
+            continue
+        if in_files:
+            if len(line) > 3:
+                file_rows.append({"status": line[:2].strip() or "??",
+                                  "path": line[3:].strip()})
+            continue
+        line = line.strip()
+        if line.startswith("BRANCH:"):
+            result["branch"] = line[7:].strip()
+        elif line.startswith("DIRTY:"):
+            result["dirty"] = int(line[6:].strip() or 0)
+        elif line.startswith("AHEAD:"):
+            result["ahead"] = int(line[6:].strip() or 0)
+        elif line.startswith("LAST:"):
+            parts = line[5:].split("|", 2)
+            if len(parts) == 3:
+                result["last_sha"], result["last_message"], result["last_when"] = parts
+    if files:
+        result["files"] = file_rows
+    return result
+
+
+# ── Canonical route table ───────────────────────────────────────────────────
+
+@router.get("")
+async def list_runtimes(all: bool = False,
+                        user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    return await _list_runtimes(all, user)
+
+
+@router.post("", status_code=201)
+async def create_runtime(payload: WorkspaceCreate,
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    """Provision a new Runtime. ``type`` is REQUIRED on the canonical route
+    (the legacy /workspaces path defaults it to development)."""
+    if payload.type is None:
+        raise HTTPException(
+            status_code=422,
+            detail="'type' is required (development in v1; application/agent reserved).",
+        )
+    return await ws_routes.create_workspace(payload, user, None)
+
+
+@router.get("/{runtime_id}")
+async def get_runtime(runtime_id: UUID,
+                      user: CurrentUser = Depends(get_current_user),
+                      _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.get_workspace(runtime_id, user, None)
+
+
+@router.post("/{runtime_id}/start")
+async def start_runtime(runtime_id: UUID,
+                        user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.start_workspace(runtime_id, user, None)
+
+
+@router.post("/{runtime_id}/stop")
+async def stop_runtime(runtime_id: UUID,
+                       user: CurrentUser = Depends(get_current_user),
+                       _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.stop_workspace(runtime_id, user, None)
+
+
+@router.post("/{runtime_id}/hibernate")
+async def hibernate_runtime(runtime_id: UUID,
+                            user: CurrentUser = Depends(get_current_user),
+                            _: None = Depends(require_workspaces_enabled)):
+    """Hibernate (= stop, PV retained) a Runtime. Valid for development and
+    (future) agent Runtimes; Applications cannot hibernate → 409 (D21)."""
+    ws = get_repository().get_workspace(runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if getattr(ws.type, "value", ws.type) == "application":
+        raise HTTPException(
+            status_code=409,
+            detail="Application Runtimes cannot be hibernated.",
+        )
+    return await ws_routes.stop_workspace(runtime_id, user, None)
+
+
+@router.delete("/{runtime_id}", status_code=204)
+async def delete_runtime(runtime_id: UUID,
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.delete_workspace(runtime_id, user, None)
+
+
+@router.get("/{runtime_id}/logs")
+async def runtime_logs(runtime_id: UUID, tail: int = 200,
+                       user: CurrentUser = Depends(get_current_user),
+                       _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.get_workspace_logs(runtime_id, tail, user, None)
+
+
+@router.get("/{runtime_id}/open-url")
+async def runtime_open_url(runtime_id: UUID,
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.workspace_open_url(runtime_id, user, None)
+
+
+@router.get("/{runtime_id}/injected-env")
+async def runtime_injected_env(runtime_id: UUID,
+                               user: CurrentUser = Depends(get_current_user),
+                               _: None = Depends(require_workspaces_enabled)):
+    return await ws_routes.get_workspace_injected_env(runtime_id, user, None)
+
+
+@router.get("/{runtime_id}/metrics")
+async def runtime_metrics(runtime_id: str,
+                          user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    return await _runtime_metrics(runtime_id, user)
+
+
+@router.post("/{runtime_id}/commit")
+async def commit_runtime(runtime_id: str, body: dict = Body(default={}),
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    return await _commit_runtime(runtime_id, body, user)
+
+
+@router.get("/{runtime_id}/git")
+async def runtime_git(runtime_id: str, files: bool = False,
+                      user: CurrentUser = Depends(get_current_user),
+                      _: None = Depends(require_workspaces_enabled)):
+    return await _runtime_git_status(runtime_id, files, user)
+
+
+# ── Deprecated /instances alias (native reads only; Deprecation header) ─────
+
+@alias_router.get("")
+async def alias_list(all: bool = False,
+                     user: CurrentUser = Depends(get_current_user),
+                     _: None = Depends(require_workspaces_enabled)):
+    return await _list_runtimes(all, user)
+
+
+@alias_router.get("/{runtime_id}/metrics")
+async def alias_metrics(runtime_id: str,
+                        user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    return await _runtime_metrics(runtime_id, user)
+
+
+@alias_router.post("/{runtime_id}/commit")
+async def alias_commit(runtime_id: str, body: dict = Body(default={}),
+                       user: CurrentUser = Depends(get_current_user),
+                       _: None = Depends(require_workspaces_enabled)):
+    return await _commit_runtime(runtime_id, body, user)
+
+
+@alias_router.get("/{runtime_id}/git")
+async def alias_git(runtime_id: str, files: bool = False,
+                    user: CurrentUser = Depends(get_current_user),
+                    _: None = Depends(require_workspaces_enabled)):
+    return await _runtime_git_status(runtime_id, files, user)

@@ -405,6 +405,12 @@ class Workspace(BaseModel):
     init_progress: Optional[InitProgress] = None
     metrics: Optional[WorkspaceMetrics] = None
 
+    # Health placeholders on Runtime reads (D21). Populated by the metrics
+    # subsystem in Phase 2; ``health`` is a coarse dot (ok/degraded/unknown),
+    # ``restart_count`` mirrors the pod restart counter.
+    health: Optional[str] = None
+    restart_count: int = 0
+
     created_at: datetime
     updated_at: datetime
     ready_at: Optional[datetime]

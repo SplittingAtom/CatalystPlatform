@@ -1,17 +1,16 @@
-"""Native compute-service API surface, per the Workspaces terminology:
+"""Native compute-service API surface for the non-Runtime nouns:
 
-    Container (definition) · running container (instance) · Packages ·
-    Storage (volumes) · Capacity (landing-page cluster tiles)
+    Container (definition) · Packages · Storage (volumes) ·
+    Capacity (landing-page cluster tiles)
 
-Read-only v1 scaffold delegating to the shared compute repositories; the
-legacy /compute/* + /workspaces/* routes remain the mutation surface during
-the deprecation window. /capacity is CLUSTER-wide (visible to all
-authenticated users), unlike the quota-scoped /workspaces/dashboard.
+The Foundry **Runtime** surface (the provisioned instance) lives in
+``services/compute/runtimes.py`` (canonical ``/runtimes`` + deprecated
+``/instances`` alias). /capacity is CLUSTER-wide (visible to all authenticated
+users), unlike the quota-scoped /workspaces/dashboard.
 """
 
 import asyncio
 import logging
-import shlex
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -70,62 +69,6 @@ async def capacity(
             "count": len(all_workspaces),
             "provisioned_gib": round(sum(float(w.storage_gb or 0) for w in all_workspaces), 1),
         },
-    }
-
-
-@router.get("/instances")
-async def list_instances(
-    all: bool = False,
-    user: CurrentUser = Depends(get_current_user),
-    _: None = Depends(require_workspaces_enabled),
-):
-    """Running containers (instances) visible to the caller.
-
-    With ``all=true`` every user's instances are returned (with owner labels)
-    so shared-project members get visibility; lifecycle routes still enforce
-    per-instance ownership, and the portal checks project access first.
-    """
-    workspaces = get_repository().list_workspaces_for_user(
-        user.id,
-        is_super_admin=all or getattr(user, "is_super_admin", False),
-        include_terminated=False,
-    )
-    return [
-        {
-            "id": str(w.id), "slug": w.slug, "name": w.name, "status": w.status,
-            "container_id": str(w.runtime_id), "container": w.runtime_name,
-            "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
-            "storage_gb": int(w.storage_gb), "namespace": w.namespace,
-            "created_at": w.created_at.isoformat() if w.created_at else None,
-            "owner_id": str(w.owner_id),
-            "owner_name": w.owner_name,
-            "mine": w.owner_id == user.id,
-            "package": w.package_name,
-            "status_message": w.status_message,
-        }
-        for w in workspaces
-    ]
-
-
-@router.get("/instances/{instance_id}/metrics")
-async def instance_metrics(instance_id: str,
-                           user: CurrentUser = Depends(get_current_user),
-                           _: None = Depends(require_workspaces_enabled)):
-    """Instantaneous CPU (millicores) + memory (MiB) for one instance, from
-    metrics-server. The portal accumulates a rolling sparkline client-side."""
-    from uuid import UUID
-    from core.compute.k8s_client import get_k8s_client
-
-    ws = get_repository().get_workspace(UUID(instance_id))
-    if ws is None:
-        return {"cpu_millicores": 0.0, "memory_mib": 0.0}
-    metrics = await get_k8s_client().workspace_pod_metrics(ws.namespace)
-    usage = metrics.get(ws.slug) or {}
-    return {
-        "cpu_millicores": usage.get("cpu_millicores", 0.0),
-        "memory_mib": usage.get("memory_mib", 0.0),
-        "cpus": float(ws.cpus),
-        "memory_mb": int(ws.memory_mb),
     }
 
 
@@ -212,117 +155,6 @@ async def delete_volume(namespace: str,
                             detail="volume is attached to a live instance")
     await get_k8s_client().delete_namespace(namespace)
     logger.info("volume namespace %s deleted by %s", namespace, user.id)
-
-
-@router.post("/instances/{instance_id}/commit")
-async def commit_instance(instance_id: str,
-                          body: dict = Body(default={}),
-                          user: CurrentUser = Depends(get_current_user),
-                          _: None = Depends(require_workspaces_enabled)):
-    """Commit & push the project files inside a RUNNING container back to
-    its repo (rescues uncommitted work). Owner only; the clone remote
-    already embeds the instance's managed token."""
-    from uuid import UUID
-
-    from core.compute.k8s_client import get_k8s_client
-
-    ws = get_repository().get_workspace(UUID(instance_id))
-    if ws is None:
-        raise HTTPException(status_code=404, detail="instance not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your instance")
-    message = str(body.get("message") or "checkpoint from Catalyst Foundry")[:200]
-    email = getattr(user, "email", "") or "workspaces@catalyst.local"
-    script = (
-        "cd /home/workspace && "
-        # exec may run as root while the repo is owned by uid 1000
-        "git config --global --add safe.directory /home/workspace && "
-        "git config user.email " + shlex.quote(email) + " && "
-        "git config user.name " + shlex.quote(email.split("@")[0]) + " && "
-        "git add -A && "
-        "if git diff --cached --quiet; then echo NOTHING_TO_COMMIT; else "
-        "git commit -q -m " + shlex.quote(message) + " && git push -q origin HEAD && "
-        "echo COMMITTED:$(git rev-parse --short HEAD); fi"
-    )
-    try:
-        out = await get_k8s_client().exec_in_workspace(
-            ws.namespace, ws.slug, ["sh", "-c", script])
-    except RuntimeError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    out = (out or "").strip()
-    if "NOTHING_TO_COMMIT" in out:
-        return {"committed": False, "detail": "nothing to commit"}
-    if "COMMITTED:" in out:
-        sha = out.rsplit("COMMITTED:", 1)[1].strip().splitlines()[0]
-        return {"committed": True, "commit_sha": sha}
-    raise HTTPException(status_code=502, detail=f"git failed: {out[-300:]}")
-
-
-@router.get("/instances/{instance_id}/git")
-async def instance_git_status(instance_id: str,
-                              files: bool = False,
-                              user: CurrentUser = Depends(get_current_user),
-                              _: None = Depends(require_workspaces_enabled)):
-    """Git status of the container working tree, for the wrapper-page bar
-    and instance-row badges: branch, dirty file count, commits ahead of
-    upstream, last commit — plus the changed-file list when ``files=true``."""
-    from uuid import UUID
-
-    from core.compute.k8s_client import get_k8s_client
-
-    ws = get_repository().get_workspace(UUID(instance_id))
-    if ws is None:
-        raise HTTPException(status_code=404, detail="instance not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your instance")
-    script = (
-        "cd /home/workspace 2>/dev/null && "
-        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
-        "if [ ! -d .git ]; then echo NOGIT; exit 0; fi; "
-        "echo BRANCH:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
-        "echo DIRTY:$(git status --porcelain 2>/dev/null | wc -l); "
-        "echo AHEAD:$(git rev-list --count @{u}..HEAD 2>/dev/null || echo 0); "
-        "echo LAST:$(git log -1 --format='%h|%s|%cr' 2>/dev/null)"
-    )
-    if files:
-        script += "; echo FILES; git status --porcelain 2>/dev/null | head -200"
-    try:
-        out = await get_k8s_client().exec_in_workspace(
-            ws.namespace, ws.slug, ["sh", "-c", script])
-    except RuntimeError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    result: dict = {"branch": "", "dirty": 0, "ahead": 0,
-                    "last_sha": "", "last_message": "", "last_when": "",
-                    "repo": ws.name}
-    if "NOGIT" in (out or ""):
-        raise HTTPException(status_code=404, detail="no git repo in this container")
-    lines = (out or "").splitlines()
-    in_files = False
-    file_rows: list[dict] = []
-    for line in lines:
-        if line.strip() == "FILES":
-            in_files = True
-            continue
-        if in_files:
-            # porcelain: XY <path> (XY = staged/unstaged codes)
-            if len(line) > 3:
-                file_rows.append({"status": line[:2].strip() or "??",
-                                  "path": line[3:].strip()})
-            continue
-        line = line.strip()
-        if line.startswith("BRANCH:"):
-            result["branch"] = line[7:].strip()
-        elif line.startswith("DIRTY:"):
-            result["dirty"] = int(line[6:].strip() or 0)
-        elif line.startswith("AHEAD:"):
-            result["ahead"] = int(line[6:].strip() or 0)
-        elif line.startswith("LAST:"):
-            parts = line[5:].split("|", 2)
-            if len(parts) == 3:
-                result["last_sha"], result["last_message"], result["last_when"] = parts
-    if files:
-        result["files"] = file_rows
-    return result
 
 
 @router.get("/volumes/longhorn")

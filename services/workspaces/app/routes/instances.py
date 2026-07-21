@@ -1,13 +1,13 @@
-"""Project-scoped compute instances for the Project page.
+"""Project-scoped Foundry Runtimes for the Project page.
 
 Bridges the Workspaces portal to the compute service (services/compute):
-provision / list / hibernate / resume / delete running containers and get
-their connect URLs. The user's Catalyst JWT is forwarded so the compute
-service enforces the same identity + quota + per-user lake credentials.
+provision / list / hibernate / resume / delete Runtimes and get their connect
+URLs. The user's Catalyst JWT is forwarded so the compute service enforces the
+same identity + quota + per-user lake credentials.
 
-Instances are associated with a Project by a name convention
+Runtimes are associated with a Project by a name convention
 (``<owner>--<repo>--<label>``) until the compute schema carries an explicit
-project_id; the panel filters the user's instances by that prefix.
+project_id; the panel filters the user's Runtimes by that prefix.
 """
 
 import os
@@ -44,14 +44,13 @@ async def _compute(request: Request, method: str, path: str, **kwargs):
 @router.delete("", status_code=204)
 async def delete_project(owner: str, repo: str, request: Request,
                          user: CatalystUser = Depends(require_user)):
-    """Delete a Project (repo) and tear down its running instances."""
-    # Tear down instances tagged to this project first.
-    listed = await _compute(request, "GET", "/instances")
+    """Delete a Project (repo) and tear down its Runtimes."""
+    listed = await _compute(request, "GET", "/runtimes")
     if listed.status_code == 200:
         tag = _project_tag(owner, repo)
-        for inst in listed.json():
-            if str(inst.get("name", "")).startswith(tag):
-                await _compute(request, "DELETE", f"/workspaces/{inst['id']}")
+        for rt in listed.json():
+            if str(rt.get("name", "")).startswith(tag):
+                await _compute(request, "DELETE", f"/runtimes/{rt['id']}")
     resp = await request.app.state.forgejo.delete_repo(owner, repo, user.forgejo_username)
     if resp.status_code == 403:
         raise HTTPException(status_code=403, detail="you lack admin on this project")
@@ -75,26 +74,26 @@ async def rename_project(owner: str, repo: str, payload: ProjectRename, request:
     return {"name": payload.name}
 
 
-@router.get("/instances")
-async def list_instances(owner: str, repo: str, request: Request,
-                         user: CatalystUser = Depends(require_user)):
-    """Running containers for this Project — ALL members' instances (shared
-    visibility), each labeled with its owner and a `mine` flag. Reaching this
-    route already required project read access; lifecycle actions stay
-    owner-only in compute."""
-    resp = await _compute(request, "GET", "/instances?all=true")
+@router.get("/runtimes")
+async def list_runtimes(owner: str, repo: str, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    """Runtimes for this Project — ALL members' Runtimes (shared visibility),
+    each labeled with its owner and a `mine` flag. Reaching this route already
+    required project read access; lifecycle actions stay owner-only in compute.
+    """
+    resp = await _compute(request, "GET", "/runtimes?all=true")
     if resp.status_code != 200:
-        raise HTTPException(status_code=resp.status_code, detail="cannot list instances")
+        raise HTTPException(status_code=resp.status_code, detail="cannot list runtimes")
     tag = _project_tag(owner, repo)
     return [i for i in resp.json() if str(i.get("name", "")).startswith(tag)]
 
 
-@router.post("/instances", status_code=201)
-async def provision_instance(owner: str, repo: str, request: Request,
-                             user: CatalystUser = Depends(require_user)):
-    """Provision a container for this Project. Body: {container_id, label?,
-    cpus?, memory_mb?, storage_gb?}. The Project repo clone URL is passed so
-    the container can clone it at spin-up."""
+@router.post("/runtimes", status_code=201)
+async def provision_runtime(owner: str, repo: str, request: Request,
+                            user: CatalystUser = Depends(require_user)):
+    """Provision a Runtime for this Project. Body: {container_id, type?, label?,
+    cpus?, memory_mb?, storage_gb?}. The Project repo clone URL is passed so the
+    Runtime can clone it at spin-up. ``type`` defaults to development in v1."""
     body = await request.json()
     container_id = body.get("container_id")
     if not container_id:
@@ -102,7 +101,7 @@ async def provision_instance(owner: str, repo: str, request: Request,
     label = re.sub(r"[^a-z0-9-]+", "-", str(body.get("label", "dev")).lower()).strip("-") or "dev"
     name = f"{_project_tag(owner, repo)}--{label}"
     clone_url = f"https://git.atom.splittingatom.io/{owner}/{repo}.git"
-    # Mint a managed per-user Forgejo token so the container can clone the
+    # Mint a managed per-user Forgejo token so the Runtime can clone the
     # (possibly private) Project repo at spin-up as the user.
     git_token = ""
     try:
@@ -113,6 +112,7 @@ async def provision_instance(owner: str, repo: str, request: Request,
         git_token = ""
     payload = {
         "name": name,
+        "type": body.get("type") or "development",
         "runtime_id": container_id,
         "package_id": body.get("package_id"),
         "cpus": body.get("cpus"),
@@ -122,85 +122,85 @@ async def provision_instance(owner: str, repo: str, request: Request,
         "project_git_token": git_token or None,
     }
     payload = {k: v for k, v in payload.items() if v is not None}
-    resp = await _compute(request, "POST", "/workspaces", json=payload)
+    resp = await _compute(request, "POST", "/runtimes", json=payload)
     if resp.status_code not in (200, 201):
         raise HTTPException(status_code=resp.status_code,
                             detail=_detail(resp, "provision failed"))
     return resp.json()
 
 
-@router.post("/instances/{instance_id}/hibernate")
-async def hibernate_instance(owner: str, repo: str, instance_id: str, request: Request,
-                             user: CatalystUser = Depends(require_user)):
-    resp = await _compute(request, "POST", f"/workspaces/{instance_id}/stop")
+@router.post("/runtimes/{runtime_id}/hibernate")
+async def hibernate_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                            user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/hibernate")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "hibernate failed"))
     return resp.json()
 
 
-@router.post("/instances/{instance_id}/resume")
-async def resume_instance(owner: str, repo: str, instance_id: str, request: Request,
-                          user: CatalystUser = Depends(require_user)):
-    resp = await _compute(request, "POST", f"/workspaces/{instance_id}/start")
+@router.post("/runtimes/{runtime_id}/resume")
+async def resume_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/start")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "resume failed"))
     return resp.json()
 
 
-@router.delete("/instances/{instance_id}", status_code=204)
-async def delete_instance(owner: str, repo: str, instance_id: str, request: Request,
-                          user: CatalystUser = Depends(require_user)):
-    resp = await _compute(request, "DELETE", f"/workspaces/{instance_id}")
+@router.delete("/runtimes/{runtime_id}", status_code=204)
+async def delete_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "DELETE", f"/runtimes/{runtime_id}")
     if resp.status_code not in (200, 204):
         raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "delete failed"))
 
 
-@router.get("/instances/{instance_id}/metrics")
-async def instance_metrics(owner: str, repo: str, instance_id: str, request: Request,
-                           user: CatalystUser = Depends(require_user)):
-    """Per-instance CPU/Memory for the running-container sparkline."""
-    resp = await _compute(request, "GET", f"/instances/{instance_id}/metrics")
+@router.get("/runtimes/{runtime_id}/metrics")
+async def runtime_metrics(owner: str, repo: str, runtime_id: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    """Per-Runtime CPU/Memory for the sparkline."""
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/metrics")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="no metrics")
     return resp.json()
 
 
-@router.post("/instances/{instance_id}/commit")
-async def commit_instance(owner: str, repo: str, instance_id: str, request: Request,
-                          user: CatalystUser = Depends(require_user)):
-    """Commit & push the container's project files back to the repo."""
+@router.post("/runtimes/{runtime_id}/commit")
+async def commit_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    """Commit & push the Runtime's project files back to the repo."""
     body = await request.json()
-    resp = await _compute(request, "POST", f"/instances/{instance_id}/commit", json=body)
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/commit", json=body)
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code,
                             detail=_detail(resp, "commit failed"))
     return resp.json()
 
 
-@router.get("/instances/{instance_id}/logs")
-async def instance_logs(owner: str, repo: str, instance_id: str, request: Request,
-                        tail: int = 200, user: CatalystUser = Depends(require_user)):
-    """Recent container logs for the in-UI logs viewer (proxy compute)."""
-    resp = await _compute(request, "GET", f"/workspaces/{instance_id}/logs?tail={tail}")
+@router.get("/runtimes/{runtime_id}/logs")
+async def runtime_logs(owner: str, repo: str, runtime_id: str, request: Request,
+                       tail: int = 200, user: CatalystUser = Depends(require_user)):
+    """Recent Runtime logs for the in-UI logs viewer (proxy compute)."""
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/logs?tail={tail}")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="logs unavailable")
     return resp.json()
 
 
-@router.get("/instances/{instance_id}/connect")
-async def connect_url(owner: str, repo: str, instance_id: str, request: Request,
+@router.get("/runtimes/{runtime_id}/connect")
+async def connect_url(owner: str, repo: str, runtime_id: str, request: Request,
                       user: CatalystUser = Depends(require_user)):
-    resp = await _compute(request, "GET", f"/workspaces/{instance_id}/open-url")
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/open-url")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="no connect url")
     return resp.json()
 
 
-@router.get("/instances/{instance_id}/injected-env")
-async def instance_injected_env(owner: str, repo: str, instance_id: str, request: Request,
-                                user: CatalystUser = Depends(require_user)):
-    """The env vars injected into this running instance (proxy compute)."""
-    resp = await _compute(request, "GET", f"/workspaces/{instance_id}/injected-env")
+@router.get("/runtimes/{runtime_id}/injected-env")
+async def runtime_injected_env(owner: str, repo: str, runtime_id: str, request: Request,
+                               user: CatalystUser = Depends(require_user)):
+    """The env vars injected into this Runtime (proxy compute)."""
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/injected-env")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code,
                             detail=_detail(resp, "injected env unavailable"))

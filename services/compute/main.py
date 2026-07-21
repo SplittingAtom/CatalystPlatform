@@ -17,7 +17,7 @@ code resolves the compute-owned tables in their own schema.
 
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
@@ -28,6 +28,8 @@ from config.settings import is_feature_enabled
 from core.compute.env_errors import EnvVarError
 from services.compute.env_routes import router as env_router
 from services.compute.native import router as native_router
+from services.compute.runtimes import alias_router as instances_alias_router
+from services.compute.runtimes import router as runtimes_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -42,12 +44,27 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(TimeoutMiddleware)
 app.add_middleware(AuthMiddleware)
 
-# Legacy route surface (served via the API proxy during deprecation)
-app.include_router(workspaces.router)
+def _deprecated_workspaces(response: Response) -> None:
+    """Stamp the Deprecation notice on the legacy /workspaces lifecycle alias.
+
+    The canonical Runtime surface is /runtimes (see services/compute/runtimes.py);
+    /workspaces stays mounted one minor release for external/proxy callers.
+    """
+    response.headers["Deprecation"] = "true"
+    response.headers["Link"] = '</runtimes>; rel="successor-version"'
+
+
+# Legacy lifecycle surface — now a deprecated alias behind /runtimes. Still
+# served for the api compute_proxy (old datalake UI) during the window.
+app.include_router(workspaces.router, dependencies=[Depends(_deprecated_workspaces)])
 app.include_router(compute_admin.router)
 app.include_router(compute_ws.router)
 
-# Native nouns per the Workspaces terminology
+# Canonical Foundry Runtime surface + deprecated /instances alias.
+app.include_router(runtimes_router)
+app.include_router(instances_alias_router)
+
+# Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)
 
 # Hierarchical env-vars & secrets (WS spec 2e20b90c).

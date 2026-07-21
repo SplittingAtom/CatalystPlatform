@@ -87,14 +87,14 @@ async def delete_workspace(org: str, request: Request, cascade: bool = False,
         raise HTTPException(status_code=409,
                             detail=f"workspace has {len(repos)} project(s); confirm to delete all")
     for r in repos:
-        # tear down instances for each repo, then delete it
+        # tear down Runtimes for each repo, then delete it
         from .instances import _compute, _project_tag
-        listed = await _compute(request, "GET", "/instances")
+        listed = await _compute(request, "GET", "/runtimes")
         if listed.status_code == 200:
             tag = _project_tag(org, r["name"])
-            for inst in listed.json():
-                if str(inst.get("name", "")).startswith(tag):
-                    await _compute(request, "DELETE", f"/workspaces/{inst['id']}")
+            for rt in listed.json():
+                if str(rt.get("name", "")).startswith(tag):
+                    await _compute(request, "DELETE", f"/runtimes/{rt['id']}")
         await fj.delete_repo(org, r["name"], user.forgejo_username)
     resp = await fj.delete_org(org, user.forgejo_username)
     if resp.status_code not in (204, 404):

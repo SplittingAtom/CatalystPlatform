@@ -108,11 +108,11 @@ async def reaper_preview(request: Request, user: CatalystUser = Depends(require_
     return await _proxy(request, "GET", "/admin/reaper/preview")
 
 
-@router.get("/instances")
-async def all_instances(request: Request, user: CatalystUser = Depends(require_user)):
-    """All instances (every member, owner-labeled) for the landing-page
-    workspace cards and the global Instances page."""
-    return await _proxy(request, "GET", "/instances?all=true")
+@router.get("/runtimes")
+async def all_runtimes(request: Request, user: CatalystUser = Depends(require_user)):
+    """All Runtimes (every member, owner-labeled) for the landing-page
+    Workspace cards and the global Runtimes page."""
+    return await _proxy(request, "GET", "/runtimes?all=true")
 
 
 # ── lake browsing (for the Lake access panel) ───────────────────────────
