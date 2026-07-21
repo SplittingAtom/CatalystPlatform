@@ -194,9 +194,12 @@ observability:
     storage: 15Gi
     storageClass: longhorn
     nodePort: 30090          # external Grafana reads Prometheus here
+    # Raised from 1Gi: the added kube-state-metrics / cAdvisor / kubelet /
+    # Traefik scrapes lift series cardinality on the 4-node cluster past 1Gi
+    # (OOMKilled). Nodes have ample headroom.
     resources:
-      requests: { memory: 256Mi, cpu: 250m }
-      limits: { memory: 1Gi, cpu: "1" }
+      requests: { memory: 1Gi, cpu: 250m }
+      limits: { memory: 4Gi, cpu: "2" }
 
   kubeStateMetrics:
     enabled: true
