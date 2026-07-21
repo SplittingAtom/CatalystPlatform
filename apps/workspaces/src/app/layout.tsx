@@ -11,6 +11,9 @@ const jetbrainsMono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subset
 export const metadata: Metadata = {
   title: "Catalyst Foundry",
   description: "Notebooks, agents, and applications on the Catalyst platform",
+  icons: {
+    icon: "/favicon.svg",
+  },
 };
 
 // Set the persisted theme class before paint to avoid a flash of the wrong theme.
