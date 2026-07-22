@@ -371,20 +371,64 @@ async def _cleanup_orphan_namespaces(
 _task: Optional[asyncio.Task] = None
 
 
+# Advisory-lock key for reconciler leader election. When compute runs >1 replica
+# (scaled for GIL parallelism), only the replica that holds this Postgres session
+# advisory lock sweeps — preventing duplicate stop/delete/hibernate actions.
+_RECONCILER_LOCK_KEY = int(os.getenv("RECONCILER_ADVISORY_LOCK_KEY", "728041"))
+
+
+def _try_become_leader(conn_str: str):
+    """Open a dedicated connection and try the advisory lock. Returns the open
+    connection (holding the lock) if acquired, else None. The caller closes the
+    connection after the tick, which releases the lock."""
+    import psycopg2
+    conn = None
+    try:
+        conn = psycopg2.connect(conn_str)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (_RECONCILER_LOCK_KEY,))
+            got = bool(cur.fetchone()[0])
+        if got:
+            return conn
+        conn.close()
+        return None
+    except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return None
+
+
 async def _loop(repository: ComputeRepository, interval_seconds: int) -> None:
     k8s = get_k8s_client()
     while True:
+        lock_conn = None
         try:
-            stats = await reconcile_once(repository, k8s)
-            if any(stats.get(k) for k in
-                   ("marked_terminated", "orphans_deleted", "errors")):
-                logger.info("compute reconcile: %s", stats)
+            # Leader election: only the lock-holding replica performs the sweep.
+            lock_conn = await asyncio.to_thread(
+                _try_become_leader, repository._connection_string)  # noqa: SLF001
+            if lock_conn is None:
+                logger.debug("compute reconcile: not leader this tick, skipping")
             else:
-                logger.debug("compute reconcile: %s", stats)
+                stats = await reconcile_once(repository, k8s)
+                if any(stats.get(k) for k in
+                       ("marked_terminated", "orphans_deleted", "errors")):
+                    logger.info("compute reconcile: %s", stats)
+                else:
+                    logger.debug("compute reconcile: %s", stats)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.warning("compute reconcile tick failed: %s", e)
+        finally:
+            if lock_conn is not None:
+                try:
+                    await asyncio.to_thread(lock_conn.close)  # releases the lock
+                except Exception:
+                    pass
         await asyncio.sleep(interval_seconds)
 
 
