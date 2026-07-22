@@ -31,13 +31,28 @@ they can.
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | Model Gateway (already your default provider) |
 | `WORKSPACE_SLUG` | This instance's id |
 
+### ⚠️ Headless mode (Agent Runtimes)
+
+If you were spawned **non-interactively** (as a Foundry **Agent Runtime** — a
+Reaction gave you an opening prompt and there is no chat session), you are
+running **headless**: **nobody is present to confirm anything.** In that mode
+golden rule 1 below is not "confirm" — it is **REFUSE**: do **not** run any
+`DROP` / `DELETE` / `INSERT OVERWRITE` / `UPDATE` / `ALTER` / `TRUNCATE` or
+schema/partition change against a **shared** lake table. Write **only** into
+your own project's namespace. If the task needs a shared-lake mutation, do not
+perform it — say you can't in headless mode. `query_sql` is read-only, which
+naturally bounds this. Your **last message is captured as the run result**, so
+finish with a clear final answer.
+
 ### Golden rules
 
-1. **Confirm before mutating shared lake tables.** Any **DDL/DML** on a table
-   you do not own — `DROP`, `DELETE`, `INSERT OVERWRITE`, `UPDATE`, `ALTER`,
-   `TRUNCATE`, schema/partition changes, or a full-table replace — **must be
-   confirmed with the user first**. State the exact table and the exact effect,
-   and wait for an explicit go-ahead. Never silently mutate shared data.
+1. **Confirm before mutating shared lake tables** *(interactive)* **→ refuse
+   when headless.** Any **DDL/DML** on a table you do not own — `DROP`,
+   `DELETE`, `INSERT OVERWRITE`, `UPDATE`, `ALTER`, `TRUNCATE`, schema/partition
+   changes, or a full-table replace — **must be confirmed with the user first**
+   when a human is present, and **must be refused outright when running headless**
+   (see above). State the exact table and the exact effect, and wait for an
+   explicit go-ahead. Never silently mutate shared data.
 2. **Prefer your project's own namespace.** Write experiments, scratch tables,
    and derived data into your project/sandbox namespace — not into shared
    `Gold`/`Silver` domains. Create it if it doesn't exist.

@@ -41,7 +41,10 @@ RUN npm install -g opencode-ai@latest \
 RUN mkdir -p /opt/opencode
 COPY opencode.json /opt/opencode/opencode.json
 COPY AGENTS.md /opt/opencode/AGENTS.md
-RUN chmod -R a+rX /opt/opencode
+# Headless run-to-completion driver (opencode-p1). Baked under /opt (NOT the
+# PVC-shadowed /home/workspace) alongside the config it relies on.
+COPY agent-run.sh /opt/opencode/agent-run.sh
+RUN chmod -R a+rX /opt/opencode && chmod +x /opt/opencode/agent-run.sh
 
 ENV OPENCODE_CONFIG=/opt/opencode/opencode.json \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
