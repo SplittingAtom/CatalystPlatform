@@ -92,6 +92,11 @@ spec:
             secretKeyRef:
               name: catalyst-secrets
               key: SUPABASE_DB_PASSWORD
+        # Perf Cycle 1 T1: the Runtime read handlers now offload their blocking
+        # psycopg queries to the threadpool, so raise the app-DB pool ceiling so
+        # concurrent offloaded queries aren't re-serialized at the pool (was 10).
+        - name: DB_POOL_MAX
+          value: '20'
         - name: DUCKDB_MEMORY_LIMIT
           value: 4GB
         - name: DUCKDB_THREADS
