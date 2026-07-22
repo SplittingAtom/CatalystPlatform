@@ -449,9 +449,6 @@ export function ProvisioningPanel({ owner, repo, onError }:
               <input value={subdomain} placeholder="myapp"
                 onChange={(e) => setSubdomain(e.target.value)}
                 className="rounded-md border bg-background px-3 py-1.5 text-sm w-36 font-mono" />
-              <span className="block text-[10px] text-muted-foreground mt-0.5">
-                {(subdomain || "myapp").toLowerCase()}.app.foundry…
-              </span>
             </label>
             <label className="text-sm">
               <span className="block text-muted-foreground mb-1">Access</span>
