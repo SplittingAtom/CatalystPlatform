@@ -88,3 +88,6 @@ node_modules/
 # Helm secret overrides (deploy/catalyst) — never commit real keys
 secrets.values.yaml
 *.secrets.values.yaml
+
+# Benchmark harness secrets
+scripts/bench/.env

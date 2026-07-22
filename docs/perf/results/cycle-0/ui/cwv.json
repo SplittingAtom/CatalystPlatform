@@ -1,0 +1,226 @@
+[
+  {
+    "page": "P1_landing",
+    "url": "/",
+    "profile": "desktop",
+    "cold": {
+      "ttfb": 73,
+      "fcp": 164,
+      "lcp": 164,
+      "cls": 0.0006,
+      "tbt": 0,
+      "dcl": 109,
+      "load": 194,
+      "http": 200,
+      "wall_ms": 3699,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 16,
+      "fcp": 44,
+      "lcp": 44,
+      "cls": 0.0006,
+      "tbt": 0,
+      "dcl": 44,
+      "load": 44,
+      "http": 200,
+      "wall_ms": 3549
+    }
+  },
+  {
+    "page": "P2_projects",
+    "url": "/workspaces/showcase",
+    "profile": "desktop",
+    "cold": {
+      "ttfb": 61,
+      "fcp": 100,
+      "lcp": 100,
+      "cls": 0.1252,
+      "tbt": 0,
+      "dcl": 73,
+      "load": 114,
+      "http": 200,
+      "wall_ms": 3617,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 29,
+      "fcp": 60,
+      "lcp": 60,
+      "cls": 0.1252,
+      "tbt": 0,
+      "dcl": 42,
+      "load": 60,
+      "http": 200,
+      "wall_ms": 3565
+    }
+  },
+  {
+    "page": "P3_project",
+    "url": "/projects/showcase/lake-analytics",
+    "profile": "desktop",
+    "cold": {
+      "ttfb": 74,
+      "fcp": 112,
+      "lcp": 112,
+      "cls": 0.0006,
+      "tbt": 0,
+      "dcl": 86,
+      "load": 128,
+      "http": 200,
+      "wall_ms": 3632,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 31,
+      "fcp": 52,
+      "lcp": 52,
+      "cls": 0.059,
+      "tbt": 0,
+      "dcl": 38,
+      "load": 54,
+      "http": 200,
+      "wall_ms": 3557
+    }
+  },
+  {
+    "page": "P4_runtimes",
+    "url": "/runtimes",
+    "profile": "desktop",
+    "cold": {
+      "ttfb": 63,
+      "fcp": 92,
+      "lcp": 240,
+      "cls": 0.0012,
+      "tbt": 0,
+      "dcl": 75,
+      "load": 122,
+      "http": 200,
+      "wall_ms": 3626,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 21,
+      "fcp": 48,
+      "lcp": 3520,
+      "cls": 0.0006,
+      "tbt": 0,
+      "dcl": 48,
+      "load": 48,
+      "http": 200,
+      "wall_ms": 3553
+    }
+  },
+  {
+    "page": "P1_landing",
+    "url": "/",
+    "profile": "mobile",
+    "cold": {
+      "ttfb": 27,
+      "fcp": 88,
+      "lcp": 88,
+      "cls": 0,
+      "tbt": 12,
+      "dcl": 50,
+      "load": 159,
+      "http": 200,
+      "wall_ms": 3661,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 34,
+      "fcp": 56,
+      "lcp": 56,
+      "cls": 0.032,
+      "tbt": 0,
+      "dcl": 45,
+      "load": 79,
+      "http": 200,
+      "wall_ms": 3580
+    }
+  },
+  {
+    "page": "P2_projects",
+    "url": "/workspaces/showcase",
+    "profile": "mobile",
+    "cold": {
+      "ttfb": 37,
+      "fcp": 100,
+      "lcp": 100,
+      "cls": 0,
+      "tbt": 15,
+      "dcl": 93,
+      "load": 174,
+      "http": 200,
+      "wall_ms": 3677,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 27,
+      "fcp": 52,
+      "lcp": 52,
+      "cls": 0.317,
+      "tbt": 0,
+      "dcl": 39,
+      "load": 73,
+      "http": 200,
+      "wall_ms": 3575
+    }
+  },
+  {
+    "page": "P3_project",
+    "url": "/projects/showcase/lake-analytics",
+    "profile": "mobile",
+    "cold": {
+      "ttfb": 41,
+      "fcp": 124,
+      "lcp": 124,
+      "cls": 0,
+      "tbt": 18,
+      "dcl": 117,
+      "load": 205,
+      "http": 200,
+      "wall_ms": 3708,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 31,
+      "fcp": 60,
+      "lcp": 60,
+      "cls": 0.0024,
+      "tbt": 0,
+      "dcl": 44,
+      "load": 83,
+      "http": 200,
+      "wall_ms": 3584
+    }
+  },
+  {
+    "page": "P4_runtimes",
+    "url": "/runtimes",
+    "profile": "mobile",
+    "cold": {
+      "ttfb": 34,
+      "fcp": 84,
+      "lcp": 300,
+      "cls": 0.0012,
+      "tbt": 8,
+      "dcl": 80,
+      "load": 152,
+      "http": 200,
+      "wall_ms": 3653,
+      "inp_ms": 0
+    },
+    "warm": {
+      "ttfb": 23,
+      "fcp": 44,
+      "lcp": 188,
+      "cls": 0.0036,
+      "tbt": 0,
+      "dcl": 35,
+      "load": 68,
+      "http": 200,
+      "wall_ms": 3570
+    }
+  }
+]
