@@ -86,7 +86,9 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
 
     @app.on_event("shutdown")
     async def shutdown():
+        from .http_client import aclose as close_http_client
         await app.state.forgejo.aclose()
+        await close_http_client()  # shared pooled compute-proxy client (Cycle 1 T4)
         aclose = getattr(stream, "aclose", None)
         if aclose:
             await aclose()

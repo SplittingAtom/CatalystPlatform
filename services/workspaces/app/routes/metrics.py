@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..auth import CatalystUser, require_user
+from ..http_client import get_client
 
 router = APIRouter()
 
@@ -22,10 +23,9 @@ COMPUTE_SERVICE_URL = os.getenv("COMPUTE_SERVICE_URL", "http://compute:8000").rs
 async def _get(request: Request, path: str):
     token = request.headers.get("Authorization", "")
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            r = await client.get(f"{COMPUTE_SERVICE_URL}{path}",
-                                  headers={"Authorization": token},
-                                  params=dict(request.query_params))
+        r = await get_client().get(f"{COMPUTE_SERVICE_URL}{path}",
+                                   headers={"Authorization": token},
+                                   params=dict(request.query_params), timeout=15)
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
     if r.status_code != 200:
@@ -45,18 +45,17 @@ def _sse_proxy(request: Request, path: str) -> StreamingResponse:
 
     async def gen():
         try:
-            async with httpx.AsyncClient(timeout=None) as client:
-                async with client.stream("GET", f"{COMPUTE_SERVICE_URL}{path}",
-                                         headers={"Authorization": token},
-                                         params=params) as r:
-                    if r.status_code != 200:
-                        body = (await r.aread()).decode("utf-8", "ignore")[:200]
-                        yield f"event: error\ndata: {body}\n\n"
-                        return
-                    async for chunk in r.aiter_raw():
-                        if await request.is_disconnected():
-                            break
-                        yield chunk
+            async with get_client().stream("GET", f"{COMPUTE_SERVICE_URL}{path}",
+                                           headers={"Authorization": token},
+                                           params=params, timeout=None) as r:
+                if r.status_code != 200:
+                    body = (await r.aread()).decode("utf-8", "ignore")[:200]
+                    yield f"event: error\ndata: {body}\n\n"
+                    return
+                async for chunk in r.aiter_raw():
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
         except Exception as e:
             yield f"event: error\ndata: {str(e)[:200]}\n\n"
 

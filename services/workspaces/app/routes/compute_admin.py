@@ -13,6 +13,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..auth import CatalystUser, require_user
+from ..http_client import get_client
 
 router = APIRouter()
 
@@ -22,9 +23,9 @@ COMPUTE_SERVICE_URL = os.getenv("COMPUTE_SERVICE_URL", "http://compute:8000").rs
 async def _proxy(request: Request, method: str, path: str, json=None):
     token = request.headers.get("Authorization", "")
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.request(method, f"{COMPUTE_SERVICE_URL}{path}",
-                                        headers={"Authorization": token}, json=json)
+        resp = await get_client().request(method, f"{COMPUTE_SERVICE_URL}{path}",
+                                          headers={"Authorization": token}, json=json,
+                                          timeout=60)
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
     if resp.status_code >= 400:

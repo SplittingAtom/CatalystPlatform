@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, require_user
+from ..http_client import get_client
 
 router = APIRouter(prefix="/projects/{owner}/{repo}")
 
@@ -31,11 +32,10 @@ def _project_tag(owner: str, repo: str) -> str:
 async def _compute(request: Request, method: str, path: str, **kwargs):
     token = request.headers.get("Authorization", "")
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.request(
-                method, f"{COMPUTE_SERVICE_URL}{path}",
-                headers={"Authorization": token}, **kwargs,
-            )
+        resp = await get_client().request(
+            method, f"{COMPUTE_SERVICE_URL}{path}",
+            headers={"Authorization": token}, timeout=60, **kwargs,
+        )
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
     return resp

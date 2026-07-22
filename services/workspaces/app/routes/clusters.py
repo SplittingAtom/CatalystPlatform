@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..auth import CatalystUser, require_user
+from ..http_client import get_client
 
 router = APIRouter()
 
@@ -22,9 +23,8 @@ async def containers(request: Request, user: CatalystUser = Depends(require_user
     """Container definitions available to provision (proxy compute /containers)."""
     token = request.headers.get("Authorization", "")
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(f"{COMPUTE_SERVICE_URL}/containers",
-                                    headers={"Authorization": token})
+        resp = await get_client().get(f"{COMPUTE_SERVICE_URL}/containers",
+                                      headers={"Authorization": token}, timeout=15)
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
     if resp.status_code != 200:
@@ -36,11 +36,10 @@ async def containers(request: Request, user: CatalystUser = Depends(require_user
 async def capacity(request: Request, user: CatalystUser = Depends(require_user)):
     token = request.headers.get("Authorization", "")
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(
-                f"{COMPUTE_SERVICE_URL}/capacity",
-                headers={"Authorization": token},
-            )
+        resp = await get_client().get(
+            f"{COMPUTE_SERVICE_URL}/capacity",
+            headers={"Authorization": token}, timeout=15,
+        )
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
     if resp.status_code != 200:
