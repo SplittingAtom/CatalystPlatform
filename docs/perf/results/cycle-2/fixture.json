@@ -1,0 +1,9 @@
+{
+  "cycle": 2,
+  "timestamp": "2026-07-22T03:05:00Z",
+  "git_sha": "16fbd3ef86297e6296476167adcde2a3d2868066",
+  "git_branch": "perf/cycle-2",
+  "contract_version": "1.0.0",
+  "tools": { "k6": "k6 v2.1.0 (commit/devel, go1.26.4, darwin/arm64)", "hey": "Usage: hey [options...] <url>", "ab": "present" },
+  "cluster": {"runtime_rows":{ "ready" : 3, "stopped" : 16 },"foundry_namespaces":19,"nodes":4,"catalyst_pods_running":29}
+}

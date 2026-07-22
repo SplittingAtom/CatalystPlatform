@@ -1,0 +1,11 @@
+time="2026-07-22T02:10:22-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64535->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:23-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64528->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:24-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64534->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:25-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64531->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:25-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64536->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:25-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64527->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:26-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64533->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:26-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64532->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:26-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64529->192.168.1.80:443: read: connection reset by peer"
+time="2026-07-22T02:10:37-05:00" level=warning msg="Request Failed" error="Get \"https://foundry.atom.splittingatom.io/bff/capacity\": read tcp 192.168.1.159:64530->192.168.1.80:443: read: connection reset by peer"
+capacity_native  n=3323 rps=10.2 err=0.30%  p50=31.0ms p95=148.0ms p99=231.9ms max=321575.6ms
