@@ -19,6 +19,7 @@ from .routes import clusters, env, identity, instances, metrics, models, project
 from .routes import settings as settings_routes
 from .routes import compute_admin as compute_admin_routes
 from .routes import instances_global as instances_global_routes
+from .routes import reactions_hub as reactions_hub_routes
 from .sync import ForgeSync
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(settings_routes.router)
     app.include_router(compute_admin_routes.router)
     app.include_router(instances_global_routes.router)
+    app.include_router(reactions_hub_routes.router)
     app.include_router(metrics.router)
     app.include_router(env.router)
 
