@@ -29,6 +29,15 @@ Shipped functionality (Phases 1 and 2):
 
 See [event-hub-agent-development.md](event-hub-agent-development.md) for the agent-facing development guide.
 
+> **Events can now wake agents.** The Event Hub is wired to Foundry agents via the
+> **Reaction** primitive — *when this event happens, run this agent with this
+> prompt, under these guardrails*. A consumer-group dispatcher matches events and
+> spawns a headless Agent Runtime whose prompt is the rendered event; the agent's
+> result is published back to `agents:results` with the same `correlation_id`, so
+> cascades emerge for free. Build and arm Reactions in the **Event Hub Console**
+> (`/event-hub` in the portal). Full reference:
+> [event-driven-agents.md](event-driven-agents.md).
+
 ### Design Principles
 
 1. **Graceful Degradation** -- The Event Hub never impacts the caller. All public methods catch exceptions, log warnings, and return safe defaults. If Valkey is unavailable, catalog operations continue unaffected.

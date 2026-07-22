@@ -106,6 +106,42 @@ question by adding `"sql": "SELECT ..."` to the body. Build agents from
 implementing the Foundry Agent Protocol; see
 [overview.md](overview.md#agents--the-invocation-choke-point).
 
+## Event-driven agents (Reactions)
+
+Wire a lake event to an agent with a **Reaction**: *when this event happens, wake
+this agent with this prompt, under these guardrails.* The event **is** the prompt
+— a template interpolates the event envelope (`{{subject.identifier}}`,
+`{{actor.name}}`, `{{data.*}}`, `{{correlation_id}}`) into the agent's opening
+instruction, so there's no glue code.
+
+Build one in the **Event Hub** console (`/event-hub` → Reactions canvas), or:
+
+```bash
+curl -X POST "$BFF/reactions" -H "Authorization: Bearer $JWT" -d '{
+  "name": "Auto-Profiler",
+  "match":    {"streams":["events:catalog"],"event_types":["table.created"]},
+  "dispatch": {"prompt_template":"A new table {{subject.identifier}} was created. Describe it via MCP and report a one-line profile.",
+               "runtime":{"container_slug":"opencode-agent","timeout_seconds":300}},
+  "guardrails":{"dedupe_key":"{{correlation_id}}","max_concurrency":3,"dead_man":true}
+}'
+curl -X POST "$BFF/reactions/{id}/arm" -H "Authorization: Bearer $JWT"
+```
+
+On a match, the dispatcher spawns a **headless Agent Runtime** (opencode,
+run-to-completion) whose prompt is the rendered event; the result is published to
+`agents:results` with the same `correlation_id`, so results can chain into further
+Reactions (cascades, visible in the console's Cascade tab). **Guardrails** are
+first-class: `dedupe_key` collapses an event storm to one spawn, `max_concurrency`
+/ `rate_limit_per_min` cap volume, and a token/minute `budget` + `dead_man` switch
+auto-disarms a runaway. **Dry-run** a draft over history before arming
+(`POST /reactions/{id}/dry-run`) — it shows the matches and rendered prompts and
+spawns nothing.
+
+You can also spawn a headless agent directly — `POST /runtimes` with
+`type:"agent"` **and** an `agent_prompt` (run-to-completion; killed at
+`agent_timeout_seconds`), then read `GET /runtimes/{id}/output`. Full reference:
+[event-driven-agents.md](../event-driven-agents.md).
+
 ## Package bundles
 
 Need pandas/scikit-learn/etc.? Create a bundle on the **Packages** page

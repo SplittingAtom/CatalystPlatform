@@ -5,6 +5,13 @@ A developer guide for building AI agents on the Catalyst Event Hub. Covers the P
 **Audience:** Developers building autonomous or semi-autonomous agents that react to AI datalake events.
 **Prerequisites:** Familiarity with Catalyst's data model (`catalog.namespace.table`) and basic Valkey/Redis Streams concepts.
 
+> **Already built for you:** if all you want is *"when this event happens, run an
+> agent with this prompt"*, you do **not** need to write a consumer — arm a
+> **Reaction** in the Event Hub Console (`/event-hub`) and the platform's
+> dispatcher does the XREADGROUP loop, prompt rendering, agent spawn, guardrails,
+> and result loop. This guide covers building your **own** consumers; for the
+> managed path see [event-driven-agents.md](event-driven-agents.md).
+
 ---
 
 ## 1. Why the Event Hub for Agents
