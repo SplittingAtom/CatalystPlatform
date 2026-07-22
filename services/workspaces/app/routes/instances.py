@@ -120,6 +120,9 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         "storage_gb": body.get("storage_gb", 5),
         "project_clone_url": clone_url,
         "project_git_token": git_token or None,
+        # Application-type inputs (v1.3): passed through for apps, ignored for dev.
+        "subdomain": body.get("subdomain"),
+        "access_tier": body.get("access_tier"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     resp = await _compute(request, "POST", "/runtimes", json=payload)

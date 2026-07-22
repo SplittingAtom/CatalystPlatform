@@ -1,19 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { X, Cpu, MemoryStick, Network, HardDrive } from "lucide-react";
+import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
 import { Sparkline } from "@catalyst/ui";
-import { getRuntimeSeries, type Instance, type MetricQuery, type MetricWindow } from "@/lib/api";
+import { getRuntimeSeries, type AppMetricQuery, type Instance, type MetricQuery, type MetricWindow } from "@/lib/api";
 import { streamMetric } from "@/lib/metrics-stream";
 
 const WINDOWS: MetricWindow[] = ["1h", "24h", "7d"];
 const BUF = 120;
 
-const METRICS: { q: MetricQuery; label: string; icon: typeof Cpu; fmt: (v: number) => string }[] = [
+type MetricDef = { q: MetricQuery | AppMetricQuery; label: string; icon: typeof Cpu; fmt: (v: number) => string };
+
+const RUNTIME_METRICS: MetricDef[] = [
   { q: "runtime_cpu", label: "CPU", icon: Cpu, fmt: (v) => `${v.toFixed(2)} cores` },
   { q: "runtime_memory", label: "Memory", icon: MemoryStick, fmt: (v) => `${(v / 2 ** 20).toFixed(0)} MiB` },
   { q: "runtime_network", label: "Network", icon: Network, fmt: (v) => `${(v / 1024).toFixed(1)} KiB/s` },
   { q: "runtime_pv_usage", label: "Volume", icon: HardDrive, fmt: (v) => `${(v / 2 ** 30).toFixed(2)} GiB` },
+];
+const APP_METRICS: MetricDef[] = [
+  { q: "app_request_rate", label: "Requests", icon: Activity, fmt: (v) => `${v.toFixed(2)} req/s` },
+  { q: "app_latency", label: "p95 latency", icon: Timer, fmt: (v) => `${(v * 1000).toFixed(0)} ms` },
+  { q: "app_error_rate", label: "Error rate", icon: AlertTriangle, fmt: (v) => `${(v * 100).toFixed(1)} %` },
 ];
 
 /** Live per-Runtime metrics: CPU / memory / network / volume sparklines over a
@@ -26,6 +33,10 @@ export function RuntimeMetricsModal({ instance, onClose }:
   const [last, setLast] = useState<Record<string, number>>({});
   const dataRef = useRef(data);
   dataRef.current = data;
+
+  // Apps get the Traefik request/latency/error charts in addition to resources.
+  const METRICS = instance.type === "application"
+    ? [...RUNTIME_METRICS, ...APP_METRICS] : RUNTIME_METRICS;
 
   // Seed history when the window changes.
   useEffect(() => {

@@ -53,6 +53,8 @@ export interface Instance {
   name: string;
   status: string;
   type?: RuntimeType;
+  subdomain?: string | null;
+  access_tier?: string | null;
   container?: string;
   cpus?: number;
   memory_mb?: number;
@@ -81,7 +83,7 @@ export const getInstances = (owner: string, repo: string) =>
   bff<Instance[]>(`${P(owner, repo)}/runtimes`);
 export const provisionInstance = (
   owner: string, repo: string,
-  body: { container_id: string; type?: RuntimeType; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string },
+  body: { container_id: string; type?: RuntimeType; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string; subdomain?: string; access_tier?: AccessTier },
 ) => bff<Instance>(`${P(owner, repo)}/runtimes`, { method: "POST", body: JSON.stringify(body) });
 export const hibernateInstance = (owner: string, repo: string, id: string) =>
   bff<Instance>(`${P(owner, repo)}/runtimes/${id}/hibernate`, { method: "POST", body: "{}" });
@@ -152,8 +154,27 @@ export interface WorkspaceRollup {
   quota: { cpu_cores: number; memory_bytes: number };
   top_runtimes: { namespace: string; cpu_cores: number }[];
 }
-export const getRuntimeSeries = (id: string, query: MetricQuery, window: MetricWindow = "1h") =>
+export const getRuntimeSeries = (id: string, query: MetricQuery | AppMetricQuery, window: MetricWindow = "1h") =>
   bff<MetricSeries>(`/runtimes/${id}/metrics/series?query=${query}&window=${window}`);
+
+// ── Application management (v1.3): health, git-ref deploys, rollback ──
+export type AppMetricQuery = "app_request_rate" | "app_latency" | "app_error_rate";
+export type AccessTier = "private" | "workspace" | "authenticated" | "public";
+export interface RuntimeHealth {
+  health: string; ready: boolean; restart_count: number;
+  crash_reason: string | null; exit_code: number | null;
+  single_replica: boolean; pre_crash_logs: string | null;
+}
+export interface DeployRecord { sha: string; ref: string; at: string; note?: string; }
+export const getRuntimeHealth = (id: string) => bff<RuntimeHealth>(`/runtimes/${id}/health`);
+export const getRuntimeDeploys = (id: string) =>
+  bff<{ deploys: DeployRecord[] }>(`/runtimes/${id}/deploys`);
+export const deployRuntime = (id: string, ref: string) =>
+  bff<{ commit_sha: string; history: DeployRecord[] }>(
+    `/runtimes/${id}/deploy`, { method: "POST", body: JSON.stringify({ ref }) });
+export const rollbackRuntime = (id: string, sha?: string) =>
+  bff<{ commit_sha: string }>(
+    `/runtimes/${id}/rollback`, { method: "POST", body: JSON.stringify(sha ? { sha } : {}) });
 export const getWorkspaceRollup = (org: string) =>
   bff<WorkspaceRollup>(`/metrics/query?query=workspace_rollup&workspace=${encodeURIComponent(org)}`);
 

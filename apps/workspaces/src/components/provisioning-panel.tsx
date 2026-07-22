@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock, Activity } from "lucide-react";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock, Activity, Rocket, UploadCloud } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
@@ -10,10 +10,11 @@ import {
   getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, getPackages,
   hibernateInstance, provisionInstance, resumeInstance,
   type Container, type Instance, type InjectedEnvEntry, type LakeColumn, type Package,
-  type RuntimeType,
+  type RuntimeType, type AccessTier,
 } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
+import { AppManageModal } from "@/components/app-manage-modal";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 
@@ -24,8 +25,8 @@ const RUNTIME_TYPES: {
 }[] = [
   { id: "development", label: "Development", available: true,
     blurb: "Interactive dev environments — notebooks, editors, agents." },
-  { id: "application", label: "Application", available: false,
-    blurb: "Deploy a repo as a running app (coming in v1.3)." },
+  { id: "application", label: "Application", available: true,
+    blurb: "Deploy a repo (or third-party app) served at its own subdomain." },
   { id: "agent", label: "Agent", available: false,
     blurb: "Headless invokable services (coming in v1.4)." },
 ];
@@ -275,10 +276,13 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [cpus, setCpus] = useState(1);
   const [memoryMb, setMemoryMb] = useState(2048);
   const [busy, setBusy] = useState(false);
+  const [subdomain, setSubdomain] = useState("");
+  const [accessTier, setAccessTier] = useState<AccessTier>("workspace");
   const [logsFor, setLogsFor] = useState<Instance | null>(null);
   const [lakeFor, setLakeFor] = useState<Instance | null>(null);
   const [envFor, setEnvFor] = useState<Instance | null>(null);
   const [metricsFor, setMetricsFor] = useState<Instance | null>(null);
+  const [manageFor, setManageFor] = useState<Instance | null>(null);
   const toast = useToast();
 
   const share = async (id: string) => {
@@ -319,15 +323,19 @@ export function ProvisioningPanel({ owner, repo, onError }:
     return () => clearInterval(id);
   }, [instances, load]);
 
+  const isApp = rtype === "application";
   const provision = async () => {
     if (!containerId) return;
+    if (isApp && !subdomain.trim()) { onError("Applications need a subdomain."); return; }
     setBusy(true);
     try {
       await provisionInstance(owner, repo, {
         container_id: containerId, type: rtype, storage_gb: storageGb, cpus, memory_mb: memoryMb,
         ...(packageId ? { package_id: packageId } : {}),
+        ...(isApp ? { subdomain: subdomain.trim().toLowerCase(), access_tier: accessTier } : {}),
       });
-      toast.success("Provisioning started");
+      toast.success(isApp ? "App provisioning started" : "Provisioning started");
+      setSubdomain("");
       load();
     } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
   };
@@ -434,6 +442,29 @@ export function ProvisioningPanel({ owner, repo, onError }:
             onChange={(e) => setStorageGb(Number(e.target.value))}
             className="rounded-md border bg-background px-3 py-1.5 text-sm w-24" />
         </label>
+        {isApp && (
+          <>
+            <label className="text-sm">
+              <span className="block text-muted-foreground mb-1">Subdomain</span>
+              <input value={subdomain} placeholder="myapp"
+                onChange={(e) => setSubdomain(e.target.value)}
+                className="rounded-md border bg-background px-3 py-1.5 text-sm w-36 font-mono" />
+              <span className="block text-[10px] text-muted-foreground mt-0.5">
+                {(subdomain || "myapp").toLowerCase()}.app.foundry…
+              </span>
+            </label>
+            <label className="text-sm">
+              <span className="block text-muted-foreground mb-1">Access</span>
+              <select value={accessTier} onChange={(e) => setAccessTier(e.target.value as AccessTier)}
+                className="rounded-md border bg-background px-3 py-1.5 text-sm w-36">
+                <option value="private">Private (owner)</option>
+                <option value="workspace">Workspace</option>
+                <option value="authenticated">Authenticated</option>
+                <option value="public">Public</option>
+              </select>
+            </label>
+          </>
+        )}
         <button onClick={provision} disabled={busy || !containerId}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
           <Plus className="h-4 w-4" /> {busy ? "Provisioning…" : "Provision"}
@@ -452,8 +483,20 @@ export function ProvisioningPanel({ owner, repo, onError }:
               <li key={i.id} className="flex items-center gap-3 rounded-md border px-3 py-2 text-sm">
                 <StatusDot status={dot(i.status)} pulse={RUNNING.has(i.status) && i.status !== "ready"} />
                 <span className="font-medium">{i.name}</span>
+                {i.type === "application" && (
+                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Application Runtime">app</span>
+                )}
                 <span className="text-xs text-muted-foreground">{i.status}</span>
                 <span className="text-xs text-muted-foreground">{i.container}</span>
+                {i.type === "application" && i.subdomain && (
+                  <a href={`https://${i.subdomain}.app.foundry.atom.splittingatom.io`} target="_blank" rel="noreferrer"
+                    className="text-xs text-primary hover:underline font-mono" title="Open app">
+                    {i.subdomain}.app.foundry…
+                  </a>
+                )}
+                {i.type === "application" && i.access_tier && (
+                  <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground" title="Access tier">{i.access_tier}</span>
+                )}
                 {(i.cpus || i.memory_mb) && (
                   <span className="text-xs text-muted-foreground">
                     {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
@@ -477,6 +520,15 @@ export function ProvisioningPanel({ owner, repo, onError }:
                     className="p-1.5 rounded hover:bg-secondary"><Database className="h-4 w-4" /></button>
                   {i.mine !== false && (
                     <>
+                      {i.type === "application" && (
+                        <button onClick={() => setManageFor(i)} title="Manage app (health · deploy · rollback)"
+                          className="p-1.5 rounded hover:bg-secondary"><Rocket className="h-4 w-4" /></button>
+                      )}
+                      {i.type !== "application" && i.status === "ready" && (
+                        <button title="Publish as an Application"
+                          onClick={() => { setRtype("application"); setSubdomain((i.name || "app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40)); window.scrollTo({ top: 0, behavior: "smooth" }); toast.success("Publish: pick an app Container + subdomain above, then Provision"); }}
+                          className="p-1.5 rounded hover:bg-secondary"><UploadCloud className="h-4 w-4" /></button>
+                      )}
                       <button onClick={() => setLogsFor(i)} title="Logs"
                         className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
                       {i.status === "ready" && (
@@ -517,6 +569,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
       {lakeFor && <LakeAccessModal instance={lakeFor} onClose={() => setLakeFor(null)} />}
       {envFor && <EnvInjectedModal owner={owner} repo={repo} instance={envFor} onClose={() => setEnvFor(null)} />}
       {metricsFor && <RuntimeMetricsModal instance={metricsFor} onClose={() => setMetricsFor(null)} />}
+      {manageFor && <AppManageModal instance={manageFor} onClose={() => setManageFor(null)} onError={onError} />}
     </div>
   );
 }
