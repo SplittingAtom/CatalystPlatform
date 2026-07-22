@@ -20,6 +20,7 @@ import shlex
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi.concurrency import run_in_threadpool
 
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
@@ -53,7 +54,11 @@ async def _list_runtimes(all: bool, user: CurrentUser):
     so shared-project members get visibility; lifecycle routes still enforce
     per-Runtime ownership, and the portal checks project access first.
     """
-    workspaces = get_repository().list_workspaces_for_user(
+    # Offload the blocking psycopg query to the threadpool so it does not
+    # serialize the single-worker asyncio event loop (Cycle 1 T1). The
+    # repository borrows from a thread-safe ThreadedConnectionPool.
+    workspaces = await run_in_threadpool(
+        get_repository().list_workspaces_for_user,
         user.id,
         is_super_admin=all or getattr(user, "is_super_admin", False),
         include_terminated=False,
@@ -83,7 +88,7 @@ async def _runtime_metrics(runtime_id: str, user: CurrentUser):
     metrics-server. The portal accumulates a rolling sparkline client-side."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = get_repository().get_workspace(UUID(runtime_id))
+    ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
     if ws is None:
         return {"cpu_millicores": 0.0, "memory_mib": 0.0}
     metrics = await get_k8s_client().workspace_pod_metrics(ws.namespace)
@@ -101,7 +106,7 @@ async def _commit_runtime(runtime_id: str, body: dict, user: CurrentUser):
     repo (rescues uncommitted work). Owner only."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = get_repository().get_workspace(UUID(runtime_id))
+    ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
     if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
@@ -137,7 +142,7 @@ async def _runtime_git_status(runtime_id: str, files: bool, user: CurrentUser):
     last commit) — plus the changed-file list when ``files=true``."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = get_repository().get_workspace(UUID(runtime_id))
+    ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
     if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):

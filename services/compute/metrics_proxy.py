@@ -22,6 +22,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from api.middleware.auth import get_current_user
@@ -158,10 +159,25 @@ def _ns_selector(namespaces: list[str]) -> str:
 
 # ── Prometheus execution ────────────────────────────────────────────────────
 
+# Shared pooled client (Cycle 1 T2): reused across all Prometheus queries so we
+# pay TCP/TLS setup once and keep connections alive, instead of a new client per
+# call. Created lazily inside the event loop on first use.
+_prom_client: httpx.AsyncClient | None = None
+
+
+def _get_prom_client() -> httpx.AsyncClient:
+    global _prom_client
+    if _prom_client is None:
+        _prom_client = httpx.AsyncClient(
+            timeout=4.0,
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+        )
+    return _prom_client
+
+
 async def _prom(path: str, params: dict) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=4.0) as client:
-            r = await client.get(f"{PROM_URL}{path}", params=params)
+        r = await _get_prom_client().get(f"{PROM_URL}{path}", params=params)
         if r.status_code != 200:
             return {}
         d = r.json()
@@ -233,25 +249,40 @@ async def runtime_instant(namespace: str, query: str) -> float:
     return await _scalar(_runtime_promql(namespace, query))
 
 
+# Short TTL cache (Cycle 1 T3): landing tiles + every 7s SSE tick hit this; a
+# few seconds of staleness is fine and spares Prometheus a repeated 8-query fan-out.
+_CAPACITY_TTL = float(os.getenv("CAPACITY_CACHE_TTL", "5.0"))
+_capacity_cache: tuple[float, dict] | None = None
+
+
 async def cluster_capacity() -> dict:
     """Cluster CPU / RAM / node-health / volume rollup — the SINGLE source for
     both GET /capacity and the landing-page cluster tiles (D18). Shape matches
     the legacy /capacity response so consumers need no change; every number now
     comes from Prometheus rather than a bespoke k8s computation.
+
+    Cycle 1 T3: the 8 independent scalar queries run concurrently (gather) and
+    the result is cached for _CAPACITY_TTL seconds.
     """
-    cpu_used = await _scalar('sum(rate(node_cpu_seconds_total{mode!="idle"}[2m]))')
-    cpu_total = await _scalar('count(node_cpu_seconds_total{mode="idle"})')
-    mem_total = await _scalar('sum(node_memory_MemTotal_bytes)')
-    mem_avail = await _scalar('sum(node_memory_MemAvailable_bytes)')
-    nodes_ready = await _scalar('count(kube_node_status_condition{condition="Ready",status="true"})')
-    nodes_total = await _scalar('count(kube_node_info)')
-    # Workspace (Runtime) volumes: count + provisioned GiB, across all workspace
-    # namespaces (mounted or not) via kube-state-metrics.
-    vol_count = await _scalar('count(kube_persistentvolumeclaim_info{namespace=~"catalyst-ws-.*"})')
-    vol_bytes = await _scalar(
-        'sum(kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace=~"catalyst-ws-.*"})')
+    global _capacity_cache
+    now = time.time()
+    if _capacity_cache is not None and now - _capacity_cache[0] < _CAPACITY_TTL:
+        return _capacity_cache[1]
+    (cpu_used, cpu_total, mem_total, mem_avail, nodes_ready, nodes_total,
+     vol_count, vol_bytes) = await asyncio.gather(
+        _scalar('sum(rate(node_cpu_seconds_total{mode!="idle"}[2m]))'),
+        _scalar('count(node_cpu_seconds_total{mode="idle"})'),
+        _scalar('sum(node_memory_MemTotal_bytes)'),
+        _scalar('sum(node_memory_MemAvailable_bytes)'),
+        _scalar('count(kube_node_status_condition{condition="Ready",status="true"})'),
+        _scalar('count(kube_node_info)'),
+        # Workspace (Runtime) volumes: count + provisioned GiB across all
+        # workspace namespaces (mounted or not) via kube-state-metrics.
+        _scalar('count(kube_persistentvolumeclaim_info{namespace=~"catalyst-ws-.*"})'),
+        _scalar('sum(kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace=~"catalyst-ws-.*"})'),
+    )
     mem_used = max(0.0, mem_total - mem_avail)
-    return {
+    result = {
         "query": "cluster_capacity",
         "nodes": {"ready": int(nodes_ready), "total": int(nodes_total)},
         "cpu": {"used": round(cpu_used, 2), "total": round(cpu_total, 2), "unit": "cores",
@@ -261,18 +292,26 @@ async def cluster_capacity() -> dict:
                    "percent": round(mem_used / mem_total * 100.0, 1) if mem_total else 0.0},
         "volumes": {"count": int(vol_count), "provisioned_gib": round(vol_bytes / 2**30, 1)},
     }
+    _capacity_cache = (now, result)
+    return result
 
 
 async def workspace_rollup(namespaces: list[str]) -> dict:
     """Aggregate current usage across a Workspace's Runtimes + a per-Runtime
     top list (by CPU) for the Workspace metrics tab."""
     sel = _ns_selector(namespaces)
-    cpu = await _scalar(f'sum(rate(container_cpu_usage_seconds_total{{{sel},container!="",image!=""}}[5m]))')
-    mem = await _scalar(f'sum(container_memory_working_set_bytes{{{sel},container!="",image!=""}})')
-    # Top Runtimes by CPU (grouped by namespace = one per Runtime).
-    d = await _prom("/api/v1/query", {
-        "query": f'sort_desc(sum by (namespace) (rate(container_cpu_usage_seconds_total{{{sel},container!="",image!=""}}[5m])))'
-    })
+    # Cycle 1 T3: the 5 independent queries run concurrently (gather).
+    cpu, mem, d, cpu_hard, mem_hard = await asyncio.gather(
+        _scalar(f'sum(rate(container_cpu_usage_seconds_total{{{sel},container!="",image!=""}}[5m]))'),
+        _scalar(f'sum(container_memory_working_set_bytes{{{sel},container!="",image!=""}})'),
+        # Top Runtimes by CPU (grouped by namespace = one per Runtime).
+        _prom("/api/v1/query", {
+            "query": f'sort_desc(sum by (namespace) (rate(container_cpu_usage_seconds_total{{{sel},container!="",image!=""}}[5m])))'
+        }),
+        # Quota consumption vs the namespaces' ResourceQuotas (kube-state-metrics).
+        _scalar(f'sum(kube_resourcequota{{{sel},resource="requests.cpu",type="hard"}})'),
+        _scalar(f'sum(kube_resourcequota{{{sel},resource="requests.memory",type="hard"}})'),
+    )
     top = []
     for r in ((d.get("data") or {}).get("result") or [])[:10]:
         try:
@@ -280,11 +319,6 @@ async def workspace_rollup(namespaces: list[str]) -> dict:
                         "cpu_cores": round(float(r["value"][1]), 3)})
         except (KeyError, IndexError, TypeError, ValueError):
             continue
-    # Quota consumption vs the namespaces' ResourceQuotas (kube-state-metrics).
-    cpu_hard = await _scalar(
-        f'sum(kube_resourcequota{{{sel},resource="requests.cpu",type="hard"}})')
-    mem_hard = await _scalar(
-        f'sum(kube_resourcequota{{{sel},resource="requests.memory",type="hard"}})')
     return {
         "query": "workspace_rollup",
         "runtime_count": len(namespaces),
@@ -324,7 +358,7 @@ async def _sse(request: Request, tick):
 async def runtime_metric_series(runtime_id: UUID, query: str, window: str = "1h",
                                 user: CurrentUser = Depends(get_current_user),
                                 _: None = Depends(require_workspaces_enabled)):
-    ws = _runtime_or_403(runtime_id, user)
+    ws = await run_in_threadpool(_runtime_or_403, runtime_id, user)
     return await runtime_series(ws.namespace, query, window)
 
 
@@ -333,7 +367,7 @@ async def runtime_metric_stream(runtime_id: UUID, request: Request, query: str,
                                 window: str = "1h",
                                 user: CurrentUser = Depends(get_current_user),
                                 _: None = Depends(require_workspaces_enabled)):
-    ws = _runtime_or_403(runtime_id, user)
+    ws = await run_in_threadpool(_runtime_or_403, runtime_id, user)
     _validate_query_name(query, _PER_RUNTIME)
     _validate_window(window)
 
@@ -354,7 +388,8 @@ async def scope_metric_query(query: str, workspace: str | None = None,
         return await cluster_capacity()
     if not workspace:
         raise HTTPException(status_code=400, detail="workspace_rollup requires ?workspace=<org>")
-    return await workspace_rollup(_workspace_namespaces(workspace, user))
+    namespaces = await run_in_threadpool(_workspace_namespaces, workspace, user)
+    return await workspace_rollup(namespaces)
 
 
 @router.get("/metrics/stream")
@@ -364,7 +399,8 @@ async def scope_metric_stream(request: Request, query: str, workspace: str | Non
     _validate_query_name(query, SCOPE_QUERIES)
     if query == "workspace_rollup" and not workspace:
         raise HTTPException(status_code=400, detail="workspace_rollup requires ?workspace=<org>")
-    namespaces = _workspace_namespaces(workspace, user) if query == "workspace_rollup" else []
+    namespaces = (await run_in_threadpool(_workspace_namespaces, workspace, user)
+                  if query == "workspace_rollup" else [])
 
     async def tick():
         return await (cluster_capacity() if query == "cluster_capacity"
