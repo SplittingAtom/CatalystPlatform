@@ -79,7 +79,8 @@ export function Firehose() {
   useEffect(() => {
     if (paused) return undefined;
     const stop = streamMetric(
-      "/event-hub/sse",
+      // Subscribe to the unified firehose; the streams rail filters client-side.
+      "/event-hub/sse?streams=events:all",
       (frame) => {
         const item = parseFrame(frame);
         setStreamError(null);
