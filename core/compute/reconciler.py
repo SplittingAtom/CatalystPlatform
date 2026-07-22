@@ -136,6 +136,18 @@ async def reconcile_once(
                     stats["errors"] += 1
             continue
 
+        # Headless batch Agent Runtimes (spec 0caa3c5e P1) run as a Job, not a
+        # Deployment — drive them from Job state (started → completed/failed/
+        # timeout, capture output, terminate) instead of the Deployment refresh.
+        if ws.agent_state in ("pending", "running"):
+            try:
+                await provisioner.reconcile_agent_run(ws)
+                stats["refreshed"] += 1
+            except Exception as e:
+                logger.debug("reconcile_agent_run(%s): %s", ws.slug, e)
+                stats["errors"] += 1
+            continue
+
         try:
             refreshed = await provisioner.refresh_workspace_runtime_status(ws.id)
             stats["refreshed"] += 1
