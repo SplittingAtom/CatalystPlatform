@@ -134,3 +134,15 @@ async def proxy_workspaces(request: Request, path: str):
 @router.api_route("/workspaces", methods=["GET", "POST"], include_in_schema=False)
 async def proxy_workspaces_root(request: Request):
     return await _forward(request, "/workspaces")
+
+
+@router.api_route(
+    "/agents/{path:path}",
+    methods=["GET", "POST"],
+    include_in_schema=False,
+)
+async def proxy_agents(request: Request, path: str):
+    """Agent invocation from inside a Runtime: a notebook uses its injected
+    CATALYST_API_URL + CATALYST_API_KEY to POST $CATALYST_API_URL/agents/{id}/
+    invoke, which forwards to the compute invocation choke point (v1.4)."""
+    return await _forward(request, f"/agents/{path}")
