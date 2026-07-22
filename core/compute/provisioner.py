@@ -173,6 +173,11 @@ class ResolvedWorkspaceConfig:
     app_health_path: Optional[str] = None
     access_tier: str = "workspace"
     config_source: Optional[str] = None
+    # Agent-type fields (v1.4).
+    protocol_port: Optional[int] = None
+    always_on: bool = False
+    idle_timeout_minutes: int = 30
+    token_quota_monthly: Optional[int] = None
 
 
 # Subdomains reserved for platform hosts / obvious confusables (D7).
@@ -522,6 +527,9 @@ class WorkspaceProvisioner:
         app_port: Optional[int] = None,
         app_health_path: Optional[str] = None,
         access_tier: Optional[str] = None,
+        always_on: Optional[bool] = None,
+        idle_timeout_minutes: Optional[int] = None,
+        token_quota_monthly: Optional[int] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -547,10 +555,8 @@ class WorkspaceProvisioner:
         if runtime.status.value != "ready":
             raise ValueError(f"Runtime {runtime.name} is not ready (status={runtime.status.value})")
 
-        # Foundry Runtime type validation (D1/D2). Order matters:
-        #   1. type must be declared by the Container (mismatch → 400, ac-1)
-        #   2. development + application are live; agent stays dark until v1.4
-        #      ("not yet available", never a 500).
+        # Foundry Runtime type validation (D1/D2): the type must be declared by
+        # the Container. All three types are live as of v1.4.
         req_type = str(getattr(runtime_type, "value", runtime_type) or "development")
         supported = [str(getattr(t, "value", t)) for t in runtime.supported_types]
         if req_type not in supported:
@@ -558,10 +564,7 @@ class WorkspaceProvisioner:
                 f"Container '{runtime.name}' does not support the '{req_type}' "
                 f"Runtime type (supported: {', '.join(supported) or 'none'})."
             )
-        if req_type == "agent":
-            raise ValueError(
-                "The 'agent' Runtime type is not yet available (coming in v1.4)."
-            )
+        # All three Runtime types are live as of v1.4.
 
         # ── Application process model (D5) + subdomain (D7) ─────────────────
         # Precedence for command/port/health: repo-root foundry.yaml is
@@ -590,6 +593,13 @@ class WorkspaceProvisioner:
             else:
                 eff_config_source = "container"
             eff_serving_port = int(eff_app_port or runtime.app_port)
+        elif req_type == "agent":
+            # Agents (D12) are HEADLESS: no subdomain/UI Ingress. They serve the
+            # Foundry Agent Protocol on the Container's app_port; the invocation
+            # choke point reaches them via the internal ClusterIP Service.
+            eff_config_source = "container"
+            eff_app_port = int(app_port or runtime.app_port)
+            eff_serving_port = eff_app_port
 
         # Resolve effective image + version. If the caller pinned a specific
         # version_id, override runtime.image with that version's tag. Otherwise
@@ -676,6 +686,10 @@ class WorkspaceProvisioner:
             app_health_path=eff_app_health,
             access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
             config_source=eff_config_source,
+            protocol_port=(eff_serving_port if req_type == "agent" else None),
+            always_on=bool(always_on) if always_on is not None else False,
+            idle_timeout_minutes=int(idle_timeout_minutes) if idle_timeout_minutes else 30,
+            token_quota_monthly=token_quota_monthly,
         )
 
     def _build_pod_spec(
@@ -805,11 +819,18 @@ class WorkspaceProvisioner:
         # Application Runtimes serve at <sub>.app.foundry.<domain> with the
         # wildcard app cert + the access-tier middleware (D7/D9); development
         # Runtimes keep the compute host.
+        # Agents (D12) are HEADLESS — no Ingress at all, reachable only by the
+        # invocation choke point via the internal ClusterIP Service.
+        is_agent = cfg.runtime_type == "agent"
         is_app = cfg.runtime_type == "application" and bool(cfg.subdomain)
         if is_app:
             ingress_host = f"{cfg.subdomain}.{self._settings.apps_base_domain}"
             app_tls_secret: Optional[str] = self._settings.apps_tls_secret_name
             app_middleware: Optional[str] = self._app_middleware(cfg.access_tier)
+        elif is_agent:
+            ingress_host = None
+            app_tls_secret = None
+            app_middleware = None
         else:
             ingress_host = names.workspace_ingress_host(slug, self._settings.ingress_domain)
             app_tls_secret = None
@@ -832,6 +853,10 @@ class WorkspaceProvisioner:
             app_health_path=cfg.app_health_path,
             access_tier=cfg.access_tier,
             config_source=cfg.config_source,
+            protocol_port=cfg.protocol_port,
+            always_on=cfg.always_on,
+            idle_timeout_minutes=cfg.idle_timeout_minutes,
+            token_quota_monthly=cfg.token_quota_monthly,
             package_id=cfg.package_id,
             template_id=cfg.template_id,
             cpus=cfg.cpus,
@@ -995,7 +1020,8 @@ class WorkspaceProvisioner:
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
                 ingress_host=(ingress_host if is_app else None),
                 tls_secret_name=app_tls_secret,
-                ingress_middlewares=app_middleware)
+                ingress_middlewares=app_middleware,
+                create_ingress=(not is_agent))
             await self._k8s.create_workspace_workload(
                 namespace=namespace,
                 spec=pod_spec,
@@ -1107,6 +1133,10 @@ class WorkspaceProvisioner:
             access_tier=str(getattr(workspace.access_tier, "value",
                                     workspace.access_tier) or "workspace"),
             config_source=workspace.config_source,
+            protocol_port=workspace.protocol_port,
+            always_on=bool(getattr(workspace, "always_on", False)),
+            idle_timeout_minutes=int(getattr(workspace, "idle_timeout_minutes", 30) or 30),
+            token_quota_monthly=getattr(workspace, "token_quota_monthly", None),
         )
 
         self._repo.update_workspace_status(
@@ -1216,7 +1246,8 @@ class WorkspaceProvisioner:
                 ingress_host=(workspace.ingress_host if _resume_is_app else None),
                 tls_secret_name=(self._settings.apps_tls_secret_name if _resume_is_app else None),
                 ingress_middlewares=(self._app_middleware(cfg.access_tier)
-                                     if _resume_is_app else None))
+                                     if _resume_is_app else None),
+                create_ingress=(_wtype != "agent"))
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,

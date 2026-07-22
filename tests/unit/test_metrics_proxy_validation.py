@@ -30,11 +30,11 @@ def test_app_query_is_live_v13():
     assert set(APP_QUERIES) == {"app_request_rate", "app_latency", "app_error_rate"}
 
 
-def test_reserved_agent_query_is_400_reserved():
-    with pytest.raises(HTTPException) as e:
-        _validate_query_name("agent_invocations", SCOPE_QUERIES)
-    assert e.value.status_code == 400
-    assert "reserved" in e.value.detail.lower()
+def test_agent_query_is_live_v14():
+    from services.compute.metrics_proxy import AGENT_QUERIES
+    # v1.4: agent_* queries are now valid; nothing is reserved.
+    _validate_query_name("agent_invocations", set(AGENT_QUERIES))
+    assert set(AGENT_QUERIES) == {"agent_invocations", "agent_run_duration", "agent_queue_depth"}
 
 
 def test_raw_promql_rejected_as_unknown():

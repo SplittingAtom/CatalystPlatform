@@ -81,6 +81,31 @@ WORKSPACE_PODS_GAUGE = Gauge(
 
 
 # ---------------------------------------------------------------------------
+# Agent invocations (v1.4 D18) — operational signals only; token accounting
+# stays on the DB path (D19), never here.
+# ---------------------------------------------------------------------------
+
+AGENT_INVOCATIONS_TOTAL = Counter(
+    "catalyst_agent_invocations_total",
+    "Agent invocations by namespace, kind, and outcome",
+    ["namespace", "kind", "status"],
+)
+
+AGENT_RUN_DURATION_SECONDS = Histogram(
+    "catalyst_agent_run_duration_seconds",
+    "Agent run duration (invoke/chat) by namespace",
+    ["namespace"],
+    buckets=[0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800],
+)
+
+AGENT_ACTIVE_RUNS = Gauge(
+    "catalyst_agent_active_runs",
+    "Agent runs currently in flight (queue depth proxy) by namespace",
+    ["namespace"],
+)
+
+
+# ---------------------------------------------------------------------------
 # Helpers — wrap mutating actions in the routes for consistent labeling
 # ---------------------------------------------------------------------------
 

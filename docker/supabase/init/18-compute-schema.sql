@@ -166,6 +166,12 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     access_tier VARCHAR(20) NOT NULL DEFAULT 'workspace',  -- private|workspace|authenticated|public
     config_source VARCHAR(20),                       -- foundry_yaml|panel|container
 
+    -- Agent-type fields (v1.4, spec D12/D14/D15). NULL/default for other types.
+    protocol_port INTEGER,                           -- Foundry Agent Protocol port
+    always_on BOOLEAN NOT NULL DEFAULT FALSE,        -- opt-out of idle hibernation
+    idle_timeout_minutes INTEGER NOT NULL DEFAULT 30,
+    token_quota_monthly BIGINT,                      -- optional; NULL = no quota
+
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
     template_id UUID REFERENCES compute_templates(id) ON DELETE SET NULL,
@@ -221,6 +227,26 @@ CREATE INDEX IF NOT EXISTS idx_compute_workspaces_active
 -- App subdomains are globally unique when set (D7).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_workspaces_subdomain
     ON compute_workspaces(subdomain) WHERE subdomain IS NOT NULL;
+
+-- Agent run history (v1.4, D16). No FK — rows OUTLIVE the Runtime.
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id UUID NOT NULL,
+    agent_slug VARCHAR(64) NOT NULL,
+    caller_id UUID,
+    kind VARCHAR(16) NOT NULL DEFAULT 'invoke',
+    status VARCHAR(16) NOT NULL DEFAULT 'running',
+    tokens_in BIGINT NOT NULL DEFAULT 0,
+    tokens_out BIGINT NOT NULL DEFAULT 0,
+    transcript_key VARCHAR(512),
+    error TEXT,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ,
+    duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace ON agent_runs(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_caller ON agent_runs(caller_id);
 
 -- ============================================================================
 -- PER-WORKSPACE GROUP ACCESS (GBAC overlay)

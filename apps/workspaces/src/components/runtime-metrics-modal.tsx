@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
 import { Sparkline } from "@catalyst/ui";
-import { getRuntimeSeries, type AppMetricQuery, type Instance, type MetricQuery, type MetricWindow } from "@/lib/api";
+import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type Instance, type MetricQuery, type MetricWindow } from "@/lib/api";
 import { streamMetric } from "@/lib/metrics-stream";
 
 const WINDOWS: MetricWindow[] = ["1h", "24h", "7d"];
 const BUF = 120;
 
-type MetricDef = { q: MetricQuery | AppMetricQuery; label: string; icon: typeof Cpu; fmt: (v: number) => string };
+type MetricDef = { q: MetricQuery | AppMetricQuery | AgentMetricQuery; label: string; icon: typeof Cpu; fmt: (v: number) => string };
 
 const RUNTIME_METRICS: MetricDef[] = [
   { q: "runtime_cpu", label: "CPU", icon: Cpu, fmt: (v) => `${v.toFixed(2)} cores` },
@@ -21,6 +21,11 @@ const APP_METRICS: MetricDef[] = [
   { q: "app_request_rate", label: "Requests", icon: Activity, fmt: (v) => `${v.toFixed(2)} req/s` },
   { q: "app_latency", label: "p95 latency", icon: Timer, fmt: (v) => `${(v * 1000).toFixed(0)} ms` },
   { q: "app_error_rate", label: "Error rate", icon: AlertTriangle, fmt: (v) => `${(v * 100).toFixed(1)} %` },
+];
+const AGENT_METRICS: MetricDef[] = [
+  { q: "agent_invocations", label: "Invocations", icon: Activity, fmt: (v) => `${v.toFixed(3)} /s` },
+  { q: "agent_run_duration", label: "p95 run", icon: Timer, fmt: (v) => `${(v * 1000).toFixed(0)} ms` },
+  { q: "agent_queue_depth", label: "In-flight", icon: AlertTriangle, fmt: (v) => `${v.toFixed(0)}` },
 ];
 
 /** Live per-Runtime metrics: CPU / memory / network / volume sparklines over a
@@ -34,9 +39,12 @@ export function RuntimeMetricsModal({ instance, onClose }:
   const dataRef = useRef(data);
   dataRef.current = data;
 
-  // Apps get the Traefik request/latency/error charts in addition to resources.
+  // Apps/agents get their extra charts in addition to the resource sparklines.
   const METRICS = instance.type === "application"
-    ? [...RUNTIME_METRICS, ...APP_METRICS] : RUNTIME_METRICS;
+    ? [...RUNTIME_METRICS, ...APP_METRICS]
+    : instance.type === "agent"
+      ? [...RUNTIME_METRICS, ...AGENT_METRICS]
+      : RUNTIME_METRICS;
 
   // Seed history when the window changes.
   useEffect(() => {

@@ -207,3 +207,51 @@ async def snapshot(runtime_id: str, request: Request,
         except Exception: pass
         raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
+
+
+# ── Agent invocation choke point (v1.4) ─────────────────────────────────────
+
+async def _agent(request: Request, method: str, path: str, body=None):
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=600) as client:
+            return await client.request(method, f"{COMPUTE_SERVICE_URL}{path}",
+                                        headers={"Authorization": token},
+                                        json=body if body is not None else None)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+
+
+@router.post("/{runtime_id}/invoke")
+async def agent_invoke(runtime_id: str, request: Request,
+                       user: CatalystUser = Depends(require_user)):
+    body = await request.json() if await request.body() else {}
+    resp = await _agent(request, "POST", f"/agents/{runtime_id}/invoke", body)
+    if resp.status_code != 200:
+        detail = "invoke failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
+@router.post("/{runtime_id}/chat")
+async def agent_chat(runtime_id: str, request: Request,
+                     user: CatalystUser = Depends(require_user)):
+    body = await request.json() if await request.body() else {}
+    resp = await _agent(request, "POST", f"/agents/{runtime_id}/chat", body)
+    if resp.status_code != 200:
+        detail = "chat failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
+@router.get("/{runtime_id}/runs")
+async def agent_runs(runtime_id: str, request: Request,
+                     user: CatalystUser = Depends(require_user)):
+    resp = await _agent(request, "GET", f"/agents/{runtime_id}/runs")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="runs unavailable")
+    return resp.json()

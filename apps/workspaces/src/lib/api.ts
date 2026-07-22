@@ -154,7 +154,7 @@ export interface WorkspaceRollup {
   quota: { cpu_cores: number; memory_bytes: number };
   top_runtimes: { namespace: string; cpu_cores: number }[];
 }
-export const getRuntimeSeries = (id: string, query: MetricQuery | AppMetricQuery, window: MetricWindow = "1h") =>
+export const getRuntimeSeries = (id: string, query: MetricQuery | AppMetricQuery | AgentMetricQuery, window: MetricWindow = "1h") =>
   bff<MetricSeries>(`/runtimes/${id}/metrics/series?query=${query}&window=${window}`);
 
 // ── Application management (v1.3): health, git-ref deploys, rollback ──
@@ -185,6 +185,26 @@ export const createSnapshot = (id: string, name?: string) =>
 export const upgradeRuntime = (id: string) =>
   bff<{ upgraded: boolean; version_number?: number; image: string }>(
     `/runtimes/${id}/upgrade`, { method: "POST", body: "{}" });
+
+// ── Agent invocation (v1.4) ──
+export type AgentMetricQuery = "agent_invocations" | "agent_run_duration" | "agent_queue_depth";
+export interface AgentRun {
+  id: string; kind: string; status: string; tokens_in: number; tokens_out: number;
+  transcript_key?: string | null; error?: string | null;
+  started_at?: string; finished_at?: string; duration_ms?: number | null;
+}
+export interface AgentInvokeResult {
+  output?: string; sql?: string; rows?: unknown; row_count?: number;
+  tokens_in?: number; tokens_out?: number; run_id?: string;
+  message?: { role: string; content: string };
+}
+export const invokeAgent = (id: string, body: Record<string, unknown>) =>
+  bff<AgentInvokeResult>(`/runtimes/${id}/invoke`, { method: "POST", body: JSON.stringify(body) });
+export const chatAgent = (id: string, messages: { role: string; content: string }[]) =>
+  bff<AgentInvokeResult>(`/runtimes/${id}/chat`, { method: "POST", body: JSON.stringify({ messages }) });
+export const getAgentRuns = (id: string) =>
+  bff<{ runs: AgentRun[]; month_tokens: number; token_quota_monthly: number | null; always_on: boolean }>(
+    `/runtimes/${id}/runs`);
 export const getWorkspaceRollup = (org: string) =>
   bff<WorkspaceRollup>(`/metrics/query?query=workspace_rollup&workspace=${encodeURIComponent(org)}`);
 

@@ -45,6 +45,7 @@ _WORKSPACE_COLUMNS = """
     w.id, w.slug, w.name, w.description, w.status, w.status_message, w.type,
     w.subdomain, w.app_command, w.app_port, w.app_health_path,
     w.access_tier, w.config_source,
+    w.protocol_port, w.always_on, w.idle_timeout_minutes, w.token_quota_monthly,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
@@ -97,6 +98,10 @@ class ComputeRepository(BaseRepository):
         app_health_path: Optional[str] = None,
         access_tier: str = "workspace",
         config_source: Optional[str] = None,
+        protocol_port: Optional[int] = None,
+        always_on: bool = False,
+        idle_timeout_minutes: int = 30,
+        token_quota_monthly: Optional[int] = None,
     ) -> Workspace:
         """Insert a new workspace row in ``pending`` status.
 
@@ -112,6 +117,7 @@ class ComputeRepository(BaseRepository):
                     (slug, name, description, status, type,
                      subdomain, app_command, app_port, app_health_path,
                      access_tier, config_source,
+                     protocol_port, always_on, idle_timeout_minutes, token_quota_monthly,
                      runtime_id, runtime_version_id,
                      package_id, template_id,
                      cpus, memory_mb, storage_gb,
@@ -119,6 +125,7 @@ class ComputeRepository(BaseRepository):
                 VALUES (%s, %s, %s, 'pending', %s,
                         %s, %s, %s, %s,
                         %s, %s,
+                        %s, %s, %s, %s,
                         %s, %s,
                         %s, %s,
                         %s, %s, %s,
@@ -131,6 +138,7 @@ class ComputeRepository(BaseRepository):
                     subdomain, app_command, app_port, app_health_path,
                     str(getattr(access_tier, "value", access_tier) or "workspace"),
                     config_source,
+                    protocol_port, always_on, idle_timeout_minutes, token_quota_monthly,
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
                     str(package_id) if package_id else None,
@@ -410,6 +418,68 @@ class ComputeRepository(BaseRepository):
             cursor.execute(sql, params)
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
+
+    # =====================================================================
+    # Agent runs (v1.4 D16) — retained indefinitely, survive Runtime deletion.
+    # =====================================================================
+
+    def create_agent_run(self, workspace_id: UUID, agent_slug: str,
+                         caller_id: Optional[UUID], kind: str = "invoke",
+                         status: str = "running") -> UUID:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO agent_runs (workspace_id, agent_slug, caller_id, kind, status) "
+                "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                (str(workspace_id), agent_slug,
+                 str(caller_id) if caller_id else None, kind, status),
+            )
+            return cursor.fetchone()["id"]
+
+    def finish_agent_run(self, run_id: UUID, status: str, *,
+                        tokens_in: int = 0, tokens_out: int = 0,
+                        transcript_key: Optional[str] = None,
+                        error: Optional[str] = None,
+                        duration_ms: Optional[int] = None) -> None:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE agent_runs SET status=%s, tokens_in=%s, tokens_out=%s, "
+                "transcript_key=%s, error=%s, duration_ms=%s, finished_at=NOW() "
+                "WHERE id=%s",
+                (status, tokens_in, tokens_out, transcript_key, error,
+                 duration_ms, str(run_id)),
+            )
+
+    def list_agent_runs(self, workspace_id: UUID, limit: int = 50) -> list[dict]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT id, kind, status, tokens_in, tokens_out, transcript_key, "
+                "error, started_at, finished_at, duration_ms, caller_id "
+                "FROM agent_runs WHERE workspace_id=%s ORDER BY started_at DESC LIMIT %s",
+                (str(workspace_id), limit),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def count_active_agent_runs(self, workspace_id: UUID) -> int:
+        """Currently running/queued runs — for the concurrency guard (D15)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) AS c FROM agent_runs "
+                "WHERE workspace_id=%s AND status IN ('running','queued')",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            return int(row["c"]) if row else 0
+
+    def agent_month_tokens(self, workspace_id: UUID) -> int:
+        """Total tokens (in+out) this calendar month — for the quota (D15)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT COALESCE(SUM(tokens_in + tokens_out),0) AS t FROM agent_runs "
+                "WHERE workspace_id=%s AND started_at >= date_trunc('month', NOW())",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            return int(row["t"]) if row else 0
 
     def get_deploys(self, workspace_id: UUID) -> list:
         """Deploy history (newest first) for an Application Runtime (D6)."""
@@ -734,6 +804,10 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         app_health_path=row.get("app_health_path"),
         access_tier=AccessTier(row.get("access_tier") or "workspace"),
         config_source=row.get("config_source"),
+        protocol_port=row.get("protocol_port"),
+        always_on=bool(row.get("always_on")),
+        idle_timeout_minutes=int(row.get("idle_timeout_minutes") or 30),
+        token_quota_monthly=row.get("token_quota_monthly"),
         runtime_id=row["runtime_id"],
         runtime_name=row.get("runtime_name"),
         runtime_slug=row.get("runtime_slug"),

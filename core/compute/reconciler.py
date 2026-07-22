@@ -191,21 +191,25 @@ async def reconcile_once(
                 except Exception:
                     pass
 
-        # --- Auto-hibernate idle READY instances (decision 5) -----------
+        # --- Auto-hibernate idle READY instances -------------------------
         # Idle = low CPU AND ready longer than the idle window. Hibernate
-        # (= stop) removes the deployment but keeps the PV, so resume is
-        # fast and uncommitted work survives. Admin rules (reaper config)
-        # override the env default and can disable the sweep entirely.
-        if reaper.get("hibernate_enabled"):
-            idle_seconds = (int(float(reaper.get("idle_hibernate_hours") or 0) * 3600)
-                            or settings.idle_hibernate_seconds)
-        else:
-            idle_seconds = 0
-        # Decision-5 auto-hibernate applies to Development Runtimes only (D3).
-        # Application/Agent Runtimes are governed by Workspace quotas instead.
+        # (= stop) removes the deployment but keeps the PV; wake-on-invoke /
+        # resume brings it back. Development uses Decision-5 (D3); Agents use
+        # their own idle_timeout with wake-on-invoke (D14); always_on skips it.
+        # Applications never idle-hibernate.
         _rt = str(getattr(getattr(refreshed, "type", None), "value",
                           getattr(refreshed, "type", "development")) or "development")
-        if idle_seconds and refreshed.status == WorkspaceStatus.READY and _rt == "development":
+        if _rt == "development":
+            if reaper.get("hibernate_enabled"):
+                idle_seconds = (int(float(reaper.get("idle_hibernate_hours") or 0) * 3600)
+                                or settings.idle_hibernate_seconds)
+            else:
+                idle_seconds = 0
+        elif _rt == "agent" and not bool(getattr(refreshed, "always_on", False)):
+            idle_seconds = int(getattr(refreshed, "idle_timeout_minutes", 30) or 30) * 60
+        else:
+            idle_seconds = 0
+        if idle_seconds and refreshed.status == WorkspaceStatus.READY:
             try:
                 if await _is_idle(k8s, refreshed, idle_seconds):
                     # Owner as audit actor: the system UUID has no users row

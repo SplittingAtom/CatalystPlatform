@@ -27,6 +27,7 @@ from api.routes import compute_admin, compute_ws, metrics, workspaces
 from config.settings import is_feature_enabled
 from core.compute.env_errors import EnvVarError
 from services.compute.env_routes import router as env_router
+from services.compute.agents import router as agents_router
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
 from services.compute.runtimes import alias_router as instances_alias_router
@@ -67,6 +68,9 @@ app.include_router(instances_alias_router)
 
 # Named-query metrics proxy (GBAC-scoped Prometheus; the only browser↔Prom path).
 app.include_router(metrics_proxy_router)
+
+# Agent invocation choke point (v1.4): the only path to an agent.
+app.include_router(agents_router)
 
 # Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)

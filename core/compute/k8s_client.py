@@ -109,6 +109,9 @@ class WorkspacePodSpec:
     ingress_host: Optional[str] = None
     tls_secret_name: Optional[str] = None
     ingress_middlewares: Optional[str] = None
+    # Headless Agents (v1.4 D12) skip the Ingress entirely — reachable only via
+    # the internal ClusterIP Service by the invocation choke point.
+    create_ingress: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +328,13 @@ class K8sClient:
                         k8s.V1NetworkPolicyPeer(
                             namespace_selector=k8s.V1LabelSelector(
                                 match_labels={"kubernetes.io/metadata.name": ingress_namespace}),
+                        ),
+                        # the platform namespace — the Agent invocation choke
+                        # point (compute) reaches headless agents here (v1.4 D14).
+                        k8s.V1NetworkPolicyPeer(
+                            namespace_selector=k8s.V1LabelSelector(
+                                match_labels={"kubernetes.io/metadata.name":
+                                              self._settings.system_namespace}),
                         ),
                     ],
                 )],
@@ -812,7 +822,9 @@ class K8sClient:
         await self._apps().create_namespaced_deployment(namespace=namespace, body=deployment)
         await self._core().create_namespaced_service(namespace=namespace, body=http_service)
         await self._core().create_namespaced_service(namespace=namespace, body=ssh_service)
-        await self._net().create_namespaced_ingress(namespace=namespace, body=ingress)
+        # Headless Agents skip the Ingress — only the ClusterIP Service is exposed.
+        if spec.create_ingress:
+            await self._net().create_namespaced_ingress(namespace=namespace, body=ingress)
 
     async def delete_workspace_workload(self, namespace: str, slug: str) -> None:
         """Remove Deployment, Services, and Ingress but keep the PVC.

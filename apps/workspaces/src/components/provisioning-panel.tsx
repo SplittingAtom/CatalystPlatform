@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock, Activity, Rocket, UploadCloud } from "lucide-react";
+import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock, Activity, Rocket, UploadCloud, Bot } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
+import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
@@ -27,8 +28,8 @@ const RUNTIME_TYPES: {
     blurb: "Interactive dev environments — notebooks, editors, agents." },
   { id: "application", label: "Application", available: true,
     blurb: "Deploy a repo (or third-party app) served at its own subdomain." },
-  { id: "agent", label: "Agent", available: false,
-    blurb: "Headless invokable services (coming in v1.4)." },
+  { id: "agent", label: "Agent", available: true,
+    blurb: "Headless invokable services — call them via the platform." },
 ];
 
 const supportsType = (c: Container, t: RuntimeType) =>
@@ -278,6 +279,9 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [busy, setBusy] = useState(false);
   const [subdomain, setSubdomain] = useState("");
   const [accessTier, setAccessTier] = useState<AccessTier>("workspace");
+  const [alwaysOn, setAlwaysOn] = useState(false);
+  const [tokenQuota, setTokenQuota] = useState("");
+  const [consoleFor, setConsoleFor] = useState<Instance | null>(null);
   const [logsFor, setLogsFor] = useState<Instance | null>(null);
   const [lakeFor, setLakeFor] = useState<Instance | null>(null);
   const [envFor, setEnvFor] = useState<Instance | null>(null);
@@ -324,6 +328,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   }, [instances, load]);
 
   const isApp = rtype === "application";
+  const isAgent = rtype === "agent";
   const provision = async () => {
     if (!containerId) return;
     if (isApp && !subdomain.trim()) { onError("Applications need a subdomain."); return; }
@@ -333,8 +338,12 @@ export function ProvisioningPanel({ owner, repo, onError }:
         container_id: containerId, type: rtype, storage_gb: storageGb, cpus, memory_mb: memoryMb,
         ...(packageId ? { package_id: packageId } : {}),
         ...(isApp ? { subdomain: subdomain.trim().toLowerCase(), access_tier: accessTier } : {}),
+        ...(isAgent ? {
+          always_on: alwaysOn,
+          ...(tokenQuota.trim() ? { token_quota_monthly: Number(tokenQuota) } : {}),
+        } : {}),
       });
-      toast.success(isApp ? "App provisioning started" : "Provisioning started");
+      toast.success(isAgent ? "Agent provisioning started" : isApp ? "App provisioning started" : "Provisioning started");
       setSubdomain("");
       load();
     } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
@@ -462,6 +471,20 @@ export function ProvisioningPanel({ owner, repo, onError }:
             </label>
           </>
         )}
+        {isAgent && (
+          <>
+            <label className="text-sm">
+              <span className="block text-muted-foreground mb-1">Token quota / mo</span>
+              <input type="number" min={0} value={tokenQuota} placeholder="off"
+                onChange={(e) => setTokenQuota(e.target.value)}
+                className="rounded-md border bg-background px-3 py-1.5 text-sm w-28" />
+            </label>
+            <label className="text-sm flex items-center gap-1.5 mt-5">
+              <input type="checkbox" checked={alwaysOn} onChange={(e) => setAlwaysOn(e.target.checked)} />
+              <span className="text-muted-foreground">Always-on</span>
+            </label>
+          </>
+        )}
         <button onClick={provision} disabled={busy || !containerId}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
           <Plus className="h-4 w-4" /> {busy ? "Provisioning…" : "Provision"}
@@ -482,6 +505,9 @@ export function ProvisioningPanel({ owner, repo, onError }:
                 <span className="font-medium">{i.name}</span>
                 {i.type === "application" && (
                   <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Application Runtime">app</span>
+                )}
+                {i.type === "agent" && (
+                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Agent Runtime (headless)">agent</span>
                 )}
                 <span className="text-xs text-muted-foreground">{i.status}</span>
                 <span className="text-xs text-muted-foreground">{i.container}</span>
@@ -520,6 +546,10 @@ export function ProvisioningPanel({ owner, repo, onError }:
                       {i.type === "application" && (
                         <button onClick={() => setManageFor(i)} title="Manage app (health · deploy · rollback)"
                           className="p-1.5 rounded hover:bg-secondary"><Rocket className="h-4 w-4" /></button>
+                      )}
+                      {i.type === "agent" && (
+                        <button onClick={() => setConsoleFor(i)} title="Agent console (invoke · runs · budget)"
+                          className="p-1.5 rounded hover:bg-secondary"><Bot className="h-4 w-4" /></button>
                       )}
                       {i.type !== "application" && i.status === "ready" && (
                         <button title="Publish as an Application"
@@ -567,6 +597,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
       {envFor && <EnvInjectedModal owner={owner} repo={repo} instance={envFor} onClose={() => setEnvFor(null)} />}
       {metricsFor && <RuntimeMetricsModal instance={metricsFor} onClose={() => setMetricsFor(null)} />}
       {manageFor && <AppManageModal instance={manageFor} onClose={() => setManageFor(null)} onError={onError} />}
+      {consoleFor && <AgentConsoleModal instance={consoleFor} onClose={() => setConsoleFor(null)} onError={onError} />}
     </div>
   );
 }

@@ -494,12 +494,23 @@ async def create_workspace(
                 ),
             )
 
-    # Project association is mandatory for Applications (D4) — an app is always
-    # a deploy of a repo.
-    if effective_type == "application" and not payload.project_clone_url:
+    # Agent per-user cap (D3): max_agent_runtimes over running agent Runtimes.
+    if (effective_type == "agent"
+            and settings.max_agent_runtimes
+            and not getattr(user, "is_super_admin", False)):
+        running_agents = repo.count_running_workspaces_for_owner(user.id, runtime_type="agent")
+        if running_agents >= settings.max_agent_runtimes:
+            record_quota_rejection()
+            raise HTTPException(
+                status_code=429,
+                detail=(f"Agent limit reached ({running_agents} of "
+                        f"{settings.max_agent_runtimes}). Delete an Agent Runtime first."))
+
+    # Project association is mandatory for Applications AND Agents (D4).
+    if effective_type in ("application", "agent") and not payload.project_clone_url:
         raise HTTPException(
             status_code=400,
-            detail="Application Runtimes require a Project (project_clone_url).",
+            detail=f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url).",
         )
 
     # Public apps are DOUBLE-gated (D9): the Helm apps.allow_public flag AND a
@@ -541,6 +552,9 @@ async def create_workspace(
             app_port=payload.app_port,
             app_health_path=payload.app_health_path,
             access_tier=(payload.access_tier.value if payload.access_tier else None),
+            always_on=payload.always_on,
+            idle_timeout_minutes=payload.idle_timeout_minutes,
+            token_quota_monthly=payload.token_quota_monthly,
             package_id=payload.package_id,
             cpus=payload.cpus,
             memory_mb=payload.memory_mb,

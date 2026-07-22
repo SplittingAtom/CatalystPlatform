@@ -316,6 +316,11 @@ class WorkspaceCreate(BaseModel):
     app_health_path: Optional[str] = Field(default=None, max_length=512)
     access_tier: Optional[AccessTier] = None
 
+    # Agent-type inputs (v1.4). Ignored for non-agent Runtimes.
+    always_on: Optional[bool] = None
+    idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+    token_quota_monthly: Optional[int] = Field(default=None, ge=0)
+
     template_id: Optional[UUID] = Field(
         default=None,
         description="If set, fills defaults for runtime/package/resources",
@@ -402,6 +407,12 @@ class Workspace(BaseModel):
     app_health_path: Optional[str] = None
     access_tier: AccessTier = AccessTier.WORKSPACE
     config_source: Optional[str] = None
+
+    # Agent-type fields (v1.4). None/default for other types.
+    protocol_port: Optional[int] = None
+    always_on: bool = False
+    idle_timeout_minutes: int = 30
+    token_quota_monthly: Optional[int] = None
 
     runtime_id: UUID
     runtime_name: Optional[str] = None
