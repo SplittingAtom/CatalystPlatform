@@ -331,6 +331,73 @@ def publish_runtime_event(
         ))
 
 
+def publish_reaction_event(
+    verb: str,
+    reaction_id: str,
+    reaction_name: str,
+    *,
+    correlation_id: Optional[str] = None,
+    user_id: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish a Reaction lifecycle/decision event (spec 0caa3c5e P2):
+    ``reaction.<verb>`` on ``events:system`` — verbs armed|disarmed|tripped|
+    matched|spawned|skipped. Carries the source ``correlation_id`` so a
+    dispatch decision threads with the event that caused it. Fail-safe."""
+    from models.events import (
+        Actor, ActorType, EventEnvelope, EventMetadata, Subject,
+    )
+    payload = {"reaction_id": str(reaction_id), "reaction_name": reaction_name, **(data or {})}
+    env = EventEnvelope(
+        event_type=f"reaction.{verb}",
+        source="reaction-dispatcher",
+        actor=Actor(
+            type=ActorType.SYSTEM if user_id == "system" else ActorType.USER,
+            id=str(user_id), name="reaction-dispatcher"),
+        subject=Subject(type="reaction", identifier=str(reaction_id)),
+        data=payload,
+        metadata=EventMetadata(module="reactions"),
+    )
+    if correlation_id:
+        env.correlation_id = correlation_id
+    _safe_publish("events:system", env)
+
+
+def publish_agent_result(
+    workspace_slug: str,
+    workspace_id: str,
+    *,
+    correlation_id: str,
+    reaction_id: Optional[str],
+    state: str,
+    exit_code: Optional[int],
+    output: str,
+) -> None:
+    """Close the loop (spec 0caa3c5e P2 result-loop): a finished Agent Runtime
+    publishes its result to ``agents:results`` as an AGENT actor, carrying the
+    **source correlation_id** so the result can match the next Reaction and
+    cascades emerge for free — all reconstructable from catalyst.system.events."""
+    from models.events import (
+        Actor, ActorType, EventEnvelope, EventMetadata, Subject,
+    )
+    env = EventEnvelope(
+        event_type="agent.result",
+        source="agent-runtime",
+        actor=Actor(type=ActorType.AGENT, id=str(workspace_id), name=workspace_slug),
+        subject=Subject(type="agent_result", identifier=workspace_slug),
+        data={
+            "workspace_id": str(workspace_id),
+            "reaction_id": str(reaction_id) if reaction_id else None,
+            "state": state,
+            "exit_code": exit_code,
+            "output": (output or "")[:8000],
+        },
+        metadata=EventMetadata(module="agents"),
+    )
+    env.correlation_id = correlation_id
+    _safe_publish("agents:results", env)
+
+
 def publish_envvar_event(
     event_type: str,
     *,

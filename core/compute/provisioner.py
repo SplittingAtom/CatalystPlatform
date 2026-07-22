@@ -1470,6 +1470,20 @@ class WorkspaceProvisioner:
         self._emit_agent_event(state, recorded, exit_code=exit_code,
                                duration_seconds=duration)
 
+        # Result loop (spec 0caa3c5e P2): publish the outcome to agents:results
+        # carrying the SOURCE correlation_id so it can match the next Reaction
+        # (cascades). Always emitted so the result is queryable in the event log.
+        try:
+            from core.event_publishers import publish_agent_result
+            publish_agent_result(
+                recorded.slug, str(recorded.id),
+                correlation_id=(recorded.agent_correlation_id or str(recorded.id)),
+                reaction_id=recorded.agent_reaction_id,
+                state=state, exit_code=exit_code,
+                output=recorded.agent_output or "")
+        except Exception as e:
+            logger.warning("agent result publish for %s failed: %s", recorded.slug, e)
+
         try:
             if workspace.agent_hibernate_on_completion:
                 # Keep the row + namespace; just free the compute.
