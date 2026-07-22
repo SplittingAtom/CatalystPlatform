@@ -170,7 +170,7 @@ def _get_prom_client() -> httpx.AsyncClient:
     if _prom_client is None:
         _prom_client = httpx.AsyncClient(
             timeout=4.0,
-            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+            limits=httpx.Limits(max_connections=128, max_keepalive_connections=32),
         )
     return _prom_client
 
