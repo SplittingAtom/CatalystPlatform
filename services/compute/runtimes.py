@@ -301,6 +301,122 @@ async def runtime_git(runtime_id: str, files: bool = False,
     return await _runtime_git_status(runtime_id, files, user)
 
 
+async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = ""):
+    """Check out a git ref in the app's PV working copy, sync deps into the PV
+    venv, record the SHA (last-5 history), and roll the Deployment (D6)."""
+    from datetime import datetime, timezone
+
+    from core.compute.k8s_client import get_k8s_client
+
+    repo = get_repository()
+    ws = repo.get_workspace(runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    if getattr(ws.type, "value", ws.type) != "application":
+        raise HTTPException(status_code=409, detail="deploys apply to Application Runtimes only")
+    safe_ref = shlex.quote(ref)
+    script = (
+        "cd /home/workspace 2>/dev/null || exit 3; "
+        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
+        "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
+        f"git fetch --all --tags --quiet && git checkout {safe_ref} --quiet 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
+        "git pull --quiet 2>/dev/null || true; "
+        # Dependency sync into the PV venv (D6). Python apps only; no-op otherwise.
+        "if [ -f requirements.txt ]; then "
+        "  pip install -q --target /home/workspace/.packages -r requirements.txt >/dev/null 2>&1 "
+        "  || python3 -m pip install -q --target /home/workspace/.packages -r requirements.txt >/dev/null 2>&1 "
+        "  || echo DEPS_WARN; fi; "
+        "echo SHA:$(git rev-parse --short HEAD)"
+    )
+    try:
+        out = await get_k8s_client().exec_in_workspace(
+            ws.namespace, ws.slug, ["sh", "-c", script])
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    out = (out or "").strip()
+    if "NOGIT" in out:
+        raise HTTPException(status_code=409, detail="no git repo in this app")
+    if "CHECKOUT_FAIL" in out or "SHA:" not in out:
+        raise HTTPException(status_code=400, detail=f"deploy failed: {out[-300:]}")
+    sha = out.rsplit("SHA:", 1)[1].strip().splitlines()[0]
+    now = datetime.now(timezone.utc)
+    history = repo.append_deploy(runtime_id, sha, ref, now.isoformat(), note)
+    try:
+        await get_k8s_client().restart_workspace_deployment(
+            ws.namespace, ws.slug, now.isoformat())
+    except Exception as e:
+        logger.warning("deploy restart failed for %s: %s", ws.slug, e)
+    return {"deployed": True, "ref": ref, "commit_sha": sha, "history": history}
+
+
+@router.post("/{runtime_id}/deploy")
+async def deploy_runtime(runtime_id: UUID, body: dict = Body(default={}),
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    ref = str(body.get("ref") or "").strip()
+    if not ref:
+        raise HTTPException(status_code=400, detail="'ref' (branch/tag/sha) is required")
+    return await _do_deploy(runtime_id, ref, user)
+
+
+@router.get("/{runtime_id}/deploys")
+async def runtime_deploys(runtime_id: UUID,
+                          user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    ws = get_repository().get_workspace(runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    return {"deploys": get_repository().get_deploys(runtime_id)}
+
+
+@router.post("/{runtime_id}/rollback")
+async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    """Roll back to a prior deployed SHA (any of the last 5). Defaults to the
+    previous deploy when no sha is given (D6)."""
+    history = get_repository().get_deploys(runtime_id)
+    if len(history) < 2:
+        raise HTTPException(status_code=409, detail="no previous deploy to roll back to")
+    target = str(body.get("sha") or history[1]["sha"])
+    if target not in [h["sha"] for h in history]:
+        raise HTTPException(status_code=400, detail="sha not in the last 5 deploys")
+    return await _do_deploy(runtime_id, target, user, note="rollback")
+
+
+@router.get("/{runtime_id}/health")
+async def runtime_health(runtime_id: UUID,
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    """Runtime health (v1.3 D10): readiness, restart count, plain-language crash
+    reason, pre-crash logs, and the single-replica note. Owner/member only."""
+    from api.routes.workspaces import get_provisioner
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = get_repository().get_workspace(runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    health = await get_provisioner().runtime_health(ws.namespace, ws.slug)
+    pre_crash_logs = ""
+    if health.get("crash_reason"):
+        try:
+            pre_crash_logs = await get_k8s_client().read_workspace_logs(
+                ws.namespace, ws.slug, tail_lines=100, previous=True)
+        except Exception:
+            pre_crash_logs = ""
+    return {
+        **health,
+        "single_replica": True,
+        "pre_crash_logs": pre_crash_logs or None,
+    }
+
+
 # ── Deprecated /instances alias (native reads only; Deprecation header) ─────
 
 @alias_router.get("")

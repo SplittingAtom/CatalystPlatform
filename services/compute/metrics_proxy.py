@@ -58,17 +58,32 @@ RUNTIME_UNITS = {
     "runtime_network": "bytes/s", "runtime_pv_usage": "bytes",
 }
 
+# Application request metrics from Traefik per-service metrics (v1.3 D18). One
+# app = one namespace = one Traefik service (<namespace>-<ingress>-<port>), so
+# {svc} scopes to the app's namespace. Only valid for application-typed Runtimes.
+APP_QUERIES: dict[str, str] = {
+    "app_request_rate": 'sum(rate(traefik_service_requests_total{{{svc}}}[5m]))',
+    "app_error_rate": (
+        'sum(rate(traefik_service_requests_total{{{svc},code=~"5.."}}[5m]))'
+        ' / clamp_min(sum(rate(traefik_service_requests_total{{{svc}}}[5m])), 1)'
+    ),
+    "app_latency": (
+        'histogram_quantile(0.95, sum(rate('
+        'traefik_service_request_duration_seconds_bucket{{{svc}}}[5m])) by (le))'
+    ),
+}
+APP_UNITS = {"app_request_rate": "req/s", "app_error_rate": "ratio", "app_latency": "s"}
+
 # Instant snapshots (multi-value dicts), not time series.
 SCOPE_QUERIES = {"workspace_rollup", "cluster_capacity"}
 
-# Names reserved for the not-yet-live types (D18) — accepted into the vocabulary
-# check but rejected with a clear "reserved" 400 until v1.3/v1.4.
+# Names reserved for the not-yet-live Agent type (D18) — accepted into the
+# vocabulary check but rejected with a clear "reserved" 400 until v1.4.
 RESERVED_QUERIES = {
-    "app_request_rate", "app_latency", "app_error_rate",
     "agent_invocations", "agent_run_duration", "agent_queue_depth",
 }
 
-ALL_KNOWN = set(RUNTIME_QUERIES) | SCOPE_QUERIES | RESERVED_QUERIES
+ALL_KNOWN = set(RUNTIME_QUERIES) | set(APP_QUERIES) | SCOPE_QUERIES | RESERVED_QUERIES
 
 
 def _validate_query_name(query: str, allowed: set[str]) -> None:
@@ -176,19 +191,30 @@ async def _scalar(promql: str) -> float:
 
 # ── Query builders ──────────────────────────────────────────────────────────
 
+def _runtime_promql(namespace: str, query: str) -> str:
+    """Build the scoped PromQL for a per-Runtime or per-App query. Apps scope by
+    their Traefik service (namespace-derived); Runtimes by their pod namespace."""
+    if query in APP_QUERIES:
+        svc = f'service=~"{namespace}-.*@kubernetes"'
+        return APP_QUERIES[query].format(svc=svc)
+    return RUNTIME_QUERIES[query].format(ns=f'namespace="{namespace}"')
+
+
+def _unit_for(query: str) -> str:
+    return RUNTIME_UNITS.get(query) or APP_UNITS.get(query) or ""
+
+
 async def runtime_series(namespace: str, query: str, window: str) -> dict:
-    """One per-Runtime named query over a window, scoped to its namespace."""
-    _validate_query_name(query, set(RUNTIME_QUERIES))
+    """One per-Runtime/App named query over a window, scoped to its namespace."""
+    _validate_query_name(query, set(RUNTIME_QUERIES) | set(APP_QUERIES))
     window_s, step_s = _validate_window(window)
-    promql = RUNTIME_QUERIES[query].format(ns=f'namespace="{namespace}"')
-    series = await _range_series(promql, window_s, step_s)
-    return {"query": query, "window": window, "unit": RUNTIME_UNITS[query], "series": series}
+    series = await _range_series(_runtime_promql(namespace, query), window_s, step_s)
+    return {"query": query, "window": window, "unit": _unit_for(query), "series": series}
 
 
 async def runtime_instant(namespace: str, query: str) -> float:
-    _validate_query_name(query, set(RUNTIME_QUERIES))
-    promql = RUNTIME_QUERIES[query].format(ns=f'namespace="{namespace}"')
-    return await _scalar(promql)
+    _validate_query_name(query, set(RUNTIME_QUERIES) | set(APP_QUERIES))
+    return await _scalar(_runtime_promql(namespace, query))
 
 
 async def cluster_capacity() -> dict:
@@ -292,11 +318,11 @@ async def runtime_metric_stream(runtime_id: UUID, request: Request, query: str,
                                 user: CurrentUser = Depends(get_current_user),
                                 _: None = Depends(require_workspaces_enabled)):
     ws = _runtime_or_403(runtime_id, user)
-    _validate_query_name(query, set(RUNTIME_QUERIES))
+    _validate_query_name(query, set(RUNTIME_QUERIES) | set(APP_QUERIES))
     _validate_window(window)
 
     async def tick():
-        return {"query": query, "unit": RUNTIME_UNITS[query], "t": time.time(),
+        return {"query": query, "unit": _unit_for(query), "t": time.time(),
                 "value": await runtime_instant(ws.namespace, query)}
     return await _sse(request, tick)
 

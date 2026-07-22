@@ -114,3 +114,59 @@ async def metrics(runtime_id: str, request: Request,
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="no metrics")
     return resp.json()
+
+
+# ── Application: health + git-ref deploys/rollback (v1.3) ───────────────────
+
+@router.get("/{runtime_id}/health")
+async def health(runtime_id: str, request: Request,
+                 user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/health")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="no health")
+    return resp.json()
+
+
+@router.get("/{runtime_id}/deploys")
+async def deploys(runtime_id: str, request: Request,
+                  user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/deploys")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="no deploys")
+    return resp.json()
+
+
+async def _compute_body(request: Request, method: str, path: str, body: dict):
+    token = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            return await client.request(method, f"{COMPUTE_SERVICE_URL}{path}",
+                                        headers={"Authorization": token}, json=body)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+
+
+@router.post("/{runtime_id}/deploy")
+async def deploy(runtime_id: str, request: Request,
+                 user: CatalystUser = Depends(require_user)):
+    body = await request.json()
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/deploy", body)
+    if resp.status_code != 200:
+        detail = "deploy failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
+@router.post("/{runtime_id}/rollback")
+async def rollback(runtime_id: str, request: Request,
+                   user: CatalystUser = Depends(require_user)):
+    body = await request.json() if await request.body() else {}
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/rollback", body)
+    if resp.status_code != 200:
+        detail = "rollback failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()

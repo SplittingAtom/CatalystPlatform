@@ -1406,6 +1406,52 @@ class WorkspaceProvisioner:
         refreshed = self._repo.get_workspace(workspace_id)
         return refreshed or workspace
 
+    async def runtime_health(self, namespace: str, slug: str) -> dict:
+        """Structured health for a Runtime (v1.3 D10): readiness, restart count,
+        and a plain-language crash reason + exit code. Single-replica by design.
+        """
+        _PLAIN = {
+            "OOMKilled": "ran out of memory (OOMKilled)",
+            "Error": "the app process exited with an error",
+            "CrashLoopBackOff": "the app keeps crashing on start",
+            "ContainerCannotRun": "the app command could not be run",
+            "DeadlineExceeded": "the app took too long to start",
+        }
+        pod = await self._k8s.read_workspace_pod(namespace, slug)
+        if pod is None:
+            return {"health": "stopped", "ready": False, "restart_count": 0,
+                    "crash_reason": None, "exit_code": None, "replicas": 1}
+        status = getattr(pod, "status", None)
+        cstatuses = getattr(status, "container_statuses", None) or []
+        cs = next((c for c in cstatuses if getattr(c, "name", "") == "workspace"), None)
+        if cs is None:
+            return {"health": "starting", "ready": False, "restart_count": 0,
+                    "crash_reason": None, "exit_code": None, "replicas": 1}
+        ready = bool(getattr(cs, "ready", False))
+        restart_count = int(getattr(cs, "restart_count", 0) or 0)
+        waiting = getattr(getattr(cs, "state", None), "waiting", None)
+        wreason = getattr(waiting, "reason", "") if waiting else ""
+        last_term = getattr(getattr(cs, "last_state", None), "terminated", None)
+        exit_code = getattr(last_term, "exit_code", None) if last_term else None
+        term_reason = getattr(last_term, "reason", "") if last_term else ""
+        crash_reason = None
+        if wreason in ("CrashLoopBackOff", "Error") or term_reason in ("OOMKilled", "Error"):
+            key = term_reason or wreason
+            crash_reason = _PLAIN.get(key, key)
+            if exit_code is not None:
+                crash_reason = f"{crash_reason} (exit {exit_code})"
+        # Degraded = crash-looping with repeated restarts; else ready→ok.
+        if crash_reason and restart_count >= 3:
+            health = "degraded"
+        elif crash_reason:
+            health = "crashed"
+        elif ready:
+            health = "ok"
+        else:
+            health = "starting"
+        return {"health": health, "ready": ready, "restart_count": restart_count,
+                "crash_reason": crash_reason, "exit_code": exit_code, "replicas": 1}
+
     async def _detect_pod_crash(
         self, namespace: str, slug: str,
     ) -> Optional[str]:

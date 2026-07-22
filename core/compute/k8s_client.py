@@ -854,6 +854,18 @@ class K8sClient:
                 return None
             raise
 
+    async def restart_workspace_deployment(self, namespace: str, slug: str,
+                                           stamp: str) -> None:
+        """Rolling-restart the workspace Deployment (kubectl rollout restart
+        equivalent) so a redeployed working copy on the PV is picked up (D6)."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        patch = {"spec": {"template": {"metadata": {"annotations": {
+            "catalyst.io/restartedAt": stamp}}}}}
+        await self._apps().patch_namespaced_deployment(
+            name=names.workspace_app_name(slug), namespace=namespace, body=patch)
+
     async def read_configmap_data(
         self, namespace: str, name: str
     ) -> Optional[dict[str, str]]:
@@ -1106,8 +1118,11 @@ class K8sClient:
     # ------------------------------------------------------------------
 
     async def read_workspace_logs(
-        self, namespace: str, slug: str, tail_lines: int = 200
+        self, namespace: str, slug: str, tail_lines: int = 200,
+        previous: bool = False,
     ) -> str:
+        """Logs from the workspace container. ``previous=True`` returns the
+        prior (crashed) container's logs — the pre-crash tail for D10."""
         if self._settings.dry_run:
             return ""
         await self.load()
@@ -1125,6 +1140,7 @@ class K8sClient:
                 namespace=namespace,
                 container="workspace",
                 tail_lines=tail_lines,
+                previous=previous,
             )
         except ApiException as e:
             return f"Failed to read logs: {e.reason}"

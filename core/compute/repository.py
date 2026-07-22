@@ -400,6 +400,34 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
 
+    def get_deploys(self, workspace_id: UUID) -> list:
+        """Deploy history (newest first) for an Application Runtime (D6)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT COALESCE(annotations->'deploys','[]'::jsonb) AS d "
+                "FROM compute_workspaces WHERE id = %s",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return []
+            d = row["d"]
+            return json.loads(d) if isinstance(d, str) else (d or [])
+
+    def append_deploy(self, workspace_id: UUID, sha: str, ref: str,
+                      at: str, note: str = "") -> list:
+        """Prepend a deploy record and cap history at the last 5 SHAs (D6)."""
+        history = [{"sha": sha, "ref": ref, "at": at, "note": note}]
+        history += [h for h in self.get_deploys(workspace_id)][:4]
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces "
+                "SET annotations = jsonb_set(COALESCE(annotations,'{}'::jsonb), "
+                "'{deploys}', %s::jsonb) WHERE id = %s",
+                (json.dumps(history), str(workspace_id)),
+            )
+        return history
+
     def delete_workspace_row(self, workspace_id: UUID) -> None:
         """Hard-delete the workspace row (only for orphan cleanup)."""
         with self._get_cursor() as cursor:

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -43,6 +44,10 @@ _SYSTEM_USER = UUID("00000000-0000-0000-0000-000000000000")
 # still pending — the stop flow's own status update would overwrite an
 # immediate stamp, so we apply it on the next sweep once they are STOPPED.
 _pending_idle_stamp: set[UUID] = set()
+# Instability tracking (D10): per-Runtime (window_start, restart_count_at_start)
+# and the set of ids currently in a signalled unstable episode.
+_restart_window: dict[UUID, tuple] = {}
+_unstable_episodes: set[UUID] = set()
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +143,34 @@ async def reconcile_once(
             logger.debug("refresh_workspace_runtime_status(%s): %s", ws.slug, e)
             stats["errors"] += 1
             continue
+
+        # --- Instability (D10): >=3 restarts / 15 min -> Degraded +
+        #     compute.runtime.unstable ONCE per episode; cleared when healthy.
+        if refreshed.status == WorkspaceStatus.READY:
+            try:
+                h = await provisioner.runtime_health(refreshed.namespace, refreshed.slug)
+                rc = int(h.get("restart_count", 0))
+                now = datetime.now(timezone.utc)
+                base = _restart_window.get(refreshed.id)
+                if base is None or (now - base[0]).total_seconds() > 900 or rc < base[1]:
+                    _restart_window[refreshed.id] = (now, rc)
+                    _unstable_episodes.discard(refreshed.id)
+                elif rc - base[1] >= 3 and refreshed.id not in _unstable_episodes:
+                    _unstable_episodes.add(refreshed.id)
+                    repository.update_workspace_status(
+                        refreshed.id, refreshed.status,
+                        status_message=f"Degraded: {h.get('crash_reason') or 'repeated restarts'}")
+                    from core.event_publishers import publish_runtime_event
+                    publish_runtime_event(
+                        "unstable", refreshed.slug, refreshed.id,
+                        runtime_type=getattr(refreshed, "type", "development"),
+                        data={"restart_count": rc, "reason": h.get("crash_reason"),
+                              "window_minutes": 15})
+                    logger.info("runtime %s degraded: %s restarts", refreshed.slug, rc)
+                if h.get("health") == "ok":
+                    _unstable_episodes.discard(refreshed.id)
+            except Exception as e:
+                logger.debug("instability check(%s): %s", refreshed.slug, e)
 
         # Deferred reaper stamp (see _pending_idle_stamp above). The stop
         # flow's async teardown writes its own final message, so re-apply

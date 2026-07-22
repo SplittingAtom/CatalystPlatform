@@ -8,7 +8,8 @@ import pytest
 from fastapi import HTTPException
 
 from services.compute.metrics_proxy import (
-    RUNTIME_QUERIES, SCOPE_QUERIES, _validate_query_name, _validate_window,
+    APP_QUERIES, RUNTIME_QUERIES, SCOPE_QUERIES,
+    _validate_query_name, _validate_window,
 )
 
 
@@ -23,11 +24,10 @@ def test_unknown_query_is_400():
     assert "unknown" in e.value.detail.lower()
 
 
-def test_reserved_app_query_is_400_reserved():
-    with pytest.raises(HTTPException) as e:
-        _validate_query_name("app_request_rate", set(RUNTIME_QUERIES) | SCOPE_QUERIES)
-    assert e.value.status_code == 400
-    assert "reserved" in e.value.detail.lower()
+def test_app_query_is_live_v13():
+    # v1.3: app_* queries are now valid for application Runtimes (no longer reserved).
+    _validate_query_name("app_request_rate", set(RUNTIME_QUERIES) | set(APP_QUERIES))
+    assert set(APP_QUERIES) == {"app_request_rate", "app_latency", "app_error_rate"}
 
 
 def test_reserved_agent_query_is_400_reserved():
