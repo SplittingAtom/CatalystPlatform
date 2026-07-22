@@ -189,6 +189,38 @@ The n8n runtime is pre-wired for the lake:
 Flow: provision an n8n container → open it → your repo workflows are already listed → run or extend them → export changed workflows back into \`workflows/\` and commit (Storage → Commit & push works too).`,
   },
   {
+    slug: "invoke-an-agent",
+    title: "Invoke a Foundry agent",
+    body: `# Invoke a Foundry agent
+
+A Foundry **agent** is a headless Runtime you call *through the platform* — never
+directly. From any Runtime, the injected \`CATALYST_API_URL\` / \`CATALYST_API_KEY\`
+authenticate you and enforce access control.
+
+\`\`\`python
+import os, requests
+
+AGENT_ID = "<the agent Runtime's id>"
+
+r = requests.post(
+    f"{os.environ['CATALYST_API_URL']}/agents/{AGENT_ID}/invoke",
+    headers={"X-API-Key": os.environ["CATALYST_API_KEY"]},
+    json={"input": "Who are the top 3 career home run leaders?"},
+    timeout=120,
+)
+res = r.json()
+print(res["output"])                        # natural-language answer
+print(res["sql"], res["row_count"])         # SQL the agent ran + row count
+\`\`\`
+
+The platform wakes the agent if it was hibernated, records the run (token usage +
+a transcript), and returns the answer. Also: \`POST .../chat\` (a message list),
+\`GET .../runs\` (history). Add \`"sql": "SELECT ..."\` to hand the agent raw SQL
+instead of a question. Build agents from the \`foundry-agent\` reference image or
+any image implementing the Foundry Agent Protocol (\`/invoke\`, \`/chat\`, \`/runs\`,
+\`/healthz\`).`,
+  },
+  {
     slug: "for-agents",
     title: "For agents building in Foundry",
     body: `# For agents building in Foundry

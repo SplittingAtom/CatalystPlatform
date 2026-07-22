@@ -97,6 +97,83 @@ create mountpoint: read-only file system
 
 **Fix:** Added `export const dynamic = "force-dynamic"` to `ui/src/app/layout.tsx` to skip prerendering for all routes. This is appropriate since all pages are client-rendered (`"use client"`).
 
+## compute1 DiskPressure → eviction storm → wedged kubelet
+
+**Symptom:** Pods on `compute1` show `Evicted`; freshly-scheduled pods sit
+`Pending` with no container activity; the node reports `DiskPressure=True`; a
+large backlog of `Evicted`/`Failed` pod records accumulates (thousands). Knock-on
+effects: Longhorn control-plane pods on compute1 evicted, Longhorn volume
+deletions stuck terminating.
+
+**Cause:** The deploy workflow builds images **on compute1** (`docker build` in
+`~/catalyst-src`). k3s runs pods via **containerd**, so these Docker images are
+pure build leftovers that never get cleaned and fill compute1's small root LV
+(`/dev/mapper/ubuntu--vg-ubuntu--lv`, ~57G). `/var/lib/longhorn` is a separate
+458G disk and is unaffected — it's the **root fs** that fills.
+
+**Fix:**
+```bash
+# reclaim Docker build leftovers (safe: containerd/running pods unaffected)
+sudo docker builder prune -af && sudo docker image prune -af
+# clear the dead pod-record backlog
+sudo kubectl delete pods -A --field-selector=status.phase=Failed
+# if kubelet stays wedged (stale DiskPressure, pods stuck Pending):
+sudo systemctl restart k3s        # control-plane node — API blips ~30-60s, running pods survive
+```
+
+**Prevention:** run `docker image prune -af` on compute1 after each
+`docker push`, or periodically.
+
+## Longhorn: volumes stuck "terminating" / orphaned replica data
+
+**Symptom:** `kubectl -n longhorn-system get volumes.longhorn.io` shows volumes
+with a `deletionTimestamp` that never complete; `orphans.longhorn.io` CRDs
+accumulate.
+
+**Cause:** When a workspace namespace/PVC is torn down, Longhorn deletes the
+volume — but the cascade can wedge on the `longhorn.io` finalizer (often
+alongside the compute1 issue above), leaving `PV=Released` volumes and orphaned
+replica data behind.
+
+**Fix (only for volumes whose PVC + namespace are truly gone):**
+```bash
+# 1. CONFIRM orphaned: PV Released AND its PVC/namespace gone. Detached volumes
+#    with a Bound PVC are HIBERNATED runtimes — never delete those.
+sudo kubectl get pv <pvc-...> -o jsonpath='{.status.phase} {.spec.claimRef.namespace}'
+# 2. remove finalizers on the volume AND its engines/replicas, then drop the PV
+K="sudo kubectl -n longhorn-system"
+for R in $($K get engines.longhorn.io,replicas.longhorn.io -l longhornvolume=<pvc-...> -o name); do
+  $K patch $R -p '{"metadata":{"finalizers":[]}}' --type=merge; done
+$K patch volumes.longhorn.io <pvc-...> -p '{"metadata":{"finalizers":[]}}' --type=merge
+sudo kubectl delete pv <pvc-...> --wait=false
+# delete orphan CRDs (blocks synchronously — always use --wait=false + timeout)
+timeout 8 $K delete orphan.longhorn.io <name> --wait=false
+```
+**Enable auto-cleanup going forward:**
+`kubectl -n longhorn-system patch settings.longhorn.io orphan-auto-deletion --type=merge -p '{"value":"true"}'`
+
+## Foundry Storage page: "orphaned volumes" won't clear
+
+**Symptom:** foundry.atom.splittingatom.io/storage lists many volumes tagged
+**orphaned** that never disappear, even after clicking delete.
+
+**Cause:** The Storage page flags a volume `orphaned` when its
+`compute.compute_workspaces` row has status `terminated`/`error` (a DB
+tombstone — unrelated to Longhorn orphans). These accumulate because a runtime's
+namespace/Longhorn volume is reclaimed but the DB row remains.
+
+**Fix:** `services/compute/native.py` `delete_volume` now hard-deletes the
+workspace row after tearing down the namespace, so the trash button clears the
+volume for good (FKs are CASCADE on `compute_workspace_access`, SET NULL on
+`compute_audit_log`). To clear a pre-existing backlog directly:
+```bash
+sudo kubectl -n catalyst exec supabase-db-0 -- \
+  psql -U supabase -d supabase -c \
+  "DELETE FROM compute.compute_workspaces WHERE status IN ('terminated','error');"
+```
+Never delete `stopped` rows — those are **hibernated** runtimes (their Longhorn
+volumes show detached, but the PVC is still Bound).
+
 ## General Debugging Commands
 
 ```bash

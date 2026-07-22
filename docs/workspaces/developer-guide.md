@@ -75,6 +75,37 @@ The n8n runtime is pre-wired for Catalyst:
   keep workflows in git as the source of truth (an `id` field is derived
   from the filename if missing).
 
+## Invoking a Foundry Agent
+
+A Foundry **agent** Runtime is a headless service you call *through the
+platform* — never directly. From any Runtime the injected `CATALYST_API_URL` /
+`CATALYST_API_KEY` authenticate you and enforce GBAC:
+
+```python
+import os, requests
+
+AGENT_ID = "d1719afb-b285-44a6-9f6e-eccb439f582e"   # the agent Runtime's id
+
+r = requests.post(
+    f"{os.environ['CATALYST_API_URL']}/agents/{AGENT_ID}/invoke",
+    headers={"X-API-Key": os.environ["CATALYST_API_KEY"]},
+    json={"input": "Who are the top 3 career home run leaders?"},
+    timeout=120,
+)
+res = r.json()
+print(res["output"])                       # natural-language answer
+print(res["sql"], res["row_count"])        # the SQL the agent ran + rows
+print(res["tokens_in"], res["tokens_out"]) # token usage for the run
+```
+
+The platform wakes the agent if it was hibernated, records the run (tokens + a
+transcript), and returns the answer. Also available: `POST .../chat` (a message
+list) and `GET .../runs` (run history). You can hand raw SQL instead of a
+question by adding `"sql": "SELECT ..."` to the body. Build agents from
+`docker/compute-runtimes/foundry-agent` (the reference adapter) or any image
+implementing the Foundry Agent Protocol; see
+[overview.md](overview.md#agents--the-invocation-choke-point).
+
 ## Package bundles
 
 Need pandas/scikit-learn/etc.? Create a bundle on the **Packages** page

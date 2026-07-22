@@ -55,8 +55,10 @@ Browser ── foundry.atom.splittingatom.io
 - Each instance gets its own namespace (`catalyst-ws-*`) with
   ResourceQuota/LimitRange/NetworkPolicy (kube-router enforces; kube-system
   ingress is allowed so Traefik can reach the app port).
-- Provision-time inputs: runtime (container), cpus, memory_mb, storage_gb,
-  optional package bundle. A pre-provision quota check rejects over-asks.
+- Provision-time inputs: **type** (development/application/agent), runtime
+  (container — the picker filters to Containers whose `supported_types` include
+  the chosen type), cpus, memory_mb, storage_gb, optional package bundle. A
+  pre-provision quota check rejects over-asks.
 - Init containers: optional package install (`uv pip install --target
   /home/workspace/.packages`, exposed via `PYTHONPATH`) and repo clone
   (token embedded in the remote, so in-container `git push` works; guarded
@@ -65,6 +67,46 @@ Browser ── foundry.atom.splittingatom.io
   key minted per instance), `CATALYST_ICEBERG_URI`.
 - Shared visibility: `/instances?all=true` returns every user's instances
   with `owner_name`/`mine`; lifecycle mutations stay owner-only server-side.
+
+## Runtime types
+
+Every Runtime carries a `type` (immutable after provision); the Container it
+runs must declare that type in its `supported_types`:
+
+- **development** — interactive editor/notebook (JupyterLab, code-server,
+  Marimo, Claude Code). Subject to the idle-hibernation reaper and the per-user
+  running cap.
+- **application** — a long-running service published at
+  `<subdomain>.app.foundry.atom.splittingatom.io` behind a per-app **access
+  tier** (`authenticated` / `workspace` / `private` / `public`, enforced by
+  Traefik forward-auth → BFF `/auth/forward-app`). Never idle-hibernated;
+  supports git-ref deploy/rollback, health, image upgrade, and Longhorn
+  snapshot/revert. Cap: `max_application_runtimes`.
+- **agent** — a **headless** service implementing the Foundry Agent Protocol
+  (`POST /invoke`, `POST /chat`, `GET /runs`, `GET /healthz`). Agents get **no
+  Ingress** and are reachable only through the invocation choke point (below).
+  Idle agents hibernate and **wake on invoke** unless `always_on`. Cap:
+  `max_agent_runtimes`.
+
+`application` and `agent` Runtimes require a project (repo). All three types
+emit canonical `compute.runtime.*` events (plus deprecated `workspace.*`).
+
+### Agents & the invocation choke point
+
+Agents are never exposed directly — every call is platform-mediated through the
+compute service (`POST /agents/{id}/invoke`, `/chat`, `GET /runs`; see
+`services/compute/agents.py`), which: GBAC-authorizes the caller (non-member →
+403), wakes a hibernated agent (cold-start is acknowledged, not hidden),
+proxies to the headless pod's in-cluster Service, records an `agent_runs` row
+(caller, token usage, status) plus a MinIO transcript (30-day lifecycle), and
+enforces run guards (30-min wall clock; one concurrent run + a small queue) and
+the monthly **token** quota (a loud 429 + `agent.budget.exceeded` when
+exceeded — cost is token-only, no dollar figures on any surface). Notebooks and
+other Runtimes reach agents via `CATALYST_API_URL/agents/{id}/invoke` (the
+Catalyst API proxies to compute). NetworkPolicy allows the `catalyst` namespace
+as an ingress peer so the choke point can reach the agent. Observability:
+`agent_invocations` / `agent_run_duration` / `agent_queue_depth` metrics and
+the **Agents Ops** Grafana dashboard.
 
 ## Runtime images
 
@@ -77,6 +119,10 @@ preinstall `catalyst_lake`. The n8n image enables `$env` access, imports a
 "Catalyst API" credential, and auto-imports `workflows/*.json` from the repo
 at start. Admins can add runtimes from the **Containers** page: import an
 image reference or build an inline Dockerfile (Kaniko → Forgejo registry).
+`docker/compute-runtimes/foundry-agent` is the reference **agent** adapter
+(FastAPI on 8099 implementing the Foundry Agent Protocol; queries the lake via
+`CATALYST_API_URL` and the model gateway) — a Container may run it directly or
+ship any image that implements the protocol.
 
 ## Embedded instance view & git integration
 
