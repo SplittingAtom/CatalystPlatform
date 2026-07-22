@@ -105,9 +105,9 @@ async def event_hub_cascade(correlation_id: str, request: Request,
     catalyst.system.events (Iceberg durable log)."""
     token = request.headers.get("Authorization", "")
     cid = correlation_id.replace("'", "''")[:128]
-    sql = ("SELECT event_type, source, actor_type, actor_name, subject_identifier, "
-           "event_timestamp FROM catalyst.system.events "
-           f"WHERE correlation_id = '{cid}' ORDER BY event_timestamp ASC LIMIT 200")
+    sql = ("SELECT ts AS event_timestamp, event_type, source, stream, actor_type, "
+           "actor_name, subject_identifier FROM catalyst.system.events "
+           f"WHERE correlation_id = '{cid}' ORDER BY ts ASC LIMIT 200")
     try:
         resp = await get_client().post(
             f"{CATALYST_API_URL}/query/sql",
