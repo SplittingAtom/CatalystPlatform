@@ -12,6 +12,7 @@ import {
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
+import { usePolling } from "@/lib/use-polling";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 function dot(s: string): StatusDotStatus {
@@ -34,11 +35,8 @@ export default function RuntimesPage() {
   const load = useCallback(() => {
     getAllInstances().then(setRows).catch((e) => toast.error((e as Error).message));
   }, [toast]);
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 8000);
-    return () => clearInterval(t);
-  }, [load]);
+  // Refresh every 8s, paused while the tab is hidden.
+  usePolling(load, 8000);
 
   const act = async (p: Promise<unknown>, ok: string) => {
     try { await p; toast.success(ok); load(); }
@@ -115,19 +113,16 @@ export default function RuntimesPage() {
 function MiniSparks({ id }: { id: string }) {
   const [cpu, setCpu] = useState<number[]>([]);
   const [mem, setMem] = useState<number[]>([]);
-  useEffect(() => {
-    let active = true;
-    const poll = () => giMetrics(id).then((m) => {
-      if (!active) return;
+  const poll = useCallback(() => {
+    giMetrics(id).then((m) => {
       const c = m.cpus ? (m.cpu_millicores / (m.cpus * 1000)) * 100 : m.cpu_millicores;
       const me = m.memory_mb ? (m.memory_mib / m.memory_mb) * 100 : m.memory_mib;
       setCpu((h) => [...h, c].slice(-24));
       setMem((h) => [...h, me].slice(-24));
     }).catch(() => {});
-    poll();
-    const t = setInterval(poll, 5000);
-    return () => { active = false; clearInterval(t); };
   }, [id]);
+  // Per-row sparkline: 10s, paused while the tab is hidden (was 5s, always on).
+  usePolling(poll, 10000);
   return (
     <span className="flex items-center gap-2">
       <span className="flex items-center gap-1" title="CPU"><Cpu className="h-3 w-3 text-muted-foreground" /><Sparkline data={cpu} max={100} width={56} height={16} /></span>
@@ -142,7 +137,7 @@ function LogsModal({ instance, onClose }: { instance: Instance; onClose: () => v
     giLogs(instance.id).then((r) => setLogs(r.logs || "(no output yet)"))
       .catch((e) => setLogs(`Error: ${(e as Error).message}`));
   }, [instance.id]);
-  useEffect(() => { load(); const t = setInterval(load, 4000); return () => clearInterval(t); }, [load]);
+  usePolling(load, 4000);
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">

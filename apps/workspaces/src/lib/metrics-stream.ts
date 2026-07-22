@@ -24,42 +24,56 @@ export function streamMetric(
 ): () => void {
   const controller = new AbortController();
   const token = getSessionToken();
+  let backoff = 1000; // ms; grows to a cap, resets after a clean frame
 
-  (async () => {
-    try {
-      const resp = await fetch(`${BFF_BASE}${path}`, {
-        headers: { Authorization: `Bearer ${token ?? ""}` },
-        signal: controller.signal,
-      });
-      if (!resp.ok || !resp.body) {
-        onError?.(`stream failed (${resp.status})`);
-        return;
-      }
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // SSE frames are separated by a blank line.
-        let idx: number;
-        while ((idx = buffer.indexOf("\n\n")) !== -1) {
-          const raw = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-          for (const line of raw.split("\n")) {
-            if (line.startsWith("data:")) {
-              try {
-                onFrame(JSON.parse(line.slice(5).trim()));
-              } catch {
-                /* ignore malformed frame */
-              }
+  const connectOnce = async (): Promise<void> => {
+    const resp = await fetch(`${BFF_BASE}${path}`, {
+      headers: { Authorization: `Bearer ${token ?? ""}` },
+      signal: controller.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      onError?.(`stream failed (${resp.status})`);
+      return;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      // SSE frames are separated by a blank line.
+      let idx: number;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        for (const line of raw.split("\n")) {
+          if (line.startsWith("data:")) {
+            try {
+              onFrame(JSON.parse(line.slice(5).trim()));
+              backoff = 1000; // healthy frame → reset backoff
+            } catch {
+              /* ignore malformed frame */
             }
           }
         }
       }
-    } catch (e) {
-      if ((e as Error).name !== "AbortError") onError?.((e as Error).message);
+    }
+  };
+
+  (async () => {
+    // Reconnect with capped exponential backoff until the caller aborts, so a
+    // transient drop no longer freezes the sparkline until the modal reopens.
+    while (!controller.signal.aborted) {
+      try {
+        await connectOnce();
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        onError?.((e as Error).message);
+      }
+      if (controller.signal.aborted) return;
+      await new Promise((r) => setTimeout(r, backoff));
+      backoff = Math.min(backoff * 2, 15000);
     }
   })();
 

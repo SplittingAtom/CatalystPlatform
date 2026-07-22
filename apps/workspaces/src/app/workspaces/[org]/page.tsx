@@ -73,7 +73,9 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
         {mine.length > 0 && <> · <span className="text-status-success">{running} running</span> of {mine.length} Runtime{mine.length === 1 ? "" : "s"} · {totCpu} vCPU · {Math.round(totMem / 1024)} GiB</>}
       </p>
 
-      <div className="glow-hover rounded-lg border bg-card p-4">
+      {/* Reserve height while projects load so the list swap doesn't shift the
+          page (was a CLS ~0.125 on desktop). */}
+      <div className="glow-hover rounded-lg border bg-card p-4 min-h-[8rem]">
         {projects === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : projects.length === 0 ? (

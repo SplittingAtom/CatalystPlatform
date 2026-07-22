@@ -1,0 +1,14 @@
+[
+  {
+    "page": "P1_landing",
+    "window_s": 30,
+    "bff_foreground": 6,
+    "bff_hidden": 6
+  },
+  {
+    "page": "P4_runtimes",
+    "window_s": 30,
+    "bff_foreground": 10,
+    "bff_hidden": 10
+  }
+]

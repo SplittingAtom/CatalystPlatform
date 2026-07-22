@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Check } from "lucide-react";
 import { giGit, type GitStatus } from "@/lib/api";
+import { usePolling } from "@/lib/use-polling";
 
 /** Small git-sync badge for instance rows: green "synced", amber
  * "N uncommitted", blue "N to push". Renders nothing until the status
@@ -12,16 +13,12 @@ export function GitBadge({ id }: { id: string }) {
   const [git, setGit] = useState<GitStatus | null>(null);
   const [hidden, setHidden] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    const poll = () =>
-      giGit(id)
-        .then((g) => { if (active) setGit(g); })
-        .catch(() => { if (active) setHidden(true); });
-    poll();
-    const t = setInterval(poll, 60000);
-    return () => { active = false; clearInterval(t); };
+  const poll = useCallback(() => {
+    giGit(id)
+      .then((g) => setGit(g))
+      .catch(() => setHidden(true));
   }, [id]);
+  usePolling(poll, 60000); // paused while the tab is hidden
 
   if (hidden || !git) return null;
 

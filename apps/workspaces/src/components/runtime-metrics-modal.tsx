@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
 import { Sparkline } from "@catalyst/ui";
 import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type Instance, type MetricQuery, type MetricWindow } from "@/lib/api";
@@ -34,10 +34,9 @@ const AGENT_METRICS: MetricDef[] = [
 export function RuntimeMetricsModal({ instance, onClose }:
   { instance: Instance; onClose: () => void }) {
   const [window, setWindow] = useState<MetricWindow>("1h");
+  // Single source of truth: the sparkline series. The "current" value is just its
+  // last element — so one state + one setState per SSE frame (was two of each).
   const [data, setData] = useState<Record<string, number[]>>({});
-  const [last, setLast] = useState<Record<string, number>>({});
-  const dataRef = useRef(data);
-  dataRef.current = data;
 
   // Apps/agents get their extra charts in addition to the resource sparklines.
   const METRICS = instance.type === "application"
@@ -53,14 +52,10 @@ export function RuntimeMetricsModal({ instance, onClose }:
       .then((results) => {
         if (!active) return;
         const seeded: Record<string, number[]> = {};
-        const lasts: Record<string, number> = {};
         results.forEach((r, i) => {
-          const vals = (r?.series ?? []).map(([, v]) => v).slice(-BUF);
-          seeded[METRICS[i].q] = vals;
-          if (vals.length) lasts[METRICS[i].q] = vals[vals.length - 1];
+          seeded[METRICS[i].q] = (r?.series ?? []).map(([, v]) => v).slice(-BUF);
         });
         setData(seeded);
-        setLast(lasts);
       });
     return () => { active = false; };
   }, [instance.id, window]);
@@ -70,7 +65,6 @@ export function RuntimeMetricsModal({ instance, onClose }:
     const stops = METRICS.map((m) =>
       streamMetric(`/runtimes/${instance.id}/metrics/stream?query=${m.q}&window=${window}`, (frame) => {
         const v = Number((frame as { value?: number }).value ?? 0);
-        setLast((l) => ({ ...l, [m.q]: v }));
         setData((d) => ({ ...d, [m.q]: [...(d[m.q] ?? []), v].slice(-BUF) }));
       }),
     );
@@ -97,7 +91,7 @@ export function RuntimeMetricsModal({ instance, onClose }:
         <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
           {METRICS.map(({ q, label, icon: Icon, fmt }) => {
             const vals = data[q] ?? [];
-            const cur = last[q];
+            const cur = vals.length ? vals[vals.length - 1] : undefined;
             return (
               <div key={q} className="rounded-md border p-3">
                 <div className="flex items-center gap-2 text-sm">

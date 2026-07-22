@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Cpu, MemoryStick, Server, HardDrive } from "lucide-react";
 import { Tile, StatusDot, Sparkline } from "@catalyst/ui";
 import { getCapacity, type Capacity } from "@/lib/api";
 import { SessionError } from "@/lib/session";
+import { usePolling } from "@/lib/use-polling";
 
 const HISTORY = 30;
 
@@ -14,27 +15,20 @@ export function ClusterTiles({ onAuthError }: { onAuthError: () => void }) {
   const [memHist, setMemHist] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      getCapacity()
-        .then((c) => {
-          if (!active) return;
-          setCap(c);
-          setCpuHist((h) => [...h, c.cpu.percent].slice(-HISTORY));
-          setMemHist((h) => [...h, c.memory.percent].slice(-HISTORY));
-        })
-        .catch((e) => {
-          if (e instanceof SessionError) onAuthError();
-          else if (active) setError(e.message);
-        });
-    load();
-    const id = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
+  const load = useCallback(() => {
+    getCapacity()
+      .then((c) => {
+        setCap(c);
+        setCpuHist((h) => [...h, c.cpu.percent].slice(-HISTORY));
+        setMemHist((h) => [...h, c.memory.percent].slice(-HISTORY));
+      })
+      .catch((e) => {
+        if (e instanceof SessionError) onAuthError();
+        else setError(e.message);
+      });
   }, [onAuthError]);
+  // Poll every 10s, paused while the tab is hidden (was every 5s, always on).
+  usePolling(load, 10000);
 
   if (error) return <p className="text-sm text-status-error">Cluster metrics unavailable: {error}</p>;
 
