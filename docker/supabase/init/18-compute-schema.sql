@@ -554,3 +554,27 @@ COMMENT ON TABLE compute_builds IS
     'History of Kaniko runtime image builds.';
 COMMENT ON TABLE compute_audit_log IS
     'Audit trail for compute module actions (create/start/stop/delete/build).';
+
+-- ===========================================================================
+-- REACTIONS (spec 0caa3c5e P2) — the event→agent wire. Distinct from the
+-- legacy `reactors`/`workloads` remote-execution tables.
+-- ===========================================================================
+CREATE TABLE IF NOT EXISTS reactions (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name            VARCHAR(200) NOT NULL,
+    description     TEXT,
+    status          VARCHAR(16) NOT NULL DEFAULT 'draft',   -- draft|armed|disarmed|tripped
+    disarmed_reason TEXT,
+    match           JSONB NOT NULL,
+    dispatch        JSONB NOT NULL,
+    guardrails      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    spawn_count     BIGINT NOT NULL DEFAULT 0,
+    last_triggered_at TIMESTAMPTZ,
+    owner_id        UUID NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_reactions_status ON reactions(status);
+CREATE INDEX IF NOT EXISTS idx_reactions_owner  ON reactions(owner_id);
+COMMENT ON TABLE reactions IS
+    'Event-triggered agent Reactions (when event → wake agent with prompt, under guardrails).';
