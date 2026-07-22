@@ -232,6 +232,19 @@ observability:
     # Enable Traefik Prometheus metrics with per-router labels via a k3s
     # HelmChartConfig (kube-system). Turn off if Traefik is managed elsewhere.
     metrics: true
+    # Full valuesContent for the Traefik HelmChartConfig. HelmChartConfig
+    # REPLACES (not merges) the Traefik values, so this must reproduce every
+    # cluster setting AND the metrics block. providers.kubernetescrd is required
+    # by the Forgejo/Workspaces cross-namespace IngressRoutes.
+    valuesContent: |
+      providers:
+        kubernetescrd:
+          allowCrossNamespace: true
+      metrics:
+        prometheus:
+          addEntryPointsLabels: true
+          addRoutersLabels: true
+          addServicesLabels: true
 
 # ---------------------------------------------------------------------------
 # Applications (Foundry Runtime type v1.3, spec 1f94d8b3 D7/D8/D9).
@@ -253,16 +266,3 @@ apps:
   # reachable at <sub>.app.foundry.<nodeIP>.sslip.io (HTTP eval). Wired by the
   # app-URL ticket; documented here as the no-DNS fallback.
   sslipEval: false
-    # Full valuesContent for the Traefik HelmChartConfig. HelmChartConfig
-    # REPLACES (not merges) the Traefik values, so this must reproduce every
-    # cluster setting AND the metrics block. providers.kubernetescrd is required
-    # by the Forgejo/Workspaces cross-namespace IngressRoutes.
-    valuesContent: |
-      providers:
-        kubernetescrd:
-          allowCrossNamespace: true
-      metrics:
-        prometheus:
-          addEntryPointsLabels: true
-          addRoutersLabels: true
-          addServicesLabels: true
