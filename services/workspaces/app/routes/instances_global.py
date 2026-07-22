@@ -170,3 +170,40 @@ async def rollback(runtime_id: str, request: Request,
         except Exception: pass
         raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
+
+
+# ── Application: upgrade (Container version bump) + Longhorn snapshots (v1.3) ─
+
+@router.post("/{runtime_id}/upgrade")
+async def upgrade(runtime_id: str, request: Request,
+                  user: CatalystUser = Depends(require_user)):
+    body = await request.json() if await request.body() else {}
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/upgrade", body)
+    if resp.status_code != 200:
+        detail = "upgrade failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
+@router.get("/{runtime_id}/snapshots")
+async def snapshots(runtime_id: str, request: Request,
+                    user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/snapshots")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="snapshots unavailable")
+    return resp.json()
+
+
+@router.post("/{runtime_id}/snapshot")
+async def snapshot(runtime_id: str, request: Request,
+                   user: CatalystUser = Depends(require_user)):
+    body = await request.json() if await request.body() else {}
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/snapshot", body)
+    if resp.status_code != 200:
+        detail = "snapshot failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()

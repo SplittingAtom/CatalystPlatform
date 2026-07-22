@@ -388,6 +388,131 @@ async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
     return await _do_deploy(runtime_id, target, user, note="rollback")
 
 
+def _owned_or_403(runtime_id: UUID, user: CurrentUser):
+    ws = get_repository().get_workspace(runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    return ws
+
+
+@router.post("/{runtime_id}/upgrade")
+async def upgrade_runtime(runtime_id: UUID, body: dict = Body(default={}),
+                          user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    """Upgrade a Runtime to a Container build version (D11). Rolls the image
+    while RETAINING the PV (app state survives). Defaults to the Container's
+    active version when no version_id is given."""
+    from uuid import UUID as _UUID
+
+    from core.compute.k8s_client import get_k8s_client
+
+    repo = get_repository()
+    ws = _owned_or_403(runtime_id, user)
+    runtime = repo.get_runtime(ws.runtime_id)
+    if runtime is None:
+        raise HTTPException(status_code=404, detail="container not found")
+    vid = body.get("version_id") or (str(runtime.active_version_id) if runtime.active_version_id else None)
+    if not vid:
+        raise HTTPException(status_code=409, detail="no Container version to upgrade to")
+    build = repo.get_build(_UUID(str(vid)))
+    if build is None or build.runtime_id != runtime.id:
+        raise HTTPException(status_code=404, detail="version not found for this Container")
+    if build.status.value != "complete" or not build.image_tag:
+        raise HTTPException(status_code=409, detail="version is not a complete build")
+    image = f"{runtime.image.rsplit(':', 1)[0]}:{build.image_tag}"
+    repo.update_workspace_runtime_version(runtime_id, build.id)
+    try:
+        await get_k8s_client().set_workspace_image(ws.namespace, ws.slug, image)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"upgrade roll failed: {e}")
+    return {"upgraded": True, "version_id": str(build.id),
+            "version_number": build.version_number, "image": image, "pv_retained": True}
+
+
+async def _longhorn(action: str, volume: str, body: dict | None = None) -> dict:
+    """Call a Longhorn volume action. Defensive: {} on any failure."""
+    import httpx
+
+    base = "http://longhorn-backend.longhorn-system:9500/v1"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.post(f"{base}/volumes/{volume}?action={action}",
+                                  json=(body or {}))
+        return r.json() if r.status_code == 200 else {}
+    except Exception as e:
+        logger.debug("longhorn %s(%s): %s", action, volume, e)
+        return {}
+
+
+@router.post("/{runtime_id}/snapshot")
+async def snapshot_runtime(runtime_id: UUID, body: dict = Body(default={}),
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    """Take a Longhorn snapshot of the Runtime's PV (D11 backup)."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = _owned_or_403(runtime_id, user)
+    pv = await get_k8s_client().get_workspace_pv_name(ws.namespace, ws.slug)
+    if not pv:
+        raise HTTPException(status_code=409, detail="no persistent volume for this runtime")
+    name = str(body.get("name") or "").strip() or None
+    res = await _longhorn("snapshotCreate", pv, {"name": name} if name else {})
+    snap = res.get("id") or res.get("name")
+    if not snap:
+        raise HTTPException(status_code=502, detail="snapshot failed (Longhorn unavailable)")
+    return {"snapshot": snap, "volume": pv, "created": res.get("created")}
+
+
+@router.get("/{runtime_id}/snapshots")
+async def snapshots_runtime(runtime_id: UUID,
+                            user: CurrentUser = Depends(get_current_user),
+                            _: None = Depends(require_workspaces_enabled)):
+    """List Longhorn snapshots of the Runtime's PV (D11)."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = _owned_or_403(runtime_id, user)
+    pv = await get_k8s_client().get_workspace_pv_name(ws.namespace, ws.slug)
+    if not pv:
+        return {"volume": None, "snapshots": []}
+    res = await _longhorn("snapshotList", pv)
+    snaps = [
+        {"name": s.get("name"), "created": s.get("created"),
+         "size": s.get("size"), "usercreated": s.get("usercreated")}
+        for s in (res.get("data") or [])
+        if s.get("name") and s.get("name") != "volume-head"
+    ]
+    return {"volume": pv, "snapshots": snaps}
+
+
+@router.post("/{runtime_id}/snapshot/{snapshot}/revert")
+async def revert_snapshot(runtime_id: UUID, snapshot: str,
+                          user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    """Revert the Runtime's PV to a snapshot (D11 restore). Requires the volume
+    detached — the app is stopped first; resume to bring it back on the
+    restored state."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = _owned_or_403(runtime_id, user)
+    pv = await get_k8s_client().get_workspace_pv_name(ws.namespace, ws.slug)
+    if not pv:
+        raise HTTPException(status_code=409, detail="no persistent volume")
+    # Stop the app so the volume can be reverted (Longhorn requires detach).
+    try:
+        await ws_routes.stop_workspace(runtime_id, user, None)
+    except Exception:
+        pass
+    res = await _longhorn("snapshotRevert", pv, {"name": snapshot})
+    if not res:
+        raise HTTPException(
+            status_code=409,
+            detail="revert requires the volume detached; the app was stopped — "
+                   "retry, then resume to restore.")
+    return {"reverted": snapshot, "volume": pv, "note": "resume the app to restore state"}
+
+
 @router.get("/{runtime_id}/health")
 async def runtime_health(runtime_id: UUID,
                          user: CurrentUser = Depends(get_current_user),

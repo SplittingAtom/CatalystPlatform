@@ -175,6 +175,16 @@ export const deployRuntime = (id: string, ref: string) =>
 export const rollbackRuntime = (id: string, sha?: string) =>
   bff<{ commit_sha: string }>(
     `/runtimes/${id}/rollback`, { method: "POST", body: JSON.stringify(sha ? { sha } : {}) });
+
+export interface Snapshot { name: string; created?: string; size?: string; usercreated?: boolean; }
+export const getSnapshots = (id: string) =>
+  bff<{ volume: string | null; snapshots: Snapshot[] }>(`/runtimes/${id}/snapshots`);
+export const createSnapshot = (id: string, name?: string) =>
+  bff<{ snapshot: string; volume: string }>(
+    `/runtimes/${id}/snapshot`, { method: "POST", body: JSON.stringify(name ? { name } : {}) });
+export const upgradeRuntime = (id: string) =>
+  bff<{ upgraded: boolean; version_number?: number; image: string }>(
+    `/runtimes/${id}/upgrade`, { method: "POST", body: "{}" });
 export const getWorkspaceRollup = (org: string) =>
   bff<WorkspaceRollup>(`/metrics/query?query=workspace_rollup&workspace=${encodeURIComponent(org)}`);
 

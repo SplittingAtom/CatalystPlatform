@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle } from "lucide-react";
+import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle } from "lucide-react";
 import { StatusDot, useToast } from "@catalyst/ui";
 import {
-  deployRuntime, getRuntimeDeploys, getRuntimeHealth, rollbackRuntime,
-  type DeployRecord, type Instance, type RuntimeHealth,
+  createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
+  rollbackRuntime, upgradeRuntime,
+  type DeployRecord, type Instance, type RuntimeHealth, type Snapshot,
 } from "@/lib/api";
 
 const HEALTH_DOT: Record<string, "success" | "warning" | "error" | "neutral"> = {
@@ -19,6 +20,7 @@ export function AppManageModal({ instance, onClose, onError }:
   { instance: Instance; onClose: () => void; onError: (m: string) => void }) {
   const [health, setHealth] = useState<RuntimeHealth | null>(null);
   const [deploys, setDeploys] = useState<DeployRecord[]>([]);
+  const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -26,7 +28,22 @@ export function AppManageModal({ instance, onClose, onError }:
   const load = useCallback(() => {
     getRuntimeHealth(instance.id).then(setHealth).catch(() => {});
     getRuntimeDeploys(instance.id).then((d) => setDeploys(d.deploys)).catch(() => {});
+    getSnapshots(instance.id).then((d) => setSnapshots(d.snapshots)).catch(() => {});
   }, [instance.id]);
+
+  const doSnapshot = async () => {
+    setBusy(true);
+    try { const r = await createSnapshot(instance.id); toast.success(`Snapshot ${r.snapshot.slice(0, 12)}…`); load(); }
+    catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  };
+  const doUpgrade = async () => {
+    if (!window.confirm("Upgrade to the Container's latest version? The PV (app state) is retained.")) return;
+    setBusy(true);
+    try { const r = await upgradeRuntime(instance.id); toast.success(`Upgraded${r.version_number ? ` to v${r.version_number}` : ""} (PV retained)`); load(); }
+    catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  };
   useEffect(() => { load(); const t = setInterval(load, 8000); return () => clearInterval(t); }, [load]);
 
   const doDeploy = async () => {
@@ -111,6 +128,35 @@ export function AppManageModal({ instance, onClose, onError }:
               </ul>
             )}
             {deploys.length === 0 && <p className="text-xs text-muted-foreground mt-2">No deploys yet — deploy a ref to start history (last 5 kept).</p>}
+          </div>
+
+          {/* State + upgrades (D11) */}
+          <div className="rounded-md border p-3">
+            <div className="flex items-center gap-2">
+              <Camera className="h-4 w-4 text-primary" />
+              <span className="font-medium">State &amp; upgrades</span>
+              <div className="ml-auto flex items-center gap-1">
+                <button onClick={doSnapshot} disabled={busy} title="Longhorn snapshot of the app's volume"
+                  className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
+                  <Camera className="h-3 w-3" /> Snapshot
+                </button>
+                <button onClick={doUpgrade} disabled={busy} title="Bump to the Container's latest version (PV retained)"
+                  className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
+                  <ArrowUpCircle className="h-3 w-3" /> Upgrade
+                </button>
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">App state lives on the PV — it survives hibernate/resume and Container upgrades.</p>
+            {snapshots.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {snapshots.slice(0, 5).map((s) => (
+                  <li key={s.name} className="flex items-center gap-2 text-xs">
+                    <span className="font-mono truncate max-w-[16rem]">{s.name}</span>
+                    {s.created && <span className="ml-auto text-muted-foreground">{new Date(s.created).toLocaleString()}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       </div>

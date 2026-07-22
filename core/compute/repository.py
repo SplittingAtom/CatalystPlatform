@@ -220,6 +220,17 @@ class ComputeRepository(BaseRepository):
             )
             return [_row_to_workspace(r) for r in cursor.fetchall()]
 
+    def update_workspace_runtime_version(
+        self, workspace_id: UUID, version_id: Optional[UUID],
+    ) -> None:
+        """Pin a Runtime to a Container build version (v1.3 upgrade, D11). The
+        PV is retained across the version bump; only the image changes."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET runtime_version_id = %s WHERE id = %s",
+                (str(version_id) if version_id else None, str(workspace_id)),
+            )
+
     def update_workspace_status(
         self,
         workspace_id: UUID,

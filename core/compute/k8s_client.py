@@ -854,6 +854,19 @@ class K8sClient:
                 return None
             raise
 
+    async def get_workspace_pv_name(self, namespace: str, slug: str) -> Optional[str]:
+        """The bound PersistentVolume name for a Runtime's PVC — this is also the
+        Longhorn volume name, used for snapshots (D11)."""
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            pvc = await self._core().read_namespaced_persistent_volume_claim(
+                name=names.workspace_app_name(slug), namespace=namespace)
+            return getattr(getattr(pvc, "spec", None), "volume_name", None)
+        except ApiException:
+            return None
+
     async def restart_workspace_deployment(self, namespace: str, slug: str,
                                            stamp: str) -> None:
         """Rolling-restart the workspace Deployment (kubectl rollout restart
@@ -863,6 +876,17 @@ class K8sClient:
         await self.load()
         patch = {"spec": {"template": {"metadata": {"annotations": {
             "catalyst.io/restartedAt": stamp}}}}}
+        await self._apps().patch_namespaced_deployment(
+            name=names.workspace_app_name(slug), namespace=namespace, body=patch)
+
+    async def set_workspace_image(self, namespace: str, slug: str, image: str) -> None:
+        """Roll the workspace container to a new image (Container version bump,
+        D11). PV is retained; only the image changes."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        patch = {"spec": {"template": {"spec": {"containers": [
+            {"name": "workspace", "image": image}]}}}}
         await self._apps().patch_namespaced_deployment(
             name=names.workspace_app_name(slug), namespace=namespace, body=patch)
 
