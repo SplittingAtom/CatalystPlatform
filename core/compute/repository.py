@@ -436,6 +436,17 @@ class ComputeRepository(BaseRepository):
             )
             return [_row_to_workspace(r) for r in cursor.fetchall()]
 
+    def count_running_agents_for_reaction(self, reaction_id: str) -> int:
+        """In-flight (pending|running) agents a Reaction has spawned — the
+        concurrency-guardrail counter (spec 0caa3c5e P2)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "SELECT count(*) AS c FROM compute_workspaces "
+                "WHERE agent_reaction_id = %s AND agent_state IN ('pending','running')",
+                (reaction_id,))
+            row = cur.fetchone()
+            return int(row["c"]) if row else 0
+
     def usage_by_reaction(self, reaction_id: str) -> list[Workspace]:
         """All Agent Runtimes spawned by one Reaction — for the per-Reaction
         usage rollup (runtime-minutes from timestamps; tokens joined from the
@@ -708,6 +719,27 @@ class ComputeRepository(BaseRepository):
                 WHERE r.id = %s
                 """,
                 (str(runtime_id),),
+            )
+            row = cursor.fetchone()
+            return _row_to_runtime(row) if row else None
+
+    def get_runtime_by_slug(self, slug: str) -> Optional[Runtime]:
+        """Resolve a Container definition by its slug (used by the Reaction
+        dispatcher to turn a reaction's container_slug into a runtime_id)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT r.*, u.display_name AS owner_name,
+                       (r.dockerfile IS NOT NULL) AS has_dockerfile,
+                       av.version_number AS active_version_number,
+                       av.image_tag       AS active_image_tag,
+                       (SELECT COUNT(*) FROM compute_builds b WHERE b.runtime_id = r.id) AS version_count
+                FROM compute_runtimes r
+                LEFT JOIN public.users u ON u.id = r.owner_id
+                LEFT JOIN compute_builds av ON av.id = r.active_version_id
+                WHERE r.slug = %s
+                """,
+                (slug,),
             )
             row = cursor.fetchone()
             return _row_to_runtime(row) if row else None

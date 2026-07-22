@@ -30,6 +30,7 @@ from services.compute.env_routes import router as env_router
 from services.compute.agents import router as agents_router
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
+from services.compute.reactions import router as reactions_router
 from services.compute.runtimes import alias_router as instances_alias_router
 from services.compute.runtimes import router as runtimes_router
 
@@ -72,6 +73,9 @@ app.include_router(metrics_proxy_router)
 # Agent invocation choke point (v1.4): the only path to an agent.
 app.include_router(agents_router)
 
+# Reactions — event→agent wire (spec 0caa3c5e P2). CRUD + arm/disarm + dry-run.
+app.include_router(reactions_router)
+
 # Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)
 
@@ -105,3 +109,14 @@ async def startup():
             logger.info("Compute reconciler started (owned by catalyst-compute)")
     except Exception as e:
         logger.warning(f"Failed to start compute reconciler: {e}")
+
+    # Reaction dispatcher (spec 0caa3c5e P2) — consumer-group workers that spawn
+    # an Agent Runtime per matching event. Runs on every compute replica; the
+    # per-Reaction consumer groups make N replicas spawn one agent per event.
+    try:
+        if is_feature_enabled("workspaces_enabled"):
+            from core.reactions.dispatcher import start_reaction_dispatcher
+            start_reaction_dispatcher()
+            logger.info("Reaction dispatcher started (owned by catalyst-compute)")
+    except Exception as e:
+        logger.warning(f"Failed to start reaction dispatcher: {e}")

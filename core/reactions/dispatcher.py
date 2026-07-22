@@ -1,0 +1,253 @@
+"""Reaction dispatcher (spec 0caa3c5e P2) — the core wire, closes roadmap #9.
+
+Consumer-group workers join a group **per armed Reaction per matched stream**
+(group name ``reaction:{id}``), reusing the shipped CAT-59 machinery
+(XREADGROUP / XACK / XAUTOCLAIM — exactly-once within a group, auto-retry on
+failure). On a matching event: evaluate guardrails, render the event into the
+prompt, and spawn a headless Agent Runtime (Phase 1). Ack after a successful
+spawn; leave the entry pending (→ autoclaim retry) on failure.
+
+Because each Reaction has its OWN group, every Reaction independently sees every
+event on its streams; because all compute replicas share a Reaction's group
+(distinct consumer names), N replicas spawn ONE agent per event, not N.
+
+Runs as an asyncio background task inside the compute service (all replicas),
+mirroring the reconciler. Also runnable standalone via ``python -m
+core.reactions.dispatcher`` for promotion to its own Deployment later.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import socket
+from typing import Optional
+from uuid import uuid4
+
+from core.reactions import guardrails
+from core.reactions.matcher import matches
+from core.reactions.renderer import render
+from models.events import EventEnvelope
+from models.reactions import Reaction, ReactionStatus
+
+logger = logging.getLogger(__name__)
+
+POLL_INTERVAL_S = float(os.getenv("REACTION_DISPATCH_INTERVAL_SECONDS", "1.0"))
+BATCH = int(os.getenv("REACTION_DISPATCH_BATCH", "32"))
+AUTOCLAIM_MIN_IDLE_MS = int(os.getenv("REACTION_AUTOCLAIM_IDLE_MS", "30000"))
+AUTOCLAIM_EVERY_CYCLES = 15
+
+
+def _group_name(reaction_id) -> str:
+    return f"reaction:{reaction_id}"
+
+
+class ReactionDispatcher:
+    def __init__(self, *, reaction_repo, compute_repo, provisioner, hub,
+                 consumer_name: Optional[str] = None):
+        self._reactions = reaction_repo
+        self._compute = compute_repo
+        self._provisioner = provisioner
+        self._hub = hub
+        self._consumer = consumer_name or f"{socket.gethostname()}-{os.getpid()}"
+        self._stop = asyncio.Event()
+        self._cycles = 0
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    async def run_forever(self) -> None:
+        logger.info("Reaction dispatcher started (consumer=%s)", self._consumer)
+        while not self._stop.is_set():
+            try:
+                await self._cycle()
+            except Exception as e:  # never die
+                logger.warning("reaction dispatch cycle error: %s", e)
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=POLL_INTERVAL_S)
+            except asyncio.TimeoutError:
+                pass
+        logger.info("Reaction dispatcher stopped")
+
+    async def _cycle(self) -> None:
+        self._cycles += 1
+        reactions = await asyncio.to_thread(self._reactions.list_armed)
+        for r in reactions:
+            for stream in r.match.streams:
+                await self._drain_stream(r, stream)
+
+    async def _drain_stream(self, reaction: Reaction, stream: str) -> None:
+        group = _group_name(reaction.id)
+        # Idempotent; start at "$" so arming consumes only NEW events.
+        await asyncio.to_thread(self._hub.create_consumer_group, stream, group, "$")
+
+        # Recover entries stranded by a crashed replica (at-least-once).
+        if self._cycles % AUTOCLAIM_EVERY_CYCLES == 0:
+            try:
+                claimed = await asyncio.to_thread(
+                    self._hub.autoclaim, stream, group, self._consumer,
+                    AUTOCLAIM_MIN_IDLE_MS, BATCH)
+                for entry_id, fields in (claimed or []):
+                    await self._process(reaction, stream, group, entry_id, fields)
+            except Exception as e:
+                logger.debug("autoclaim %s/%s: %s", stream, group, e)
+
+        entries = await asyncio.to_thread(
+            self._hub.subscribe, stream, group, self._consumer, BATCH, None)
+        for entry_id, fields in entries:
+            await self._process(reaction, stream, group, entry_id, fields)
+
+    async def _process(self, reaction: Reaction, stream: str, group: str,
+                       entry_id: str, fields: dict) -> None:
+        # Poison-message safety: an unparseable entry is acked, never retried.
+        try:
+            env = EventEnvelope.from_stream_dict(fields)
+        except Exception:
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            return
+
+        # Ignore deprecated dual-emit shadows and our own reaction/agent noise
+        # so a Reaction never accidentally reacts to its own bookkeeping.
+        if getattr(env.metadata, "deprecated", False):
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            return
+
+        if not matches(env, reaction.match):
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            return
+
+        decision = await asyncio.to_thread(
+            guardrails.evaluate, reaction, env, self._hub, self._compute)
+
+        if decision.trip:
+            await asyncio.to_thread(
+                self._reactions.set_status, reaction.id, ReactionStatus.TRIPPED,
+                disarmed_reason=decision.detail)
+            self._emit_reaction("tripped", reaction, env, {"reason": "budget", "detail": decision.detail})
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            logger.info("reaction %s TRIPPED (dead-man): %s", reaction.id, decision.detail)
+            return
+
+        if not decision.allow:
+            self._emit_reaction("skipped", reaction, env,
+                                {"reason": decision.reason, "detail": decision.detail})
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            return
+
+        try:
+            ws = await self._spawn(reaction, env)
+            await asyncio.to_thread(self._reactions.record_spawn, reaction.id)
+            self._emit_reaction("spawned", reaction, env, {
+                "runtime_id": str(ws.id), "runtime_slug": ws.slug,
+                "event_type": env.event_type, "subject": env.subject.identifier})
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            logger.info("reaction %s spawned agent %s for %s (%s)",
+                        reaction.id, ws.slug, env.event_type, env.subject.identifier)
+        except Exception as e:
+            # Release the dedupe reservation so a retry can re-attempt; leave the
+            # entry PENDING (no ack) → autoclaim retries it.
+            if decision.dedupe_key:
+                await asyncio.to_thread(self._hub.dedupe_release, decision.dedupe_key)
+            logger.warning("reaction %s spawn FAILED for %s: %s",
+                           reaction.id, env.event_type, e)
+
+    async def _spawn(self, reaction: Reaction, env: EventEnvelope):
+        prompt, _missing = render(reaction.dispatch.prompt_template, env)
+        rt = reaction.dispatch.runtime
+        container = await asyncio.to_thread(self._compute.get_runtime_by_slug, rt.container_slug)
+        if container is None:
+            raise RuntimeError(f"Container '{rt.container_slug}' not found")
+        name = f"rx-{reaction.name[:24]}-{uuid4().hex[:6]}"
+        cfg = self._provisioner.resolve_config(
+            name=name, description=f"Spawned by Reaction {reaction.name}",
+            template_id=None, runtime_id=container.id, runtime_type="agent",
+            package_id=None, cpus=None, memory_mb=None, storage_gb=None,
+            requested_slug=None,
+            agent_prompt=prompt,
+            agent_timeout_seconds=rt.timeout_seconds,
+            reaction_id=str(reaction.id),
+            correlation_id=env.correlation_id,
+        )
+        ws = await self._provisioner.create_workspace(cfg=cfg, owner_id=reaction.owner_id)
+        # Lifecycle spawned event (mirrors the API create path).
+        try:
+            from core.event_publishers import publish_runtime_event
+            publish_runtime_event(
+                "spawned", ws.slug, str(ws.id), runtime_type="agent",
+                user_id=str(reaction.owner_id),
+                data={"runtime_id": str(ws.runtime_id),
+                      "reaction_id": str(reaction.id),
+                      "correlation_id": env.correlation_id,
+                      "timeout_seconds": rt.timeout_seconds})
+        except Exception:
+            pass
+        return ws
+
+    def _emit_reaction(self, verb: str, reaction: Reaction, env: EventEnvelope,
+                       data: dict) -> None:
+        try:
+            from core.event_publishers import publish_reaction_event
+            publish_reaction_event(
+                verb, str(reaction.id), reaction.name,
+                correlation_id=env.correlation_id,
+                user_id=str(reaction.owner_id), data=data)
+        except Exception:
+            pass
+
+
+# --------------------------------------------------------------------------- #
+# Wiring: in-process daemon (compute startup) + standalone entrypoint
+# --------------------------------------------------------------------------- #
+
+_task: Optional[asyncio.Task] = None
+_dispatcher: Optional[ReactionDispatcher] = None
+
+
+def _build_dispatcher():
+    from api.routes.workspaces import get_provisioner, get_repository
+    from config.settings import get_app_db_uri
+    from core.event_hub import get_event_hub
+    from core.reactions.repository import ReactionRepository
+
+    hub = get_event_hub()
+    if hub is None:
+        logger.info("Reaction dispatcher: Event Hub disabled — not starting")
+        return None
+    uri = get_app_db_uri()
+    if not uri:
+        logger.warning("Reaction dispatcher: app DB not configured — not starting")
+        return None
+    return ReactionDispatcher(
+        reaction_repo=ReactionRepository(uri),
+        compute_repo=get_repository(),
+        provisioner=get_provisioner(),
+        hub=hub,
+    )
+
+
+def start_reaction_dispatcher() -> None:
+    """Spawn the dispatcher as an asyncio background task (compute startup).
+    No-op if disabled by env or already running."""
+    global _task, _dispatcher
+    if os.getenv("REACTION_DISPATCH_ENABLED", "true").lower() != "true":
+        logger.info("Reaction dispatcher disabled (REACTION_DISPATCH_ENABLED=false)")
+        return
+    if _task is not None and not _task.done():
+        return
+    _dispatcher = _build_dispatcher()
+    if _dispatcher is None:
+        return
+    _task = asyncio.get_event_loop().create_task(_dispatcher.run_forever())
+
+
+async def _main() -> None:  # standalone mode
+    d = _build_dispatcher()
+    if d is None:
+        return
+    await d.run_forever()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(_main())

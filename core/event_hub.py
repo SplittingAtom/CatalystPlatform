@@ -320,6 +320,47 @@ class EventHub:
             )
             return 0
 
+    # -- guardrail KV (dedupe / rate limit) --------------------------------
+
+    def dedupe_reserve(self, key: str, ttl_seconds: int) -> bool:
+        """Reserve a dedupe key (SET NX EX). True if newly reserved (proceed),
+        False if it already exists (a duplicate — skip). Fail-OPEN: if the hub
+        is unavailable, returns True so dispatch is never silently blocked."""
+        client = self._valkey.client
+        if client is None:
+            return True
+        try:
+            return bool(client.set(key, "1", nx=True, ex=max(1, ttl_seconds)))
+        except Exception as e:
+            logger.warning("Event Hub dedupe_reserve error (%s): %s", key, e)
+            return True
+
+    def dedupe_release(self, key: str) -> None:
+        """Release a dedupe reservation (used when the spawn it guarded failed,
+        so a retry can re-reserve)."""
+        client = self._valkey.client
+        if client is None:
+            return
+        try:
+            client.delete(key)
+        except Exception as e:
+            logger.warning("Event Hub dedupe_release error (%s): %s", key, e)
+
+    def rate_incr(self, key: str, window_seconds: int) -> int:
+        """Increment a fixed-window rate counter; sets the TTL on first hit.
+        Returns the current count (0 on error → fail-open at the caller)."""
+        client = self._valkey.client
+        if client is None:
+            return 0
+        try:
+            n = int(client.incr(key))
+            if n == 1:
+                client.expire(key, max(1, window_seconds))
+            return n
+        except Exception as e:
+            logger.warning("Event Hub rate_incr error (%s): %s", key, e)
+            return 0
+
     def autoclaim(
         self,
         stream: str,
