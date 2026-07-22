@@ -1,11 +1,11 @@
 "use client";
 
-import { BookOpen, Boxes, BrainCircuit, Container, Database, FolderGit2, HardDrive, Package } from "lucide-react";
+import { BookOpen, Boxes, BrainCircuit, Container, Database, FolderGit2, HardDrive, Package, Zap } from "lucide-react";
 import { AppShell, ThemeToggle } from "@catalyst/ui";
 import { CatalystLogo } from "@/components/catalyst-logo";
 import { UserMenu } from "@/components/user-menu";
 
-export type NavKey = "workspaces" | "runtimes" | "containers" | "packages" | "models" | "storage" | "docs";
+export type NavKey = "workspaces" | "runtimes" | "containers" | "packages" | "models" | "storage" | "event-hub" | "docs";
 
 const NAV_ITEMS: Array<{ key: NavKey; label: string; href: string; icon: typeof Boxes }> = [
   { key: "workspaces", label: "Workspaces", href: "/", icon: FolderGit2 },
@@ -14,6 +14,7 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; href: string; icon: typeof 
   { key: "packages", label: "Packages", href: "/packages", icon: Package },
   { key: "models", label: "Models", href: "/models", icon: BrainCircuit },
   { key: "storage", label: "Storage", href: "/storage", icon: HardDrive },
+  { key: "event-hub", label: "Event Hub", href: "/event-hub", icon: Zap },
   { key: "docs", label: "Docs", href: "/docs", icon: BookOpen },
 ];
 
