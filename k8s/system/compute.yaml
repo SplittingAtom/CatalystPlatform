@@ -32,7 +32,10 @@ metadata:
     app.kubernetes.io/component: compute-service
     app.kubernetes.io/part-of: catalyst
 spec:
-  replicas: 1
+  # Perf Cycle 2: 3 replicas so requests parallelize across processes (each with
+  # its own GIL) instead of serializing on one. The reconciler runs on only one
+  # replica at a time via a Postgres advisory lock (core/compute/reconciler.py).
+  replicas: 3
   selector:
     matchLabels:
       app.kubernetes.io/name: compute
@@ -96,7 +99,7 @@ spec:
         # psycopg queries to the threadpool, so raise the app-DB pool ceiling so
         # concurrent offloaded queries aren't re-serialized at the pool (was 10).
         - name: DB_POOL_MAX
-          value: '20'
+          value: '12'   # Cycle 2: 3 replicas x 12 = 36 conns << Postgres max 100
         - name: DUCKDB_MEMORY_LIMIT
           value: 4GB
         - name: DUCKDB_THREADS
@@ -244,13 +247,24 @@ spec:
         # /capacity + /instances/*/metrics polling), and the 1s default timeout
         # made readiness flap → the pod dropped out of the Service endpoints →
         # /capacity 502'd and the landing-page cluster tiles went blank.
+        # Cycle 2: a startupProbe gates liveness until the app is actually up, and
+        # the raised timeouts (5→8s) tolerate a brief event-loop stall under load
+        # without a spurious restart. With 3 replicas the per-pod load is lower,
+        # so /healthz stays responsive.
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 30   # up to 150s to become ready before liveness runs
         readinessProbe:
           httpGet:
             path: /healthz
             port: 8000
           initialDelaySeconds: 5
           periodSeconds: 10
-          timeoutSeconds: 5
+          timeoutSeconds: 8
           failureThreshold: 6
         livenessProbe:
           httpGet:
@@ -258,7 +272,7 @@ spec:
             port: 8000
           initialDelaySeconds: 20
           periodSeconds: 30
-          timeoutSeconds: 5
+          timeoutSeconds: 8
           failureThreshold: 6
         resources:
           requests:
