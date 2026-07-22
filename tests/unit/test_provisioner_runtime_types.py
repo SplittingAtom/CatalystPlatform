@@ -57,7 +57,7 @@ def _provisioner(supported):
     )
 
 
-def _resolve(p, runtime_type):
+def _resolve(p, runtime_type, subdomain=None):
     return p.resolve_config(
         name="test",
         description=None,
@@ -69,6 +69,7 @@ def _resolve(p, runtime_type):
         memory_mb=None,
         storage_gb=None,
         requested_slug="ws-test",
+        subdomain=subdomain,
     )
 
 
@@ -87,10 +88,27 @@ def test_undeclared_type_names_the_mismatch():
 
 
 def test_application_on_app_container_ok():
-    # v1.3: application is now live; a Container declaring it provisions.
+    # v1.3: application is now live; a Container declaring it provisions (with a
+    # valid subdomain). Third-party app -> config_source=container.
     p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION])
-    cfg = _resolve(p, "application")
+    cfg = _resolve(p, "application", subdomain="myapp")
     assert cfg.runtime_type == "application"
+    assert cfg.subdomain == "myapp"
+    assert cfg.config_source == "container"
+
+
+def test_application_requires_subdomain():
+    p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION])
+    with pytest.raises(ValueError) as exc:
+        _resolve(p, "application", subdomain=None)
+    assert "subdomain" in str(exc.value).lower()
+
+
+def test_application_rejects_reserved_subdomain():
+    p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION])
+    with pytest.raises(ValueError) as exc:
+        _resolve(p, "application", subdomain="grafana")
+    assert "reserved" in str(exc.value).lower()
 
 
 def test_agent_type_not_yet_available():

@@ -160,6 +160,17 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return _row_to_workspace(row) if row else None
 
+    def get_workspace_by_subdomain(self, subdomain: str) -> Optional[Workspace]:
+        """Look up an Application Runtime by its (globally unique) subdomain."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} "
+                "WHERE w.subdomain = %s AND w.status <> 'terminated' LIMIT 1",
+                (subdomain,),
+            )
+            row = cursor.fetchone()
+            return _row_to_workspace(row) if row else None
+
     def list_workspaces_for_user(
         self,
         user_id: UUID,

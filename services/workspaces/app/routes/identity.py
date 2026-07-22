@@ -99,6 +99,87 @@ async def forward_auth_admin(request: Request):
     })
 
 
+@router.get("/auth/forward-app")
+async def forward_auth_app(request: Request):
+    """Forward-auth for Application Runtimes (v1.3 D9). Enforces the app's access
+    tier by the requested subdomain (X-Forwarded-Host):
+      * authenticated — any valid Catalyst session
+      * workspace     — a member of the app's Workspace (Forgejo org)
+      * private       — the app owner only
+    (public apps don't route through this middleware.) On success injects
+    X-Catalyst-User / X-Catalyst-Email onto the upstream app request.
+    """
+    import os
+
+    import httpx
+
+    settings = request.app.state.settings
+    # 1) Validate the Catalyst session.
+    token = ""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.removeprefix("Bearer ")
+    if not token:
+        token = request.cookies.get(settings.auth_cookie_name, "")
+    if not token:
+        raise HTTPException(status_code=401, detail="no catalyst session")
+    try:
+        payload = decode_token(token, settings.supabase_jwt_secret)
+    except pyjwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    email = payload.get("email", "")
+    uid = payload.get("sub", "")
+    if not email or not uid:
+        raise HTTPException(status_code=401, detail="token missing claims")
+
+    # 2) Which app? Derive the subdomain from the forwarded host.
+    host = (request.headers.get("X-Forwarded-Host")
+            or request.headers.get("Host") or "")
+    subdomain = host.split(".", 1)[0] if host else ""
+    if not subdomain:
+        raise HTTPException(status_code=400, detail="no app host")
+
+    # 3) Look up the app's access metadata (tier / owner / workspace).
+    compute_url = os.getenv("COMPUTE_SERVICE_URL", "http://compute:8000").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get(f"{compute_url}/apps/access",
+                                 params={"subdomain": subdomain},
+                                 headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="app lookup failed")
+    if r.status_code == 404:
+        raise HTTPException(status_code=404, detail="app not found")
+    if r.status_code != 200:
+        raise HTTPException(status_code=403, detail="not authorized")
+    app = r.json()
+    tier = app.get("access_tier", "workspace")
+
+    # 4) Enforce the tier.
+    allowed = False
+    if tier in ("public", "authenticated"):
+        allowed = True
+    elif tier == "private":
+        allowed = (str(app.get("owner_id")) == str(uid))
+    elif tier == "workspace":
+        org = app.get("workspace")
+        if org:
+            try:
+                username = forgejo_username_for(email)
+                resp = await request.app.state.forgejo.sudo(
+                    "GET", f"/orgs/{org}/members/{username}", username)
+                allowed = resp.status_code in (200, 204)
+            except Exception:
+                allowed = False
+    if not allowed:
+        raise HTTPException(status_code=403, detail="not authorized for this app")
+
+    return Response(status_code=200, headers={
+        "X-Catalyst-User": forgejo_username_for(email),
+        "X-Catalyst-Email": email,
+    })
+
+
 class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9-]*$")
 

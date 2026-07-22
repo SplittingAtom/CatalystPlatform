@@ -37,6 +37,7 @@ from core.compute.repository import ComputeRepository
 from core.permissions import has_access
 from models.auth import AccessLevel, CurrentUser
 from models.compute import (
+    AccessTier,
     ClusterDashboard,
     DashboardPoint,
     NodesDashboard,
@@ -499,6 +500,17 @@ async def create_workspace(
         raise HTTPException(
             status_code=400,
             detail="Application Runtimes require a Project (project_clone_url).",
+        )
+
+    # Public apps are DOUBLE-gated (D9): the Helm apps.allow_public flag AND a
+    # Workspace admin. This is the Helm-side gate; super-admins bypass.
+    if (effective_type == "application"
+            and payload.access_tier == AccessTier.PUBLIC
+            and not settings.apps_allow_public
+            and not getattr(user, "is_super_admin", False)):
+        raise HTTPException(
+            status_code=403,
+            detail="Public apps are not enabled on this platform (apps.allow_public).",
         )
 
     # Legacy total cap (0 = disabled).

@@ -175,6 +175,54 @@ class ResolvedWorkspaceConfig:
     config_source: Optional[str] = None
 
 
+# Subdomains reserved for platform hosts / obvious confusables (D7).
+_RESERVED_SUBDOMAINS = frozenset({
+    "app", "apps", "www", "api", "admin", "auth", "login", "grafana",
+    "prometheus", "models", "git", "catalyst", "foundry", "workspaces",
+    "compute", "internal", "system", "static", "assets", "cdn", "mail",
+})
+
+
+def _validate_subdomain(subdomain: "str | None") -> str:
+    """Validate an app subdomain (D7): DNS-safe + not reserved. Uniqueness is
+    enforced by the DB. Raises ValueError (routes map to 400)."""
+    sub = (subdomain or "").strip().lower()
+    if not sub:
+        raise ValueError("Application Runtimes require a subdomain.")
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", sub):
+        raise ValueError(
+            f"Invalid subdomain '{sub}': use lowercase letters, digits, and "
+            "hyphens (1-63 chars, not starting/ending with a hyphen).")
+    if sub in _RESERVED_SUBDOMAINS:
+        raise ValueError(f"Subdomain '{sub}' is reserved. Choose another.")
+    return sub
+
+
+def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None") -> dict:
+    """Best-effort fetch + parse of repo-root foundry.yaml (D5). Returns the
+    ``app`` mapping ({command, port, health_path}) or {} on any failure — a repo
+    without foundry.yaml simply falls back to the panel / Container default."""
+    if not clone_url:
+        return {}
+    import httpx
+    import yaml
+    base = clone_url[:-4] if clone_url.endswith(".git") else clone_url
+    headers = {"Authorization": f"token {token}"} if token else {}
+    for ref in ("main", "master"):
+        for name in ("foundry.yaml", "foundry.yml"):
+            try:
+                r = httpx.get(f"{base}/raw/branch/{ref}/{name}",
+                              headers=headers, timeout=5.0, follow_redirects=True)
+                if r.status_code == 200 and r.text.strip():
+                    data = yaml.safe_load(r.text) or {}
+                    app = data.get("app") if isinstance(data, dict) else None
+                    if isinstance(app, dict):
+                        return app
+            except Exception:
+                continue
+    return {}
+
+
 # Parse a Forgejo clone URL (…/{owner}/{repo}.git) into env-var scope refs.
 _CLONE_URL_RE = re.compile(r"/([^/]+)/([^/]+?)(?:\.git)?/?$")
 
@@ -515,6 +563,34 @@ class WorkspaceProvisioner:
                 "The 'agent' Runtime type is not yet available (coming in v1.4)."
             )
 
+        # ── Application process model (D5) + subdomain (D7) ─────────────────
+        # Precedence for command/port/health: repo-root foundry.yaml is
+        # AUTHORITATIVE, then the panel, then the Container default. For
+        # third-party apps (e.g. n8n) all three are absent and the image
+        # entrypoint runs on the Container's app_port.
+        eff_subdomain: Optional[str] = None
+        eff_app_command = app_command
+        eff_app_port = app_port
+        eff_app_health = app_health_path
+        eff_config_source: Optional[str] = None
+        eff_serving_port = int(runtime.app_port)
+        if req_type == "application":
+            eff_subdomain = _validate_subdomain(subdomain)
+            foundry = _fetch_foundry_yaml(project_clone_url, project_git_token)
+            f_cmd = foundry.get("command")
+            f_port = foundry.get("port")
+            f_health = foundry.get("health_path") or foundry.get("health")
+            eff_app_command = f_cmd or app_command
+            eff_app_port = f_port or app_port
+            eff_app_health = f_health or app_health_path
+            if f_cmd or f_port:
+                eff_config_source = "foundry_yaml"
+            elif app_command or app_port:
+                eff_config_source = "panel"
+            else:
+                eff_config_source = "container"
+            eff_serving_port = int(eff_app_port or runtime.app_port)
+
         # Resolve effective image + version. If the caller pinned a specific
         # version_id, override runtime.image with that version's tag. Otherwise
         # use the runtime's current image (which is already kept in sync with
@@ -579,7 +655,9 @@ class WorkspaceProvisioner:
             runtime_id=runtime.id,
             runtime_slug=runtime.slug,
             runtime_image=resolved_image,
-            runtime_app_port=int(runtime.app_port),
+            # For apps the serving port is the RESOLVED app port (foundry/panel/
+            # Container); development Runtimes keep the Container port.
+            runtime_app_port=eff_serving_port,
             runtime_version_id=resolved_version_id,
             runtime_version_number=resolved_version_number,
             package_id=package_id,
@@ -592,12 +670,12 @@ class WorkspaceProvisioner:
             storage_gb=storage_gb if storage_gb is not None else self._settings.default_storage_gb,
             project_clone_url=project_clone_url,
             project_git_token=project_git_token,
-            subdomain=subdomain,
-            app_command=app_command,
-            app_port=app_port,
-            app_health_path=app_health_path,
+            subdomain=eff_subdomain,
+            app_command=eff_app_command,
+            app_port=eff_app_port,
+            app_health_path=eff_app_health,
             access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
-            config_source=("panel" if (app_command or app_port) else None),
+            config_source=eff_config_source,
         )
 
     def _build_pod_spec(
@@ -700,6 +778,15 @@ class WorkspaceProvisioner:
             env_from_secrets=env_from_secrets or [],
         )
 
+    def _app_middleware(self, access_tier: str) -> Optional[str]:
+        """Traefik middleware ref for an app's access tier (D9). Public apps use
+        no auth middleware (double-gated at provision); every other tier goes
+        through the shared app forward-auth (which enforces the tier per-app)."""
+        tier = str(getattr(access_tier, "value", access_tier) or "workspace")
+        if tier == "public":
+            return None
+        return f"{self._settings.system_namespace}-app-forward-auth@kubernetescrd"
+
     # ------------------------------------------------------------------
     # Lifecycle: create / start / stop / delete
     # ------------------------------------------------------------------
@@ -715,7 +802,18 @@ class WorkspaceProvisioner:
         namespace = names.workspace_namespace(
             slug, self._settings.workspace_namespace_prefix
         )
-        ingress_host = names.workspace_ingress_host(slug, self._settings.ingress_domain)
+        # Application Runtimes serve at <sub>.app.foundry.<domain> with the
+        # wildcard app cert + the access-tier middleware (D7/D9); development
+        # Runtimes keep the compute host.
+        is_app = cfg.runtime_type == "application" and bool(cfg.subdomain)
+        if is_app:
+            ingress_host = f"{cfg.subdomain}.{self._settings.apps_base_domain}"
+            app_tls_secret: Optional[str] = self._settings.apps_tls_secret_name
+            app_middleware: Optional[str] = self._app_middleware(cfg.access_tier)
+        else:
+            ingress_host = names.workspace_ingress_host(slug, self._settings.ingress_domain)
+            app_tls_secret = None
+            app_middleware = None
 
         token = self._mint_bootstrap_token()
         token_enc = _encrypt_token(token, self._settings.token_encryption_key)
@@ -814,6 +912,18 @@ class WorkspaceProvisioner:
                     slug, e,
                 )
 
+            # Apps also need the wildcard app cert copied in for their
+            # <sub>.app.foundry.<domain> Ingress (D8).
+            if is_app:
+                try:
+                    await self._k8s.copy_secret(
+                        source_namespace=self._settings.system_namespace,
+                        source_name=self._settings.apps_tls_secret_name,
+                        target_namespace=namespace,
+                    )
+                except Exception as e:
+                    logger.warning("app cert copy failed for %s: %s", slug, e)
+
             # Copy the Forgejo registry pull secret so the pod can pull the
             # runtime image from the private OCI registry.
             try:
@@ -881,7 +991,11 @@ class WorkspaceProvisioner:
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(slug, workspace.id, owner_id, injected)
             pod_spec = replace(
-                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names)
+                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
+                app_command=cfg.app_command, app_health_path=cfg.app_health_path,
+                ingress_host=(ingress_host if is_app else None),
+                tls_secret_name=app_tls_secret,
+                ingress_middlewares=app_middleware)
             await self._k8s.create_workspace_workload(
                 namespace=namespace,
                 spec=pod_spec,
@@ -968,6 +1082,7 @@ class WorkspaceProvisioner:
             pkg = self._repo.get_package(workspace.package_id)
             pkg_reqs = pkg.requirements if pkg else []
 
+        _wtype = str(getattr(workspace.type, "value", workspace.type) or "development")
         cfg = ResolvedWorkspaceConfig(
             slug=workspace.slug,
             name=workspace.name,
@@ -975,7 +1090,8 @@ class WorkspaceProvisioner:
             runtime_id=runtime.id,
             runtime_slug=runtime.slug,
             runtime_image=runtime.image,
-            runtime_app_port=int(runtime.app_port),
+            # Apps re-serve on their stored app port; dev keeps the Container port.
+            runtime_app_port=int(workspace.app_port or runtime.app_port),
             package_id=workspace.package_id,
             package_name=None,
             package_requirements=pkg_reqs,
@@ -983,6 +1099,14 @@ class WorkspaceProvisioner:
             cpus=float(workspace.cpus),
             memory_mb=int(workspace.memory_mb),
             storage_gb=int(workspace.storage_gb),
+            runtime_type=_wtype,
+            subdomain=workspace.subdomain,
+            app_command=workspace.app_command,
+            app_port=workspace.app_port,
+            app_health_path=workspace.app_health_path,
+            access_tier=str(getattr(workspace.access_tier, "value",
+                                    workspace.access_tier) or "workspace"),
+            config_source=workspace.config_source,
         )
 
         self._repo.update_workspace_status(
@@ -1024,6 +1148,16 @@ class WorkspaceProvisioner:
             except Exception as e:
                 logger.warning("copy_secret on restart failed for %s: %s",
                                workspace.slug, e)
+            if _wtype == "application" and workspace.subdomain:
+                try:
+                    await self._k8s.copy_secret(
+                        source_namespace=self._settings.system_namespace,
+                        source_name=self._settings.apps_tls_secret_name,
+                        target_namespace=workspace.namespace,
+                    )
+                except Exception as e:
+                    logger.warning("app cert copy on restart failed for %s: %s",
+                                   workspace.slug, e)
             try:
                 await self._k8s.copy_secret(
                     source_namespace=self._settings.system_namespace,
@@ -1075,8 +1209,14 @@ class WorkspaceProvisioner:
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
+            _resume_is_app = _wtype == "application" and bool(workspace.subdomain)
             pod_spec = replace(
-                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names)
+                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
+                app_command=cfg.app_command, app_health_path=cfg.app_health_path,
+                ingress_host=(workspace.ingress_host if _resume_is_app else None),
+                tls_secret_name=(self._settings.apps_tls_secret_name if _resume_is_app else None),
+                ingress_middlewares=(self._app_middleware(cfg.access_tier)
+                                     if _resume_is_app else None))
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,

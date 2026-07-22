@@ -1,0 +1,22 @@
+{{- if .Values.apps.enabled }}
+# Access-tier forward-auth for Application Runtimes (spec 1f94d8b3 D9). Every
+# non-public app Ingress references this middleware
+# (catalyst-app-forward-auth@kubernetescrd, cross-namespace); it calls the BFF,
+# which enforces the app's tier by subdomain (X-Forwarded-Host) and injects
+# X-Catalyst-User/-Email onto the upstream request.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: app-forward-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: apps
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  forwardAuth:
+    address: http://workspaces-bff.{{ .Release.Namespace }}.svc.cluster.local:8000/auth/forward-app
+    authResponseHeaders:
+      - X-Catalyst-User
+      - X-Catalyst-Email
+{{- end }}

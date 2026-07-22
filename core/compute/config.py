@@ -37,6 +37,14 @@ class ComputeSettings:
     # workspace namespace so the per-workspace Ingress can reference it.
     tls_secret_name: str
 
+    # Application type (v1.3): apps serve at ``<sub>.<apps_base_domain>`` behind
+    # the wildcard cert ``apps_tls_secret_name`` (copied per-namespace like
+    # ``tls_secret_name``). ``apps_allow_public`` is the Helm side of the D9
+    # public double-gate.
+    apps_base_domain: str
+    apps_tls_secret_name: str
+    apps_allow_public: bool
+
     # StorageClass for PVCs.
     storage_class: str
 
@@ -190,6 +198,13 @@ def get_compute_settings() -> ComputeSettings:
         tls_secret_name=os.environ.get(
             "COMPUTE_TLS_SECRET_NAME", "wildcard-atom-tls"
         ),
+        apps_base_domain=os.environ.get(
+            "COMPUTE_APPS_BASE_DOMAIN", "app.foundry.atom.splittingatom.io"
+        ),
+        apps_tls_secret_name=os.environ.get(
+            "COMPUTE_APPS_TLS_SECRET_NAME", "app-foundry-wildcard-tls"
+        ),
+        apps_allow_public=_env_bool("COMPUTE_APPS_ALLOW_PUBLIC", False),
         storage_class=os.environ.get(
             "COMPUTE_STORAGE_CLASS", "longhorn"
         ),

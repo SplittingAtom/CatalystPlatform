@@ -99,6 +99,16 @@ class WorkspacePodSpec:
     # higher precedence than envFrom, so system vars win STRUCTURALLY.
     env_from_configmaps: list[str] = field(default_factory=list)
     env_from_secrets: list[str] = field(default_factory=list)
+    # Application-type overrides (v1.3). When set, the pod runs ``app_command``
+    # instead of the image entrypoint, and the Ingress serves ``ingress_host``
+    # (the app subdomain) with ``tls_secret_name`` + ``ingress_middlewares``
+    # (the access-tier forward-auth). ``app_health_path`` adds an HTTP liveness
+    # probe. All None for development Runtimes (image default + compute host).
+    app_command: Optional[str] = None
+    app_health_path: Optional[str] = None
+    ingress_host: Optional[str] = None
+    tls_secret_name: Optional[str] = None
+    ingress_middlewares: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +582,10 @@ class K8sClient:
         container = k8s.V1Container(
             name="workspace",
             image=spec.runtime_image,
+            # Application process model (D5): an explicit app_command (from
+            # foundry.yaml or the panel) overrides the image entrypoint. Third-
+            # party apps (e.g. n8n) leave it None and run the image default.
+            command=(["sh", "-c", spec.app_command] if spec.app_command else None),
             # Always re-pull so a Kaniko rebuild pushing a new image
             # under the same tag (e.g. ``:v2``) actually reaches the node.
             # Without this, containerd keeps the stale digest pinned for
@@ -612,6 +626,15 @@ class K8sClient:
                 tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),
                 period_seconds=5,
                 failure_threshold=3,
+            ),
+            # App liveness (D10): HTTP GET on the declared health_path restarts
+            # a hung app. TCP-only for third-party apps without a health path.
+            liveness_probe=(
+                k8s.V1Probe(
+                    http_get=k8s.V1HTTPGetAction(
+                        path=spec.app_health_path, port=spec.runtime_app_port),
+                    initial_delay_seconds=30, period_seconds=15, failure_threshold=4,
+                ) if spec.app_health_path else None
             ),
         )
 
@@ -726,7 +749,15 @@ class K8sClient:
         )
 
         # ---- Ingress ----
-        host = names.workspace_ingress_host(spec.slug, self._settings.ingress_domain)
+        # Apps (v1.3) serve at their subdomain (spec.ingress_host) with the
+        # wildcard app cert + the access-tier middleware; development Runtimes
+        # keep the compute host + embed-headers middleware.
+        host = spec.ingress_host or names.workspace_ingress_host(
+            spec.slug, self._settings.ingress_domain)
+        tls_secret = spec.tls_secret_name or self._settings.tls_secret_name
+        middlewares = (spec.ingress_middlewares
+                       if spec.ingress_middlewares is not None
+                       else "catalyst-ws-embed-headers@kubernetescrd")
         ingress = k8s.V1Ingress(
             metadata=k8s.V1ObjectMeta(
                 name=app_name,
@@ -736,11 +767,8 @@ class K8sClient:
                     "traefik.ingress.kubernetes.io/router.entrypoints":
                         self._settings.traefik_entrypoint,
                     "traefik.ingress.kubernetes.io/router.tls": "true",
-                    # Allow the portal wrapper page to iframe the runtime UI
-                    # (middleware replaces the runtimes' frame-blocking
-                    # headers with a portal-only frame-ancestors policy).
-                    "traefik.ingress.kubernetes.io/router.middlewares":
-                        "catalyst-ws-embed-headers@kubernetescrd",
+                    **({"traefik.ingress.kubernetes.io/router.middlewares": middlewares}
+                       if middlewares else {}),
                 },
             ),
             spec=k8s.V1IngressSpec(
@@ -748,7 +776,7 @@ class K8sClient:
                 tls=[
                     k8s.V1IngressTLS(
                         hosts=[host],
-                        secret_name=self._settings.tls_secret_name,
+                        secret_name=tls_secret,
                     )
                 ],
                 rules=[

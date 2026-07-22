@@ -47,6 +47,26 @@ async def capacity(
     return await cluster_capacity()
 
 
+@router.get("/apps/access")
+async def app_access(subdomain: str,
+                     user: CurrentUser = Depends(get_current_user),
+                     _: None = Depends(require_workspaces_enabled)):
+    """App access metadata by subdomain, for the BFF forward-auth (v1.3 D9).
+    Returns the tier + owner + workspace so the caller's tier eligibility can be
+    decided; not ownership-gated (it is auth-decision metadata, not app data)."""
+    ws = get_repository().get_workspace_by_subdomain(subdomain)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="app not found")
+    org = (ws.project_ref or "").split("/", 1)[0] if ws.project_ref else None
+    return {
+        "subdomain": ws.subdomain,
+        "access_tier": getattr(ws.access_tier, "value", ws.access_tier),
+        "owner_id": str(ws.owner_id),
+        "workspace": org,
+        "status": _status_str(ws.status),
+    }
+
+
 @router.get("/containers")
 async def list_containers(
     user: CurrentUser = Depends(get_current_user),
