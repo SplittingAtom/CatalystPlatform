@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import time
 from typing import Any, Optional
 from uuid import UUID
@@ -264,6 +265,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Last login debounce: {user_id: last_update_time}
         self._last_login_tracker: dict[UUID, float] = {}
         self._last_login_debounce: float = 300.0  # 5 minutes
+        # Resolved-user cache: {supabase_id: (cached_at, User)} (perf: skip the
+        # ~5 sub-query get_user_by_supabase_id on every authenticated request;
+        # the JWT itself is still validated per request, so only permission/group
+        # changes lag by at most the TTL). Disable with AUTH_USER_CACHE_TTL=0.
+        self._user_cache: dict[UUID, tuple[float, Any]] = {}
+        self._user_cache_ttl: float = float(os.getenv("AUTH_USER_CACHE_TTL", "30"))
 
     def _get_auth_repository(self):
         """Lazy load auth repository to avoid import issues."""
@@ -453,6 +460,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.warning(f"Invalid UUID in 'sub' claim: {sub}")
             return None
 
+        # Resolved-user cache: on a hit within TTL, skip the DB user lookup
+        # entirely (the JWT above is already validated). Big win under load /
+        # SSE polling where the same user hammers many requests.
+        if self._user_cache_ttl > 0:
+            cached = self._user_cache.get(supabase_id)
+            if cached is not None and (time.time() - cached[0]) < self._user_cache_ttl:
+                return cached[1]  # cached CurrentUser (active at cache time)
+
         # Get user from our database
         auth_repo = self._get_auth_repository()
         if not auth_repo:
@@ -493,7 +508,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 )
 
             # Build CurrentUser
-            return CurrentUser(
+            current_user = CurrentUser(
                 id=user.id,
                 supabase_id=user.supabase_id,
                 email=user.email,
@@ -504,6 +519,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 effective_permissions=user.effective_permissions,
                 is_service_account=False,
             )
+            if self._user_cache_ttl > 0:
+                self._user_cache[supabase_id] = (time.time(), current_user)
+            return current_user
 
         except Exception as e:
             logger.error(f"Error getting user from database: {e}")
