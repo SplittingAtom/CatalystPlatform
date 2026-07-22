@@ -69,10 +69,11 @@ class RuntimeType(str, Enum):
     """The first-class type of a provisioned Foundry Runtime.
 
     Containers (definitions) declare which of these they ``supported_types``;
-    each Runtime (instance) carries an immutable ``type``. Only ``development``
-    is provisionable in v1 — ``application`` (v1.3) and ``agent`` (v1.4) exist
-    in the enum but provisioning them is rejected with a clear
-    "not yet available" error, never a 500.
+    each Runtime (instance) carries an immutable ``type``. All three types are
+    live: ``development`` (v1), ``application`` (v1.3), and ``agent`` (v1.4 as a
+    persistent protocol server; spec 0caa3c5e P1 additionally makes ``agent``
+    provisionable as a headless opencode run-to-completion substrate — spawned
+    with a prompt). Provisioning an unsupported type is a clean 4xx, never a 500.
     """
 
     DEVELOPMENT = "development"
@@ -321,6 +322,27 @@ class WorkspaceCreate(BaseModel):
     idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     token_quota_monthly: Optional[int] = Field(default=None, ge=0)
 
+    # Headless Agent Runtime inputs (spec 0caa3c5e P1). Supplying ``agent_prompt``
+    # on a ``type: agent`` create makes the Runtime run-to-completion (batch):
+    # opencode runs the prompt non-interactively, then the Runtime terminates.
+    # ``reaction_id`` / ``correlation_id`` are passthrough (null for manual
+    # Phase-1 spawns; the Phase-2 dispatcher populates them). Ignored for
+    # non-agent Runtimes.
+    agent_prompt: Optional[str] = Field(
+        default=None, max_length=100_000,
+        description="Opening instruction for a headless Agent Runtime; its presence makes a type:agent Runtime run-to-completion.",
+    )
+    agent_timeout_seconds: Optional[int] = Field(
+        default=None, ge=30, le=86_400,
+        description="Wall-clock budget for a headless agent run; killed at expiry (default 900).",
+    )
+    reaction_id: Optional[str] = Field(default=None, max_length=128)
+    correlation_id: Optional[str] = Field(default=None, max_length=128)
+    hibernate_on_completion: Optional[bool] = Field(
+        default=None,
+        description="Policy: hibernate (retain PV) instead of terminating on completion. Default off (terminate).",
+    )
+
     template_id: Optional[UUID] = Field(
         default=None,
         description="If set, fills defaults for runtime/package/resources",
@@ -413,6 +435,19 @@ class Workspace(BaseModel):
     always_on: bool = False
     idle_timeout_minutes: int = 30
     token_quota_monthly: Optional[int] = None
+
+    # Headless Agent Runtime fields (spec 0caa3c5e P1). Populated only for
+    # batch agents (spawned with a prompt — run-to-completion). ``agent_state``
+    # is None for every other Runtime, including v1.4 persistent-protocol agents.
+    agent_state: Optional[str] = None          # pending|running|completed|failed|timeout
+    agent_exit_code: Optional[int] = None
+    agent_output: Optional[str] = None         # captured final message (retrievable for the P2 result loop)
+    agent_timeout_seconds: Optional[int] = None
+    agent_reaction_id: Optional[str] = None    # passthrough (null for manual Phase-1 spawns)
+    agent_correlation_id: Optional[str] = None
+    agent_started_at: Optional[datetime] = None
+    agent_finished_at: Optional[datetime] = None
+    agent_hibernate_on_completion: bool = False
 
     runtime_id: UUID
     runtime_name: Optional[str] = None

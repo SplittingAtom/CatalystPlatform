@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/keys", tags=["models-keys"])
 
-KEY_TYPES = {"instance", "service_account"}
+KEY_TYPES = {"instance", "service_account", "agent"}
 
 
 def limits_for(key_type: str) -> tuple[int, int]:
@@ -31,10 +31,15 @@ def limits_for(key_type: str) -> tuple[int, int]:
 
     instance = interactive per-user key, generous limits.
     service_account = jobs/Actions key, tighter limits.
+    agent = headless Agent Runtime key (Model Gateway Decision 9): tighter than
+        interactive to CONTAIN runaway loops — a spawned agent runs unattended.
     """
     if key_type == "service_account":
         return (int(os.getenv("MODELS_KEY_SERVICE_TPM", "20000")),
                 int(os.getenv("MODELS_KEY_SERVICE_RPM", "60")))
+    if key_type == "agent":
+        return (int(os.getenv("MODELS_KEY_AGENT_TPM", "40000")),
+                int(os.getenv("MODELS_KEY_AGENT_RPM", "120")))
     return (int(os.getenv("MODELS_KEY_INSTANCE_TPM", "200000")),
             int(os.getenv("MODELS_KEY_INSTANCE_RPM", "600")))
 

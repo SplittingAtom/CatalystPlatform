@@ -65,6 +65,13 @@ class ComputeSettings:
     max_application_runtimes: int
     max_agent_runtimes: int
 
+    # Headless Agent Runtime wall-clock budget (spec 0caa3c5e P1). A batch
+    # agent is killed at ``CATALYST_AGENT_TIMEOUT`` (defaults to
+    # ``agent_default_timeout_seconds``); the request value is clamped to
+    # ``agent_max_timeout_seconds``.
+    agent_default_timeout_seconds: int
+    agent_max_timeout_seconds: int
+
     # Auto-hibernate an idle READY instance after this many seconds of
     # inactivity (0 = never). PV persists; resume is fast.
     idle_hibernate_seconds: int
@@ -215,6 +222,8 @@ def get_compute_settings() -> ComputeSettings:
         max_workspaces_per_user=_env_int("COMPUTE_MAX_WORKSPACES_PER_USER", 0),
         max_application_runtimes=_env_int("COMPUTE_MAX_APPLICATION_RUNTIMES", 5),
         max_agent_runtimes=_env_int("COMPUTE_MAX_AGENT_RUNTIMES", 5),
+        agent_default_timeout_seconds=_env_int("COMPUTE_AGENT_DEFAULT_TIMEOUT_SECONDS", 900),
+        agent_max_timeout_seconds=_env_int("COMPUTE_AGENT_MAX_TIMEOUT_SECONDS", 86_400),
         idle_hibernate_seconds=_env_int("COMPUTE_IDLE_HIBERNATE_SECONDS", 7200),
         ns_quota_cpu=os.environ.get("COMPUTE_NS_QUOTA_CPU", "16"),
         ns_quota_memory=os.environ.get("COMPUTE_NS_QUOTA_MEMORY", "32Gi"),

@@ -506,8 +506,14 @@ async def create_workspace(
                 detail=(f"Agent limit reached ({running_agents} of "
                         f"{settings.max_agent_runtimes}). Delete an Agent Runtime first."))
 
-    # Project association is mandatory for Applications AND Agents (D4).
-    if effective_type in ("application", "agent") and not payload.project_clone_url:
+    # Project association is mandatory for Applications and for v1.4 persistent
+    # (protocol) Agents (D4). A HEADLESS batch agent (spec 0caa3c5e — spawned
+    # with a prompt, run-to-completion) does NOT require a repo: it acts against
+    # the lake via MCP/REST and writes only to its own namespace.
+    _batch_agent = effective_type == "agent" and payload.agent_prompt is not None
+    if (effective_type == "application"
+            or (effective_type == "agent" and not _batch_agent)) \
+            and not payload.project_clone_url:
         raise HTTPException(
             status_code=400,
             detail=f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url).",
@@ -562,6 +568,11 @@ async def create_workspace(
             requested_slug=payload.slug,
             project_clone_url=payload.project_clone_url,
             project_git_token=payload.project_git_token,
+            agent_prompt=payload.agent_prompt,
+            agent_timeout_seconds=payload.agent_timeout_seconds,
+            reaction_id=payload.reaction_id,
+            correlation_id=payload.correlation_id,
+            hibernate_on_completion=payload.hibernate_on_completion,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -574,12 +585,28 @@ async def create_workspace(
         raise HTTPException(status_code=500, detail=f"Provisioning failed: {e}") from e
 
     record_action("create", success=True)
-    publish_runtime_event(
-        "created", workspace.slug, workspace.id,
-        runtime_type=workspace.type, legacy_event="workspace.created",
-        user_id=str(user.id), user_email=getattr(user, "email", "") or "",
-        data={"runtime_id": str(workspace.runtime_id)},
-    )
+    if _batch_agent:
+        # Headless Agent Runtime (spec 0caa3c5e P1): the lifecycle is
+        # spawned → started → completed/failed/timeout (NOT created/…), and it
+        # carries the Reaction passthrough ids. No legacy dual-emit.
+        publish_runtime_event(
+            "spawned", workspace.slug, workspace.id,
+            runtime_type=workspace.type,
+            user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+            data={
+                "runtime_id": str(workspace.runtime_id),
+                "reaction_id": workspace.agent_reaction_id,
+                "correlation_id": workspace.agent_correlation_id,
+                "timeout_seconds": workspace.agent_timeout_seconds,
+            },
+        )
+    else:
+        publish_runtime_event(
+            "created", workspace.slug, workspace.id,
+            runtime_type=workspace.type, legacy_event="workspace.created",
+            user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+            data={"runtime_id": str(workspace.runtime_id)},
+        )
     # Refresh the gauge so the new workspace shows up immediately.
     try:
         observe_workspace_counts(repo)

@@ -111,8 +111,11 @@ def test_application_rejects_reserved_subdomain():
     assert "reserved" in str(exc.value).lower()
 
 
-def test_agent_type_not_yet_available():
+def test_agent_type_resolves_on_agent_container():
+    # v1.4 + spec 0caa3c5e P1: agent is live. Resolving it on an agent-capable
+    # Container succeeds (no "not yet available"); without a prompt it is the
+    # v1.4 persistent-protocol agent (not a batch run).
     p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.AGENT])
-    with pytest.raises(ValueError) as exc:
-        _resolve(p, "agent")
-    assert "not yet available" in str(exc.value).lower()
+    cfg = _resolve(p, "agent")
+    assert cfg.runtime_type == "agent"
+    assert cfg.is_batch_agent is False

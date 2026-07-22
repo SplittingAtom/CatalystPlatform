@@ -850,6 +850,212 @@ class K8sClient:
                     logger.warning("delete_workspace_workload: %s", e)
 
     # ------------------------------------------------------------------
+    # Headless Agent Runtime — run-to-completion Job (spec 0caa3c5e P1)
+    # ------------------------------------------------------------------
+
+    async def create_agent_job(
+        self,
+        namespace: str,
+        spec: WorkspacePodSpec,
+        *,
+        timeout_seconds: int,
+        prompt_cm_name: str,
+        prompt_mount_dir: str,
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        """Create a headless run-to-completion Job for a batch Agent Runtime.
+
+        Reuses the workspace container/env/init-container build but as a **Job**,
+        not a Deployment: restartPolicy Never, backoffLimit 0, and
+        ``activeDeadlineSeconds`` = the wall-clock budget (k8s kills the pod at
+        expiry → the reconciler maps that to a ``timeout`` terminal state). No
+        Service, no Ingress, no readiness probe, no PVC — the working copy lives
+        on an ephemeral emptyDir and the prompt is mounted read-only from a
+        ConfigMap. Nothing is exposed."""
+        app_name = names.workspace_app_name(spec.slug)
+        pod_labels = labels or names.workspace_labels(spec.slug)
+        env, env_from = build_env_sources(spec)
+
+        container = k8s.V1Container(
+            name="workspace",
+            image=spec.runtime_image,
+            image_pull_policy="Always",
+            env=env or None,
+            env_from=env_from or None,
+            resources=k8s.V1ResourceRequirements(
+                requests={"cpu": str(spec.resources.cpus),
+                          "memory": f"{spec.resources.memory_mb}Mi"},
+                limits={"cpu": str(spec.resources.cpus),
+                        "memory": f"{spec.resources.memory_mb}Mi"},
+            ),
+            volume_mounts=[
+                k8s.V1VolumeMount(name="workspace-data", mount_path="/home/workspace"),
+                k8s.V1VolumeMount(name="agent-prompt", mount_path=prompt_mount_dir,
+                                  read_only=True),
+            ],
+            # The headless entrypoint writes the final output + exit code here;
+            # the reconciler reads it from the pod's terminated state.
+            termination_message_path="/dev/termination-log",
+            termination_message_policy="File",
+        )
+
+        volumes = [
+            k8s.V1Volume(name="workspace-data", empty_dir=k8s.V1EmptyDirVolumeSource()),
+            k8s.V1Volume(name="agent-prompt",
+                         config_map=k8s.V1ConfigMapVolumeSource(name=prompt_cm_name)),
+        ]
+        for vol_name, vol_spec in spec.extra_volumes:
+            if "config_map" in vol_spec:
+                volumes.append(k8s.V1Volume(
+                    name=vol_name,
+                    config_map=k8s.V1ConfigMapVolumeSource(**vol_spec["config_map"])))
+            elif "secret" in vol_spec:
+                volumes.append(k8s.V1Volume(
+                    name=vol_name,
+                    secret=k8s.V1SecretVolumeSource(**vol_spec["secret"])))
+            elif "empty_dir" in vol_spec:
+                volumes.append(k8s.V1Volume(name=vol_name,
+                                            empty_dir=k8s.V1EmptyDirVolumeSource()))
+
+        init_containers = [
+            k8s.V1Container(
+                name=ic.name, image=ic.image, command=ic.command,
+                volume_mounts=[k8s.V1VolumeMount(name=v, mount_path=p)
+                               for v, p in ic.volume_mounts],
+            )
+            for ic in spec.init_containers
+        ]
+
+        job = k8s.V1Job(
+            metadata=k8s.V1ObjectMeta(name=app_name, namespace=namespace,
+                                      labels=pod_labels),
+            spec=k8s.V1JobSpec(
+                backoff_limit=0,
+                active_deadline_seconds=int(timeout_seconds),
+                # Keep the finished pod around long enough for the reconciler to
+                # capture its output/exit code before k8s GCs it.
+                ttl_seconds_after_finished=3600,
+                template=k8s.V1PodTemplateSpec(
+                    metadata=k8s.V1ObjectMeta(labels=pod_labels),
+                    spec=k8s.V1PodSpec(
+                        restart_policy="Never",
+                        containers=[container],
+                        init_containers=init_containers or None,
+                        volumes=volumes,
+                        image_pull_secrets=[k8s.V1LocalObjectReference(
+                            name=self._settings.registry_pull_secret)],
+                        security_context=k8s.V1PodSecurityContext(
+                            fs_group=1000, fs_group_change_policy="OnRootMismatch"),
+                    ),
+                ),
+            ),
+        )
+
+        if self._settings.dry_run:
+            logger.info("[dry-run] create_agent_job: ns=%s job=%s image=%s deadline=%ss",
+                        namespace, app_name, spec.runtime_image, timeout_seconds)
+            return
+        await self.load()
+        await self._batch().create_namespaced_job(namespace=namespace, body=job)
+
+    async def delete_agent_job(self, namespace: str, app_name: str) -> None:
+        """Delete a batch Agent Runtime's Job (+ its pods)."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        try:
+            await self._batch().delete_namespaced_job(
+                name=app_name, namespace=namespace, propagation_policy="Background")
+        except ApiException as e:
+            if e.status != 404:
+                logger.warning("delete_agent_job(%s): %s", app_name, e)
+
+    @staticmethod
+    def _parse_agent_termination(msg: Optional[str]) -> tuple[Optional[str], Optional[int], str]:
+        """Parse the headless entrypoint's terminationMessage:
+        ``state=<s>\\nexit_code=<n>\\n---\\n<final output tail>`` → (state, code, body)."""
+        if not msg:
+            return None, None, ""
+        state: Optional[str] = None
+        code: Optional[int] = None
+        body = msg
+        lines = msg.splitlines()
+        if lines and lines[0].startswith("state="):
+            state = lines[0].split("=", 1)[1].strip() or None
+            if len(lines) > 1 and lines[1].startswith("exit_code="):
+                try:
+                    code = int(lines[1].split("=", 1)[1].strip())
+                except ValueError:
+                    code = None
+            if len(lines) > 2 and lines[2].strip() == "---":
+                body = "\n".join(lines[3:])
+        return state, code, body
+
+    async def read_agent_job_status(self, namespace: str, app_name: str) -> dict[str, Any]:
+        """Return the current state of a batch Agent Runtime's Job as
+        ``{phase, exit_code, message}`` where phase is
+        pending|running|completed|failed|timeout|missing and ``message`` is the
+        captured final-output tail."""
+        if self._settings.dry_run:
+            return {"phase": "completed", "exit_code": 0, "message": ""}
+        await self.load()
+        try:
+            job = await self._batch().read_namespaced_job(app_name, namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return {"phase": "missing"}
+            raise
+
+        conds = getattr(job.status, "conditions", None) or []
+        deadline = any(getattr(c, "type", "") == "Failed"
+                       and getattr(c, "status", "") == "True"
+                       and getattr(c, "reason", "") == "DeadlineExceeded"
+                       for c in conds)
+        failed_cond = any(getattr(c, "type", "") == "Failed"
+                          and getattr(c, "status", "") == "True" for c in conds)
+
+        # Pull the pod's terminated container state for the authoritative exit
+        # code + captured output.
+        term = None
+        pod_phase = None
+        try:
+            pods = await self._core().list_namespaced_pod(
+                namespace=namespace, label_selector=f"job-name={app_name}")
+            items = getattr(pods, "items", []) or []
+            if items:
+                pod = items[-1]
+                pod_phase = getattr(getattr(pod, "status", None), "phase", None)
+                cstatuses = getattr(pod.status, "container_statuses", None) or []
+                for cs in cstatuses:
+                    st = getattr(cs, "state", None)
+                    if st and getattr(st, "terminated", None):
+                        term = st.terminated
+                        break
+        except ApiException as e:
+            logger.debug("read_agent_job_status pods(%s): %s", app_name, e)
+
+        if term is not None:
+            state, code, body = self._parse_agent_termination(getattr(term, "message", None))
+            exit_code = code if code is not None else getattr(term, "exit_code", None)
+            if state is None:
+                if exit_code == 0:
+                    state = "completed"
+                elif exit_code in (124, 137) or deadline:
+                    state = "timeout"
+                else:
+                    state = "failed"
+            return {"phase": state, "exit_code": exit_code, "message": body}
+
+        # No terminated container yet — infer from Job/pod status.
+        if deadline:
+            return {"phase": "timeout", "exit_code": 124, "message": ""}
+        if pod_phase == "Running":
+            return {"phase": "running", "exit_code": None, "message": ""}
+        if failed_cond:
+            return {"phase": "failed", "exit_code": None, "message": ""}
+        return {"phase": "pending", "exit_code": None, "message": ""}
+
+    # ------------------------------------------------------------------
     # Deployment inspection
     # ------------------------------------------------------------------
 

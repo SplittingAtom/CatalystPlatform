@@ -172,6 +172,18 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     idle_timeout_minutes INTEGER NOT NULL DEFAULT 30,
     token_quota_monthly BIGINT,                      -- optional; NULL = no quota
 
+    -- Headless Agent Runtime run state (spec 0caa3c5e P1). NULL agent_state ⇒
+    -- not a batch agent. Set only when spawned with a prompt (run-to-completion).
+    agent_state VARCHAR(16),                         -- pending|running|completed|failed|timeout
+    agent_exit_code INTEGER,
+    agent_output TEXT,                               -- captured final message (P2 result loop)
+    agent_timeout_seconds INTEGER,
+    agent_reaction_id VARCHAR(128),                  -- passthrough (null for manual spawns)
+    agent_correlation_id VARCHAR(128),
+    agent_started_at TIMESTAMPTZ,
+    agent_finished_at TIMESTAMPTZ,
+    agent_hibernate_on_completion BOOLEAN NOT NULL DEFAULT FALSE,
+
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
     template_id UUID REFERENCES compute_templates(id) ON DELETE SET NULL,

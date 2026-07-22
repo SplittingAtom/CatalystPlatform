@@ -46,6 +46,9 @@ _WORKSPACE_COLUMNS = """
     w.subdomain, w.app_command, w.app_port, w.app_health_path,
     w.access_tier, w.config_source,
     w.protocol_port, w.always_on, w.idle_timeout_minutes, w.token_quota_monthly,
+    w.agent_state, w.agent_exit_code, w.agent_output, w.agent_timeout_seconds,
+    w.agent_reaction_id, w.agent_correlation_id, w.agent_started_at,
+    w.agent_finished_at, w.agent_hibernate_on_completion,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
@@ -376,6 +379,74 @@ class ComputeRepository(BaseRepository):
                 "UPDATE compute_workspaces SET model_key_id = %s WHERE id = %s",
                 (str(key_id) if key_id is not None else None, str(workspace_id)),
             )
+
+    def update_agent_run_state(
+        self,
+        workspace_id: UUID,
+        state: str,
+        *,
+        exit_code: "int | None" = None,
+        output: "str | None" = None,
+        timeout_seconds: "int | None" = None,
+        reaction_id: "str | None" = None,
+        correlation_id: "str | None" = None,
+        hibernate_on_completion: "bool | None" = None,
+        started: bool = False,
+        finished: bool = False,
+    ) -> None:
+        """Update the headless batch-agent state on a Runtime row (spec 0caa3c5e).
+
+        ``started`` stamps ``agent_started_at`` (spawn); ``finished`` stamps
+        ``agent_finished_at`` (terminal). Passthrough ids + config are only set
+        when provided (spawn), so terminal updates don't clobber them.
+        """
+        sets = ["agent_state = %s"]
+        params: list[Any] = [state]
+        if exit_code is not None:
+            sets.append("agent_exit_code = %s"); params.append(int(exit_code))
+        if output is not None:
+            sets.append("agent_output = %s"); params.append(output)
+        if timeout_seconds is not None:
+            sets.append("agent_timeout_seconds = %s"); params.append(int(timeout_seconds))
+        if reaction_id is not None:
+            sets.append("agent_reaction_id = %s"); params.append(reaction_id)
+        if correlation_id is not None:
+            sets.append("agent_correlation_id = %s"); params.append(correlation_id)
+        if hibernate_on_completion is not None:
+            sets.append("agent_hibernate_on_completion = %s")
+            params.append(bool(hibernate_on_completion))
+        if started:
+            sets.append("agent_started_at = NOW()")
+        if finished:
+            sets.append("agent_finished_at = NOW()")
+        params.append(str(workspace_id))
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE compute_workspaces SET {', '.join(sets)} WHERE id = %s",
+                tuple(params),
+            )
+
+    def list_running_agent_runs(self) -> list[Workspace]:
+        """Batch Agent Runtimes still in flight (pending|running) — the
+        reconciler's work list."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} "
+                "WHERE w.agent_state IN ('pending', 'running')"
+            )
+            return [_row_to_workspace(r) for r in cursor.fetchall()]
+
+    def usage_by_reaction(self, reaction_id: str) -> list[Workspace]:
+        """All Agent Runtimes spawned by one Reaction — for the per-Reaction
+        usage rollup (runtime-minutes from timestamps; tokens joined from the
+        gateway by slug)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} "
+                "WHERE w.agent_reaction_id = %s ORDER BY w.created_at",
+                (reaction_id,),
+            )
+            return [_row_to_workspace(r) for r in cursor.fetchall()]
 
     def update_workspace_project_ref(
         self, workspace_id: UUID, project_ref: "str | None"
@@ -808,6 +879,15 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         always_on=bool(row.get("always_on")),
         idle_timeout_minutes=int(row.get("idle_timeout_minutes") or 30),
         token_quota_monthly=row.get("token_quota_monthly"),
+        agent_state=row.get("agent_state"),
+        agent_exit_code=row.get("agent_exit_code"),
+        agent_output=row.get("agent_output"),
+        agent_timeout_seconds=row.get("agent_timeout_seconds"),
+        agent_reaction_id=row.get("agent_reaction_id"),
+        agent_correlation_id=row.get("agent_correlation_id"),
+        agent_started_at=row.get("agent_started_at"),
+        agent_finished_at=row.get("agent_finished_at"),
+        agent_hibernate_on_completion=bool(row.get("agent_hibernate_on_completion")),
         runtime_id=row["runtime_id"],
         runtime_name=row.get("runtime_name"),
         runtime_slug=row.get("runtime_slug"),

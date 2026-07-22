@@ -24,7 +24,7 @@ import os
 import re
 import secrets
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 
 import httpx
@@ -77,6 +77,11 @@ def _parse_memory_mib(value: str) -> int:
 # Anything not in this set runs with auth disabled and relies on slug
 # obscurity + Catalyst-level access control for protection.
 _RUNTIMES_SUPPORTING_URL_TOKEN = {"jupyterlab"}
+
+# Where a headless batch Agent Runtime's prompt is mounted (ConfigMap volume),
+# read by the opencode agent-run entrypoint via CATALYST_AGENT_PROMPT_FILE.
+_AGENT_PROMPT_DIR = "/opt/agent"
+_AGENT_PROMPT_PATH = f"{_AGENT_PROMPT_DIR}/prompt.txt"
 
 
 # Init-container name → provision_phase code. Names must match those set
@@ -178,6 +183,19 @@ class ResolvedWorkspaceConfig:
     always_on: bool = False
     idle_timeout_minutes: int = 30
     token_quota_monthly: Optional[int] = None
+    # Headless Agent Runtime fields (spec 0caa3c5e P1). ``agent_prompt`` being
+    # set is what makes a ``type: agent`` Runtime a batch (run-to-completion)
+    # agent — provisioned as a k8s Job, no editor/ingress/server-password. The
+    # v1.4 persistent-protocol agent leaves ``agent_prompt`` None.
+    agent_prompt: Optional[str] = None
+    agent_timeout_seconds: int = 900
+    reaction_id: Optional[str] = None
+    correlation_id: Optional[str] = None
+    hibernate_on_completion: bool = False
+
+    @property
+    def is_batch_agent(self) -> bool:
+        return self.runtime_type == "agent" and self.agent_prompt is not None
 
 
 # Subdomains reserved for platform hosts / obvious confusables (D7).
@@ -413,8 +431,13 @@ class WorkspaceProvisioner:
 
     async def _mint_model_key(
         self, *, owner_id: UUID, owner_name: str, slug: str, workspace_id: UUID,
+        key_type: str = "instance",
     ) -> tuple[str, "str | None"]:
-        """Mint an interactive instance key via the adapter keys API.
+        """Mint a Model Gateway key via the adapter keys API.
+
+        ``key_type`` selects the TPM/RPM tier: ``instance`` (interactive, generous)
+        for development Runtimes; ``agent`` (tighter — Model Gateway Decision 9) for
+        headless Agent Runtimes, to contain a runaway unattended loop.
         Returns (raw_key, key_id) or ("", None) on failure."""
         if not self._models_enabled():
             return "", None
@@ -424,7 +447,7 @@ class WorkspaceProvisioner:
                     f"{self._settings.models_adapter_url.rstrip('/')}/keys",
                     headers={"X-Internal-Token": self._settings.models_internal_token},
                     json={
-                        "key_type": "instance",
+                        "key_type": key_type,
                         "workspace": slug,
                         "instance_id": str(workspace_id),
                         "owner_id": str(owner_id),
@@ -486,6 +509,22 @@ class WorkspaceProvisioner:
             "CATALYST_FOUNDRY_API_URL": self._settings.foundry_api_url.rstrip("/"),
         }
 
+    def _agent_spawn_env(self, cfg: "ResolvedWorkspaceConfig") -> dict[str, str]:
+        """Reserved spawn env for a HEADLESS batch Agent Runtime (spec 0caa3c5e).
+
+        The prompt is mounted as a FILE (a ConfigMap volume created alongside the
+        Job) rather than passed inline, so arbitrarily large prompts and awkward
+        shell metacharacters are never a problem. Reaction/correlation ids are
+        passthrough (empty when the spawn is manual) — carried so the agent's
+        result (Phase 2) can propagate the originating correlation id. All keys
+        are CATALYST_*-reserved: an admin var can never shadow them."""
+        return {
+            "CATALYST_AGENT_PROMPT_FILE": _AGENT_PROMPT_PATH,
+            "CATALYST_AGENT_TIMEOUT": f"{int(cfg.agent_timeout_seconds)}s",
+            "CATALYST_REACTION_ID": cfg.reaction_id or "",
+            "CATALYST_CORRELATION_ID": cfg.correlation_id or "",
+        }
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -530,6 +569,11 @@ class WorkspaceProvisioner:
         always_on: Optional[bool] = None,
         idle_timeout_minutes: Optional[int] = None,
         token_quota_monthly: Optional[int] = None,
+        agent_prompt: Optional[str] = None,
+        agent_timeout_seconds: Optional[int] = None,
+        reaction_id: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+        hibernate_on_completion: Optional[bool] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -594,12 +638,23 @@ class WorkspaceProvisioner:
                 eff_config_source = "container"
             eff_serving_port = int(eff_app_port or runtime.app_port)
         elif req_type == "agent":
-            # Agents (D12) are HEADLESS: no subdomain/UI Ingress. They serve the
-            # Foundry Agent Protocol on the Container's app_port; the invocation
-            # choke point reaches them via the internal ClusterIP Service.
+            # Agents (D12) are HEADLESS: no subdomain/UI Ingress. A v1.4
+            # persistent-protocol agent serves on the Container's app_port and
+            # is reached by the invocation choke point via the internal Service.
+            # A HEADLESS BATCH agent (spec 0caa3c5e — spawned with a prompt)
+            # instead runs to completion as a k8s Job: no server, no Service,
+            # no port to gate on.
             eff_config_source = "container"
             eff_app_port = int(app_port or runtime.app_port)
             eff_serving_port = eff_app_port
+
+        # Headless batch-agent knobs (spec 0caa3c5e P1). Clamp the wall-clock
+        # budget to the configured ceiling; default from settings.
+        is_batch_agent = req_type == "agent" and agent_prompt is not None
+        eff_agent_timeout = self._settings.agent_default_timeout_seconds
+        if agent_timeout_seconds:
+            eff_agent_timeout = max(
+                30, min(int(agent_timeout_seconds), self._settings.agent_max_timeout_seconds))
 
         # Resolve effective image + version. If the caller pinned a specific
         # version_id, override runtime.image with that version's tag. Otherwise
@@ -686,10 +741,15 @@ class WorkspaceProvisioner:
             app_health_path=eff_app_health,
             access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
             config_source=eff_config_source,
-            protocol_port=(eff_serving_port if req_type == "agent" else None),
+            protocol_port=(eff_serving_port if (req_type == "agent" and not is_batch_agent) else None),
             always_on=bool(always_on) if always_on is not None else False,
             idle_timeout_minutes=int(idle_timeout_minutes) if idle_timeout_minutes else 30,
             token_quota_monthly=token_quota_monthly,
+            agent_prompt=agent_prompt if is_batch_agent else None,
+            agent_timeout_seconds=eff_agent_timeout,
+            reaction_id=reaction_id,
+            correlation_id=correlation_id,
+            hibernate_on_completion=bool(hibernate_on_completion) if hibernate_on_completion is not None else False,
         )
 
     def _build_pod_spec(
@@ -716,6 +776,12 @@ class WorkspaceProvisioner:
         env_vars.update(self._lake_env(lake_key))
         env_vars.update(self._model_env(model_key))
         env_vars.update(self._agent_env())
+        # Headless batch Agent Runtime spawn contract (spec 0caa3c5e P1): the
+        # prompt (mounted as a file), the wall-clock budget, and the Reaction
+        # passthrough ids. Only for batch agents — never for interactive
+        # development/tui/web runtimes.
+        if cfg.is_batch_agent:
+            env_vars.update(self._agent_spawn_env(cfg))
         # Only inject the token for runtimes that support URL-based auth.
         # code-server has no `?token=` equivalent — its entrypoint falls
         # through to `--auth=none` when the env is absent. For
@@ -960,18 +1026,23 @@ class WorkspaceProvisioner:
             except Exception as e:
                 logger.warning("registry pull-secret copy failed for %s: %s", slug, e)
 
-            await self._k8s.apply_secret(
-                namespace=namespace,
-                name=names.workspace_token_secret_name(slug),
-                string_data={"WORKSPACE_ACCESS_TOKEN": token},
-                labels=labels,
-            )
-            await self._k8s.create_pvc(
-                namespace=namespace,
-                name=names.workspace_app_name(slug),
-                storage_gb=cfg.storage_gb,
-                labels=labels,
-            )
+            # A headless batch Agent Runtime is DISPOSABLE: no access token
+            # (nothing is exposed) and NO PVC (an ephemeral emptyDir holds the
+            # working copy) so a spawned agent never leaves a Longhorn volume
+            # behind. Everything else (namespace, guardrails, keys) is shared.
+            if not cfg.is_batch_agent:
+                await self._k8s.apply_secret(
+                    namespace=namespace,
+                    name=names.workspace_token_secret_name(slug),
+                    string_data={"WORKSPACE_ACCESS_TOKEN": token},
+                    labels=labels,
+                )
+                await self._k8s.create_pvc(
+                    namespace=namespace,
+                    name=names.workspace_app_name(slug),
+                    storage_gb=cfg.storage_gb,
+                    labels=labels,
+                )
 
             # Package requirements ConfigMap.
             if cfg.package_requirements:
@@ -996,9 +1067,12 @@ class WorkspaceProvisioner:
             # Per-instance Model Gateway key (WS 29c90b93): same lifecycle,
             # injected as the OpenAI/Anthropic env so model access is
             # zero-setup inside the container.
+            # Headless agents get an AGENT-TIER key (tighter TPM/RPM — Model
+            # Gateway Decision 9) so a runaway unattended loop is contained.
             model_key, model_key_id = await self._mint_model_key(
                 owner_id=owner_id, owner_name="", slug=slug,
-                workspace_id=workspace.id)
+                workspace_id=workspace.id,
+                key_type=("agent" if cfg.is_batch_agent else "instance"))
             if model_key_id is not None:
                 self._repo.update_workspace_model_key(workspace.id, model_key_id)
 
@@ -1022,20 +1096,55 @@ class WorkspaceProvisioner:
                 tls_secret_name=app_tls_secret,
                 ingress_middlewares=app_middleware,
                 create_ingress=(not is_agent))
-            await self._k8s.create_workspace_workload(
-                namespace=namespace,
-                spec=pod_spec,
-                labels=labels,
-                pvc_name=names.workspace_app_name(slug),
-            )
 
-            # Update DB with resolved ingress host (may differ if defaults changed).
-            self._repo.update_workspace_status(
-                workspace.id,
-                WorkspaceStatus.PROVISIONING,
-                status_message="Workload created; pulling image",
-                ingress_host=ingress_host,
-            )
+            if cfg.is_batch_agent:
+                # Run-to-completion: mount the prompt as a file, then create a
+                # k8s Job (restartPolicy Never, activeDeadlineSeconds = the
+                # wall-clock budget). No Service, no Ingress, no readiness probe
+                # — nothing is exposed; the pod runs the headless entrypoint and
+                # exits. The reconciler captures the result + terminates it.
+                await self._k8s.apply_configmap(
+                    namespace=namespace,
+                    name=names.workspace_app_name(slug) + "-agent-prompt",
+                    data={"prompt.txt": cfg.agent_prompt or ""},
+                    labels=labels,
+                )
+                await self._k8s.create_agent_job(
+                    namespace=namespace,
+                    spec=pod_spec,
+                    timeout_seconds=cfg.agent_timeout_seconds,
+                    prompt_cm_name=names.workspace_app_name(slug) + "-agent-prompt",
+                    prompt_mount_dir=_AGENT_PROMPT_DIR,
+                    labels=labels,
+                )
+                # Row carries the batch-agent state; status READY = "running"
+                # so it counts against max_agent_runtimes and lists show it.
+                self._repo.update_agent_run_state(
+                    workspace.id, "pending",
+                    timeout_seconds=cfg.agent_timeout_seconds,
+                    reaction_id=cfg.reaction_id,
+                    correlation_id=cfg.correlation_id,
+                    hibernate_on_completion=cfg.hibernate_on_completion,
+                    started=True,
+                )
+                self._repo.update_workspace_status(
+                    workspace.id, WorkspaceStatus.READY,
+                    status_message="Agent run in progress",
+                )
+            else:
+                await self._k8s.create_workspace_workload(
+                    namespace=namespace,
+                    spec=pod_spec,
+                    labels=labels,
+                    pvc_name=names.workspace_app_name(slug),
+                )
+                # Update DB with resolved ingress host (may differ if defaults changed).
+                self._repo.update_workspace_status(
+                    workspace.id,
+                    WorkspaceStatus.PROVISIONING,
+                    status_message="Workload created; pulling image",
+                    ingress_host=ingress_host,
+                )
         except Exception as e:
             logger.exception("Workspace create failed for slug=%s", slug)
             self._repo.update_workspace_status(
@@ -1275,6 +1384,108 @@ class WorkspaceProvisioner:
         assert refreshed is not None
         return refreshed
 
+    # ------------------------------------------------------------------
+    # Headless Agent Runtime lifecycle (spec 0caa3c5e P1)
+    # ------------------------------------------------------------------
+
+    _AGENT_TERMINAL = ("completed", "failed", "timeout")
+
+    async def reconcile_agent_run(self, workspace: Workspace) -> Workspace:
+        """Drive one batch Agent Runtime forward from its k8s Job state.
+
+        pending → running (emit ``started``) → completed|failed|timeout
+        (capture output, emit the terminal event, terminate/hibernate). Cheap
+        and idempotent — safe to call every reconcile tick."""
+        if workspace.agent_state in self._AGENT_TERMINAL:
+            return workspace
+        app_name = names.workspace_app_name(workspace.slug)
+        status = await self._k8s.read_agent_job_status(workspace.namespace, app_name)
+        phase = status.get("phase", "unknown")
+
+        # First confirmed Running → emit the started transition once.
+        if phase == "running" and workspace.agent_state == "pending":
+            self._repo.update_agent_run_state(workspace.id, "running")
+            self._emit_agent_event("started", workspace)
+            return self._repo.get_workspace(workspace.id) or workspace
+
+        if phase in self._AGENT_TERMINAL:
+            return await self.finalize_agent_run(
+                workspace, phase,
+                exit_code=status.get("exit_code"),
+                output=status.get("message") or "")
+
+        # The Job vanished before we captured a terminal state (e.g. TTL GC or a
+        # manual delete). Record it as failed so the row doesn't hang "running".
+        if phase == "missing" and workspace.agent_state in ("pending", "running"):
+            return await self.finalize_agent_run(
+                workspace, "failed", exit_code=None,
+                output="agent Job not found in cluster")
+        return workspace
+
+    def _emit_agent_event(self, verb: str, ws: Workspace,
+                          *, exit_code: Optional[int] = None,
+                          duration_seconds: Optional[float] = None) -> None:
+        """Emit ``compute.runtime.<verb>`` for an agent run, carrying the
+        Reaction passthrough ids + outcome (spec 0caa3c5e P1 · ticket 3)."""
+        from core.event_publishers import publish_runtime_event
+        data: dict[str, Any] = {
+            "runtime_id": str(ws.runtime_id),
+            "reaction_id": ws.agent_reaction_id,
+            "correlation_id": ws.agent_correlation_id,
+        }
+        if exit_code is not None:
+            data["exit_code"] = exit_code
+        if duration_seconds is not None:
+            data["duration_seconds"] = round(duration_seconds, 3)
+        publish_runtime_event(
+            verb, ws.slug, str(ws.id), runtime_type="agent",
+            user_id=str(ws.owner_id), data=data)
+
+    async def finalize_agent_run(
+        self, workspace: Workspace, state: str,
+        *, exit_code: Optional[int], output: str,
+    ) -> Workspace:
+        """Record a terminal agent run, emit its event, and dispose of it.
+
+        Output + exit code are persisted on the row BEFORE teardown so the
+        result stays retrievable (P2 loop). Default disposition is TERMINATE
+        (delete the namespace); ``hibernate_on_completion`` keeps the row +
+        namespace and just stops the Job."""
+        from datetime import datetime, timezone
+
+        # Idempotent: another tick may have finalized already.
+        fresh = self._repo.get_workspace(workspace.id) or workspace
+        if fresh.agent_state in self._AGENT_TERMINAL:
+            return fresh
+
+        self._repo.update_agent_run_state(
+            workspace.id, state, exit_code=exit_code,
+            output=(output or "")[:65_535], finished=True)
+        recorded = self._repo.get_workspace(workspace.id) or fresh
+
+        duration = None
+        if recorded.agent_started_at:
+            end = recorded.agent_finished_at or datetime.now(timezone.utc)
+            duration = (end - recorded.agent_started_at).total_seconds()
+        self._emit_agent_event(state, recorded, exit_code=exit_code,
+                               duration_seconds=duration)
+
+        try:
+            if workspace.agent_hibernate_on_completion:
+                # Keep the row + namespace; just free the compute.
+                await self._k8s.delete_agent_job(workspace.namespace,
+                                                 names.workspace_app_name(workspace.slug))
+                self._repo.update_workspace_status(
+                    workspace.id, WorkspaceStatus.STOPPED,
+                    status_message=f"Agent run {state} (hibernated)")
+            else:
+                # Terminate: revoke keys + delete the namespace. The row (with
+                # its captured output) survives, marked TERMINATED.
+                await self.delete_workspace(workspace.id, workspace.owner_id)
+        except Exception as e:
+            logger.warning("agent run teardown for %s failed: %s", workspace.slug, e)
+        return self._repo.get_workspace(workspace.id) or recorded
+
     async def delete_workspace(self, workspace_id: UUID, actor_id: UUID) -> None:
         """Permanent teardown: delete the entire namespace and mark row terminated."""
         workspace = self._repo.get_workspace(workspace_id)
@@ -1341,6 +1552,12 @@ class WorkspaceProvisioner:
         workspace = self._repo.get_workspace(workspace_id)
         if workspace is None:
             raise ValueError("Workspace not found")
+
+        # Headless batch Agent Runtimes run as a Job, not a Deployment — the
+        # Deployment-based reconciliation below would wrongly flip them to
+        # STOPPED. They are driven by :meth:`reconcile_agent_run` instead.
+        if workspace.agent_state is not None:
+            return workspace
 
         # Terminal-ish states: don't touch. ERROR is intentionally NOT here
         # so that a workspace that was flagged crashed can recover to READY
