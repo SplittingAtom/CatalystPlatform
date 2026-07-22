@@ -148,8 +148,14 @@ async def delete_volume(namespace: str,
     if _status_str(ws.status) not in ("terminated", "error"):
         raise HTTPException(status_code=409,
                             detail="volume is attached to a live instance")
+    # Tear down the namespace (idempotent: delete_namespace tolerates 404 for
+    # rows whose namespace was already reclaimed) THEN hard-delete the tombstone
+    # row, so the volume actually disappears from the Storage page instead of
+    # lingering as an un-clearable orphaned record.
     await get_k8s_client().delete_namespace(namespace)
-    logger.info("volume namespace %s deleted by %s", namespace, user.id)
+    repo.delete_workspace_row(ws.id)
+    logger.info("orphaned volume %s (workspace %s) purged by %s",
+                namespace, ws.id, user.id)
 
 
 @router.get("/volumes/longhorn")
