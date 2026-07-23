@@ -30,4 +30,15 @@ def matches(envelope: EventEnvelope, rule: ReactionMatch) -> bool:
         if af != actor_type and af != envelope.actor.id:
             return False
 
+    # data_equals: every key must equal the event's data[key] (string-compared).
+    # Enables deterministic cascade chaining — a stage matches ONLY the previous
+    # stage's output, e.g. data_equals={"reaction_id": "<prev reaction id>"} on
+    # agents:results/agent.result. No match on the final stage's output → the
+    # chain terminates (no loop).
+    if rule.data_equals:
+        data = envelope.data or {}
+        for k, v in rule.data_equals.items():
+            if str(data.get(k)) != str(v):
+                return False
+
     return True

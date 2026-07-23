@@ -46,6 +46,8 @@ class ReactionMatch(BaseModel):
                                         description="fnmatch glob over subject.identifier.")
     actor_filter: Optional[str] = Field(default=None, max_length=64,
                                         description="Match actor.type (user|agent|system|service_account) or an exact actor id.")
+    data_equals: dict[str, str] = Field(default_factory=dict,
+                                        description="Match when event.data[key]==value for ALL pairs. Enables deterministic cascade chaining, e.g. {'reaction_id':'<prev-stage-id>'} to fire only on the previous stage's agent.result.")
 
     @field_validator("streams")
     @classmethod
