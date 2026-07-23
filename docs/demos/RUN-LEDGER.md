@@ -1,9 +1,11 @@
 # Demos & Soak — Run Ledger
-Updated: 49e4419 @ Demo 2 DONE → Demo 3 cascade build NEXT
+Updated: (demo3 cascade VERIFIED + keep-best applied) → re-measure + FINAL soak report NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28`. SUT `0caa3c5e`.
 
 ## NEXT ACTION
-**Start Demo 3 — Event-Driven Cascade** (the hardest; multi-hop, ONE correlation_id, 3 agents waking each other). A design brief is being produced by a subagent. Build a checked-in generator on `demo.orders_*` that fires a Pipeline-Trigger event, + a CHAIN of reactions: Pipeline-Trigger → Auto-Profiler(orders) → Cost-Watchdog, each spawning an agent whose result (agents:results, SAME correlation_id) matches the next reaction. Arm guardrails FIRST (dedupe by correlation so the chain is bounded — no loops). Verify the cascade reconstructs from `catalyst.system.events` as one correlation thread (>=3 hops) with NO runaway. Capture demo1+2+3 (full soak) delta. Then Demo-3 review → tickets → keep-best. Then the FINAL soak report + mark ledger COMPLETE. DEFERRED (Demo-2 keep-best, high-value backlog): **c2685565** Shield JWT bridge (proxy mints a Shield JWT from the API-key principal so agents apply REAL masking policies) — land after Demo 3 if context allows. ALL generators stay running.
+**Demo 3 re-measure in flight, then FINAL soak report → mark ledger COMPLETE.**
+Demo 3 (Event-Driven Cascade) is BUILT + ARMED + VERIFIED: the event-level cascade PASSED — one correlation `b4bb77f9`, exactly **3 `reaction.spawned` hops** (R1 4634f605 → R2 ff5d0b97 → R3 084042ed), each reaction once, no loop; `data_equals` chaining proven live (R2 fired ONLY on R1's agent.result, R3 ONLY on R2's; the concurrent Demo1/2 results on shared agents:results did NOT trip it). Keep-best LANDED: raised cascade `timeout_seconds` 300→600 (files + live PATCH, all 200) because agent B `timeout`ed at 300s so the *data-level* handoff (3 `cascade_audit` rows) was incomplete — the EVENT cascade still advanced (B's timeout result still triggered R3 = robustness win). Re-measure poller `bazs5avk7` running on fresh trigger `batch_1784775488`, waiting for a correlation with all 3 stages A,B,C.
+NEXT: (1) confirm re-measure = 3 audit rows one correlation; (2) capture demo1+2+3 full-soak delta (`event-metrics.sh demo123` + `run-backend.sh demo123`); (3) write `docs/demos/soak-report.md`; (4) mark ledger COMPLETE. DEFERRED backlog (land if context allows): **c2685565** Shield JWT bridge; Demo-1 MED tickets. ALL 3 generators stay running.
 
 ## Frozen contract
 `docs/demos/contract.md` v1.0.0 — DO NOT change. Backend (6-endpoint k6, `scripts/bench/config.sh`) + event path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag/gateway-429 probes + Console CWV.
@@ -18,15 +20,16 @@ Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe
 ## Running now (demo generators — verify on restart; NEVER torn down)
 - **Demo 1** `CronJob demo1-sensors-generator` (`*/10`) → `demo.sensors_raw.batch_<ts>` + ingest → `ingestion.completed`. **Reaction `Auto-Profiler-D1`** `89145caf-143e-45a5-9e74-d32a6105e4cc` ARMED (dedupe subject, conc 2, budget 3M/180, dead_man). Agent read-profiles the batch. Correctness held: N batches→N agents 1:1.
 - **Demo 2** `CronJob demo2-pii-generator` (`*/10`) → adds PII col `ssn_<ts>` to `demo.pii_raw.customers` → `column.added` on **events:schema**. **Reaction `PII-Sentinel-D2`** `6328d5ce-36c1-4ef3-922f-42ac81ff3c12` ARMED (same guardrails). Agent detects PII → writes masking record to OWN ns `demo.pii_sentinel.masking_applied` + attempts Shield `/data-policies`.
-- Kick either: `sudo kubectl create job -n catalyst --from=cronjob/demo{1,2}-... x-$(date +%s)`.
-- SA keys in secrets `demo1-generator-key` / `demo2-generator-key` (demo2 SA `demo2-pii-sentinel` has shield:contributor).
+- **Demo 3** `CronJob demo3-orders-generator` (`*/10`) → `demo.orders_raw.batch_<ts>` + ingest 40 orders → `ingestion.completed`. **3-hop cascade** (all ARMED, timeout 600): R1 `Cascade-Stage-A-Profiler-D3` `4634f605` (match batch_*) → R2 `Cascade-Stage-B-CostWatchdog-D3` `ff5d0b97` (data_equals reaction_id=R1) → R3 `Cascade-Stage-C-Steward-D3` `084042ed` (data_equals reaction_id=R2). Each agent reads prior stage's row from `demo.orders_insights.cascade_audit` + writes its own → completion-driven handoff under ONE correlation. Re-deploy: `deploy/demos/demo3/apply.sh` (threads ids, arms downstream-first). SA key = demo2's (`/tmp/demo2-sk.txt`).
+- Kick any: `sudo kubectl create job -n catalyst --from=cronjob/demo{1,2,3}-... x-$(date +%s)`.
+- SA keys in secrets `demo1-generator-key` / `demo2-generator-key` / `demo3-generator-key` (demo2 SA `demo2-pii-sentinel` has shield:contributor; demo3 reuses it).
 
 ## Cycle log
 - Cycle 0 baseline: **DONE** (harness + frozen contract + baseline).
 - Demo 1 (Auto-Profiler): **COMPLETE** — soak PASS; 3 improvements landed: leader-gate (f11d7171 c403dc5), budget-cache (2d54b618 c248e12), group-leak (417b46c6 c248e12). p95 resolved=client artifact. `docs/demos/demo1.md`.
 - Demo 2 (PII Sentinel): **DONE** (build+deploy+agent-acts VERIFIED; opencode-perm keep-best landed 778cfc64; Shield-JWT c2685565 deferred to backlog; demo1+2 delta measured, no regression). Both generators soaking. `docs/demos/demo2.md`. Old line: (masking record written to demo.pii_sentinel; opencode-perm gate found+FIXED 778cfc64; Shield-JWT gap c2685565 open=keep-best). `docs/demos/demo2.md`. Remaining: measure demo1+2 + land c2685565.
-- Demo 3 (cascade, demo.orders_*): NOT STARTED.
-- Final soak report: NOT STARTED.
+- Demo 3 (Event-Driven Cascade, demo.orders_*): **VERIFIED** — event cascade PASS (3 hops, 1 correlation `b4bb77f9`, no loop; `data_equals` matcher e0652a5 proven live). Keep-best landed (timeout 300→600). Re-measure (full 3-row data handoff) in flight (`bazs5avk7`). `docs/demos/demo3.md`.
+- Final soak report: NOT STARTED (next after re-measure confirms).
 
 ## Delta table (vs frozen baseline; p95 ms)
 | metric | baseline | demo1 | demo1+2 | demo1+2+3 |
@@ -56,4 +59,5 @@ Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe
 - Ingest = 2 steps (POST /tables create, then POST /ingest/{ns:path}/{table}/json multipart NDJSON append; table must pre-exist). Add column = POST /tables/{ns:path}/{table}/schema/columns → `column.added` on events:schema (subject=`cat.ns.table.col`; data has no column_name → parse from subject).
 - Masking = POST /data-policies (Shield proxy; policy_type masking + masking_columns/function). Shield JWT-only (see c2685565).
 - Admin JWT ~1h: `POST $API/auth/login {admin@splittingatom.com/Catalyst123}`. Prometheus 192.168.1.80:30090. Valkey DB **1**. App DB via `ssh compute1 → kubectl exec supabase-db-0 psql -U supabase -d supabase` (compute schema).
+- **Cascade chaining (Demo 3):** `ReactionMatch.data_equals` (matcher e0652a5, shipped in api image, live on compute) gates on `event.data[key]==value`. Every `agent.result` carries `data.reaction_id`=spawning reaction + source `correlation_id`, so `data_equals={reaction_id:<prev>}` = deterministic completion-driven chain, immune to other demos' shared-stream results, terminates (final result matches nobody). Event cascade advances on agent completion-OR-timeout (robust to slow models); data-level handoff needs generous `timeout_seconds` (600 for open models).
 - Ground truth: catalog `demo`; `system` reserved; headless agents refuse shared-lake mutation (own ns only); agent-tier keys 429-limited; residual risks (/runtimes?all=true escape, identity collision, SSE tenant leak, no fleet quota, no compute alerting) → ticket if tripped.

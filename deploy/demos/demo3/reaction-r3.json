@@ -1,0 +1,22 @@
+{
+  "name": "Cascade-Stage-C-Steward-D3",
+  "description": "Demo 3 hop 3/3 (terminal): fires ONLY on Stage B's agent.result (match data_equals reaction_id=<Stage-B id>, injected by apply.sh). Reads stages A+B, records the closing Stage C. Its own result has reaction_id=<Stage-C id> which NO reaction matches -> the cascade terminates, no loop (spec 027664d7).",
+  "match": {
+    "streams": ["agents:results"],
+    "event_types": ["agent.result"],
+    "data_equals": { "reaction_id": "__UPSTREAM__" }
+  },
+  "dispatch": {
+    "prompt_template": "Stage B of the cascade just finished (its agent.result woke you). correlation = {{correlation_id}}.\n\nYou are Stage C (Data Steward), the FINAL hop. Read the whole cascade so far and close it out. Use the catalyst MCP query_sql tool: SELECT stage, metric, detail FROM demo.orders_insights.cascade_audit WHERE correlation_id='{{correlation_id}}' ORDER BY stage. You should see rows for stage A and stage B. IMPORTANT: write temp files under /home/workspace (NEVER /tmp). cd /home/workspace first. Write ONE json line to /home/workspace/row.json with EXACTLY: stage=\"C\", correlation_id=\"{{correlation_id}}\", table_id=<the table_id from the rows you read, or \"\" if none>, metric=<the number of upstream stages you saw, e.g. 2>, detail=\"cascade complete: observed stages <list, e.g. A,B>\", recorded_ts=<current iso8601 utc string>. POST it: curl -s -X POST \"$CATALYST_API_URL/ingest/demo.orders_insights/cascade_audit/json\" -H \"X-API-Key: $CATALYST_API_KEY\" -F \"file=@/home/workspace/row.json;type=application/json\". You OWN demo.orders_insights only. Report one short line confirming stages A and B both ran and the cascade is complete.",
+    "runtime": { "container_slug": "opencode-agent", "timeout_seconds": 600 }
+  },
+  "guardrails": {
+    "dedupe_key": "{{correlation_id}}",
+    "dedupe_window_seconds": 86400,
+    "max_concurrency": 2,
+    "rate_limit_per_min": 6,
+    "budget_tokens": 3000000,
+    "budget_minutes": 180,
+    "dead_man": true
+  }
+}

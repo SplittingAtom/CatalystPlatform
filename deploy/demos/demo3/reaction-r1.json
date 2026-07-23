@@ -1,0 +1,22 @@
+{
+  "name": "Cascade-Stage-A-Profiler-D3",
+  "description": "Demo 3 hop 1/3: an orders batch was ingested -> profile it and record Stage A to demo.orders_insights.cascade_audit. Its agent.result (data.reaction_id=THIS id) triggers Stage B (spec 027664d7).",
+  "match": {
+    "streams": ["events:ingestion"],
+    "event_types": ["ingestion.completed"],
+    "subject_glob": "demo.orders_raw.batch_*"
+  },
+  "dispatch": {
+    "prompt_template": "An orders batch was just ingested (event on events:ingestion). The TABLE is {{subject.identifier}}. correlation = {{correlation_id}}.\n\nYou are Stage A (Order Profiler), the FIRST hop of a 3-stage event-driven cascade. Profile the batch, then record your findings so the next stage can read them.\n\nUse the catalyst MCP query_sql tool. Run: SELECT count(*) AS rows, round(sum(amount_usd),2) AS total_amount, count(DISTINCT region) AS regions FROM {{subject.identifier}}. IMPORTANT: write ANY temp files under /home/workspace (NEVER /tmp). cd /home/workspace first. Write ONE json line to /home/workspace/row.json with EXACTLY these fields: stage=\"A\", correlation_id=\"{{correlation_id}}\", table_id=\"{{subject.identifier}}\", metric=<total_amount as a number>, detail=\"profiled <rows> orders across <regions> regions\", recorded_ts=<current iso8601 utc string>. Then POST it: curl -s -X POST \"$CATALYST_API_URL/ingest/demo.orders_insights/cascade_audit/json\" -H \"X-API-Key: $CATALYST_API_KEY\" -F \"file=@/home/workspace/row.json;type=application/json\". You OWN demo.orders_insights; do NOT modify demo.orders_raw (a shared source table). Report one short line: rows, total_amount, and that you recorded Stage A.",
+    "runtime": { "container_slug": "opencode-agent", "timeout_seconds": 600 }
+  },
+  "guardrails": {
+    "dedupe_key": "{{subject.identifier}}",
+    "dedupe_window_seconds": 86400,
+    "max_concurrency": 2,
+    "rate_limit_per_min": 6,
+    "budget_tokens": 3000000,
+    "budget_minutes": 180,
+    "dead_man": true
+  }
+}
