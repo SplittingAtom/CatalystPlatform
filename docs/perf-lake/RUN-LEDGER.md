@@ -2,13 +2,13 @@
 Updated: e63ea13 @ Cycle 0 / TPC-H SF10 INGESTED + verified; NEXT = run baseline
 
 ## NEXT ACTION
-Run the Cycle-0 baseline on the IDENTICAL harness, then freeze contract.md + write baseline.md. Order (avoid the OOM cascade in FINDING C0-F1):
-1. FIRST pin the OOM trigger: `bench-lake/config.sh`; test on DuckDB `POST /query/sql` — (a) `SELECT count(*) FROM bench.bench_tpch.lineitem` (bare, expect metadata fast-path, fast), (b) `SELECT count(*) AS n FROM ...` (expect OOM/503), (c) a small aggregate w/ WHERE on lineitem. Record which shapes OOM. This confirms the alias-defeats-fast-path hypothesis.
-2. Add an `--engines duckdb|datafusion|both` flag to engine_suite.py (harness not frozen yet), then run DataFusion pass FIRST (api healthy), then DuckDB pass, over suites/tpch.json → results/cycle-0/engine-tpch.{json,md}. Errors/OOM are recorded results, not failures to hide.
-3. Build k6 backend script (Workstream A plan in backend-recon.md) + run → results/cycle-0/k6-backend.*.
+Run the Cycle-0 baseline on the IDENTICAL harness. (OOM trigger PINNED — C0-F1 confirmed: `count(*)`=538ms fast-path, `count(*) AS n`=502/OOM. Done.) Order:
+1. Harden engine_suite.py (harness not frozen yet): add `--engines duckdb|datafusion|both`; after any 502/503/500 wait for `GET $API/health`==200 (poll up to ~120s) before next query, so one DuckDB OOM doesn't spuriously fail later queries; keep recording per-query errors. Commit.
+2. Run DataFusion pass FIRST (api healthy) then DuckDB pass over suites/tpch.json → results/cycle-0/engine-tpch.{json,md}. Several DuckDB lineitem queries WILL OOM (aliased aggregates / WHERE / joins) — those 502s ARE the baseline result; do not hide them. Give ~90s pod recovery between OOMs (harden step handles this).
+3. Build k6 backend script (Workstream A plan in results/cycle-0/backend-recon.md) + run → results/cycle-0/k6-backend.*. Keep k6 OFF lineitem-materializing shapes or it just OOM-loops the pod; use bare count/dim-table/small queries for the load test, note this.
 4. UI CWV (Workstream B) → results/cycle-0/ui-cwv.*.
-5. Write baseline.md (all numbers by path+SHA), FREEZE contract.md, write master bottleneck list. Then Cycle 0 DONE ▸ checkpoint → Cycle 1.
-NOTE: each api OOM restart takes ~60-90s; give the pod time to recover between heavy DuckDB queries. api pod = 6Gi limit.
+5. Write baseline.md (all numbers by path+SHA), FREEZE contract.md (config.sh + suites/tpch.json + engine_suite.py hash), write master bottleneck list merging bottlenecks-prelim.md + C0-F1. Then Cycle 0 DONE ▸ checkpoint → Cycle 1.
+NOTE: api pod = 6Gi limit; each OOM restart ~60-90s. Bare `count(*)` per table is the safe restart health check.
 
 ## Frozen contract
 docs/perf-lake/contract.md — NOT YET WRITTEN (freeze at end of Cycle 0, after baseline measured).

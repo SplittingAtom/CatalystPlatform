@@ -39,13 +39,15 @@ deliberate Cycle-1+ lever (matches Workstream E small-files stress).
   does `scan.to_arrow()` (query.py:799) → full table into pod Arrow memory → then
   `con.register` + `CREATE TABLE ... AS SELECT *` (query.py:803-807) = a SECOND full
   copy inside DuckDB. Two full copies of the referenced table per query.
-- There IS a metadata-only `count(*)` fast path (`_try_count_star_fast_path`,
-  query.py:606-653, dispatched at :887) that answers from Iceberg manifest counts
-  with zero rows read — BUT my failing query was `SELECT count(*) AS n FROM ...`
-  and still OOMed, so the **alias (`AS n`) almost certainly defeats fast-path
-  detection**, falling through to the 60M-row double-materialization above.
-  Bare `count(*)` (no alias) should be metadata-only. PIN the exact trigger at
-  baseline start (test `count(*)` vs `count(*) AS n` vs `count(*)` +WHERE).
+- CONFIRMED trigger (pinned live, api healthy at start each time):
+  - `SELECT count(*) FROM bench.bench_tpch.lineitem`  → **HTTP 200, 538ms**,
+    returns 59,986,052 (metadata fast-path, zero rows read). GOOD.
+  - `SELECT count(*) AS n FROM bench.bench_tpch.lineitem` → **HTTP 502 after 24.7s**,
+    api pod OOMKilled. The **column alias `AS n` defeats the fast-path detection**
+    (`_try_count_star_fast_path`, query.py:606-653), falling through to the 60M-row
+    double-materialization. A 0.5s metadata query becomes a pod-killing full scan
+    purely because of an output alias — high-value, low-risk Cycle-1 fix (widen
+    fast-path detection to tolerate aliases / simple projections over count(*)).
 - Column pruning + predicate pushdown exist (query.py:741-796) but `count(*)`
   disables pruning (:247-248 → all columns); any WHERE/JOIN/GROUP-BY on lineitem
   falls to full materialization → OOM regardless.
