@@ -69,6 +69,31 @@ def _post_query(url: str, sql: str, token: str, timeout: int) -> tuple[dict, flo
     raise RuntimeError("unreachable")
 
 
+def _wait_for_health(api: str, timeout: int = 120) -> bool:
+    """Poll GET {api}/health until it returns HTTP 200, up to `timeout` seconds.
+
+    Called after a 5xx (an OOMKilled api pod returns 502/503 while it restarts;
+    each restart is ~60-90s). Blocks the suite so one DuckDB OOM does not
+    spuriously fail the queries that follow it. Returns True if healthy, False
+    if it never recovered inside the window.
+    """
+    deadline = time.time() + timeout
+    url = f"{api}/health"
+    attempt = 0
+    while time.time() < deadline:
+        attempt += 1
+        try:
+            with urllib.request.urlopen(url, timeout=10) as r:
+                if r.status == 200:
+                    print(f"  [health] recovered after {attempt} poll(s)", flush=True)
+                    return True
+        except Exception:  # noqa: BLE001 - pod down/restarting; keep polling
+            pass
+        time.sleep(3.0)
+    print(f"  [health] NOT healthy after {timeout}s", flush=True)
+    return False
+
+
 def _fingerprint(payload: dict) -> str:
     """Cheap order-insensitive-ish fingerprint of a result for parity checks.
 
@@ -95,9 +120,11 @@ def _run_one(url: str, sql: str, token: str, warm: int, timeout: int) -> dict:
     try:
         cold_payload, cold_wall = _post_query(url, sql, token, timeout)
     except urllib.error.HTTPError as e:
-        return {"error": f"HTTP {e.code}: {e.read()[:200].decode(errors='replace')}"}
+        return {"error": f"HTTP {e.code}: {e.read()[:200].decode(errors='replace')}", "status": e.code}
     except Exception as e:  # noqa: BLE001 - report any failure, don't crash the suite
-        return {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+        # A timeout / connection reset from an OOMKilled pod has no HTTP status;
+        # tag it 503 so the caller health-gates before the next query.
+        return {"error": f"{type(e).__name__}: {str(e)[:200]}", "status": 503}
 
     warm_server: list[float] = []
     warm_wall: list[float] = []
@@ -106,8 +133,10 @@ def _run_one(url: str, sql: str, token: str, warm: int, timeout: int) -> dict:
             p, w = _post_query(url, sql, token, timeout)
             warm_server.append(float(p.get("execution_time_ms", 0)))
             warm_wall.append(w * 1000.0)
+        except urllib.error.HTTPError as e:
+            return {"error": f"warm-run HTTP {e.code}", "status": e.code}
         except Exception as e:  # noqa: BLE001
-            return {"error": f"warm-run {type(e).__name__}: {str(e)[:200]}"}
+            return {"error": f"warm-run {type(e).__name__}: {str(e)[:200]}", "status": 503}
 
     return {
         "row_count": cold_payload.get("row_count"),
@@ -126,6 +155,18 @@ def main() -> int:
     ap.add_argument("--out", required=True, help="output path prefix (no extension)")
     ap.add_argument("--warm", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument(
+        "--engines",
+        choices=["duckdb", "datafusion", "both"],
+        default="both",
+        help="which engine(s) to run (default both; run datafusion first while api is healthy)",
+    )
+    ap.add_argument(
+        "--health-timeout",
+        type=int,
+        default=120,
+        help="max seconds to wait for GET {api}/health==200 after a 5xx before continuing",
+    )
     ap.add_argument("--api", default=os.environ.get("API", "https://catalyst-api.atom.splittingatom.io"))
     ap.add_argument("--flight", default=os.environ.get("FLIGHT_HTTP", "https://catalyst-flight.atom.splittingatom.io"))
     ap.add_argument("--email", default=os.environ.get("BENCH_EMAIL", "claude@splittingatom.com"))
@@ -136,10 +177,18 @@ def main() -> int:
         suite = json.load(f)
 
     token = _login(args.api, args.email, args.password)
-    engines = {
+    all_engines = {
         "duckdb": f"{args.api}/query/sql",
         "datafusion": f"{args.flight}/query",
     }
+    if args.engines == "both":
+        # datafusion first: it does not OOM the api pod, so it runs clean before
+        # DuckDB starts triggering restarts.
+        selected = ["datafusion", "duckdb"]
+    else:
+        selected = [args.engines]
+    engines = {e: all_engines[e] for e in selected}
+    print(f"[engine_suite] engines={selected} warm={args.warm}", flush=True)
 
     results = []
     for q in suite:
@@ -151,6 +200,17 @@ def main() -> int:
             row["engines"][eng] = r
             if "error" in r:
                 print(f" ERR {r['error'][:80]}", flush=True)
+                # A 5xx means the api pod (DuckDB path) OOMKilled/restarted, or the
+                # rust engine cascaded off it. Wait for the pod to come back before
+                # the next query so one OOM does not spuriously fail the rest.
+                if int(r.get("status", 0)) >= 500:
+                    ok = _wait_for_health(args.api, args.health_timeout)
+                    row["engines"][eng]["health_recovered"] = ok
+                    # token may have expired during a long restart; re-mint cheaply
+                    try:
+                        token = _login(args.api, args.email, args.password)
+                    except Exception:  # noqa: BLE001 - next query will surface it
+                        pass
             else:
                 print(
                     f" cold={r['cold_server_ms']:.0f}ms warm_p50={r['warm_server_ms_p50']:.0f}ms rows={r['row_count']}",
@@ -176,11 +236,13 @@ def main() -> int:
         d = row["engines"].get("duckdb", {})
         f_ = row["engines"].get("datafusion", {})
         def fmt(x):
+            if not x:
+                return "-"
             if "error" in x:
-                return f"ERR"
+                return "ERR"
             return f"{x['cold_server_ms']:.0f}/{x['warm_server_ms_p50']:.0f}"
         parity = {True: "✓", False: "✗ MISMATCH", None: "-"}[row["parity_ok"]]
-        rc = row["engines"].get("duckdb", {}).get("row_count", "-")
+        rc = d.get("row_count", f_.get("row_count", "-"))
         lines.append(f"| {row['name']} | {rc} | {fmt(d)} | {fmt(f_)} | {parity} |")
     with open(f"{args.out}.md", "w") as f:
         f.write("\n".join(lines) + "\n")
