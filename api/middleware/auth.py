@@ -286,7 +286,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return f"{kind}:{digest}"
 
     def invalidate_auth_caches(self) -> None:
-        """Drop all cached auth resolutions (e.g. after a key revoke / logout)."""
+        """Drop all cached auth resolutions on THIS middleware instance.
+
+        NOTE: this is a per-process primitive and is intentionally NOT the
+        correctness mechanism for revocation. The auth cache lives per pod/worker
+        (each has its own instance) and route handlers cannot reach this instance,
+        so a key revoke / logout / permission change cannot be invalidated globally.
+        The effective, guaranteed bound on staleness is the (short) TTL
+        (``AUTH_RESOLVED_CACHE_TTL``). Kept for tests and future in-process use.
+        """
         self._resolved_auth_cache.clear()
 
     def _auth_cache_advance_for_test(self, seconds: float) -> None:
@@ -425,7 +433,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # Serve a previously-verified key from cache (positive results only), so
         # bcrypt + the multi-query DB lookup are skipped on the hot path. A revoked
-        # key stops working within the TTL (or immediately via invalidate).
+        # key stops working within the TTL — that (short) window is the only bound;
+        # see invalidate_auth_caches() for why per-process invalidation is not relied on.
         cache_key = self._auth_cache_key("apikey", api_key)
         cached = self._resolved_auth_cache.get(cache_key)
         if cached is not None:

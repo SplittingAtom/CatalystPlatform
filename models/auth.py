@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Annotated, Any, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, RootModel
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, RootModel
 
 
 # ============================================================================
@@ -405,7 +405,16 @@ class TokenResponse(BaseModel):
 
 
 class CurrentUser(BaseModel):
-    """Current authenticated user with permissions."""
+    """Current authenticated user with permissions.
+
+    Frozen: a resolved CurrentUser is shared by reference across concurrent
+    requests bearing the same credential (the auth middleware caches it), so it
+    must never be mutated in place — that would poison every other request's
+    identity. Immutability makes that a load-time error instead of a silent
+    cross-request privilege bug.
+    """
+
+    model_config = ConfigDict(frozen=True)
 
     id: UUID
     supabase_id: Optional[UUID] = None

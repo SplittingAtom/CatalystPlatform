@@ -161,8 +161,13 @@ class AuthConfig:
     # the per-request user-resolution DB queries (+ bcrypt for keys) that saturate
     # the DB pool under load (C0-F4). The JWT signature/expiry is ALWAYS re-verified
     # every request — only the DB lookup is cached — and negative results are never
-    # cached. Bounded staleness (a revoked key stops working within the TTL). Keep
-    # this SHORT. Set to 0 to disable auth caching entirely.
+    # cached.
+    #
+    # SECURITY: the TTL is the sole, guaranteed bound on authz staleness. Within one
+    # TTL window a role/permission change, a user deactivation, or a key revocation
+    # is not yet seen (the cached identity is used). The cache is per pod/worker, so
+    # there is no global invalidation — do NOT rely on invalidate_auth_caches() for
+    # revocation. Therefore keep this SHORT. Set to 0 to disable auth caching.
     resolved_cache_ttl: float = float(os.getenv("AUTH_RESOLVED_CACHE_TTL", "30.0"))
     resolved_cache_max_entries: int = int(os.getenv("AUTH_RESOLVED_CACHE_MAX", "10000"))
 
