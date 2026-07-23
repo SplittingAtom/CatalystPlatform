@@ -1,14 +1,15 @@
 # Catalyst Perf — Run Ledger
-Updated: e63ea13 @ Cycle 0 / TPC-H SF10 INGESTED + verified; NEXT = run baseline
+Updated: 939dae6 @ Cycle 0 / harnesses hardened+built; engine-tpch baseline RUNNING (bg)
 
 ## NEXT ACTION
-Run the Cycle-0 baseline on the IDENTICAL harness. (OOM trigger PINNED — C0-F1 confirmed: `count(*)`=538ms fast-path, `count(*) AS n`=502/OOM. Done.) Order:
-1. Harden engine_suite.py (harness not frozen yet): add `--engines duckdb|datafusion|both`; after any 502/503/500 wait for `GET $API/health`==200 (poll up to ~120s) before next query, so one DuckDB OOM doesn't spuriously fail later queries; keep recording per-query errors. Commit.
-2. Run DataFusion pass FIRST (api healthy) then DuckDB pass over suites/tpch.json → results/cycle-0/engine-tpch.{json,md}. Several DuckDB lineitem queries WILL OOM (aliased aggregates / WHERE / joins) — those 502s ARE the baseline result; do not hide them. Give ~90s pod recovery between OOMs (harden step handles this).
-3. Build k6 backend script (Workstream A plan in results/cycle-0/backend-recon.md) + run → results/cycle-0/k6-backend.*. Keep k6 OFF lineitem-materializing shapes or it just OOM-loops the pod; use bare count/dim-table/small queries for the load test, note this.
-4. UI CWV (Workstream B) → results/cycle-0/ui-cwv.*.
-5. Write baseline.md (all numbers by path+SHA), FREEZE contract.md (config.sh + suites/tpch.json + engine_suite.py hash), write master bottleneck list merging bottlenecks-prelim.md + C0-F1. Then Cycle 0 DONE ▸ checkpoint → Cycle 1.
-NOTE: api pod = 6Gi limit; each OOM restart ~60-90s. Bare `count(*)` per table is the safe restart health check.
+Cycle-0 baseline in progress. Remaining order (do the next incomplete one):
+1. [DONE @cfb8f5c] Harden engine_suite.py: `--engines duckdb|datafusion|both` + health-gate (wait GET /health==200 up to N s after any 5xx, re-mint token) + single-engine md. Committed.
+2. [RUNNING] Dual-engine baseline over suites/tpch.json → results/cycle-0/engine-tpch.{json,md}. Launched via scripts/bench-lake/_run-engine-tpch.sh (nohup, health-gated start) with `--engines both --warm 1 --timeout 240 --health-timeout 180`. `both` runs datafusion-first per query (healthy api) then duckdb. Verify done: `ls -la docs/perf-lake/results/cycle-0/engine-tpch.json` exists + tail engine-tpch.log shows "wrote". If not present, `pgrep -fl engine_suite`; if dead mid-run, relaunch the script (idempotent, overwrites out).
+   TUNING DECISION (unattended): warm 3→1, timeout 120→240. Reason: datafusion `count(*)` on 60M lineitem is >120s (full scan, no metadata count, executor-lock serialized) — a NEW finding (C0-F2). warm=3@120s timed out spuriously + would take hours. warm=1/240s = clean cold + one warm, caps pathological joins as recorded timeouts. Reversible (harness only, contract not frozen yet).
+3. [READY, harness built @a9f2f23] k6 backend: `source scripts/bench-lake/config.sh && k6 run --summary-export docs/perf-lake/results/cycle-0/k6-backend.json scripts/bench-lake/k6-backend.js 2>&1 | tee docs/perf-lake/results/cycle-0/k6-backend.txt`. RUN ONLY AFTER step 2 finishes (both hammer the api pod; concurrent = OOM-cascade noise). Mix is mlb.lahman.* (NOT lineitem) so it won't OOM.
+4. [READY, harness built @939dae6] UI CWV: `node scripts/bench-lake/ui_cwv.mjs 2>&1 | tee docs/perf-lake/results/cycle-0/ui-cwv.txt`. Uses system Chrome via Playwright, logs in via /login form. RUN AFTER step 2 (UI→api pod). ~few min.
+5. Write baseline.md (all numbers by path+SHA), FREEZE contract.md (config.sh + suites/tpch.json + engine_suite.py + k6-backend.js + ui_cwv.mjs hashes; record warm=1/timeout=240 params), write master bottleneck list merging bottlenecks-prelim.md + C0-F1 + C0-F2. Then Cycle 0 DONE ▸ checkpoint → Cycle 1.
+NOTE: api pod = 6Gi limit; each OOM restart ~60-90s. Bare `count(*)` per SMALL table (e.g. region=5) is the safe restart health check; NOT lineitem count (that's the C0-F2 pathology).
 
 ## Frozen contract
 docs/perf-lake/contract.md — NOT YET WRITTEN (freeze at end of Cycle 0, after baseline measured).
