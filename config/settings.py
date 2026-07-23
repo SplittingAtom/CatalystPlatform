@@ -156,6 +156,16 @@ class AuthConfig:
     # API key configuration
     api_key_prefix: str = os.getenv("AUTH_API_KEY_PREFIX", "sk_live_")
 
+    # In-process TTL (seconds) for POSITIVE auth resolutions in the middleware:
+    # resolved JWT users and verified API keys. Caching these avoids re-running
+    # the per-request user-resolution DB queries (+ bcrypt for keys) that saturate
+    # the DB pool under load (C0-F4). The JWT signature/expiry is ALWAYS re-verified
+    # every request — only the DB lookup is cached — and negative results are never
+    # cached. Bounded staleness (a revoked key stops working within the TTL). Keep
+    # this SHORT. Set to 0 to disable auth caching entirely.
+    resolved_cache_ttl: float = float(os.getenv("AUTH_RESOLVED_CACHE_TTL", "30.0"))
+    resolved_cache_max_entries: int = int(os.getenv("AUTH_RESOLVED_CACHE_MAX", "10000"))
+
     # Webhook secret for Supabase password change notifications
     # Set AUTH_WEBHOOK_SECRET to enable webhook signature verification
     webhook_secret: str = os.getenv("AUTH_WEBHOOK_SECRET", "")

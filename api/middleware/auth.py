@@ -1,6 +1,7 @@
 """Authentication middleware for FastAPI."""
 
 import asyncio
+import hashlib
 import logging
 import time
 from typing import Any, Optional
@@ -13,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from config.settings import is_auth_enabled, is_dev_super_admin_bypass, get_app_db_uri
 from core.permissions import ANONYMOUS_USER
 from core.supabase_client import get_supabase_client
+from core.ttl_cache import KeyedTTLCache
 from models.auth import AccessLevel, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
@@ -254,6 +256,43 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self._last_login_tracker: dict[UUID, float] = {}
         self._last_login_debounce: float = 300.0  # 5 minutes
 
+        # Positive auth-resolution cache (T3/C0-F4): resolved JWT users and
+        # verified API keys, keyed by a hash of the secret. This removes the
+        # per-request user-resolution DB queries (+ bcrypt) that saturate the DB
+        # pool under load. Only successful resolutions are cached; the JWT
+        # signature/expiry is still verified on every request before the cache is
+        # consulted, so an expired/invalid token is never served from cache.
+        from config.settings import get_auth_config
+
+        auth_cfg = get_auth_config()
+        # Test-controllable clock offset so TTL expiry can be exercised
+        # deterministically without real sleeps.
+        self._auth_clock_offset: float = 0.0
+        clock = lambda: time.monotonic() + self._auth_clock_offset  # noqa: E731
+        self._resolved_auth_cache: KeyedTTLCache[str, CurrentUser] = KeyedTTLCache(
+            ttl_seconds=auth_cfg.resolved_cache_ttl,
+            max_entries=auth_cfg.resolved_cache_max_entries,
+            time_fn=clock,
+        )
+
+    @staticmethod
+    def _auth_cache_key(kind: str, secret: str) -> str:
+        """Derive a cache key from a secret without holding the raw secret.
+
+        Hashing keeps raw tokens/keys out of the long-lived cache dict and out of
+        any accidental log/repr of it.
+        """
+        digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+        return f"{kind}:{digest}"
+
+    def invalidate_auth_caches(self) -> None:
+        """Drop all cached auth resolutions (e.g. after a key revoke / logout)."""
+        self._resolved_auth_cache.clear()
+
+    def _auth_cache_advance_for_test(self, seconds: float) -> None:
+        """Test-only: advance the auth cache clock to force TTL expiry."""
+        self._auth_clock_offset += seconds
+
     def _get_auth_repository(self):
         """Lazy load auth repository to avoid import issues."""
         if self._auth_repository is None:
@@ -384,6 +423,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         loop = asyncio.get_event_loop()
 
+        # Serve a previously-verified key from cache (positive results only), so
+        # bcrypt + the multi-query DB lookup are skipped on the hot path. A revoked
+        # key stops working within the TTL (or immediately via invalidate).
+        cache_key = self._auth_cache_key("apikey", api_key)
+        cached = self._resolved_auth_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         # Check if this is a personal key (pk_live_)
         if is_personal_key(api_key):
             user_keys_repo = self._get_user_api_keys_repository()
@@ -392,12 +439,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 return None
 
             try:
-                return await loop.run_in_executor(
+                user = await loop.run_in_executor(
                     None, lambda: user_keys_repo.validate_personal_key(api_key)
                 )
             except Exception as e:
                 logger.error(f"Error validating personal API key: {e}")
                 return None
+            if user is not None:  # never cache a failed verification
+                self._resolved_auth_cache.set(cache_key, user)
+            return user
 
         # Otherwise, validate as service account key (sk_live_)
         auth_repo = self._get_auth_repository()
@@ -406,12 +456,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         try:
-            return await loop.run_in_executor(
+            user = await loop.run_in_executor(
                 None, lambda: auth_repo.validate_api_key(api_key)
             )
         except Exception as e:
             logger.error(f"Error validating API key: {e}")
             return None
+        if user is not None:  # never cache a failed verification
+            self._resolved_auth_cache.set(cache_key, user)
+        return user
 
     async def _validate_jwt(self, token: str, request: Request) -> Optional[CurrentUser]:
         """Validate JWT token and return user context (non-blocking).
@@ -423,12 +476,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         loop = asyncio.get_event_loop()
 
-        # Validate token (sync call, run in executor)
+        # Validate token (sync call, run in executor). This verifies the
+        # signature and expiry and MUST run on every request — it is never cached,
+        # so an expired/revoked token is always rejected here before the cache is
+        # consulted.
         payload = await loop.run_in_executor(
             None, lambda: supabase.validate_token_sync(token)
         )
         if not payload:
             return None
+
+        # The token's signature/expiry is now verified. Serve the resolved user
+        # from cache (positive results only) to skip the per-request user-resolution
+        # DB queries. Keyed by the token, so distinct tokens never collide.
+        cache_key = self._auth_cache_key("jwt", token)
+        cached_user = self._resolved_auth_cache.get(cache_key)
+        if cached_user is not None:
+            return cached_user
 
         # Extract user ID
         sub = payload.get("sub")
@@ -481,8 +545,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     None, lambda: auth_repo.update_last_login(user.id)
                 )
 
-            # Build CurrentUser
-            return CurrentUser(
+            # Build CurrentUser and cache the positive resolution for this token.
+            current_user = CurrentUser(
                 id=user.id,
                 supabase_id=user.supabase_id,
                 email=user.email,
@@ -493,6 +557,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 effective_permissions=user.effective_permissions,
                 is_service_account=False,
             )
+            self._resolved_auth_cache.set(cache_key, current_user)
+            return current_user
 
         except Exception as e:
             logger.error(f"Error getting user from database: {e}")
