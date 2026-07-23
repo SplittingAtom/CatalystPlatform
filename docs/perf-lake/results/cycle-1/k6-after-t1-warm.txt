@@ -1,0 +1,288 @@
+
+         /\      Grafana   /‾‾/  
+    /\  /  \     |\  __   /  /   
+   /  \/    \    | |/ /  /   ‾‾\ 
+  /          \   |   (  |  (‾)  |
+ / __________ \  |_|\_\  \_____/ 
+
+
+     execution: local
+        script: scripts/bench-lake/k6-backend.js
+        output: -
+
+     scenarios: (100.00%) 1 scenario, 15 max VUs, 1m10s max duration (incl. graceful stop):
+              * backend_read_mix: 15 looping VUs for 1m0s (gracefulStop: 10s)
+
+
+Run                [ 100% ] setup()
+backend_read_mix   [   0% ]
+
+running (0m02.0s), 15/15 VUs, 0 complete and 0 interrupted iterations
+backend_read_mix   [   1% ] 15 VUs  0m00.5s/1m0s
+
+running (0m03.0s), 15/15 VUs, 14 complete and 0 interrupted iterations
+backend_read_mix   [   2% ] 15 VUs  0m01.5s/1m0s
+
+running (0m04.0s), 15/15 VUs, 25 complete and 0 interrupted iterations
+backend_read_mix   [   4% ] 15 VUs  0m02.5s/1m0s
+
+running (0m05.0s), 15/15 VUs, 35 complete and 0 interrupted iterations
+backend_read_mix   [   6% ] 15 VUs  0m03.5s/1m0s
+
+running (0m06.0s), 15/15 VUs, 47 complete and 0 interrupted iterations
+backend_read_mix   [   7% ] 15 VUs  0m04.5s/1m0s
+
+running (0m07.0s), 15/15 VUs, 63 complete and 0 interrupted iterations
+backend_read_mix   [   9% ] 15 VUs  0m05.5s/1m0s
+
+running (0m08.0s), 15/15 VUs, 78 complete and 0 interrupted iterations
+backend_read_mix   [  11% ] 15 VUs  0m06.5s/1m0s
+
+running (0m09.0s), 15/15 VUs, 91 complete and 0 interrupted iterations
+backend_read_mix   [  12% ] 15 VUs  0m07.5s/1m0s
+
+running (0m10.0s), 15/15 VUs, 97 complete and 0 interrupted iterations
+backend_read_mix   [  14% ] 15 VUs  0m08.5s/1m0s
+
+running (0m11.0s), 15/15 VUs, 97 complete and 0 interrupted iterations
+backend_read_mix   [  16% ] 15 VUs  0m09.5s/1m0s
+
+running (0m12.0s), 15/15 VUs, 97 complete and 0 interrupted iterations
+backend_read_mix   [  17% ] 15 VUs  0m10.5s/1m0s
+
+running (0m13.0s), 15/15 VUs, 97 complete and 0 interrupted iterations
+backend_read_mix   [  19% ] 15 VUs  0m11.5s/1m0s
+
+running (0m14.0s), 15/15 VUs, 97 complete and 0 interrupted iterations
+backend_read_mix   [  21% ] 15 VUs  0m12.5s/1m0s
+
+running (0m15.0s), 15/15 VUs, 101 complete and 0 interrupted iterations
+backend_read_mix   [  22% ] 15 VUs  0m13.5s/1m0s
+
+running (0m16.0s), 15/15 VUs, 108 complete and 0 interrupted iterations
+backend_read_mix   [  24% ] 15 VUs  0m14.5s/1m0s
+
+running (0m17.0s), 15/15 VUs, 115 complete and 0 interrupted iterations
+backend_read_mix   [  26% ] 15 VUs  0m15.5s/1m0s
+
+running (0m18.0s), 15/15 VUs, 117 complete and 0 interrupted iterations
+backend_read_mix   [  27% ] 15 VUs  0m16.5s/1m0s
+
+running (0m19.0s), 15/15 VUs, 123 complete and 0 interrupted iterations
+backend_read_mix   [  29% ] 15 VUs  0m17.5s/1m0s
+
+running (0m20.0s), 15/15 VUs, 127 complete and 0 interrupted iterations
+backend_read_mix   [  31% ] 15 VUs  0m18.5s/1m0s
+
+running (0m21.0s), 15/15 VUs, 127 complete and 0 interrupted iterations
+backend_read_mix   [  32% ] 15 VUs  0m19.5s/1m0s
+
+running (0m22.0s), 15/15 VUs, 127 complete and 0 interrupted iterations
+backend_read_mix   [  34% ] 15 VUs  0m20.5s/1m0s
+
+running (0m23.0s), 15/15 VUs, 129 complete and 0 interrupted iterations
+backend_read_mix   [  36% ] 15 VUs  0m21.5s/1m0s
+
+running (0m24.0s), 15/15 VUs, 139 complete and 0 interrupted iterations
+backend_read_mix   [  37% ] 15 VUs  0m22.5s/1m0s
+
+running (0m25.0s), 15/15 VUs, 151 complete and 0 interrupted iterations
+backend_read_mix   [  39% ] 15 VUs  0m23.5s/1m0s
+
+running (0m26.0s), 15/15 VUs, 160 complete and 0 interrupted iterations
+backend_read_mix   [  41% ] 15 VUs  0m24.5s/1m0s
+
+running (0m27.0s), 15/15 VUs, 169 complete and 0 interrupted iterations
+backend_read_mix   [  42% ] 15 VUs  0m25.5s/1m0s
+
+running (0m28.0s), 15/15 VUs, 178 complete and 0 interrupted iterations
+backend_read_mix   [  44% ] 15 VUs  0m26.5s/1m0s
+
+running (0m29.0s), 15/15 VUs, 187 complete and 0 interrupted iterations
+backend_read_mix   [  46% ] 15 VUs  0m27.5s/1m0s
+
+running (0m30.0s), 15/15 VUs, 192 complete and 0 interrupted iterations
+backend_read_mix   [  47% ] 15 VUs  0m28.5s/1m0s
+
+running (0m31.0s), 15/15 VUs, 192 complete and 0 interrupted iterations
+backend_read_mix   [  49% ] 15 VUs  0m29.5s/1m0s
+
+running (0m32.0s), 15/15 VUs, 192 complete and 0 interrupted iterations
+backend_read_mix   [  51% ] 15 VUs  0m30.5s/1m0s
+
+running (0m33.0s), 15/15 VUs, 203 complete and 0 interrupted iterations
+backend_read_mix   [  52% ] 15 VUs  0m31.5s/1m0s
+
+running (0m34.0s), 15/15 VUs, 214 complete and 0 interrupted iterations
+backend_read_mix   [  54% ] 15 VUs  0m32.5s/1m0s
+
+running (0m35.0s), 15/15 VUs, 225 complete and 0 interrupted iterations
+backend_read_mix   [  56% ] 15 VUs  0m33.5s/1m0s
+
+running (0m36.0s), 15/15 VUs, 234 complete and 0 interrupted iterations
+backend_read_mix   [  57% ] 15 VUs  0m34.5s/1m0s
+
+running (0m37.0s), 15/15 VUs, 245 complete and 0 interrupted iterations
+backend_read_mix   [  59% ] 15 VUs  0m35.5s/1m0s
+
+running (0m38.0s), 15/15 VUs, 255 complete and 0 interrupted iterations
+backend_read_mix   [  61% ] 15 VUs  0m36.5s/1m0s
+
+running (0m39.0s), 15/15 VUs, 265 complete and 0 interrupted iterations
+backend_read_mix   [  62% ] 15 VUs  0m37.5s/1m0s
+
+running (0m40.0s), 15/15 VUs, 268 complete and 0 interrupted iterations
+backend_read_mix   [  64% ] 15 VUs  0m38.5s/1m0s
+
+running (0m41.0s), 15/15 VUs, 268 complete and 0 interrupted iterations
+backend_read_mix   [  66% ] 15 VUs  0m39.5s/1m0s
+
+running (0m42.0s), 15/15 VUs, 268 complete and 0 interrupted iterations
+backend_read_mix   [  67% ] 15 VUs  0m40.5s/1m0s
+
+running (0m43.0s), 15/15 VUs, 268 complete and 0 interrupted iterations
+backend_read_mix   [  69% ] 15 VUs  0m41.5s/1m0s
+
+running (0m44.0s), 15/15 VUs, 270 complete and 0 interrupted iterations
+backend_read_mix   [  71% ] 15 VUs  0m42.5s/1m0s
+
+running (0m45.0s), 15/15 VUs, 277 complete and 0 interrupted iterations
+backend_read_mix   [  72% ] 15 VUs  0m43.5s/1m0s
+
+running (0m46.0s), 15/15 VUs, 289 complete and 0 interrupted iterations
+backend_read_mix   [  74% ] 15 VUs  0m44.5s/1m0s
+
+running (0m47.0s), 15/15 VUs, 299 complete and 0 interrupted iterations
+backend_read_mix   [  76% ] 15 VUs  0m45.5s/1m0s
+
+running (0m48.0s), 15/15 VUs, 308 complete and 0 interrupted iterations
+backend_read_mix   [  77% ] 15 VUs  0m46.5s/1m0s
+
+running (0m49.0s), 15/15 VUs, 319 complete and 0 interrupted iterations
+backend_read_mix   [  79% ] 15 VUs  0m47.5s/1m0s
+
+running (0m50.0s), 15/15 VUs, 322 complete and 0 interrupted iterations
+backend_read_mix   [  81% ] 15 VUs  0m48.5s/1m0s
+
+running (0m51.0s), 15/15 VUs, 322 complete and 0 interrupted iterations
+backend_read_mix   [  82% ] 15 VUs  0m49.5s/1m0s
+
+running (0m52.0s), 15/15 VUs, 322 complete and 0 interrupted iterations
+backend_read_mix   [  84% ] 15 VUs  0m50.5s/1m0s
+
+running (0m53.0s), 15/15 VUs, 322 complete and 0 interrupted iterations
+backend_read_mix   [  86% ] 15 VUs  0m51.5s/1m0s
+
+running (0m54.0s), 15/15 VUs, 325 complete and 0 interrupted iterations
+backend_read_mix   [  87% ] 15 VUs  0m52.5s/1m0s
+
+running (0m55.0s), 15/15 VUs, 336 complete and 0 interrupted iterations
+backend_read_mix   [  89% ] 15 VUs  0m53.5s/1m0s
+
+running (0m56.0s), 15/15 VUs, 345 complete and 0 interrupted iterations
+backend_read_mix   [  91% ] 15 VUs  0m54.5s/1m0s
+
+running (0m57.0s), 15/15 VUs, 354 complete and 0 interrupted iterations
+backend_read_mix   [  92% ] 15 VUs  0m55.5s/1m0s
+
+running (0m58.0s), 15/15 VUs, 365 complete and 0 interrupted iterations
+backend_read_mix   [  94% ] 15 VUs  0m56.5s/1m0s
+
+running (0m59.0s), 15/15 VUs, 375 complete and 0 interrupted iterations
+backend_read_mix   [  96% ] 15 VUs  0m57.5s/1m0s
+
+running (1m00.0s), 15/15 VUs, 379 complete and 0 interrupted iterations
+backend_read_mix   [  97% ] 15 VUs  0m58.5s/1m0s
+
+running (1m01.0s), 15/15 VUs, 379 complete and 0 interrupted iterations
+backend_read_mix   [  99% ] 15 VUs  0m59.5s/1m0s
+
+running (1m02.0s), 15/15 VUs, 379 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m03.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m04.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m05.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m06.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m07.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m08.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m09.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m10.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+running (1m11.0s), 06/15 VUs, 388 complete and 0 interrupted iterations
+backend_read_mix ↓ [ 100% ] 15 VUs  1m0s
+
+
+  █ THRESHOLDS 
+
+    checks
+    ✓ 'rate>0.98' rate=100.00%
+
+    endpoint_errors
+    ✓ 'rate<0.02' rate=0.00%
+
+    http_req_duration
+    ✗ 'p(95)<1500' p(95)=13.3s
+    ✗ 'p(99)<3000' p(99)=14.84s
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 388     5.424671/s
+    checks_succeeded...: 100.00% 388 out of 388
+    checks_failed......: 0.00%   0 out of 388
+
+    ✓ iceberg_load 200
+    ✓ describe 200
+    ✓ table_get 200
+    ✓ namespaces 200
+    ✓ data_get 200
+    ✓ query_sql 200|429
+
+    CUSTOM
+    endpoint_errors................: 0.00%  0 out of 388
+    lat_data_get...................: avg=2.52s    min=161.85ms med=298.78ms max=14.87s p(90)=13.07s   p(95)=13.92s
+    lat_describe...................: avg=1.16s    min=29.99ms  med=66.68ms  max=14.84s p(90)=2.54s    p(95)=12.21s
+    lat_iceberg_load...............: avg=1.09s    min=13.3ms   med=47.46ms  max=13.8s  p(90)=291.58ms p(95)=9.73s 
+    lat_namespaces.................: avg=605.04ms min=8.21ms   med=20.93ms  max=13.76s p(90)=202.91ms p(95)=2.12s 
+    lat_query_sql..................: avg=1.08s    min=9.98ms   med=229.63ms max=14.19s p(90)=1.88s    p(95)=5.08s 
+    lat_table_get..................: avg=1.55s    min=165.73ms med=298.5ms  max=15.44s p(90)=3.36s    p(95)=13.97s
+    rate_limited_429...............: 6.44%  25 out of 388
+
+    HTTP
+    http_req_duration..............: avg=1.54s    min=8.21ms   med=255.32ms max=15.44s p(90)=4.82s    p(95)=13.3s 
+      { expected_response:true }...: avg=1.59s    min=8.21ms   med=261.08ms max=15.44s p(90)=4.85s    p(95)=13.7s 
+    http_req_failed................: 6.42%  25 out of 389
+    http_reqs......................: 389    5.438652/s
+
+    EXECUTION
+    iteration_duration.............: avg=2.29s    min=518.69ms med=1.01s    max=16.31s p(90)=5.49s    p(95)=14.18s
+    iterations.....................: 388    5.424671/s
+    vus............................: 6      min=0         max=15
+    vus_max........................: 15     min=15        max=15
+
+    NETWORK
+    data_received..................: 2.2 MB 31 kB/s
+    data_sent......................: 73 kB  1.0 kB/s
+
+
+
+
+running (1m11.5s), 00/15 VUs, 388 complete and 6 interrupted iterations
+backend_read_mix ✓ [ 100% ] 15 VUs  1m0s
+time="2026-07-23T11:08:39-05:00" level=error msg="thresholds on metrics 'http_req_duration' have been crossed"

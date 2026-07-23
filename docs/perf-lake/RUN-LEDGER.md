@@ -1,16 +1,15 @@
 # Catalyst Perf — Run Ledger
-Updated: e92f766 @ Cycle 0 DONE (baseline measured + frozen) ▸ NEXT = Cycle 1 spec
+Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — tickets filed (CAT-104..107); T1/CAT-104 DONE (hypothesis disproven, reverted) ▸ NEXT = T2/CAT-105
 
 ## NEXT ACTION
-**Cycle 1 Part 1 SPEC DONE.** Spec: `docs/perf-lake/cycle-1-spec.md`; Hadron spec `0a0f336b-e134-4455-8a65-146664c476f8` (status=review, author "Catalyst Perf Agent"). ▸ checkpoint boundary.
-NEXT = **Cycle 1 Part 1, step 2 (§7): FILE TICKETS** — one per T1-T4 in cycle-1-spec.md, labels `perf`+`cycle-1`+area(`platform`/`backend`/`admin`), `spec_id=0a0f336b-...`, each carrying its target metric + baseline number, ordered T1→T4 in description. `POST /tickets` needs {title*, description*, ticket_type, priority, spec_id, acceptance_criteria:[{id,description}], effort, labels} + Idempotency-Key. SEARCH first (`GET $BASE/tickets/search?q=`). Promote each to `ready` (transition) → claim T1 → implement (§7 step 3, TDD) → complete w/ evidence → re-measure on FROZEN harness. Clear between substantial tickets.
-Ordered tickets:
-  T1 [do first, config-only] Right-size DUCKDB_THREADS + QUERY_THREAD_POOL_SIZE vs 2-CPU pod limit (k8s/system/api.yaml). Target: backend p95 13.57s→<5s. Highest-confidence C0-F4 fix (DUCKDB_THREADS=0 auto-detects node cores → oversubscription).
-  T2 Cache _get_available_views() per-request DB fetch (core/query.py:424,677), short TTL.
-  T3 Cache resolved JWT user + verified API keys short-TTL (api/middleware/auth.py). AUTHZ CORRECTNESS NON-NEGOTIABLE.
-  T4 Cache bucket resolution + Iceberg table metadata in get_table (core/catalog.py:696,339), TTL+invalidation.
-Part 2 (engines, spec later at §7 step 5): DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85), df metadata-count, flight mem+spill (≈CAT-87), q6 NULL correctness. LINK parked CAT-8x, never promote.
-GUARDRAIL: baseline before change; re-measure on FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1). Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`. Deploy = rebuild+digest-pin (api digest-pinned; see [[k8s-api-image-digest-pinned]]).
+**Cycle 1 Part 1 tickets FILED + T1 INVESTIGATED.** Tickets: **CAT-104 (T1), CAT-105 (T2), CAT-106 (T3), CAT-107 (T4)** — spec_id 0a0f336b, labels perf+cycle-1+area. CAT-104 linked `related` to parked CAT-84 (thread hygiene — do NOT promote).
+**T1/CAT-104 RESULT = hypothesis DISPROVEN, config reverted, completed→in_review.** Right-sizing DUCKDB_THREADS/QUERY_THREAD_POOL_SIZE did NOT fix C0-F4. Decisive: Prometheus CFS-throttling on the api pod was **0.0% during the threads=0 baseline run that showed p95=14.39s** (≤6.5% throughout) — a 15s whole-pod freeze can't come from <7% throttling, so CPU oversubscription is RULED OUT. k6 was variance-dominated (namespaces p95 swung 0.11s↔15.2s at the *same* config). Full evidence: `results/cycle-1/T1-CAT-104-result.md`.
+**ROOT CAUSE of C0-F4 (found this session): DB connection-pool saturation**, not CPU. `DB_POOL_MAX=10` + `DB_POOL_TIMEOUT=30s` (settings.py:293-294; api.yaml:174); every request makes several DB round-trips (auth 1-4 q + bcrypt; `_get_available_views` opens a fresh conn/query; `get_table` bucket-resolves per table) → 15 VUs exhaust 10 conns → requests queue on the acquisition timeout → uniform ~14-16s tail on EVERY endpoint incl cheap `namespaces` (30s ceiling in cold run = timeout hit). **This is exactly what T2/T3/T4 remove by caching** → they are the real levers.
+
+NEXT = **claim CAT-105 (T2): cache `_get_available_views()`** (core/query.py:424,677) behind a config-driven short TTL; stop the fresh-conn-per-query. TDD (regression: new view visible within TTL). Re-baseline vs the FROZEN threads=0 config, then measure on the frozen harness. Then T3 (CAT-106, auth cache — authz correctness NON-NEGOTIABLE), T4 (CAT-107, get_table cache). Clear between tickets.
+Deploy note: T2-T4 are CODE changes → rebuild api image + **digest-pin** (`kubectl set image`, NOT rollout restart) per [[k8s-api-image-digest-pinned]]. (T1 was env-only via `kubectl set env`, which preserves the digest.)
+Part 2 (engines, spec later at §7 step 5): DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85), df metadata-count, flight mem+spill (≈CAT-87), q6 NULL correctness. LINK parked CAT-8x, never promote. Also candidate: raise `DB_POOL_MAX` (supply-side complement to T2-T4 demand-side caching).
+GUARDRAIL: baseline before change; re-measure on FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time; **cluster is NOISY — replicate/interleave, don't trust a single k6 run** (T1 lesson). NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1). Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`.
 
 ## Frozen contract
 docs/perf-lake/contract.md @ e92f766 — FROZEN. Harness sha256:16 — config.sh 5f8a0230, tpch.json 76d4085e, engine_suite.py 66f06a9b, k6-backend.js 23ea8ff3, ui_cwv.mjs 9d6c0fb1. Params: engine warm=1/timeout=240; k6 15VU/60s; CWV settle 4500ms. DO NOT change mid-run.
@@ -44,7 +43,7 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Cycle log
 - Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.
-- Cycle 1: NOT STARTED — NEXT = spec (Part 1). Targets from bottlenecks.md ranking.
+- Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104 investigated → C0-F4 hypothesis (CPU oversubscription) DISPROVEN by CFS-throttling metric (0% during the p95=14.39s baseline run); config reverted to frozen baseline.** Found real root cause = **DB connection-pool saturation (DB_POOL_MAX=10)**. NEXT = T2/CAT-105. Evidence: results/cycle-1/T1-CAT-104-result.md + k6-*.json.
 - Cycles 2–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
@@ -57,9 +56,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Delta table (vs frozen baseline @ e92f766)
 | metric | baseline | c1 | c2 | c3 | c4 | c5 | verdict |
-| backend p95 latency (15VU) | 13.57s | | | | | | |
-| backend p50 latency (15VU) | 267ms | | | | | | |
-| backend throughput | 5.14 req/s | | | | | | |
+| backend p95 latency (15VU) | 13.57s | T1=no-change (reverted) | | | | | T1 disproven; T2-T4 pending |
+| backend p50 latency (15VU) | 267ms | ~255-541ms (noisy) | | | | | |
+| backend throughput | 5.14 req/s | T1=no-change (reverted) | | | | | root cause=DB pool sat (10 conns) |
 | df count(*) lineitem cold | 101928ms | | | | | | |
 | df tpch_q1 cold | 43827ms | | | | | | |
 | df tpch_q3 cold | 47374ms | | | | | | |
@@ -68,7 +67,11 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 | UI admin_config LCP warm | 1520ms | | | | | | |
 
 ## Open tickets
-- (none filed yet — file perf `cycle-1` tickets after the Cycle-1 spec, per §7 step 2.)
+- **CAT-104 (T1)** right-size DuckDB threads — DONE→in_review (hypothesis disproven, reverted). Linked related→CAT-84 (parked hygiene).
+- **CAT-105 (T2)** cache `_get_available_views()` — ready to claim (NEXT). backlog→needs transition→ready→claim.
+- **CAT-106 (T3)** cache auth (JWT user + verified keys) — backlog. authz correctness non-negotiable.
+- **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — backlog.
+- (Parked, LINK-only, never promote: CAT-81, CAT-82..93 incl CAT-84/85/87/92.)
 
 ## Decisions taken unattended
 - Branch `perf/lake-cycle-0` off `main`. Prior Foundry run's `docs/perf/`+`perf/cycle-0..3` untouched (they live on demos/soak, not main). Our run: `docs/perf-lake/` + `scripts/bench-lake/`.
