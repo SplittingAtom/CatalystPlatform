@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: (pending) @ Demo 2 built+deployed+spawning → verify agent + measure demo1+2 NEXT
+Updated: 2098a45 @ Demo 2 built+deployed+spawning → verify agent + measure demo1+2 NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
