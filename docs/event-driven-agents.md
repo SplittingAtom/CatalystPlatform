@@ -115,7 +115,7 @@ naturally bounds this. The baked `AGENTS.md` primer states this rule.
 
 ```jsonc
 Reaction {
-  "match":      { "streams": [...], "event_types": [...], "subject_glob": "...", "actor_filter": "..." },
+  "match":      { "streams": [...], "event_types": [...], "subject_glob": "...", "actor_filter": "...", "data_equals": { "reaction_id": "..." } },
   "dispatch":   { "prompt_template": "...", "runtime": { "container_slug": "...", "model": null, "timeout_seconds": 900 } },
   "guardrails": { "dedupe_key": "{{correlation_id}}", "dedupe_window_seconds": 3600,
                   "max_concurrency": 1, "rate_limit_per_min": 0,
@@ -133,8 +133,17 @@ Reaction {
 `event_types` (empty = any on the stream), `subject_glob` (fnmatch over
 `subject.identifier`), `actor_filter` (an actor **type** — `user`/`agent`/
 `system`/`service_account` — or an exact actor id; use `agent` to fire only on
-agent-authored results, for cascades). Stream membership is decided by which
-stream the dispatcher read from.
+agent-authored results, for cascades), and **`data_equals`** (a `{key: value}`
+map — matches when `event.data[key] == value` for **all** pairs). Stream
+membership is decided by which stream the dispatcher read from.
+
+`data_equals` is what makes a **deterministic** cascade: because every
+`agent.result` carries `data.reaction_id` (the reaction that spawned it), a
+downstream stage with `data_equals: {"reaction_id": "<prev-stage-id>"}` fires on
+**only** the previous stage's result — not on its peers, and not on the many
+other agent results sharing the `agents:results` stream. The final stage's result
+matches nobody, so the chain terminates. See the cascade recipe in
+[building-event-driven-agents.md](building-event-driven-agents.md) §5.
 
 ### Prompt template (event-as-prompt)
 

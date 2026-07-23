@@ -486,6 +486,7 @@ All data endpoints return JSON with columnar data:
 | [docs/event-hub.md](docs/event-hub.md) | Event Hub real-time event publishing (Valkey Streams) |
 | [docs/event-hub-agent-development.md](docs/event-hub-agent-development.md) | Event Hub AI agent development guide |
 | [docs/event-driven-agents.md](docs/event-driven-agents.md) | Reactions (event→agent dispatcher), headless Agent Runtimes, and the Event Hub Console |
+| [docs/building-event-driven-agents.md](docs/building-event-driven-agents.md) | **Developer cookbook** — build recipes (first Reaction → acting agent → multi-hop cascade) grounded in the 3 working demos |
 | [docs/terminal-spec.md](docs/terminal-spec.md) | Browser-based terminal with Claude CLI |
 | [docs/competitive-positioning.md](docs/competitive-positioning.md) | Comparison vs Dremio, Starburst, Cloudera |
 
