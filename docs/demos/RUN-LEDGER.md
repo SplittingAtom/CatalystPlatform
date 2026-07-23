@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: (pending) @ Demo 2 DONE → Demo 3 cascade build NEXT
+Updated: 49e4419 @ Demo 2 DONE → Demo 3 cascade build NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28`. SUT `0caa3c5e`.
 
 ## NEXT ACTION
