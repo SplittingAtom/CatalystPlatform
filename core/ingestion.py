@@ -75,12 +75,16 @@ def ingest_dataframe(
     Returns:
         Number of rows ingested
     """
+    # Writer: load UNCACHED (never commit against a cached/stale snapshot).
     table = catalog.get_table(table_identifier)
 
     if mode == "overwrite":
         table.overwrite(df)
     else:
         table.append(df)
+
+    # New snapshot committed -> drop any cached read copy so readers see it.
+    catalog.invalidate_table_cache(table_identifier)
 
     return df.num_rows
 

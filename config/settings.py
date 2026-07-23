@@ -325,6 +325,16 @@ class WorkerConfig:
     # Set to 0 to disable caching (always re-fetch).
     query_metadata_cache_ttl: float = float(os.getenv("QUERY_METADATA_CACHE_TTL", "30.0"))
 
+    # In-process TTL (seconds) for loaded Iceberg table objects on READ paths
+    # (get_table(..., use_cache=True)). Loading a table does 2 DB queries + a
+    # pyiceberg load_table that reads metadata.json from S3/MinIO; under load these
+    # slow reads saturate the request threadpool and stall the whole pod (C0-F4).
+    # READ-ONLY: writers never use the cache (use_cache defaults False); writes
+    # invalidate. Bounded staleness (a new snapshot is seen within the TTL, or
+    # immediately on same-instance write). Set to 0 to disable. Keep SHORT.
+    catalog_table_cache_ttl: float = float(os.getenv("CATALOG_TABLE_CACHE_TTL", "30.0"))
+    catalog_table_cache_max: int = int(os.getenv("CATALOG_TABLE_CACHE_MAX", "2000"))
+
 
 @dataclass
 class ValkeyConfig:

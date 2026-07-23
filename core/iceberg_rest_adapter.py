@@ -1032,7 +1032,7 @@ class IcebergRestAdapter:
         table_identifier = f"{namespace_name}.{table}"
 
         try:
-            iceberg_table = self.catalog.get_table(table_identifier)
+            iceberg_table = self.catalog.get_table(table_identifier, use_cache=True)
         except Exception as e:
             raise ValueError(f"Table not found: {table_identifier}") from e
 
@@ -1158,9 +1158,9 @@ class IcebergRestAdapter:
         namespace_name = ".".join(namespace)
         table_identifier = f"{namespace_name}.{table_name}"
 
-        # Load the table via tier-aware catalog
+        # Load the table via tier-aware catalog (read-only -> cacheable)
         try:
-            iceberg_table = self.catalog.get_table(table_identifier)
+            iceberg_table = self.catalog.get_table(table_identifier, use_cache=True)
         except NoSuchTableError as e:
             raise ValueError(f"Table not found: {table_identifier}") from e
         except Exception as e:

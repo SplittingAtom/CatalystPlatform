@@ -34,7 +34,8 @@ from pyiceberg.types import (
 )
 
 from config import get_settings
-from config.settings import get_app_db_uri
+from config.settings import get_app_db_uri, get_worker_config
+from core.ttl_cache import KeyedTTLCache
 from core.catalog_metrics import track_operation
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Table
 from models.audit import AuditStatus, CatalogOperationType, CatalogResourceType
@@ -120,6 +121,15 @@ class Catalog:
         # In-memory listing cache with TTL
         self._listing_cache: dict[str, tuple[float, Any]] = {}
         self._listing_cache_ttl: float = 30.0  # seconds
+        # READ-ONLY loaded-table cache (C0-F4): get_table(..., use_cache=True)
+        # skips the DB lookups + the pyiceberg load_table S3 metadata.json read that
+        # otherwise saturates the request threadpool under load. Writers never use it
+        # (use_cache defaults False); writes call invalidate_table_cache().
+        _wc = get_worker_config()
+        self._table_cache: KeyedTTLCache = KeyedTTLCache(
+            ttl_seconds=_wc.catalog_table_cache_ttl,
+            max_entries=_wc.catalog_table_cache_max,
+        )
 
     def _get_auditor(self):
         """Lazy-load the catalog auditor."""
@@ -180,6 +190,10 @@ class Catalog:
             keys_to_remove = [k for k in self._listing_cache if k.startswith(prefix)]
             for k in keys_to_remove:
                 del self._listing_cache[k]
+        # Any catalog mutation (create/drop/rename/commit) may change table
+        # metadata, so drop the READ-ONLY loaded-table cache too. Clearing all is
+        # cheap and correct; entries repopulate lazily within the TTL.
+        self._table_cache.clear()
 
     def _audit_log(
         self,
@@ -693,12 +707,32 @@ class Catalog:
         return full_name
 
     @track_operation()
-    def get_table(self, table_identifier: str):
+    def get_table(self, table_identifier: str, use_cache: bool = False):
         """Get an Iceberg table by its full identifier (catalog.namespace.table).
 
         Uses the appropriate catalog with correct S3 credentials based on the
         table's namespace quality tier (bronze/silver/gold).
+
+        Args:
+            use_cache: when True, serve/store the loaded table in a short-TTL
+                READ-ONLY cache (C0-F4: avoids the DB + S3 metadata.json read on the
+                hot path). MUST stay False for any caller that will write/commit to
+                the table — a cached table is a point-in-time snapshot and committing
+                against a stale one is unsafe. Writes call invalidate_table_cache().
         """
+        if use_cache:
+            cached = self._table_cache.get(table_identifier)
+            if cached is not None:
+                return cached
+
+        table = self._load_table(table_identifier)
+
+        if use_cache and table is not None:
+            self._table_cache.set(table_identifier, table)
+        return table
+
+    def _load_table(self, table_identifier: str):
+        """Load a table fresh from the catalog (no cache). See get_table()."""
         # Parse identifier to get namespace
         parts = table_identifier.split(".")
         if len(parts) >= 2:
@@ -723,9 +757,22 @@ class Catalog:
         # Fall back to default catalog
         return self.catalog.load_table(table_identifier)
 
+    def invalidate_table_cache(self, table_identifier: Optional[str] = None) -> None:
+        """Evict a table (or all tables) from the READ-ONLY get_table cache.
+
+        Call after any write/commit/schema-change/drop so readers see the new state
+        before the TTL would expire. Best-effort per Catalog instance: other route
+        modules hold their own Catalog (and other pods their own process), so the
+        short TTL remains the cross-instance staleness bound.
+        """
+        if table_identifier is None:
+            self._table_cache.clear()
+        else:
+            self._table_cache.invalidate(table_identifier)
+
     def get_table_schema(self, table_identifier: str) -> list[dict[str, Any]]:
         """Get table schema as a list of field dictionaries."""
-        table = self.get_table(table_identifier)
+        table = self.get_table(table_identifier, use_cache=True)
         return [
             {
                 "name": field.name,
@@ -738,7 +785,7 @@ class Catalog:
 
     def get_table_metadata(self, table_identifier: str) -> dict[str, Any]:
         """Get table metadata including properties and location."""
-        table = self.get_table(table_identifier)
+        table = self.get_table(table_identifier, use_cache=True)
         return {
             "identifier": table_identifier,
             "location": table.location(),
@@ -749,7 +796,7 @@ class Catalog:
 
     def get_table_snapshots(self, table_identifier: str) -> list[dict[str, Any]]:
         """Get list of table snapshots."""
-        table = self.get_table(table_identifier)
+        table = self.get_table(table_identifier, use_cache=True)
         snapshots = []
         for snapshot in table.snapshots():
             snapshots.append(
@@ -1156,7 +1203,7 @@ class Catalog:
 
     def get_full_table_metadata(self, table_identifier: str) -> dict[str, Any]:
         """Get comprehensive table metadata including snapshots and statistics."""
-        table = self.get_table(table_identifier)
+        table = self.get_table(table_identifier, use_cache=True)
         snapshot = table.current_snapshot()
 
         # Get schema info

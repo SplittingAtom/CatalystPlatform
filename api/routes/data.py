@@ -206,7 +206,7 @@ def explore_data_get(
             )
 
     try:
-        iceberg_table = catalog.get_table(table_identifier)
+        iceberg_table = catalog.get_table(table_identifier, use_cache=True)
         # Use time travel if snapshot specified
         if resolved_snapshot_id is not None:
             arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
@@ -354,7 +354,7 @@ def explore_data_post(
             )
 
     try:
-        iceberg_table = catalog.get_table(table_identifier)
+        iceberg_table = catalog.get_table(table_identifier, use_cache=True)
         # Use time travel if snapshot specified
         if resolved_snapshot_id is not None:
             arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
@@ -434,7 +434,7 @@ def get_data_schema(catalog_name: str, namespace_name: str, table_name: str):
     table_identifier = f"{namespace}.{table_name}"
 
     try:
-        iceberg_table = catalog.get_table(table_identifier)
+        iceberg_table = catalog.get_table(table_identifier, use_cache=True)
         arrow_table = iceberg_table.scan().to_arrow()
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")

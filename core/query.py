@@ -112,7 +112,7 @@ def query_table(
     if snapshot_id and as_of_timestamp:
         raise ValueError("Cannot specify both snapshot_id and as_of_timestamp")
 
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
 
     # Resolve timestamp to snapshot_id if provided
     if as_of_timestamp:
@@ -704,7 +704,7 @@ def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
                 full_name = matches[0] if len(matches) == 1 else None
         if not full_name:
             return None
-        tbl = catalog.get_table(full_name)
+        tbl = catalog.get_table(full_name, use_cache=True)
         scan = tbl.scan()
         try:
             total = scan.count()
@@ -796,7 +796,7 @@ def _setup_duckdb_with_tables(
 
             try:
                 logger.info(f"Loading table: {full_table_name}")
-                iceberg_table = catalog.get_table(full_table_name)
+                iceberg_table = catalog.get_table(full_table_name, use_cache=True)
 
                 schema = iceberg_table.schema()
                 column_names = {field.name for field in schema.fields}
@@ -1189,7 +1189,7 @@ def get_table_schema(
     Returns:
         Dictionary with schema information
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     schema = table.schema()
 
     fields = []
@@ -1222,7 +1222,7 @@ def list_snapshots(
     Returns:
         List of snapshot metadata dictionaries
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     snapshots = []
 
     for snapshot in table.snapshots():
@@ -1265,7 +1265,7 @@ def get_table_metadata(
     Returns:
         Dictionary with table metadata
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     metadata = table.metadata
 
     return {
@@ -1294,7 +1294,7 @@ def count_rows(
     Returns:
         Number of rows
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     scan_kwargs: dict[str, Any] = {}
     if row_filter is not None:
         scan_kwargs["row_filter"] = row_filter
@@ -1318,7 +1318,7 @@ def get_column_statistics(
     Returns:
         Dictionary with column statistics
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     arrow_table = table.scan().to_arrow()
 
     if columns:
