@@ -39,7 +39,10 @@ curl -s -X POST "$API/tables" -H "X-API-Key: $DEMO3_API_KEY" -H 'Content-Type: a
     {"name":"table_id","data_type":"string"},
     {"name":"metric","data_type":"double"},
     {"name":"detail","data_type":"string"},
-    {"name":"recorded_ts","data_type":"string"}]}}' -o /dev/null -w '   tables POST -> %{http_code}\n' || true
+    {"name":"recorded_ts","data_type":"timestamp"}]}}' -o /dev/null -w '   tables POST -> %{http_code}\n' || true
+  # NOTE recorded_ts is timestamp: JSON ingest INFERS an ISO-8601 string value as
+  # timestamp, so a `string` column would 500 on append (Mismatch in fields — the
+  # real platform bug, WS ticket 9034af05). timestamp here makes inference match.
 
 echo "== 2. generator key Secret + seed ConfigMap =="
 $KUBECTL create secret generic demo3-generator-key -n "$NS" \

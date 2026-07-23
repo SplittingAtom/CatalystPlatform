@@ -34,17 +34,18 @@ NEXT: (1) confirm re-measure = 3 audit rows one correlation; (2) capture demo1+2
 ## Delta table (vs frozen baseline; p95 ms)
 | metric | baseline | demo1 | demo1+2 | demo1+2+3 |
 |--------|----------|-------|---------|-----------|
-| list_runtimes p95 | 6108 | 6113 | 7664 | | |
-| list_workspaces p95 | 3454 | 3298 | 3110 | | |
-| runtime_series p95 | 2694 | 2279 | 6483 | | |
-| capacity_named p95 | 158 | 293 | 115 | | |
-| api_health p95 | 713 | 716 | 400 | | |
-| node_cpu_busy% | 10.4 | 11.0 | 11.4 | | |
-| node_mem_used% | 23.0 | 24.1 | 23.9 | | |
-| drain_group_lag | 0 | 0 | 0 | | |
-| agents_in_flight | 0 | 1 | 2 | | |
-| dispatch_lag | n/a | ~1.04s | ~1s | | |
-(demo1+2: api_health 713->400 & capacity better/flat, list_workspaces flat; list_runtimes/runtime_series swing within single-laptop client-variance band = the resolved p95 artifact, not a demo regression. Cluster stays light; drain lag 0 under BOTH generators.)
+| list_runtimes p95 | 6108 | 6113 | 7664 | 6644 |
+| list_workspaces p95 | 3454 | 3298 | 3110 | 3170 |
+| runtime_series p95 | 2694 | 2279 | 6483 | 2152 |
+| capacity_named p95 | 158 | 293 | 115 | 193 |
+| api_health p95 | 713 | 716 | 400 | 498 |
+| errors (all) | 0% | 0% | 0% | 0% |
+| node_cpu_busy% | 10.4 | 11.0 | 11.4 | 13.0 |
+| node_mem_used% | 23.0 | 24.1 | 23.9 | 28.5 |
+| drain_group_lag | 0 | 0 | 0 | 0 |
+| agents_in_flight | 0 | 1 | 2 | 5 |
+| dispatch_lag | n/a | ~1.04s | ~1s | ~1s |
+(FULL SOAK demo1+2+3: 0% errors all endpoints; every p95 within band, runtime_series back to baseline (2152), api_health low (498); list_runtimes 6644 = resolved single-laptop client artifact. Cluster 13% cpu / 28.5% mem, drain lag 0 under ALL 3 generators + 5-agent fleet. No server-side regression. → docs/demos/soak-report.md.)
 
 ## Open tickets (Hadron WS 027664d7; ticket_type=`feature` ONLY valid)
 - DONE: f11d7171 leader-gate · 2d54b618 budget-cache · 417b46c6 group-leak.

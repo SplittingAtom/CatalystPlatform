@@ -82,15 +82,30 @@ Reconstructed from `catalyst.system.events` (`SELECT … WHERE correlation_id=
 
 ## Honest findings (flag, don't hide)
 
-1. **Cascade is robust to agent failure — a strength.** Agent A `completed`
-   (and wrote audit row A: metric 5529.6 = Σ 40 orders, "4 regions"); agent B
-   **`timeout`ed** (300s wall-clock). Yet B's `agent.result` (state=timeout)
-   still fired → R3 still spawned. **The event cascade advances on agent
-   completion-OR-failure, decoupled from agent success.** The chain forms in the
-   event log even when a hop's model is slow/flaky.
-2. **300s is too tight for the later hops (keep-best).** Agent A barely finished
-   (~4 min, after fumbling one tool call). Agent B hit the 300s cap before it
-   could read row A + write row B, so only Stage A's `cascade_audit` row landed —
-   the *data-level* handoff is incomplete. Fix: raise the cascade reactions'
-   `runtime.timeout_seconds` (300→600) so B/C complete their read-prior-write-next
-   handoff. Re-measured below after the bump.
+1. **Cascade is robust to agent failure — a strength.** The event cascade
+   advances on each agent's `agent.result` whether the agent `completed` OR
+   `timeout`ed. Observed live: b4bb77f9's Stage-B/C agents `timeout`ed, yet their
+   results still fired and R3 still spawned. **Propagation is decoupled from agent
+   success** — the chain forms in the event log even when a hop's model is
+   slow/flaky. (This is why the *event-level* proof above, not the data rows, is
+   the primary success criterion.)
+
+2. **Real platform bug surfaced → WS ticket `9034af05` (HIGH).** The *data-level*
+   handoff (agents writing `cascade_audit` rows) initially produced only ONE row.
+   Root cause was NOT the agents: they queried + wrote row.json + POSTed
+   correctly, but the **ingest returned HTTP 500 — `ValueError: Mismatch in
+   fields`**. `POST /ingest/.../json` parses the file with pyarrow (which INFERS
+   types from values) then appends with no coercion to the table schema
+   (`core/ingestion.py:83`). An ISO-8601 `recorded_ts` string auto-infers as
+   `timestamp`, but the column was declared `string` → pyiceberg rejects the
+   append. 100% reproducible; a general append footgun (any inferred-vs-declared
+   type mismatch → 500 → silent data loss). **Fix (ticketed):** align the incoming
+   arrow table to the target schema before append.
+   **Demo-side keep-best applied:** recreate `cascade_audit` with
+   `recorded_ts: timestamp` so inference matches — a single post-fix append
+   verified 200 (was 500). Re-measured below.
+
+3. **Timeout 300→600 (secondary keep-best).** Independently, 300s was tight for
+   the later open-model hops (agent B `timeout`ed at 300s). Raised the cascade
+   reactions' `runtime.timeout_seconds` to 600 to give B/C room to complete the
+   read-prior → write-next handoff once the ingest bug was cleared.
