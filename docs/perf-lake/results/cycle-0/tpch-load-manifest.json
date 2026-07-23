@@ -1,0 +1,54 @@
+{
+  "catalog": "bench",
+  "namespace": "bench_tpch",
+  "results": [
+    {
+      "table": "region",
+      "rows": 5,
+      "expected": 5,
+      "seconds": 0.8750259876251221
+    },
+    {
+      "table": "nation",
+      "rows": 25,
+      "expected": 25,
+      "seconds": 0.9422080516815186
+    },
+    {
+      "table": "supplier",
+      "rows": 100000,
+      "expected": 100000,
+      "seconds": 1.5606861114501953
+    },
+    {
+      "table": "customer",
+      "rows": 1500000,
+      "expected": 1500000,
+      "seconds": 11.99178695678711
+    },
+    {
+      "table": "part",
+      "rows": 2000000,
+      "expected": 2000000,
+      "seconds": 19.837465047836304
+    },
+    {
+      "table": "partsupp",
+      "rows": 8000000,
+      "expected": 8000000,
+      "seconds": 41.5207622051239
+    },
+    {
+      "table": "orders",
+      "rows": 15000000,
+      "expected": 15000000,
+      "seconds": 73.70303106307983
+    },
+    {
+      "table": "lineitem",
+      "rows": 59986052,
+      "expected": 59986052,
+      "seconds": 333.6472990512848
+    }
+  ]
+}
