@@ -1,13 +1,15 @@
 # Catalyst Perf — Run Ledger
-Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — tickets filed (CAT-104..107); T1/CAT-104 DONE (hypothesis disproven, reverted) ▸ NEXT = T2/CAT-105
+Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — T1/CAT-104 DONE (disproven, reverted); T2/CAT-105 DONE (correct, kept, isolated effect within noise) ▸ NEXT = T3/CAT-106 (auth cache — the big lever)
 
 ## NEXT ACTION
 **Cycle 1 Part 1 tickets FILED + T1 INVESTIGATED.** Tickets: **CAT-104 (T1), CAT-105 (T2), CAT-106 (T3), CAT-107 (T4)** — spec_id 0a0f336b, labels perf+cycle-1+area. CAT-104 linked `related` to parked CAT-84 (thread hygiene — do NOT promote).
 **T1/CAT-104 RESULT = hypothesis DISPROVEN, config reverted, completed→in_review.** Right-sizing DUCKDB_THREADS/QUERY_THREAD_POOL_SIZE did NOT fix C0-F4. Decisive: Prometheus CFS-throttling on the api pod was **0.0% during the threads=0 baseline run that showed p95=14.39s** (≤6.5% throughout) — a 15s whole-pod freeze can't come from <7% throttling, so CPU oversubscription is RULED OUT. k6 was variance-dominated (namespaces p95 swung 0.11s↔15.2s at the *same* config). Full evidence: `results/cycle-1/T1-CAT-104-result.md`.
 **ROOT CAUSE of C0-F4 (found this session): DB connection-pool saturation**, not CPU. `DB_POOL_MAX=10` + `DB_POOL_TIMEOUT=30s` (settings.py:293-294; api.yaml:174); every request makes several DB round-trips (auth 1-4 q + bcrypt; `_get_available_views` opens a fresh conn/query; `get_table` bucket-resolves per table) → 15 VUs exhaust 10 conns → requests queue on the acquisition timeout → uniform ~14-16s tail on EVERY endpoint incl cheap `namespaces` (30s ceiling in cold run = timeout hit). **This is exactly what T2/T3/T4 remove by caching** → they are the real levers.
 
-NEXT = **claim CAT-105 (T2): cache `_get_available_views()`** (core/query.py:424,677) behind a config-driven short TTL; stop the fresh-conn-per-query. TDD (regression: new view visible within TTL). Re-baseline vs the FROZEN threads=0 config, then measure on the frozen harness. Then T3 (CAT-106, auth cache — authz correctness NON-NEGOTIABLE), T4 (CAT-107, get_table cache). Clear between tickets.
-Deploy note: T2-T4 are CODE changes → rebuild api image + **digest-pin** (`kubectl set image`, NOT rollout restart) per [[k8s-api-image-digest-pinned]]. (T1 was env-only via `kubectl set env`, which preserves the digest.)
+**T2/CAT-105 DONE (commit 7a8be26, image digest sha256:ef5db7d9, api+scheduler-worker pinned; completed→in_review).** Cached `_get_available_views()` + `_get_fusion_identifiers()` behind a config-driven TTL (`QUERY_METADATA_CACHE_TTL`=30s) via new `core/ttl_cache.py`; 1697 unit tests green incl 10 new. **Result: mechanism CORRECT (unit-proven: per-query views/fusion DB fetches eliminated) but isolated k6 effect WITHIN NOISE** (AFTER-T2 warm p95 14.6-16.0s vs BEFORE-T2 13.2s; tput 3.5-5.25 vs 5.2). Reason: T2 only touches the `query_sql` path, but the p95 tail is pinned by `table_get`/`data_get` (~16s) which don't call it; the dominant per-request DB consumers — **auth (every request) + get_table (every table_get/data_get)** — remain uncached. **KEPT deployed** (correct + zero regression + prerequisite; unlike T1 which was disproven+reverted). Evidence: results/cycle-1/T2-CAT-105-result.md.
+
+NEXT = **claim CAT-106 (T3): cache resolved JWT user + verified API keys** (api/middleware/auth.py) behind a short TTL. This is the HIGHEST-FREQUENCY DB consumer (runs on EVERY request in the mix) → expected to be the real lever. **AUTHZ CORRECTNESS NON-NEGOTIABLE**: never cache negative-as-positive; a revoked key must stop working within TTL (regression test). Reuse `core/ttl_cache.py` (keyed cache — may need a per-key variant). Then T4 (CAT-107, get_table cache), then measure **T2+T3+T4 cumulatively** (the pool-saturation fix needs all major per-request DB fetches gone). Clear between tickets.
+Deploy runbook (VALIDATED this session): rsync to compute1:~/catalyst-src (exclude node_modules/.git/.next/__pycache__/.env/.venv/apps/deploy/docs/demos) → `sudo docker build --build-arg GIT_SHA=<sha> -t localhost:30500/catalyst/api:latest -f Dockerfile .` → `sudo docker push` (capture `latest: digest: sha256:…`) → `sudo kubectl set image deployment/api api=localhost:30500/catalyst/api@sha256:<digest> -n catalyst` AND same for `deployment/scheduler-worker worker=…` → `rollout status`. NOTE: first k6 run after a rollout is a COLD-START transient (30s timeouts, high errors) — always warm the pod + discard the first run; measure 2+ warm runs (cluster is noisy).
 Part 2 (engines, spec later at §7 step 5): DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85), df metadata-count, flight mem+spill (≈CAT-87), q6 NULL correctness. LINK parked CAT-8x, never promote. Also candidate: raise `DB_POOL_MAX` (supply-side complement to T2-T4 demand-side caching).
 GUARDRAIL: baseline before change; re-measure on FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time; **cluster is NOISY — replicate/interleave, don't trust a single k6 run** (T1 lesson). NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1). Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`.
 
@@ -43,7 +45,7 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Cycle log
 - Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.
-- Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104 investigated → C0-F4 hypothesis (CPU oversubscription) DISPROVEN by CFS-throttling metric (0% during the p95=14.39s baseline run); config reverted to frozen baseline.** Found real root cause = **DB connection-pool saturation (DB_POOL_MAX=10)**. NEXT = T2/CAT-105. Evidence: results/cycle-1/T1-CAT-104-result.md + k6-*.json.
+- Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104** → C0-F4 hypothesis (CPU oversubscription) DISPROVEN by CFS-throttling metric (0% during the p95=14.39s baseline run); reverted. Real root cause = **DB pool saturation (DB_POOL_MAX=10)**. **T2/CAT-105** (commit 7a8be26, deployed digest sha256:ef5db7d9) → cached views/fusion per-query DB fetches (correct, unit-proven, 1697 tests green); isolated k6 within noise (auth+get_table dominate); KEPT. NEXT = T3/CAT-106 (auth cache — every request). Evidence: results/cycle-1/T1-CAT-104-result.md, T2-CAT-105-result.md.
 - Cycles 2–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
@@ -56,9 +58,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Delta table (vs frozen baseline @ e92f766)
 | metric | baseline | c1 | c2 | c3 | c4 | c5 | verdict |
-| backend p95 latency (15VU) | 13.57s | T1=no-change (reverted) | | | | | T1 disproven; T2-T4 pending |
-| backend p50 latency (15VU) | 267ms | ~255-541ms (noisy) | | | | | |
-| backend throughput | 5.14 req/s | T1=no-change (reverted) | | | | | root cause=DB pool sat (10 conns) |
+| backend p95 latency (15VU) | 13.57s | T1 reverted; T2=~14.6-16s (within noise, KEPT) | | | | | T1 disproven; T2 correct but needs T3/T4 |
+| backend p50 latency (15VU) | 267ms | ~230-540ms (noisy) | | | | | |
+| backend throughput | 5.14 req/s | T2=~5.2 (flat, within noise) | | | | | root cause=DB pool sat (10 conns); auth(T3)+get_table(T4) dominate |
 | df count(*) lineitem cold | 101928ms | | | | | | |
 | df tpch_q1 cold | 43827ms | | | | | | |
 | df tpch_q3 cold | 47374ms | | | | | | |
@@ -68,8 +70,8 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Open tickets
 - **CAT-104 (T1)** right-size DuckDB threads — DONE→in_review (hypothesis disproven, reverted). Linked related→CAT-84 (parked hygiene).
-- **CAT-105 (T2)** cache `_get_available_views()` — ready to claim (NEXT). backlog→needs transition→ready→claim.
-- **CAT-106 (T3)** cache auth (JWT user + verified keys) — backlog. authz correctness non-negotiable.
+- **CAT-105 (T2)** cache `_get_available_views()` — DONE→in_review (correct, kept; isolated effect within noise). commit 7a8be26, digest sha256:ef5db7d9.
+- **CAT-106 (T3)** cache auth (JWT user + verified keys) — ready to claim (NEXT). authz correctness non-negotiable. Highest-frequency DB consumer → the real lever.
 - **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — backlog.
 - (Parked, LINK-only, never promote: CAT-81, CAT-82..93 incl CAT-84/85/87/92.)
 
