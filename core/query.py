@@ -865,12 +865,21 @@ def _setup_duckdb_with_tables(
 
                 temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
                 con.register(temp_name, arrow_table)
+                # Expose the table as a zero-copy VIEW over the registered Arrow
+                # relation instead of a second full copy. The old
+                # `CREATE TABLE ... AS SELECT *` materialized the whole table a
+                # SECOND time inside DuckDB (C0-F1: Arrow copy + DuckDB copy both
+                # resident → OOM-killed the 6Gi pod on large tables). The temp
+                # relation stays registered for the connection's lifetime (the
+                # connection is per-query and closed in the finally path), so the
+                # view reads through to the single Arrow copy.
                 con.execute(
-                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
+                    f'CREATE VIEW "{db_name}"."{schema_name}"."{table_name}" '
                     f"AS SELECT * FROM {temp_name}"
                 )
-                con.execute(f"DROP VIEW {temp_name}")
-                logger.debug(f"Registered {full_table_name} with DuckDB")
+                logger.debug(
+                    f"Registered {full_table_name} with DuckDB (zero-copy view)"
+                )
 
                 # Merge hot tier data if this is a fusion table
                 if full_table_name.lower() in fusion_identifiers:
@@ -884,12 +893,15 @@ def _setup_duckdb_with_tables(
                             hot_arrow = _align_arrow_schema(hot_arrow, arrow_table.schema)
                             hot_temp = f"_hot_{db_name}_{schema_name}_{table_name}"
                             con.register(hot_temp, hot_arrow)
+                            # Replace the base view with a UNION-ALL view over both
+                            # registered Arrow relations — still zero-copy (no
+                            # CREATE TABLE materialization; C0-F1). Both temp
+                            # relations stay registered to back the view.
                             con.execute(
-                                f'CREATE OR REPLACE TABLE "{db_name}"."{schema_name}"."{table_name}" AS '
-                                f'SELECT * FROM "{db_name}"."{schema_name}"."{table_name}" '
+                                f'CREATE OR REPLACE VIEW "{db_name}"."{schema_name}"."{table_name}" AS '
+                                f'SELECT * FROM {temp_name} '
                                 f'UNION ALL SELECT * FROM "{hot_temp}"'
                             )
-                            con.execute(f'DROP VIEW IF EXISTS "{hot_temp}"')
                             logger.info(
                                 f"Fusion merge: {full_table_name} += {hot_arrow.num_rows} hot rows"
                             )
