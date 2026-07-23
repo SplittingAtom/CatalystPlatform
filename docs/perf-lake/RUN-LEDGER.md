@@ -1,7 +1,15 @@
 # Catalyst Perf — Run Ledger
-Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — ✅ **C0-F4 RESOLVED** (p95 13.57s→~1.0s, tput 5.14→~14 req/s). Root cause = /metrics sweep blocking the event loop; fixed (run in executor + rare sweep). T2/T3/T4 kept. ▸ NEXT = Part 1 re-measure Workstreams A-D + cycle report, then Cycle 1 Part 2 (engines)
+Updated: perf/lake-cycle-0 @ 811d23a — ✅ **CYCLE 1 PART 1 COMPLETE**. C0-F4 RESOLVED (p95 13.57s→~1.0s, tput 5.14→~14 req/s). A–D re-measured on frozen harness; report in docs/perf-lake/cycle-1-part1.md. Workstream-D review found + FIXED 2 regressions (commit 811d23a, deployed digest sha256:3d8c5e2b). ▸ NEXT = **Cycle 1 Part 2 (data & engines)**.
 
 ## NEXT ACTION
+**Start Cycle 1 Part 2 — data & engines (§7 step 5).** Spec → tickets → implement → re-measure Workstream E on the frozen dual-engine suite (correctness-parity diff). Targets: DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85, data-plane concurrency=1), DataFusion metadata-count, flight mem+spill (≈CAT-87 — 1Gi OOM on 6-way join over 60M lineitem), q6 NULL correctness. LINK parked CAT-8x, NEVER promote. Candidate supply-side complement: raise DB_POOL_MAX. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1); recover api CrashLoop via `kubectl delete pod`.
+Also FILE the /metrics-daemon follow-up ticket (make the once/5-min ~15s sweep a true background daemon — one scrape still waits ~15s off-loop).
+
+## PART 1 WRAP-UP (DONE @ 811d23a)
+Re-measured A–D on the FROZEN harness (all 4 harness hashes verified unchanged). A=k6 (C0-F4 confirm, 4 warm runs). B=UI CWV (results/cycle-1/ui-cwv.md — UI healthy, admin_config warm LCP 1520→200ms). C=admin (results/cycle-1/review-admin.md — /metrics 15s→~22ms; delivered baseline P1+P3; no regression). D=code review (results/cycle-1/review-code.md).
+**Workstream D found 2 regressions from the caching work — both FIXED + deployed (commit 811d23a, digest sha256:3d8c5e2b):** (1) HIGH — `iceberg_rest_adapter.commit_table()` loaded its commit BASE table with use_cache=True (violates get_table write-safety contract) → now use_cache=False + regression test; (2) MEDIUM — only create_view invalidated the query metadata cache, update/delete didn't → extracted `_invalidate_view_metadata_cache()`, called from all three. 1727 unit tests green; verified live (/metrics cheap, /health responsive during sweep). Report: docs/perf-lake/cycle-1-part1.md.
+
+## (prior) NEXT ACTION — Part 1 tickets
 **Cycle 1 Part 1 tickets FILED + T1 INVESTIGATED.** Tickets: **CAT-104 (T1), CAT-105 (T2), CAT-106 (T3), CAT-107 (T4)** — spec_id 0a0f336b, labels perf+cycle-1+area. CAT-104 linked `related` to parked CAT-84 (thread hygiene — do NOT promote).
 **T1/CAT-104 RESULT = hypothesis DISPROVEN, config reverted, completed→in_review.** Right-sizing DUCKDB_THREADS/QUERY_THREAD_POOL_SIZE did NOT fix C0-F4. Decisive: Prometheus CFS-throttling on the api pod was **0.0% during the threads=0 baseline run that showed p95=14.39s** (≤6.5% throughout) — a 15s whole-pod freeze can't come from <7% throttling, so CPU oversubscription is RULED OUT. k6 was variance-dominated (namespaces p95 swung 0.11s↔15.2s at the *same* config). Full evidence: `results/cycle-1/T1-CAT-104-result.md`.
 **ROOT CAUSE of C0-F4 (found this session): DB connection-pool saturation**, not CPU. `DB_POOL_MAX=10` + `DB_POOL_TIMEOUT=30s` (settings.py:293-294; api.yaml:174); every request makes several DB round-trips (auth 1-4 q + bcrypt; `_get_available_views` opens a fresh conn/query; `get_table` bucket-resolves per table) → 15 VUs exhaust 10 conns → requests queue on the acquisition timeout → uniform ~14-16s tail on EVERY endpoint incl cheap `namespaces` (30s ceiling in cold run = timeout hit). **This is exactly what T2/T3/T4 remove by caching** → they are the real levers.
@@ -51,6 +59,8 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 ## Cycle log
 - Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.
 - Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104** → CPU-oversubscription hypothesis DISPROVEN (0% CFS throttling); reverted. **T2/CAT-105** (7a8be26, digest ef5db7d9) → cached views/fusion (correct, unit-proven); within noise; KEPT. **T3/CAT-106** (3301597, digest d3a1a7c3) → cached auth users/keys/enabled-flag (correct, security-reviewed SHIP, 1717 tests, froze CurrentUser); within noise; KEPT. **DB_POOL_MAX 10→30 experiment: no help → DB-pool root-cause DISPROVEN.** C0-F4 reframed = event-loop-blocking sync work (suspect: get_table S3 metadata reads). NEXT = T4/CAT-107. Evidence: results/cycle-1/T{1,2,3}-*.md.
+- Cycle 1 Part 1: **COMPLETE @ 811d23a.** A–D re-measured on frozen harness; C0-F4 resolved (p95 −93%, tput +2.7×); report docs/perf-lake/cycle-1-part1.md. Workstream-D review fixed 2 caching regressions (commit_table use_cache + view-cache invalidation), deployed digest sha256:3d8c5e2b, 1727 tests green.
+- Cycle 1 Part 2 (engines): NOT STARTED — NEXT ACTION.
 - Cycles 2–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
@@ -66,6 +76,8 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 | backend p95 latency (15VU) | 13.57s | **~1.0s ✅ (−93%)** | | | | | FIXED: /metrics sweep off the event loop (+T4 cache) |
 | backend p50 latency (15VU) | 267ms | **~200ms ✅** | | | | | |
 | backend throughput | 5.14 req/s | **~14 req/s ✅ (+2.7×)** | | | | | root cause = /metrics event-loop block, not CPU/DB-pool |
+| /metrics scrape latency | ~15s | **~22ms ✅ (−99.8%)** | | | | | typical; rare 5-min sweep ~15s off-loop (daemon follow-up) |
+| UI admin_config warm LCP | 1520ms | **200ms ✅ (−87%)** | | | | | page no longer overlaps the pod-freeze window |
 | df count(*) lineitem cold | 101928ms | | | | | | |
 | df tpch_q1 cold | 43827ms | | | | | | |
 | df tpch_q3 cold | 47374ms | | | | | | |
@@ -78,7 +90,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 - **CAT-105 (T2)** cache `_get_available_views()` — DONE→in_review (correct, kept; isolated effect within noise). commit 7a8be26, digest sha256:ef5db7d9.
 - **CAT-106 (T3)** cache auth (JWT user + verified keys + enabled-flag) — DONE→in_review (correct, security-reviewed SHIP, kept; within noise). commits d6ff03c/65cf84a/3301597, digest sha256:d3a1a7c3.
 - **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — DONE (commit 71537ec, opt-in read cache; enables the cheap metrics sweep). Complete in Hadron.
-- **C0-F4 FIX (metrics endpoint)** commits 9f50791 + f09c77c — the actual resolution. FILE a Hadron ticket + complete with the win evidence. Follow-up: make the once/5-min ~15s /metrics sweep a true background daemon.
+- **CAT-108** FIX C0-F4 — /metrics sweep off the event loop (commits 9f50791 + f09c77c). DONE→in_review, the −93% p95 win. Evidence: results/cycle-1/C0-F4-RESOLVED.md.
+- **C1-D review fixes** commit 811d23a (deployed digest sha256:3d8c5e2b): commit_table use_cache=False (HIGH, +regression test) + view-cache invalidation on update/delete (MEDIUM). Not a new Hadron ticket — logged as review findings against CAT-105/CAT-107 (fold into their in_review notes).
+- **/metrics-daemon follow-up FILED** (backlog, id 1e45b280-b305-434d-afdd-3185fc2b9b38, perf+cycle-1+backend): make the once/5-min ~15s catalog sweep a true background daemon (one scrape still blocks ~15s off-loop). Do NOT promote yet — Part-2+ work.
 - (Parked, LINK-only, never promote: CAT-81, CAT-82..93 incl CAT-84/85/87/92.)
 
 ## Decisions taken unattended
