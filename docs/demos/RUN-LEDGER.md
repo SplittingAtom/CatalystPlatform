@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: 01f6d06 @ Cycle 0 DONE → Cycle 1 (Demo 1) NOT STARTED
+Updated: b9dcb51 @ Demo 1 step 1 DONE (generator + armed reaction running) → step 2 (soak & measure) NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
