@@ -64,6 +64,36 @@ runs) — small and within tail noise.
 - **budget** 3M tok / 180 min + **dead_man** → untripped (nominal spend ~30k
   tok/agent). No safety system was disabled to run the demo.
 
+## 6-Dimension Review — ranked improvements (delegated subagent)
+
+**Verdict:** functionally correct + well-guarded (1:1 dedupe, poison-safe,
+read-only, dead-man intact); the material issues are non-functional.
+
+| # | dim | item | sev | effort |
+|---|-----|------|-----|--------|
+| 1 | perf | **Dispatcher polls on all 3 replicas, NO leader election** (reconciler has one). Shares the 12-conn app_db pool + threadpool with `list_*` handlers on the same pods → **root of the p95 baseline elevation vs cycle-3**. Fix: advisory-lock gate OR own `replicas:1` Deployment (`python -m core.reactions.dispatcher` already supported). | HIGH | M |
+| 2 | guardrails/perf | Budget check does an O(5000) `events:models` scan **per matching event** when dead_man on (`agent_usage.py:34,93` via `guardrails.evaluate`). Scaling cliff. Fix: TTL-cache usage or per-reaction Valkey counter. | HIGH | M |
+| 3 | reliability | Consumer groups **leak** on disarm/delete (`destroy_consumer_group` never called). Fix: destroy groups in disarm/delete. | MED | S |
+| 4 | reliability | Persistent spawn failures **retry forever** (no delivery-count cap / DLQ). Fix: cap XCLAIM attempts → ack + `reaction.failed`. | MED | M |
+| 5 | correctness | Transient rate/concurrency skips **ack (drop) the event** → never retried when capacity frees. Fix: leave pending for those, ack only true no-ops. | MED | S-M |
+| 6 | correctness | Crash in dedupe→spawn window strands the key for `dedupe_window=86400s` → batch unprofiled 24h. Fix: short reserve TTL, extend on confirmed spawn. | MED | S |
+| 7 | cost | No model pin → profiling (cheap 50-row task) may run on an over-powered alias every 10 min. Fix: pin a Haiku-tier model for profiling reactions. | MED | S |
+| 8 | correctness/cost | Empty (0-row) batches still spawn an agent. Fix: min-rows predicate on `ReactionMatch`. | LOW-MED | M |
+| 9 | reliability | Lazy group creation at `"$"` → arm→first-poll gap (and full-downtime) drops events. Fix: create the group synchronously in the arm path. | MED | S |
+| 10 | design/DX | No Prometheus **dispatch_lag** / per-reaction spawn/skip/trip counters — lag was measured externally. Fix: export + surface in Console. | MED | M |
+| 11 | security | Generator SA key is platform-wide (not `demo`-catalog-scoped), unrotated. Fix: catalog-scoped key + rotation. | LOW-MED | S-M |
+| 12 | security | NL prompt interpolates attacker-influenceable `data.*` (safe for demo1's validated table names; general platform note). Fix: treat `data.*` as untrusted; keep refuse-mutation preamble mandatory. | LOW | S |
+
+**Verified-good (not issues):** poison/non-match acked-not-retried; dedupe `SET NX`
+atomic (no cross-replica race); reconciler leader-gated; `finalize_agent_run`
+idempotent; `dispatch_lag≈1.04s` is just the 1s poll floor (fix #1 before
+tightening the poll, else contention multiplies).
+
+**Keep-best plan:** implement **#1 first** (highest value + roots the p95 finding
++ mirrors a proven pattern), re-measure backend p95 with dispatcher leader-gated
+vs current. Then #3 (S, leak), #7 (S, cost), #6/#9 (S, correctness). #2/#4/#5/#10
+as follow-ups. #8/#11/#12 documented.
+
 ## Notes
 
 - `dispatch_lag ≈ 1s` is the poll-interval floor (`REACTION_DISPATCH_INTERVAL_

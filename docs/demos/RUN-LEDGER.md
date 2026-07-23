@@ -1,10 +1,10 @@
 # Demos & Soak — Run Ledger
-Updated: 023e63e @ Demo 1 steps 1-2 DONE (generator running, correctness+delta captured) → step 3 (6-dim review) NEXT
+Updated: (pending) @ Demo 1 step 3 DONE (6-dim review, 7 tickets filed) → step 4 implement #1 leader-gate dispatcher NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## NEXT ACTION
-**Demo 1 step 3 — 6-dimension review** (correctness, reliability, perf/scale, guardrails/security, cost, design/DX). Delegate the code/design review to a subagent (return a short ranked verdict; keep its transcript OUT of context). Produce a RANKED improvement list. Then step 4: file WS tickets (spec 027664d7, labels demos+demo1, linked), promote+implement the high-value ones keep-best (one lever at a time), re-measure on the frozen contract, revert regressions. Candidate items already seen: (a) backend list-path p95 baseline elevation (list_runtimes 6108) — attribute (dispatcher/reconciler poll? client tail?) with in-cluster healthz-vs-list; (b) dispatch_lag ~1s poll-floor tunable; (c) no default fleet quota / no compute alerting (known residual risks). Demo 1 GENERATOR STAYS RUNNING throughout. ▸ checkpoint+clear between substantial tickets.
+**Demo 1 step 4 — implement #1 (keep-best): leader-gate the dispatcher.** Claim WS ticket **f11d7171** (ready). ROOT CAUSE FOUND by review: `core/reactions/dispatcher.py` `_cycle` polls every 1s on ALL 3 compute replicas with NO leader election (the reconciler `core/compute/reconciler.py:392-428` uses `pg_try_advisory_lock`); it contends for the shared 12-conn app_db pool + threadpool with the `list_*` request handlers on the same pods → elevated list p95. Fix = mirror the reconciler's advisory-lock gate in the dispatcher `_loop` (pick a distinct lock key; only the leader replica runs `_cycle`; consumer groups still make it exactly-once but now only 1 replica polls). Then rebuild api image (digest-pin api+compute+scheduler-worker+models), redeploy compute, **re-measure backend list p95 (`run-backend.sh` — ONE clean k6, kill strays first) gated-vs-current**; keep if list p95 improves toward cycle-3 levels, revert if it regresses anything. Record to demo1.md + delta table. Then next tickets: #3 group-leak (S), #7 model-pin (S), #6/#5 (S). ▸ checkpoint+clear between substantial tickets. Demo 1 GENERATOR STAYS RUNNING.
 
 ## Frozen contract
 `docs/demos/contract.md` v1.0.0 @ 01f6d06 — DO NOT change mid-test. Backend (6 endpoints, k6, `scripts/bench/config.sh`) + event-path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag & gateway-429 (probe, per demo) + Console CWV (Playwright on /event-hub).
@@ -30,7 +30,7 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## Cycle log
 - Cycle 0 baseline: **DONE** @ 01f6d06 — event-metrics.sh harness, contract.md frozen, baseline.md (idle+backend).
-- Demo 1 (Auto-Profiler, demo.sensors_raw.*): **steps 1-2 DONE** — generator+reaction running; correctness 3/3 PASS (3 batches→3 agents 1:1 dedupe, correct profiles, read-only, dead-man untripped); delta captured (docs/demos/demo1.md): backend p95 flat vs baseline (no regression), cluster +0.6pp cpu/+1.1pp mem, drain lag 0, dispatch ~1.04s. step 3 (review) = NEXT.
+- Demo 1 (Auto-Profiler, demo.sensors_raw.*): **steps 1-2 DONE** — generator+reaction running; correctness 3/3 PASS (3 batches→3 agents 1:1 dedupe, correct profiles, read-only, dead-man untripped); delta captured (docs/demos/demo1.md): backend p95 flat vs baseline (no regression), cluster +0.6pp cpu/+1.1pp mem, drain lag 0, dispatch ~1.04s. steps 1-3 DONE (step 3 review → 7 WS tickets filed, #1 f11d7171 promoted). step 4 (implement keep-best) = NEXT.
 - Demo 2 (PII Sentinel, events:schema/column.added → masking): NOT STARTED
 - Demo 3 (Pipeline→Auto-Profiler→Cost-Watchdog cascade, demo.orders_*): NOT STARTED
 - Final soak report: NOT STARTED
@@ -50,8 +50,15 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 | agents_in_flight | 0 | 1 | | |
 | dispatch_lag (probe) | n/a | ~1.04s | | |
 
-## Open tickets (Hadron WS, spec 027664d7)
-- (none filed yet; the backend-p95 baseline observation is a candidate — file during Demo-1 review with attribution evidence, not before.)
+## Open tickets (Hadron WS, spec 027664d7) — Demo 1 review (ticket_type=feature; only `feature` is valid)
+- **f11d7171** Dispatcher: leader-gate the poll loop (roots p95 elevation) — HIGH — **READY** ← implement NEXT
+- 2d54b618 Guardrails: budget check scans 5000 gateway events/event — HIGH — backlog
+- 417b46c6 Reliability: consumer groups leak on disarm/delete — MED (S) — backlog
+- ee5e9e2f Reliability: spawn failures retry forever (no DLQ) — MED — backlog
+- de3fc11c Correctness: transient rate/concurrency skips drop event — MED (S) — backlog
+- dc06637d Correctness: crash in dedupe→spawn window strands batch 24h — MED (S) — backlog
+- d7fdbd83 Cost: pin cheap model tier for profiling reactions — MED (S) — backlog
+- (Deferred/documented, not ticketed: #8 empty-batch spawn, #10 dispatch-lag Prom metric, #11 catalog-scoped SA key, #12 data.* injection surface — see docs/demos/demo1.md review table.)
 
 ## Key facts / gotchas
 - Hadron WS: curl only (python urllib → "No route to host"). Ignite `GET $BASE/ignite?agent=demo-soak`.
