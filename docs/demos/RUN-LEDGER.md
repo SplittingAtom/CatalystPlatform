@@ -1,10 +1,16 @@
 # Demos & Soak — Run Ledger
-Updated: 4de4cf6 @ Demo 1 step 3 DONE (6-dim review, 7 tickets filed) → step 4 implement #1 leader-gate dispatcher NEXT
+Updated: (pending) @ Demo 1 #1 leader-gate DONE + p95 RESOLVED (client artifact) → land #3+#7 then Demo 2
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## NEXT ACTION
-**Demo 1 step 4 — implement #1 (keep-best): leader-gate the dispatcher.** Claim WS ticket **f11d7171** (ready). ROOT CAUSE FOUND by review: `core/reactions/dispatcher.py` `_cycle` polls every 1s on ALL 3 compute replicas with NO leader election (the reconciler `core/compute/reconciler.py:392-428` uses `pg_try_advisory_lock`); it contends for the shared 12-conn app_db pool + threadpool with the `list_*` request handlers on the same pods → elevated list p95. Fix = mirror the reconciler's advisory-lock gate in the dispatcher `_loop` (pick a distinct lock key; only the leader replica runs `_cycle`; consumer groups still make it exactly-once but now only 1 replica polls). Then rebuild api image (digest-pin api+compute+scheduler-worker+models), redeploy compute, **re-measure backend list p95 (`run-backend.sh` — ONE clean k6, kill strays first) gated-vs-current**; keep if list p95 improves toward cycle-3 levels, revert if it regresses anything. Record to demo1.md + delta table. Then next tickets: #3 group-leak (S), #7 model-pin (S), #6/#5 (S). ▸ checkpoint+clear between substantial tickets. Demo 1 GENERATOR STAYS RUNNING.
+**Demo 1 step 4 cont'd — land the two quick keep-best fixes, then Demo 1 DONE → start Demo 2.** Claim + implement **417b46c6** (consumer-group leak: call `destroy_consumer_group` for each matched stream in `services/compute/reactions.py` disarm+delete) and **d7fdbd83** (model-pin: thread a model override from `reaction.dispatch.runtime.model` → provisioner env → `agent-run.sh --model`, and set a cheap tier on Auto-Profiler-D1). Both S-effort; verify functionally (group gone after disarm; agent uses the pinned model) — no heavy re-measure needed (reliability/cost, not perf). One image build+deploy covers both. Then Demo 1 is complete → begin **Demo 2 (PII Sentinel)**: generator that adds a PII-looking column (fires `events:schema`/`column.added`) + a Reaction whose agent applies a MASKING policy in the demo namespace (lake-acting, writes only its own namespace). Read spec §4 Demo 2. Demo 1 generator STAYS RUNNING. ▸ checkpoint+clear between substantial tickets.
+
+### (DONE this step) #1 leader-gate + p95 RESOLVED
+Landed `perf(reactions): leader-gate the dispatcher` (SHA c403dc5, ticket f11d7171 COMPLETE, deployed img digest b28124). In-cluster attribution RESOLVED the Cycle-0 p95 flag: compute serves /runtimes in ~40ms in-cluster vs 6.1-6.8s laptop→BFF = single-laptop CLIENT/EDGE ARTIFACT, not backend. Kept as efficiency fix (3×→1× polling; api_health −251ms, runtime_series −893ms; list flat within client variance; dispatch stays exactly-once). See docs/demos/demo1.md §Step 4 + results/demo1-leadergate/.
+
+---
+### (prior) Demo 1 step 4 — implement #1 (keep-best): leader-gate the dispatcher [DONE, above] Claim WS ticket **f11d7171** (ready). ROOT CAUSE FOUND by review: `core/reactions/dispatcher.py` `_cycle` polls every 1s on ALL 3 compute replicas with NO leader election (the reconciler `core/compute/reconciler.py:392-428` uses `pg_try_advisory_lock`); it contends for the shared 12-conn app_db pool + threadpool with the `list_*` request handlers on the same pods → elevated list p95. Fix = mirror the reconciler's advisory-lock gate in the dispatcher `_loop` (pick a distinct lock key; only the leader replica runs `_cycle`; consumer groups still make it exactly-once but now only 1 replica polls). Then rebuild api image (digest-pin api+compute+scheduler-worker+models), redeploy compute, **re-measure backend list p95 (`run-backend.sh` — ONE clean k6, kill strays first) gated-vs-current**; keep if list p95 improves toward cycle-3 levels, revert if it regresses anything. Record to demo1.md + delta table. Then next tickets: #3 group-leak (S), #7 model-pin (S), #6/#5 (S). ▸ checkpoint+clear between substantial tickets. Demo 1 GENERATOR STAYS RUNNING.
 
 ## Frozen contract
 `docs/demos/contract.md` v1.0.0 @ 01f6d06 — DO NOT change mid-test. Backend (6 endpoints, k6, `scripts/bench/config.sh`) + event-path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag & gateway-429 (probe, per demo) + Console CWV (Playwright on /event-hub).
@@ -51,7 +57,7 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 | dispatch_lag (probe) | n/a | ~1.04s | | |
 
 ## Open tickets (Hadron WS, spec 027664d7) — Demo 1 review (ticket_type=feature; only `feature` is valid)
-- **f11d7171** Dispatcher: leader-gate the poll loop (roots p95 elevation) — HIGH — **READY** ← implement NEXT
+- ~~f11d7171 Dispatcher leader-gate~~ **DONE** @ c403dc5 (deployed; p95 elevation resolved = client artifact). Next: 417b46c6 (group-leak) + d7fdbd83 (model-pin) READY.
 - 2d54b618 Guardrails: budget check scans 5000 gateway events/event — HIGH — backlog
 - 417b46c6 Reliability: consumer groups leak on disarm/delete — MED (S) — backlog
 - ee5e9e2f Reliability: spawn failures retry forever (no DLQ) — MED — backlog

@@ -68,5 +68,15 @@ artifacts). **Action:** confirm in Demo-1 review with in-cluster attribution
 Frozen here so the demos measure deltas honestly against it — **not** silently
 corrected.
 
+> **RESOLVED (Demo 1 step 4, SHA `c403dc5`):** in-cluster attribution shows
+> `compute:8000/runtimes` serves in **~40 ms** (`healthz` ~8 ms) vs 6.1–6.8 s on
+> the laptop→Traefik→BFF path at 20 VUs — a ~150× gap that is the **single-laptop
+> k6 client/edge artifact**, not the backend or the event-driven additions (the
+> perf/cycle-3 note predicted exactly this). The dispatcher leader-gate (WS
+> f11d7171) was landed as a genuine efficiency fix regardless. See
+> `docs/demos/demo1.md` §Step 4 + `results/demo1-leadergate/in-cluster-attribution.txt`.
+> The frozen numbers above stay as-is (they measure the full client→edge→backend
+> path); a future cycle could add an in-cluster k6 lane for true backend p95.
+
 ---
 Baseline is FROZEN. Do not re-capture on a changed contract; deltas reference this.

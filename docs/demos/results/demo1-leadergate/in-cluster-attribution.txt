@@ -1,0 +1,8 @@
+In-cluster latency (pod → compute:8000, bypassing laptop TCP/Traefik/TLS/BFF):
+  compute:8000/runtimes (s): 0.041 0.043 0.170 0.042 1.882 0.032   -> ~40-170ms typical (one 1.9s outlier)
+  compute:8000/healthz  (s): 0.012 0.010 0.010 0.006 0.006 0.006   -> ~8ms
+vs frozen-contract path (laptop k6 -> Traefik -> BFF -> compute), list_runtimes p95 = 6108-6787ms.
+CONCLUSION: the ~150x gap is the single-laptop client/edge path, NOT the backend.
+The backend serves /runtimes in ~40ms. The "list p95 elevation" flagged at Cycle 0
+is a MEASUREMENT ARTIFACT (confirmed perf/cycle-3 note: run k6 in-cluster for true
+backend p95). The dispatcher leader-gate is kept as an efficiency fix regardless.

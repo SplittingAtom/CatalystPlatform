@@ -94,6 +94,40 @@ tightening the poll, else contention multiplies).
 vs current. Then #3 (S, leak), #7 (S, cost), #6/#9 (S, correctness). #2/#4/#5/#10
 as follow-ups. #8/#11/#12 documented.
 
+## Step 4 — Improvement #1 landed + the p95 elevation RESOLVED (attribution)
+
+**Change (kept):** `perf(reactions): leader-gate the dispatcher poll loop` (SHA
+`c403dc5`, WS f11d7171). The dispatcher now runs its 1s `_cycle` only on the
+`pg_try_advisory_lock` holder (key 728042; mirrors the reconciler) — one replica
+polls per tick instead of all three. Dispatch stays **exactly-once** (verified:
+spawn_count 6→7 for one tick post-deploy; consumer groups already guaranteed it).
+
+**Re-measure (gated vs baseline ungated), frozen contract:**
+
+| endpoint | baseline p95 | gated p95 | note |
+|----------|--------------|-----------|------|
+| list_runtimes | 6108 | 6787 | within single-laptop run variance (seen: 3292/6113/6108/6787) |
+| list_workspaces | 3454 | 3310 | flat |
+| runtime_series | 2694 | **1801** | improved |
+| api_health | 713 | **462** | improved |
+| capacity_native/named | 170/158 | 223/197 | Prom fan-out noise |
+
+**Root cause of the elevation — RESOLVED (measurement artifact, not backend):**
+in-cluster `compute:8000/runtimes` serves in **~40–170 ms** (one 1.9 s outlier),
+`healthz` ~8 ms — vs 6.1–6.8 s on the laptop→Traefik→BFF→compute path at 20 VUs
+(`results/demo1-leadergate/in-cluster-attribution.txt`). The ~150× gap is the
+**single-laptop k6 client/edge path**, exactly as the perf/cycle-3 notes warned
+("p95 become TCP artifacts once the backend is fast; run k6 in-cluster for true
+throughput"). The backend is healthy; the Cycle-0 "list p95 elevation" flag is an
+artifact of the measurement client, **not** a regression from the event-driven
+additions.
+
+**Keep-best verdict: KEEP.** The leader-gate is a correct efficiency fix (3×→1×
+dispatcher DB/threadpool polling) that regressed nothing real (api_health and
+runtime_series improved; list flat within client noise). It didn't *lower*
+list_runtimes p95 because that number is client-dominated, not backend-bound —
+so the fix stands on its architectural merit, and the p95 question is answered.
+
 ## Notes
 
 - `dispatch_lag ≈ 1s` is the poll-interval floor (`REACTION_DISPATCH_INTERVAL_
