@@ -1,5 +1,5 @@
 # Catalyst Perf — Run Ledger
-Updated: <pending-sha> @ Cycle 0 / TPC-H SF10 INGESTED + verified; NEXT = run baseline
+Updated: e63ea13 @ Cycle 0 / TPC-H SF10 INGESTED + verified; NEXT = run baseline
 
 ## NEXT ACTION
 Run the Cycle-0 baseline on the IDENTICAL harness, then freeze contract.md + write baseline.md. Order (avoid the OOM cascade in FINDING C0-F1):
