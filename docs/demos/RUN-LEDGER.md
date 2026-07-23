@@ -3,7 +3,7 @@ Updated: 1dbbffd @ Demo 2 build+deploy done, opencode-permission fix landed → 
 Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28`. SUT `0caa3c5e`.
 
 ## NEXT ACTION
-**Finish Demo 2 verify, then measure + review.** A background poll is watching `demo.pii_sentinel.masking_applied` for the first row = proof the (permission-fixed) PII-Sentinel-D2 agent successfully ACTS (writes a masking record to its OWN namespace). When it lands: confirm the agent detected PII, wrote the record, attempted Shield `/data-policies` (expect 502 = gap c2685565), and did NOT touch demo.pii_raw; confirm 1:1 dedupe. Then capture **demo1+2** delta (`event-metrics.sh demo1p2` + `run-backend.sh demo1p2`, ONE clean k6 — kill strays). Record `docs/demos/demo2.md` + delta table. Then Demo-2 review → keep-best: implement **c2685565** (proxy mints a Shield JWT from the API-key principal) so the agent applies REAL Shield policies → re-verify. Then **Demo 3** (cascade). BOTH generators stay running.
+**Demo 2: measure demo1+2 delta, then keep-best (Shield JWT).** Agent-acts VERIFIED (masking record written to demo.pii_sentinel; 778cfc64 opencode-perm FIXED). Now: (1) capture demo1+2 delta — `./scripts/bench/event-metrics.sh demo1p2` + `run-backend.sh demo1p2` (ONE clean k6, kill strays), fill delta table + demo2.md. (2) Implement keep-best **c2685565**: make `api/routes/data_policies.py` mint a short-lived Shield JWT (sign with the shared JWT secret from env) from the validated API-key principal before forwarding, so X-API-Key agents can create REAL Shield policies; deploy (api image digest-pin); re-verify the agent's shield_policy_status becomes 201. (3) Then **Demo 3** (cascade: Pipeline→Auto-Profiler→Cost-Watchdog, one correlation_id, demo.orders_*). BOTH generators stay running.
 
 ## Frozen contract
 `docs/demos/contract.md` v1.0.0 — DO NOT change. Backend (6-endpoint k6, `scripts/bench/config.sh`) + event path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag/gateway-429 probes + Console CWV.
@@ -24,7 +24,7 @@ Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe
 ## Cycle log
 - Cycle 0 baseline: **DONE** (harness + frozen contract + baseline).
 - Demo 1 (Auto-Profiler): **COMPLETE** — soak PASS; 3 improvements landed: leader-gate (f11d7171 c403dc5), budget-cache (2d54b618 c248e12), group-leak (417b46c6 c248e12). p95 resolved=client artifact. `docs/demos/demo1.md`.
-- Demo 2 (PII Sentinel): **build+deploy DONE + spawning; agent-acts verify in progress.** Hit + fixed the opencode permission gate (778cfc64). `deploy/demos/demo2/`.
+- Demo 2 (PII Sentinel): **build+deploy DONE; agent-acts VERIFIED** (masking record written to demo.pii_sentinel; opencode-perm gate found+FIXED 778cfc64; Shield-JWT gap c2685565 open=keep-best). `docs/demos/demo2.md`. Remaining: measure demo1+2 + land c2685565.
 - Demo 3 (cascade, demo.orders_*): NOT STARTED.
 - Final soak report: NOT STARTED.
 
