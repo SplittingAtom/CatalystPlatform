@@ -304,6 +304,12 @@ class WorkerConfig:
     query_thread_pool_size: int = int(os.getenv("QUERY_THREAD_POOL_SIZE", "4"))
     catalog_thread_pool_size: int = int(os.getenv("CATALOG_THREAD_POOL_SIZE", "4"))
 
+    # In-process TTL (seconds) for slowly-changing query hot-path metadata
+    # (available views, fusion identifiers). Caching these avoids a fresh DB
+    # connection per query — the main relief for DB-pool saturation (C0-F4).
+    # Set to 0 to disable caching (always re-fetch).
+    query_metadata_cache_ttl: float = float(os.getenv("QUERY_METADATA_CACHE_TTL", "30.0"))
+
 
 @dataclass
 class ValkeyConfig:

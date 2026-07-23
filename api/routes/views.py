@@ -4,6 +4,7 @@ Apache Iceberg Views provide a way to save and share SQL queries as named,
 reusable objects within the catalog hierarchy.
 """
 
+import logging
 from typing import Optional
 from uuid import UUID
 
@@ -25,6 +26,8 @@ from models.views import (
     ViewField,
     TagSuggestion,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/views", tags=["Views"])
 
@@ -209,7 +212,17 @@ def create_view(
             )
 
     try:
-        return repo.create_view(view, get_view_user_id(user))
+        created = repo.create_view(view, get_view_user_id(user))
+        # Best-effort: make the new view visible to the query hot path immediately
+        # in this worker (the short metadata-cache TTL bounds visibility across
+        # the other uvicorn workers). Never let cache housekeeping fail the request.
+        try:
+            from core.query import invalidate_metadata_caches
+
+            invalidate_metadata_caches()
+        except Exception as cache_err:  # pragma: no cover - defensive only
+            logger.debug(f"view metadata cache invalidation skipped: {cache_err}")
+        return created
     except Exception as e:
         # Handle duplicate view name
         if "unique_view_identifier" in str(e).lower() or "duplicate" in str(e).lower():

@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+import threading
 from datetime import datetime
 from typing import Any, Optional
 
@@ -18,8 +19,53 @@ from pyiceberg.expressions import (
 )
 
 from core.catalog import Catalog
+from core.ttl_cache import TTLCache
 
 logger = logging.getLogger(__name__)
+
+# Hot-path metadata caches (C0-F4 / T2): the query path used to open a fresh DB
+# connection per request to fetch available views and fusion identifiers, which
+# saturated the DB pool under load. These TTLCaches are built lazily on first
+# use so the TTL is read from live config, and reset by ``invalidate_metadata_caches``.
+_views_cache: Optional[TTLCache] = None
+_fusion_cache: Optional[TTLCache] = None
+_metadata_cache_lock = threading.Lock()
+
+
+def _metadata_cache_ttl() -> float:
+    from config.settings import get_worker_config
+
+    return get_worker_config().query_metadata_cache_ttl
+
+
+def _get_views_cache() -> TTLCache:
+    global _views_cache
+    if _views_cache is None:
+        with _metadata_cache_lock:
+            if _views_cache is None:
+                _views_cache = TTLCache(_metadata_cache_ttl())
+    return _views_cache
+
+
+def _get_fusion_cache() -> TTLCache:
+    global _fusion_cache
+    if _fusion_cache is None:
+        with _metadata_cache_lock:
+            if _fusion_cache is None:
+                _fusion_cache = TTLCache(_metadata_cache_ttl())
+    return _fusion_cache
+
+
+def invalidate_metadata_caches() -> None:
+    """Drop cached views/fusion metadata so the next query reloads from the DB.
+
+    Call after a view or fusion table is created/updated to make the change
+    visible before the TTL would otherwise expire.
+    """
+    if _views_cache is not None:
+        _views_cache.invalidate()
+    if _fusion_cache is not None:
+        _fusion_cache.invalidate()
 
 
 def sanitize_for_json(data: dict[str, Any]) -> dict[str, Any]:
@@ -422,6 +468,15 @@ def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
 
 
 def _get_available_views() -> dict[str, str]:
+    """Available views, memoized behind a short TTL (see :func:`_load_available_views`).
+
+    Cached to avoid a fresh DB connection per query (C0-F4). The returned dict is
+    shared — treat it as read-only.
+    """
+    return _get_views_cache().get_or_load(_load_available_views)
+
+
+def _load_available_views() -> dict[str, str]:
     """
     Get all available views from the views repository.
 
@@ -459,6 +514,15 @@ def _get_available_views() -> dict[str, str]:
 
 
 def _get_fusion_identifiers() -> dict[str, str]:
+    """Fusion identifiers, memoized behind a short TTL (see :func:`_load_fusion_identifiers`).
+
+    Cached to avoid a fresh DB connection per query (C0-F4). The returned dict is
+    shared — treat it as read-only.
+    """
+    return _get_fusion_cache().get_or_load(_load_fusion_identifiers)
+
+
+def _load_fusion_identifiers() -> dict[str, str]:
     """Get fusion table identifiers and hot tier paths. Returns empty dict on error."""
     try:
         from config.settings import get_catalog_db_uri, is_feature_enabled
