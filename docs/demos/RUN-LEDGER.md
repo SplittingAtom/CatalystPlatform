@@ -19,7 +19,7 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## Platform state (verify each on restart)
 - compute 3/3; dispatcher = compute-startup daemon on all 3 (poll 1s). Check: `kubectl logs deploy/compute --since=30s | grep -i dispatch` (no errors=ok).
-- 0 armed reactions (Auto-Profiler + Cascade-Steward from prior manual testing are DISARMED leftovers — NOT demo generators; the Demo-1 generator is new/seeded).
+- Armed reactions: **Auto-Profiler-D1** (the Demo 1 generator, see "Running now"). The old Auto-Profiler + Cascade-Steward from prior manual testing stay DISARMED leftovers (NOT demo generators).
 - Valkey DB **1**. events:all ~720 idle. Prometheus 192.168.1.80:30090 (LAN, reachable from laptop). App DB via `ssh compute1 → kubectl exec supabase-db-0 psql -U supabase -d supabase` (compute schema).
 - Deploy: api image digest-pinned (api/compute/scheduler-worker/models); workspaces-app/-bff digest-pinned (`:latest` stale-caches — MUST pin digest).
 
