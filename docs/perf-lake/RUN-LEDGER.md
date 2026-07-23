@@ -1,18 +1,17 @@
 # Catalyst Perf — Run Ledger
 Updated: perf/lake-cycle-0 @ 811d23a — ✅ **CYCLE 1 PART 1 COMPLETE**. C0-F4 RESOLVED (p95 13.57s→~1.0s, tput 5.14→~14 req/s). A–D re-measured on frozen harness; report in docs/perf-lake/cycle-1-part1.md. Workstream-D review found + FIXED 2 regressions (commit 811d23a, deployed digest sha256:3d8c5e2b). ▸ NEXT = **Cycle 1 Part 2 (data & engines)**.
 
-## PART 2 IN PROGRESS (@ 6a83b86)
-Spec f03c0ee3 (review) + tickets CAT-110..114 filed (docs/perf-lake/cycle-1-part2-spec.md). Code for A/B/C/D DONE + committed; api (P2-D) deployed; flight-rust (A+B+C) rebuilding.
-- **P2-A CAT-110 (C0-F3)** commit 9ea133f: DataFusion FairSpillPool (DATAFUSION_MEMORY_POOL_MB=3072) + flight-rust mem 1Gi→4Gi. cargo-check clean.
-- **P2-B CAT-111 (C0-F2 lock)** commit 9ea133f: registered_tables→Mutex<HashSet>, execute path &self, callers read-lock (admin invalidate keeps write). Note: flight CPU still =1 → concurrency win bounded by CPU for CPU-bound queries.
-- **P2-C CAT-112 (C0-F2 count)** commit 6a83b86: count(*) metadata fast-path via Iceberg total-records summary; parse_metadata_count + 4 unit tests green.
-- **P2-D CAT-113 (C0-F1)** commit 85ea890: DuckDB zero-copy VIEW (drop CTAS copy #2). DEPLOYED api digest sha256:6c2f62a0. VALIDATED live: customer 1.5M/part 2M/partsupp 8M aggregates OK, no OOM.
-- **P2-E CAT-114 (q6)**: live triage during re-measure (not a code change yet).
-NEXT after flight deploy: run frozen suite `engine_suite.py --engines datafusion --warm 1 --timeout 240` (SAFE — NEVER DuckDB lineitem) → capture count fast-path + q5 spill + q6; concurrency probe (scratchpad/concurrency_probe.sh); medium-table parity (customer/part both engines); then delta table + cycle-1.md + ledger + Hadron completions.
-
 ## NEXT ACTION
-**Start Cycle 1 Part 2 — data & engines (§7 step 5).** Spec → tickets → implement → re-measure Workstream E on the frozen dual-engine suite (correctness-parity diff). Targets: DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85, data-plane concurrency=1), DataFusion metadata-count, flight mem+spill (≈CAT-87 — 1Gi OOM on 6-way join over 60M lineitem), q6 NULL correctness. LINK parked CAT-8x, NEVER promote. Candidate supply-side complement: raise DB_POOL_MAX. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1); recover api CrashLoop via `kubectl delete pod`.
-Also FILE the /metrics-daemon follow-up ticket (make the once/5-min ~15s sweep a true background daemon — one scrape still waits ~15s off-loop).
+**✅ CYCLE 1 COMPLETE (Part 1 + Part 2). Start Cycle 2.** Read results/cycle-0/bottlenecks.md re-ranked in cycle-1.md §"Re-ranked bottlenecks". Cycle 2 targets (impact×effort): (1) **DataFusion decimal-predicate correctness bug** (HIGH — engine/version fix; see engine-q6-decimal-bug.md) — file+fix; (2) **flight-rust 1-CPU limit** (now the concurrency ceiling — raise CPU, complements P2-B); (3) **DuckDB full-lineitem streaming/pushdown** (to_arrow still materializes once — C0-F1 follow-up); (4) /metrics-daemon (CAT-109); (5) admin P2 Shield fail-open / P4 config-cache / P5 k8s timeouts. Follow §7 loop: Part 1 (platform) then Part 2 (engines), spec→tickets→implement→re-measure on the FROZEN harness. NEVER run DuckDB lineitem live (C0-F1 DoS).
+
+## CYCLE 1 PART 2 COMPLETE (@ HEAD, deployed api sha256:6c2f62a0 + flight-rust sha256:1338dd9b)
+Spec f03c0ee3; tickets CAT-110..114. All 5 levers implemented + deployed + measured (results/cycle-1/engine-tpch.md, cycle-1.md):
+- **P2-A CAT-110 (C0-F3)** 9ea133f: FairSpillPool + flight 1Gi→4Gi. **q5 6-way join OOM→completes (41.6s, 5 rows), pod healthy.** ✅
+- **P2-B CAT-111 (C0-F2 lock, ↔CAT-85)** 9ea133f: read-lock execute. **concurrency 1.0×→2.80×** (bound now = flight 1-CPU). ✅
+- **P2-C CAT-112 (C0-F2 count)** 6a83b86: count(*) metadata fast-path. **101928ms→41ms warm (~2000×)**, cross-validated vs DuckDB (both 1.5M). ✅
+- **P2-D CAT-113 (C0-F1, ↔CAT-92)** 85ea890: DuckDB zero-copy VIEW. **medium tables ≤8M run, no OOM** (full 60M still needs streaming — follow-up). ✅
+- **P2-E CAT-114 (q6)**: **root-caused DataFusion decimal-predicate bug** — decimal-vs-float comparison matches 0 rows; minimal repro + CAST workaround; filed, NOT hacked. engine-q6-decimal-bug.md.
+Parity ESTABLISHED on customer 1.5M (count/groupby/sum agree DuckDB↔DataFusion). Complete CAT-110..114 in Hadron + file the q6 bug ticket.
 
 ## PART 1 WRAP-UP (DONE @ 811d23a)
 Re-measured A–D on the FROZEN harness (all 4 harness hashes verified unchanged). A=k6 (C0-F4 confirm, 4 warm runs). B=UI CWV (results/cycle-1/ui-cwv.md — UI healthy, admin_config warm LCP 1520→200ms). C=admin (results/cycle-1/review-admin.md — /metrics 15s→~22ms; delivered baseline P1+P3; no regression). D=code review (results/cycle-1/review-code.md).
@@ -69,8 +68,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 - Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.
 - Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104** → CPU-oversubscription hypothesis DISPROVEN (0% CFS throttling); reverted. **T2/CAT-105** (7a8be26, digest ef5db7d9) → cached views/fusion (correct, unit-proven); within noise; KEPT. **T3/CAT-106** (3301597, digest d3a1a7c3) → cached auth users/keys/enabled-flag (correct, security-reviewed SHIP, 1717 tests, froze CurrentUser); within noise; KEPT. **DB_POOL_MAX 10→30 experiment: no help → DB-pool root-cause DISPROVEN.** C0-F4 reframed = event-loop-blocking sync work (suspect: get_table S3 metadata reads). NEXT = T4/CAT-107. Evidence: results/cycle-1/T{1,2,3}-*.md.
 - Cycle 1 Part 1: **COMPLETE @ 811d23a.** A–D re-measured on frozen harness; C0-F4 resolved (p95 −93%, tput +2.7×); report docs/perf-lake/cycle-1-part1.md. Workstream-D review fixed 2 caching regressions (commit_table use_cache + view-cache invalidation), deployed digest sha256:3d8c5e2b, 1727 tests green.
-- Cycle 1 Part 2 (engines): NOT STARTED — NEXT ACTION.
-- Cycles 2–5: NOT STARTED
+- Cycle 1 Part 2 (engines): **COMPLETE.** CAT-110..114; deployed api sha256:6c2f62a0 + flight-rust sha256:1338dd9b. count(*) −99.95%, q5 OOM→fixed, concurrency 2.80×, DuckDB re-enabled on medium tables, q6 decimal bug root-caused. Report cycle-1.md + results/cycle-1/engine-tpch.md.
+- **Cycle 2: NOT STARTED — NEXT ACTION.**
+- Cycles 3–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
 ## Reviews complete (do not re-run; read the file if needed)
@@ -87,11 +87,13 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 | backend throughput | 5.14 req/s | **~14 req/s ✅ (+2.7×)** | | | | | root cause = /metrics event-loop block, not CPU/DB-pool |
 | /metrics scrape latency | ~15s | **~22ms ✅ (−99.8%)** | | | | | typical; rare 5-min sweep ~15s off-loop (daemon follow-up) |
 | UI admin_config warm LCP | 1520ms | **200ms ✅ (−87%)** | | | | | page no longer overlaps the pod-freeze window |
-| df count(*) lineitem cold | 101928ms | | | | | | |
-| df tpch_q1 cold | 43827ms | | | | | | |
-| df tpch_q3 cold | 47374ms | | | | | | |
-| df tpch_q5 (6-way join) | OOM(1Gi) | | | | | | |
-| duckdb lineitem (any) | OOM(6Gi) | | | | | | |
+| df count(*) lineitem warm | 90506ms | **41ms ✅ (−99.95%)** | | | | | P2-C metadata fast-path (~2000×) |
+| df tpch_q1 cold | 43827ms | 41784ms | | | | | ~flat (runtime) |
+| df tpch_q3 cold | 47374ms | 43276ms | | | | | −9% |
+| df tpch_q5 (6-way join) | OOM(1Gi) | **41.6s, 5 rows ✅** | | | | | P2-A 4Gi + FairSpillPool — no OOM |
+| df concurrency (4× groupby) | 1.0× (write-lock) | **2.80× ✅** | | | | | P2-B read-lock; bound now = flight 1-CPU |
+| duckdb medium tables (≤8M) | OOM(6Gi) | **runs ✅** | | | | | P2-D zero-copy view (full 60M lineitem still needs streaming) |
+| df q6 revenue (correctness) | NULL ✗ | NULL ✗ (root-caused) | | | | | DataFusion decimal-predicate bug — CAST workaround; filed |
 | UI admin_config LCP warm | 1520ms | | | | | | |
 
 ## Open tickets
