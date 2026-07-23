@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: (pending) @ Demo 1 steps 1-2 DONE (generator running, correctness+delta captured) → step 3 (6-dim review) NEXT
+Updated: 023e63e @ Demo 1 steps 1-2 DONE (generator running, correctness+delta captured) → step 3 (6-dim review) NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
