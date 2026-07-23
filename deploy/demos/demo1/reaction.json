@@ -1,0 +1,22 @@
+{
+  "name": "Auto-Profiler-D1",
+  "description": "Demo 1: profiles each freshly-ingested demo.sensors_raw batch (spec 027664d7).",
+  "match": {
+    "streams": ["events:ingestion"],
+    "event_types": ["ingestion.completed"],
+    "subject_glob": "demo.sensors_raw.*"
+  },
+  "dispatch": {
+    "prompt_template": "A new sensor batch table {{subject.identifier}} was just ingested ({{data.rows}} rows, source {{data.source_type}}). Use the catalyst MCP tools to describe this table and report: column count, row count, and a one-line profile of the sensor data (which sites appear, and the temperature/humidity/battery ranges). Be brief. correlation {{correlation_id}}.",
+    "runtime": { "container_slug": "opencode-agent", "timeout_seconds": 300 }
+  },
+  "guardrails": {
+    "dedupe_key": "{{subject.identifier}}",
+    "dedupe_window_seconds": 86400,
+    "max_concurrency": 2,
+    "rate_limit_per_min": 6,
+    "budget_tokens": 3000000,
+    "budget_minutes": 180,
+    "dead_man": true
+  }
+}
