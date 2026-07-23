@@ -269,7 +269,9 @@ class CatalogMetricsCollector:
                 for table_name in tables:
                     try:
                         table_id = f"{namespace}.{table_name}"
-                        table = catalog.get_table(table_id)
+                        # Read-only metrics sweep -> use the cache to avoid a fresh
+                        # DB + S3 metadata read per table on every scrape (C0-F4).
+                        table = catalog.get_table(table_id, use_cache=True)
                         snapshots = list(table.snapshots())
                         total_snapshots += len(snapshots)
                     except Exception as e:

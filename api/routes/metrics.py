@@ -1,5 +1,6 @@
 """Prometheus metrics endpoint."""
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Response
@@ -42,9 +43,16 @@ def _update_catalog_metrics():
 
 @router.get("/metrics")
 async def metrics():
-    """Expose Prometheus metrics."""
-    # Update catalog metrics before generating output
-    _update_catalog_metrics()
+    """Expose Prometheus metrics.
+
+    C0-F4: catalog metric collection sweeps every table (get_table + snapshot
+    reads from S3). Running it inline on the event loop froze the WHOLE pod on the
+    Prometheus scrape cadence (~15s) — a uniform tail on every endpoint including
+    /health. Run it in a thread so the event loop (and all request handling) stays
+    free during the sweep. The collector is itself rate-limited + read-cached.
+    """
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, _update_catalog_metrics)
 
     return Response(
         content=generate_latest(),
