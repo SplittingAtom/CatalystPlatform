@@ -38,6 +38,40 @@ BATCH = int(os.getenv("REACTION_DISPATCH_BATCH", "32"))
 AUTOCLAIM_MIN_IDLE_MS = int(os.getenv("REACTION_AUTOCLAIM_IDLE_MS", "30000"))
 AUTOCLAIM_EVERY_CYCLES = 15
 
+# Leader election: only ONE compute replica runs the poll loop per tick, so the
+# 1s dispatcher cadence doesn't contend (× replicas) for the shared app_db pool
+# + threadpool with the request handlers (list_runtimes/list_workspaces) on the
+# same pods. Mirrors the reconciler's advisory-lock pattern; a DISTINCT key keeps
+# the two leaders independent. Consumer groups already make dispatch exactly-once
+# regardless of which replica polls — this only removes the redundant ×N polling.
+_DISPATCH_LOCK_KEY = int(os.getenv("REACTION_DISPATCH_ADVISORY_LOCK_KEY", "728042"))
+
+
+def _try_become_leader(conn_str: str):
+    """Try the dispatcher advisory lock on a dedicated connection. Returns the
+    open connection (holding the lock) if acquired, else None. The caller closes
+    it after the tick, which releases the lock (leadership may rotate per tick —
+    harmless: at most one replica polls at any instant)."""
+    import psycopg2
+    conn = None
+    try:
+        conn = psycopg2.connect(conn_str)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (_DISPATCH_LOCK_KEY,))
+            got = bool(cur.fetchone()[0])
+        if got:
+            return conn
+        conn.close()
+        return None
+    except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return None
+
 
 def _group_name(reaction_id) -> str:
     return f"reaction:{reaction_id}"
@@ -60,10 +94,23 @@ class ReactionDispatcher:
     async def run_forever(self) -> None:
         logger.info("Reaction dispatcher started (consumer=%s)", self._consumer)
         while not self._stop.is_set():
+            lock_conn = None
             try:
-                await self._cycle()
+                # Leader election: only the lock-holding replica polls this tick.
+                lock_conn = await asyncio.to_thread(
+                    _try_become_leader, self._reactions._connection_string)  # noqa: SLF001
+                if lock_conn is not None:
+                    await self._cycle()
+                else:
+                    logger.debug("reaction dispatch: not leader this tick, skipping")
             except Exception as e:  # never die
                 logger.warning("reaction dispatch cycle error: %s", e)
+            finally:
+                if lock_conn is not None:
+                    try:
+                        await asyncio.to_thread(lock_conn.close)
+                    except Exception:
+                        pass
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=POLL_INTERVAL_S)
             except asyncio.TimeoutError:
