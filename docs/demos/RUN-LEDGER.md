@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: <this commit> @ Cycle 0 DONE → Cycle 1 (Demo 1) NOT STARTED
+Updated: 01f6d06 @ Cycle 0 DONE → Cycle 1 (Demo 1) NOT STARTED
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
@@ -7,10 +7,10 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 Start **Demo 1 — Auto-Profiler**: build & check in a seeded single-file-ingestion generator on `demo.sensors_raw.*` + an armed Reaction (Auto-Profiler on `events:catalog`/`table.created`, subject_glob `demo.sensors_raw.*`) that spawns a headless agent to profile each new table. Arm budget + dead-man + a sane `max_concurrency` FIRST (don't defeat safety). Leave it running as a load generator. Read spec §4 Demo 1 only. Then ▸ checkpoint+clear.
 
 ## Frozen contract
-`docs/demos/contract.md` v1.0.0 @ this commit — DO NOT change mid-test. Backend (6 endpoints, k6, `scripts/bench/config.sh`) + event-path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag & gateway-429 (probe, per demo) + Console CWV (Playwright on /event-hub).
+`docs/demos/contract.md` v1.0.0 @ 01f6d06 — DO NOT change mid-test. Backend (6 endpoints, k6, `scripts/bench/config.sh`) + event-path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag & gateway-429 (probe, per demo) + Console CWV (Playwright on /event-hub).
 
 ## Baseline
-`docs/demos/baseline.md` @ this commit — idle. Raw: `docs/demos/results/baseline-idle/` (backend-summary.{txt,csv}, event-metrics.env).
+`docs/demos/baseline.md` @ 01f6d06 — idle. Raw: `docs/demos/results/baseline-idle/` (backend-summary.{txt,csv}, event-metrics.env).
 **⚠ Flagged:** backend list path p95 elevated vs perf/cycle-3 (list_runtimes 6108, list_workspaces 3454, runtime_series 2694, api_health 713) — candidate Cycle-1 review (dispatcher/reconciler loops now in compute). Capacity endpoints fine (~160). Confirm with in-cluster attribution before blaming the event path.
 
 ## How to run the harness (reproduce)
@@ -27,7 +27,7 @@ Start **Demo 1 — Auto-Profiler**: build & check in a seeded single-file-ingest
 - (none — Cycle 0 baseline only)
 
 ## Cycle log
-- Cycle 0 baseline: **DONE** @ this commit — event-metrics.sh harness, contract.md frozen, baseline.md (idle+backend).
+- Cycle 0 baseline: **DONE** @ 01f6d06 — event-metrics.sh harness, contract.md frozen, baseline.md (idle+backend).
 - Demo 1 (Auto-Profiler, demo.sensors_raw.*): NOT STARTED ← NEXT
 - Demo 2 (PII Sentinel, events:schema/column.added → masking): NOT STARTED
 - Demo 3 (Pipeline→Auto-Profiler→Cost-Watchdog cascade, demo.orders_*): NOT STARTED
