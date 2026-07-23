@@ -49,6 +49,36 @@ ENDPOINT_MODULE_MAP: dict[str, str] = {
 }
 
 
+def _auth_enabled_ttl() -> float:
+    from config.settings import get_auth_config
+
+    return get_auth_config().resolved_cache_ttl
+
+
+# Process-global cache for the auth-enabled feature flag. is_auth_enabled() runs a
+# DB query (get_flag) on EVERY request in dispatch — a per-request DB-pool hit that
+# contributes to C0-F4 saturation. FAIL-SAFE by design: only the ENABLED=True result
+# is cached, so ENABLING auth always takes effect immediately (never served a stale
+# "disabled"), while DISABLING auth is delayed by at most the TTL — the safe
+# direction (auth stays enforced longer). One key, short TTL.
+_auth_enabled_cache: KeyedTTLCache = KeyedTTLCache(_auth_enabled_ttl(), max_entries=1)
+
+
+def cached_is_auth_enabled() -> bool:
+    """is_auth_enabled() memoized when enabled (fail-safe: disabled is never cached)."""
+    if _auth_enabled_cache.get("enabled") is True:
+        return True
+    enabled = is_auth_enabled()
+    if enabled:
+        _auth_enabled_cache.set("enabled", True)
+    return enabled
+
+
+def reset_auth_enabled_cache() -> None:
+    """Clear the auth-enabled flag cache (used by tests and on explicit flag toggles)."""
+    _auth_enabled_cache.clear()
+
+
 def get_module_for_endpoint(path: str) -> Optional[str]:
     """Get the module name for a given endpoint path.
 
@@ -366,8 +396,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS":
             return await call_next(request)
 
-        # Check if auth is enabled
-        if not is_auth_enabled():
+        # Check if auth is enabled (cached; fail-safe — enabling is immediate)
+        if not cached_is_auth_enabled():
             # Auth disabled - grant full access
             request.state.user = ANONYMOUS_USER
             request.state.auth_enabled = False

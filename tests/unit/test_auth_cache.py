@@ -184,3 +184,39 @@ class TestApiKeyCache:
             assert _run(mw._validate_api_key("sk_live_bad", req)) is None
             assert _run(mw._validate_api_key("sk_live_bad", req)) is None
         assert repo.validate_api_key.call_count == 2  # negatives never cached
+
+
+class TestAuthEnabledFlagCache:
+    """The per-request auth_enabled DB check is cached fail-safe: only ENABLED is
+    cached, so enabling auth is always immediate; disabling is at most TTL-delayed."""
+
+    def test_enabled_is_memoized(self):
+        from api.middleware import auth as auth_mod
+
+        auth_mod.reset_auth_enabled_cache()
+        with patch("api.middleware.auth.is_auth_enabled", return_value=True) as m:
+            assert auth_mod.cached_is_auth_enabled() is True
+            assert auth_mod.cached_is_auth_enabled() is True
+        assert m.call_count == 1  # DB flag check skipped on the 2nd request
+
+    def test_disabled_is_never_cached(self):
+        """Fail-safe: a disabled result is re-checked every time, so ENABLING auth
+        takes effect on the very next request (never served a stale 'disabled')."""
+        from api.middleware import auth as auth_mod
+
+        auth_mod.reset_auth_enabled_cache()
+        with patch("api.middleware.auth.is_auth_enabled", return_value=False) as m:
+            assert auth_mod.cached_is_auth_enabled() is False
+            assert auth_mod.cached_is_auth_enabled() is False
+        assert m.call_count == 2  # never cached while disabled
+
+    def test_reset_forces_recheck(self):
+        from api.middleware import auth as auth_mod
+
+        auth_mod.reset_auth_enabled_cache()
+        with patch("api.middleware.auth.is_auth_enabled", return_value=True):
+            assert auth_mod.cached_is_auth_enabled() is True
+        auth_mod.reset_auth_enabled_cache()
+        with patch("api.middleware.auth.is_auth_enabled", return_value=False) as m:
+            assert auth_mod.cached_is_auth_enabled() is False  # re-checked after reset
+            assert m.call_count == 1
