@@ -1,5 +1,5 @@
 # Catalyst Perf — Run Ledger
-Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — T1/CAT-104 DONE (disproven, reverted); T2/CAT-105 DONE (correct, kept, isolated effect within noise) ▸ NEXT = T3/CAT-106 (auth cache — the big lever)
+Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — T1 reverted; T2+T3 DONE+KEPT (within noise); **DB-pool root-cause DISPROVEN** ▸ NEXT = T4/CAT-107 (get_table S3-metadata cache — now the prime suspect-FIX) + confirm event-loop-blocking diagnosis
 
 ## NEXT ACTION
 **Cycle 1 Part 1 tickets FILED + T1 INVESTIGATED.** Tickets: **CAT-104 (T1), CAT-105 (T2), CAT-106 (T3), CAT-107 (T4)** — spec_id 0a0f336b, labels perf+cycle-1+area. CAT-104 linked `related` to parked CAT-84 (thread hygiene — do NOT promote).
@@ -8,7 +8,11 @@ Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — T1/CAT-104 DONE (disproven, reve
 
 **T2/CAT-105 DONE (commit 7a8be26, image digest sha256:ef5db7d9, api+scheduler-worker pinned; completed→in_review).** Cached `_get_available_views()` + `_get_fusion_identifiers()` behind a config-driven TTL (`QUERY_METADATA_CACHE_TTL`=30s) via new `core/ttl_cache.py`; 1697 unit tests green incl 10 new. **Result: mechanism CORRECT (unit-proven: per-query views/fusion DB fetches eliminated) but isolated k6 effect WITHIN NOISE** (AFTER-T2 warm p95 14.6-16.0s vs BEFORE-T2 13.2s; tput 3.5-5.25 vs 5.2). Reason: T2 only touches the `query_sql` path, but the p95 tail is pinned by `table_get`/`data_get` (~16s) which don't call it; the dominant per-request DB consumers — **auth (every request) + get_table (every table_get/data_get)** — remain uncached. **KEPT deployed** (correct + zero regression + prerequisite; unlike T1 which was disproven+reverted). Evidence: results/cycle-1/T2-CAT-105-result.md.
 
-NEXT = **claim CAT-106 (T3): cache resolved JWT user + verified API keys** (api/middleware/auth.py) behind a short TTL. This is the HIGHEST-FREQUENCY DB consumer (runs on EVERY request in the mix) → expected to be the real lever. **AUTHZ CORRECTNESS NON-NEGOTIABLE**: never cache negative-as-positive; a revoked key must stop working within TTL (regression test). Reuse `core/ttl_cache.py` (keyed cache — may need a per-key variant). Then T4 (CAT-107, get_table cache), then measure **T2+T3+T4 cumulatively** (the pool-saturation fix needs all major per-request DB fetches gone). Clear between tickets.
+**T3/CAT-106 DONE+KEPT (commits d6ff03c→65cf84a→3301597, deployed digest sha256:d3a1a7c3; completed→in_review).** Cached positive auth resolutions (JWT users + verified API keys, keyed by sha256(secret)) + the every-request `is_auth_enabled` flag (fail-safe: only enabled cached). New `KeyedTTLCache`; froze `CurrentUser`. **Independent security review verdict = SHIP** (expired JWT never served from cache; negatives never cached; no collision; bounded; secrets hashed; no bypass-path leak). 1717 unit tests green; auth enforcement verified live (invalid/none→401). **Result: within noise (p95 ~15-18s).**
+
+🔴 **MAJOR FINDING — C0-F4 is NOT DB-connection-pool-bound. Both prior root-cause hypotheses are now FALSIFIED:** CPU oversubscription (T1: 0% CFS throttling) AND DB-pool saturation (T2/T3 caching away DB queries didn't help; **raising DB_POOL_MAX 10→30 gave NO improvement** — decisive supply-side test, reverted). The uniform ~15s ceiling hits even `/health` (readiness flaps) → the whole event-loop/sync-threadpool freezes periodically = **event-loop-blocking synchronous work** on the hot path. Evidence: `list_namespaces` is a SYNC handler hitting pyiceberg; `get_table()` does a synchronous pyiceberg `load_table` → **S3 `metadata.json` read from MinIO** per referenced table. That blocking S3/pyiceberg call fits the signature and is immune to DB caching/pool size. Evidence: results/cycle-1/T3-CAT-106-result.md.
+
+NEXT = **claim CAT-107 (T4): cache `get_table` bucket-resolution + Iceberg table metadata** (core/catalog.py:696,339). REFRAMED: T4 is now the prime suspect-FIX — not for DB-pool reasons but because it removes the repeated **synchronous S3 metadata.json reads** that likely block the event loop. FIRST confirm the diagnosis: check which catalog/table/data handlers run blocking DB/S3 work in the event loop vs `run_in_executor` (tables.py uses executors; namespaces.py `list_namespaces` is sync def; get_table path may block). Then cache get_table (TTL + invalidation on write/commit), redeploy, measure. If T4 collapses the tail → C0-F4 root cause confirmed = blocking S3 metadata reads. Clear between tickets.
 Deploy runbook (VALIDATED this session): rsync to compute1:~/catalyst-src (exclude node_modules/.git/.next/__pycache__/.env/.venv/apps/deploy/docs/demos) → `sudo docker build --build-arg GIT_SHA=<sha> -t localhost:30500/catalyst/api:latest -f Dockerfile .` → `sudo docker push` (capture `latest: digest: sha256:…`) → `sudo kubectl set image deployment/api api=localhost:30500/catalyst/api@sha256:<digest> -n catalyst` AND same for `deployment/scheduler-worker worker=…` → `rollout status`. NOTE: first k6 run after a rollout is a COLD-START transient (30s timeouts, high errors) — always warm the pod + discard the first run; measure 2+ warm runs (cluster is noisy).
 Part 2 (engines, spec later at §7 step 5): DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85), df metadata-count, flight mem+spill (≈CAT-87), q6 NULL correctness. LINK parked CAT-8x, never promote. Also candidate: raise `DB_POOL_MAX` (supply-side complement to T2-T4 demand-side caching).
 GUARDRAIL: baseline before change; re-measure on FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time; **cluster is NOISY — replicate/interleave, don't trust a single k6 run** (T1 lesson). NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1). Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`.
@@ -45,7 +49,7 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Cycle log
 - Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.
-- Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104** → C0-F4 hypothesis (CPU oversubscription) DISPROVEN by CFS-throttling metric (0% during the p95=14.39s baseline run); reverted. Real root cause = **DB pool saturation (DB_POOL_MAX=10)**. **T2/CAT-105** (commit 7a8be26, deployed digest sha256:ef5db7d9) → cached views/fusion per-query DB fetches (correct, unit-proven, 1697 tests green); isolated k6 within noise (auth+get_table dominate); KEPT. NEXT = T3/CAT-106 (auth cache — every request). Evidence: results/cycle-1/T1-CAT-104-result.md, T2-CAT-105-result.md.
+- Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104** → CPU-oversubscription hypothesis DISPROVEN (0% CFS throttling); reverted. **T2/CAT-105** (7a8be26, digest ef5db7d9) → cached views/fusion (correct, unit-proven); within noise; KEPT. **T3/CAT-106** (3301597, digest d3a1a7c3) → cached auth users/keys/enabled-flag (correct, security-reviewed SHIP, 1717 tests, froze CurrentUser); within noise; KEPT. **DB_POOL_MAX 10→30 experiment: no help → DB-pool root-cause DISPROVEN.** C0-F4 reframed = event-loop-blocking sync work (suspect: get_table S3 metadata reads). NEXT = T4/CAT-107. Evidence: results/cycle-1/T{1,2,3}-*.md.
 - Cycles 2–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
@@ -58,9 +62,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Delta table (vs frozen baseline @ e92f766)
 | metric | baseline | c1 | c2 | c3 | c4 | c5 | verdict |
-| backend p95 latency (15VU) | 13.57s | T1 reverted; T2=~14.6-16s (within noise, KEPT) | | | | | T1 disproven; T2 correct but needs T3/T4 |
+| backend p95 latency (15VU) | 13.57s | T1 reverted; T2+T3=~15-18s (within noise, KEPT); pool 10→30 no help | | | | | C0-F4 NOT CPU & NOT DB-pool (both disproven); = event-loop-blocking sync work |
 | backend p50 latency (15VU) | 267ms | ~230-540ms (noisy) | | | | | |
-| backend throughput | 5.14 req/s | T2=~5.2 (flat, within noise) | | | | | root cause=DB pool sat (10 conns); auth(T3)+get_table(T4) dominate |
+| backend throughput | 5.14 req/s | T2+T3=~3-4 (flat/noisy) | | | | | reframed: blocking S3 metadata reads (get_table) suspected → T4 |
 | df count(*) lineitem cold | 101928ms | | | | | | |
 | df tpch_q1 cold | 43827ms | | | | | | |
 | df tpch_q3 cold | 47374ms | | | | | | |
@@ -71,8 +75,8 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 ## Open tickets
 - **CAT-104 (T1)** right-size DuckDB threads — DONE→in_review (hypothesis disproven, reverted). Linked related→CAT-84 (parked hygiene).
 - **CAT-105 (T2)** cache `_get_available_views()` — DONE→in_review (correct, kept; isolated effect within noise). commit 7a8be26, digest sha256:ef5db7d9.
-- **CAT-106 (T3)** cache auth (JWT user + verified keys) — ready to claim (NEXT). authz correctness non-negotiable. Highest-frequency DB consumer → the real lever.
-- **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — backlog.
+- **CAT-106 (T3)** cache auth (JWT user + verified keys + enabled-flag) — DONE→in_review (correct, security-reviewed SHIP, kept; within noise). commits d6ff03c/65cf84a/3301597, digest sha256:d3a1a7c3.
+- **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — ready to claim (NEXT). REFRAMED as the prime C0-F4 suspect-FIX (removes blocking S3 metadata.json reads).
 - (Parked, LINK-only, never promote: CAT-81, CAT-82..93 incl CAT-84/85/87/92.)
 
 ## Decisions taken unattended
