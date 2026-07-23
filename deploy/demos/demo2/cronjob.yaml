@@ -1,0 +1,54 @@
+# Demo 2 — PII Sentinel generator (spec 027664d7).
+# Every 10 min it adds a uniquely-named PII-looking column (ssn_<epoch>) to
+# demo.pii_raw.customers, firing `column.added` on events:schema. The armed
+# "PII-Sentinel-D2" Reaction wakes a headless agent that detects the PII and
+# applies a masking policy — writing to its OWN namespace (demo.pii_sentinel)
+# and attempting the platform Shield policy.
+#
+# Runs ON THE PLATFORM (survives context clears). apply.sh creates the
+# secret demo2-generator-key (a Data-Engineer+shield SA key) — NOT in git.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: demo2-pii-generator
+  namespace: catalyst
+  labels: { app.kubernetes.io/part-of: catalyst-demos, catalyst.io/demo: "2" }
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels: { app.kubernetes.io/part-of: catalyst-demos, catalyst.io/demo: "2" }
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: generator
+              image: curlimages/curl:8.11.0
+              env:
+                - name: API_URL
+                  value: "http://api:8000"
+                - name: API_KEY
+                  valueFrom:
+                    secretKeyRef: { name: demo2-generator-key, key: API_KEY }
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  TS=$(date +%s)
+                  COL="ssn_${TS}"
+                  # 1. Ensure the owned PII table exists (idempotent: 400 if present — ignore).
+                  curl -s -X POST "$API_URL/tables" -H "X-API-Key: $API_KEY" \
+                    -H 'Content-Type: application/json' \
+                    -d '{"catalog":{"name":"demo"},"namespace":{"name":"pii_raw","quality":"bronze"},"table":{"name":"customers","fields":[{"name":"customer_id","data_type":"long"},{"name":"full_name","data_type":"string"}]}}' || true
+                  # 2. Add a fresh PII-looking column -> fires column.added on events:schema.
+                  echo "demo2: adding demo.pii_raw.customers.${COL}"
+                  curl -sf -X POST "$API_URL/tables/demo.pii_raw/customers/schema/columns" \
+                    -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
+                    -d "{\"name\":\"${COL}\",\"data_type\":\"string\",\"doc\":\"synthetic PII (ssn) for the PII Sentinel demo\"}"
+                  echo "demo2: done ${COL}"
