@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: (pending) @ Demo 1 COMPLETE (3 improvements landed) → Demo 2 PII Sentinel build NEXT
+Updated: de58854 @ Demo 1 COMPLETE (3 improvements landed) → Demo 2 PII Sentinel build NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
