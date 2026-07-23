@@ -575,7 +575,7 @@ async fn execute_sql(
 
     // Execute the query
     let batches = {
-        let mut executor = state.executor.write().await;
+        let executor = state.executor.read().await;
         let (raw_batches, masking_directives) = executor
             .execute_sql_with_token(sql, token.as_deref())
             .await
@@ -672,7 +672,7 @@ async fn explain_sql(
 
     // Execute the EXPLAIN query (masking not applicable to EXPLAIN output)
     let batches = {
-        let mut executor = state.executor.write().await;
+        let executor = state.executor.read().await;
         let (batches, _masking_directives) = executor
             .execute_sql_with_token(&explain_sql, token.as_deref())
             .await

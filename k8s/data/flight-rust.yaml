@@ -79,12 +79,16 @@ spec:
               value: "https://catalyst.atom.splittingatom.io"
             - name: RUST_LOG
               value: "info,catalyst_flight_rust=debug"
+            # DataFusion memory-pool budget (C0-F3). Sized below the 4Gi limit so
+            # heavy joins spill/back-pressure instead of OOM-killing the pod.
+            - name: DATAFUSION_MEMORY_POOL_MB
+              value: "3072"
           resources:
             requests:
-              memory: 256Mi
+              memory: 1Gi
               cpu: 250m
             limits:
-              memory: 1Gi
+              memory: 4Gi
               cpu: "1"
           readinessProbe:
             httpGet:

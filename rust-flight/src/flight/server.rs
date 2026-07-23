@@ -301,7 +301,7 @@ impl FlightService for FlightServiceImpl {
 
         // Execute the query and stream results
         let stream = async_stream::try_stream! {
-            let mut executor_guard = executor.write().await;
+            let executor_guard = executor.read().await;
 
             // Execute the query (pass token for catalog API authentication)
             let (batches, masking_directives) = executor_guard
