@@ -2,16 +2,15 @@
 Updated: e92f766 @ Cycle 0 DONE (baseline measured + frozen) ▸ NEXT = Cycle 1 spec
 
 ## NEXT ACTION
-**Cycle 0 is DONE.** ▸ checkpoint boundary — safe to /clear after committing this. Begin **Cycle 1, Part 1, step 1 (§7): SPEC the targets.**
-Write `docs/perf-lake/cycle-1-spec.md` (problem, measured baseline number, proposed change, expected delta, objective acceptance criteria, risks, out-of-scope) for the top Cycle-1 levers from `results/cycle-0/bottlenecks.md` §"Cycle-1 target ranking". Then `POST $BASE/specs` (author `Catalyst Perf Agent`) → transition to `review`. Then ▸ /clear and continue to step 2 (file tickets).
-Cycle-1 candidate levers (pick a coherent Part-1 backend/admin subset; leave engine levers for Part 2):
-  1. Cache Iceberg Table metadata in `get_table()` (attacks C0-F4; high/low)
-  2. Cache resolved CurrentUser + verified API keys, short TTL (C0-F4; high/med)
-  3. Push filter/limit/projection into Iceberg scans for /data, count, stats (high/low-med)
-  4. Right-size api workers vs DUCKDB_MEMORY_LIMIT vs pool; raise flight-rust mem+spill (C0-F1/F3; high/low-med)
-  8. Make /metrics cheap + authenticated; background catalog walk (may relieve C0-F4; high/med)
-Part 2 (data/engines): DuckDB double-copy (C0-F1, ≈CAT-92), per-request SessionContext (C0-F2, ≈CAT-85), df metadata-count fast-path, flight mem/spill (C0-F3, ≈CAT-87), q6 correctness. LINK parked CAT-8x, never promote.
-GUARDRAIL: baseline before change; re-measure on the FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1); treat it as fixed baseline until the double-copy fix lands. Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`.
+**Cycle 1 Part 1 SPEC DONE.** Spec: `docs/perf-lake/cycle-1-spec.md`; Hadron spec `0a0f336b-e134-4455-8a65-146664c476f8` (status=review, author "Catalyst Perf Agent"). ▸ checkpoint boundary.
+NEXT = **Cycle 1 Part 1, step 2 (§7): FILE TICKETS** — one per T1-T4 in cycle-1-spec.md, labels `perf`+`cycle-1`+area(`platform`/`backend`/`admin`), `spec_id=0a0f336b-...`, each carrying its target metric + baseline number, ordered T1→T4 in description. `POST /tickets` needs {title*, description*, ticket_type, priority, spec_id, acceptance_criteria:[{id,description}], effort, labels} + Idempotency-Key. SEARCH first (`GET $BASE/tickets/search?q=`). Promote each to `ready` (transition) → claim T1 → implement (§7 step 3, TDD) → complete w/ evidence → re-measure on FROZEN harness. Clear between substantial tickets.
+Ordered tickets:
+  T1 [do first, config-only] Right-size DUCKDB_THREADS + QUERY_THREAD_POOL_SIZE vs 2-CPU pod limit (k8s/system/api.yaml). Target: backend p95 13.57s→<5s. Highest-confidence C0-F4 fix (DUCKDB_THREADS=0 auto-detects node cores → oversubscription).
+  T2 Cache _get_available_views() per-request DB fetch (core/query.py:424,677), short TTL.
+  T3 Cache resolved JWT user + verified API keys short-TTL (api/middleware/auth.py). AUTHZ CORRECTNESS NON-NEGOTIABLE.
+  T4 Cache bucket resolution + Iceberg table metadata in get_table (core/catalog.py:696,339), TTL+invalidation.
+Part 2 (engines, spec later at §7 step 5): DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85), df metadata-count, flight mem+spill (≈CAT-87), q6 NULL correctness. LINK parked CAT-8x, never promote.
+GUARDRAIL: baseline before change; re-measure on FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1). Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`. Deploy = rebuild+digest-pin (api digest-pinned; see [[k8s-api-image-digest-pinned]]).
 
 ## Frozen contract
 docs/perf-lake/contract.md @ e92f766 — FROZEN. Harness sha256:16 — config.sh 5f8a0230, tpch.json 76d4085e, engine_suite.py 66f06a9b, k6-backend.js 23ea8ff3, ui_cwv.mjs 9d6c0fb1. Params: engine warm=1/timeout=240; k6 15VU/60s; CWV settle 4500ms. DO NOT change mid-run.
