@@ -1,10 +1,13 @@
 # Demos & Soak — Run Ledger
-Updated: 16ca488 @ Demo 1 #1 leader-gate DONE + p95 RESOLVED (client artifact) → land #3+#7 then Demo 2
+Updated: (pending) @ Demo 1 COMPLETE (3 improvements landed) → Demo 2 PII Sentinel build NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## NEXT ACTION
-**Demo 1 step 4 cont'd — land the two quick keep-best fixes, then Demo 1 DONE → start Demo 2.** Claim + implement **417b46c6** (consumer-group leak: call `destroy_consumer_group` for each matched stream in `services/compute/reactions.py` disarm+delete) and **d7fdbd83** (model-pin: thread a model override from `reaction.dispatch.runtime.model` → provisioner env → `agent-run.sh --model`, and set a cheap tier on Auto-Profiler-D1). Both S-effort; verify functionally (group gone after disarm; agent uses the pinned model) — no heavy re-measure needed (reliability/cost, not perf). One image build+deploy covers both. Then Demo 1 is complete → begin **Demo 2 (PII Sentinel)**: generator that adds a PII-looking column (fires `events:schema`/`column.added`) + a Reaction whose agent applies a MASKING policy in the demo namespace (lake-acting, writes only its own namespace). Read spec §4 Demo 2. Demo 1 generator STAYS RUNNING. ▸ checkpoint+clear between substantial tickets.
+**Start Demo 2 — PII Sentinel.** (Demo 1 COMPLETE — generator+reaction still soaking; #1 leader-gate + #2 budget-cache + #3 group-leak all landed @ c248e12/c403dc5; remaining #4/#5/#6/#7 are backlog MED.) Build a checked-in generator (like deploy/demos/demo1/) that periodically produces a `demo.pii_raw.*` table with a PII-looking column, firing an `events:schema`/`column.added` (or equivalent schema) event, + an armed Reaction "PII-Sentinel-D2" whose headless agent APPLIES A MASKING POLICY on that column IN THE DEMO NAMESPACE (lake-acting, writes only its own namespace — not a shared-lake mutation). Arm guardrails (dedupe, max_concurrency, budget, dead_man) FIRST. A Demo-2 design brief (trigger event + masking API + generator curls + Shield caveats) is being produced by a subagent — incorporate it. Then verify success criteria (schema event fires; exactly one agent per event; agent applies the policy to its OWN table, refuses shared mutation), capture demo1+2 delta, review, tickets, keep-best. Demo 1 generator STAYS RUNNING (cumulative load). ▸ checkpoint+clear at each boundary.
+
+### (DONE) Demo 1 — all steps + 3 improvements landed
+- #1 leader-gate (f11d7171 @ c403dc5) — p95 elevation RESOLVED = single-laptop client artifact (compute ~40ms in-cluster). #2 budget TTL-cache (2d54b618 @ c248e12). #3 group-leak destroy-on-disarm/delete (417b46c6 @ c248e12, verified live arm→1/disarm→0). Correctness soak: N batches→N agents 1:1 dedupe, correct profiles, read-only, dead-man untripped. See docs/demos/demo1.md. Claim + implement **417b46c6** (consumer-group leak: call `destroy_consumer_group` for each matched stream in `services/compute/reactions.py` disarm+delete) and **d7fdbd83** (model-pin: thread a model override from `reaction.dispatch.runtime.model` → provisioner env → `agent-run.sh --model`, and set a cheap tier on Auto-Profiler-D1). Both S-effort; verify functionally (group gone after disarm; agent uses the pinned model) — no heavy re-measure needed (reliability/cost, not perf). One image build+deploy covers both. Then Demo 1 is complete → begin **Demo 2 (PII Sentinel)**: generator that adds a PII-looking column (fires `events:schema`/`column.added`) + a Reaction whose agent applies a MASKING policy in the demo namespace (lake-acting, writes only its own namespace). Read spec §4 Demo 2. Demo 1 generator STAYS RUNNING. ▸ checkpoint+clear between substantial tickets.
 
 ### (DONE this step) #1 leader-gate + p95 RESOLVED
 Landed `perf(reactions): leader-gate the dispatcher` (SHA c403dc5, ticket f11d7171 COMPLETE, deployed img digest b28124). In-cluster attribution RESOLVED the Cycle-0 p95 flag: compute serves /runtimes in ~40ms in-cluster vs 6.1-6.8s laptop→BFF = single-laptop CLIENT/EDGE ARTIFACT, not backend. Kept as efficiency fix (3×→1× polling; api_health −251ms, runtime_series −893ms; list flat within client variance; dispatch stays exactly-once). See docs/demos/demo1.md §Step 4 + results/demo1-leadergate/.
@@ -36,8 +39,8 @@ Landed `perf(reactions): leader-gate the dispatcher` (SHA c403dc5, ticket f11d71
 
 ## Cycle log
 - Cycle 0 baseline: **DONE** @ 01f6d06 — event-metrics.sh harness, contract.md frozen, baseline.md (idle+backend).
-- Demo 1 (Auto-Profiler, demo.sensors_raw.*): **steps 1-2 DONE** — generator+reaction running; correctness 3/3 PASS (3 batches→3 agents 1:1 dedupe, correct profiles, read-only, dead-man untripped); delta captured (docs/demos/demo1.md): backend p95 flat vs baseline (no regression), cluster +0.6pp cpu/+1.1pp mem, drain lag 0, dispatch ~1.04s. steps 1-3 DONE (step 3 review → 7 WS tickets filed, #1 f11d7171 promoted). step 4 (implement keep-best) = NEXT.
-- Demo 2 (PII Sentinel, events:schema/column.added → masking): NOT STARTED
+- Demo 1 (Auto-Profiler, demo.sensors_raw.*): **COMPLETE** — generator+reaction soaking; correctness PASS (N batches→N agents 1:1 dedupe, correct profiles, read-only); 3 improvements landed (leader-gate/budget-cache/group-leak); p95 elevation resolved=client artifact. docs/demos/demo1.md.
+- Demo 2 (PII Sentinel, events:schema/column.added → masking): **IN PROGRESS** (design brief being produced; build next).
 - Demo 3 (Pipeline→Auto-Profiler→Cost-Watchdog cascade, demo.orders_*): NOT STARTED
 - Final soak report: NOT STARTED
 
@@ -58,8 +61,8 @@ Landed `perf(reactions): leader-gate the dispatcher` (SHA c403dc5, ticket f11d71
 
 ## Open tickets (Hadron WS, spec 027664d7) — Demo 1 review (ticket_type=feature; only `feature` is valid)
 - ~~f11d7171 Dispatcher leader-gate~~ **DONE** @ c403dc5 (deployed; p95 elevation resolved = client artifact). Next: 417b46c6 (group-leak) + d7fdbd83 (model-pin) READY.
-- 2d54b618 Guardrails: budget check scans 5000 gateway events/event — HIGH — backlog
-- 417b46c6 Reliability: consumer groups leak on disarm/delete — MED (S) — backlog
+- ~~2d54b618 budget TTL-cache~~ DONE @ c248e12
+- ~~417b46c6 group-leak destroy~~ DONE @ c248e12 (verified)
 - ee5e9e2f Reliability: spawn failures retry forever (no DLQ) — MED — backlog
 - de3fc11c Correctness: transient rate/concurrency skips drop event — MED (S) — backlog
 - dc06637d Correctness: crash in dedupe→spawn window strands batch 24h — MED (S) — backlog
