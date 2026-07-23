@@ -1158,9 +1158,11 @@ class IcebergRestAdapter:
         namespace_name = ".".join(namespace)
         table_identifier = f"{namespace_name}.{table_name}"
 
-        # Load the table via tier-aware catalog (read-only -> cacheable)
+        # Load the table FRESH (use_cache=False): this is a write/commit path and
+        # committing against a stale point-in-time cached table is unsafe — see the
+        # get_table() contract. The read cache is only for read-only load paths.
         try:
-            iceberg_table = self.catalog.get_table(table_identifier, use_cache=True)
+            iceberg_table = self.catalog.get_table(table_identifier, use_cache=False)
         except NoSuchTableError as e:
             raise ValueError(f"Table not found: {table_identifier}") from e
         except Exception as e:
