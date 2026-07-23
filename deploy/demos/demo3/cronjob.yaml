@@ -1,0 +1,57 @@
+# Demo 3 — Event-Driven Cascade: the "Pipeline Trigger" generator (spec 027664d7).
+# Every 10 min it creates demo.orders_raw.batch_<epoch> and ingests a seeded
+# orders file -> fires ingestion.completed on events:ingestion. That single event
+# kicks off a multi-hop cascade (Auto-Profiler(orders) -> Cost-Watchdog -> …),
+# all under ONE correlation_id, reconstructable from catalyst.system.events.
+#
+# Depends (apply.sh, NOT git): secret demo3-generator-key, configmap demo3-orders-seed.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: demo3-orders-generator
+  namespace: catalyst
+  labels: { app.kubernetes.io/part-of: catalyst-demos, catalyst.io/demo: "3" }
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels: { app.kubernetes.io/part-of: catalyst-demos, catalyst.io/demo: "3" }
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: generator
+              image: curlimages/curl:8.11.0
+              env:
+                - name: API_URL
+                  value: "http://api:8000"
+                - name: API_KEY
+                  valueFrom:
+                    secretKeyRef: { name: demo3-generator-key, key: API_KEY }
+              volumeMounts:
+                - name: seed
+                  mountPath: /seed
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  TS=$(date +%s)
+                  TBL="batch_${TS}"
+                  curl -s -X POST "$API_URL/tables" -H "X-API-Key: $API_KEY" \
+                    -H 'Content-Type: application/json' \
+                    -d "{\"catalog\":{\"name\":\"demo\"},\"namespace\":{\"name\":\"orders_raw\",\"quality\":\"bronze\"},\"table\":{\"name\":\"${TBL}\",\"fields\":[{\"name\":\"order_id\",\"data_type\":\"string\"},{\"name\":\"customer_id\",\"data_type\":\"string\"},{\"name\":\"amount_usd\",\"data_type\":\"double\"},{\"name\":\"region\",\"data_type\":\"string\"},{\"name\":\"item_count\",\"data_type\":\"long\"},{\"name\":\"status\",\"data_type\":\"string\"}]}}"
+                  echo "demo3: ingesting orders into ${TBL}"
+                  curl -sf -X POST "$API_URL/ingest/demo.orders_raw/${TBL}/json" \
+                    -H "X-API-Key: $API_KEY" -F "file=@/seed/orders.ndjson;type=application/json"
+                  echo "demo3: pipeline trigger fired for ${TBL}"
+          volumes:
+            - name: seed
+              configMap:
+                name: demo3-orders-seed
+                items: [{ key: orders-seed.ndjson, path: orders.ndjson }]
