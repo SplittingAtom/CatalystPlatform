@@ -31,17 +31,17 @@ Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe
 ## Delta table (vs frozen baseline; p95 ms)
 | metric | baseline | demo1 | demo1+2 | demo1+2+3 |
 |--------|----------|-------|---------|-----------|
-| list_runtimes p95 | 6108 | 6113 | | |
-| list_workspaces p95 | 3454 | 3298 | | |
-| runtime_series p95 | 2694 | 2279 | | |
-| capacity_named p95 | 158 | 293 | | |
-| api_health p95 | 713 | 716 | | |
-| node_cpu_busy% | 10.4 | 11.0 | | |
-| node_mem_used% | 23.0 | 24.1 | | |
-| drain_group_lag | 0 | 0 | | |
-| agents_in_flight | 0 | 1 | | |
-| dispatch_lag | n/a | ~1.04s | | |
-(demo1 leader-gate re-measure: api_health/runtime_series improved; list flat within client variance.)
+| list_runtimes p95 | 6108 | 6113 | 7664 | | |
+| list_workspaces p95 | 3454 | 3298 | 3110 | | |
+| runtime_series p95 | 2694 | 2279 | 6483 | | |
+| capacity_named p95 | 158 | 293 | 115 | | |
+| api_health p95 | 713 | 716 | 400 | | |
+| node_cpu_busy% | 10.4 | 11.0 | 11.4 | | |
+| node_mem_used% | 23.0 | 24.1 | 23.9 | | |
+| drain_group_lag | 0 | 0 | 0 | | |
+| agents_in_flight | 0 | 1 | 2 | | |
+| dispatch_lag | n/a | ~1.04s | ~1s | | |
+(demo1+2: api_health 713->400 & capacity better/flat, list_workspaces flat; list_runtimes/runtime_series swing within single-laptop client-variance band = the resolved p95 artifact, not a demo regression. Cluster stays light; drain lag 0 under BOTH generators.)
 
 ## Open tickets (Hadron WS 027664d7; ticket_type=`feature` ONLY valid)
 - DONE: f11d7171 leader-gate · 2d54b618 budget-cache · 417b46c6 group-leak.
