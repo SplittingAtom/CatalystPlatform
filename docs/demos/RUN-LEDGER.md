@@ -1,10 +1,10 @@
 # Demos & Soak — Run Ledger
-Updated: b9dcb51 @ Demo 1 step 1 DONE (generator + armed reaction running) → step 2 (soak & measure) NEXT
+Updated: (pending) @ Demo 1 steps 1-2 DONE (generator running, correctness+delta captured) → step 3 (6-dim review) NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## NEXT ACTION
-**Demo 1 step 2 — soak & verify + measure delta.** Let the generator run a few `*/10` ticks. Verify success criteria: each tick fires `ingestion.completed`; Auto-Profiler-D1 spawns exactly ONE agent per new batch table (dedupe by subject holds — no dup spawns); the agent writes only its own namespace (refuses shared-lake mutation); agents complete before the next tick (concurrency ≤2). Then capture the **demo1** delta on the FROZEN contract: `./scripts/bench/event-metrics.sh demo1` + backend (`run-backend.sh demo1`, bg) + a dispatch-lag probe (event XADD id → compute.runtime.spawned). Record to `docs/demos/demo1.md`, fill the delta table demo1 column. Then ▸ checkpoint+clear → Demo 1 step 3 (6-dim review).
+**Demo 1 step 3 — 6-dimension review** (correctness, reliability, perf/scale, guardrails/security, cost, design/DX). Delegate the code/design review to a subagent (return a short ranked verdict; keep its transcript OUT of context). Produce a RANKED improvement list. Then step 4: file WS tickets (spec 027664d7, labels demos+demo1, linked), promote+implement the high-value ones keep-best (one lever at a time), re-measure on the frozen contract, revert regressions. Candidate items already seen: (a) backend list-path p95 baseline elevation (list_runtimes 6108) — attribute (dispatcher/reconciler poll? client tail?) with in-cluster healthz-vs-list; (b) dispatch_lag ~1s poll-floor tunable; (c) no default fleet quota / no compute alerting (known residual risks). Demo 1 GENERATOR STAYS RUNNING throughout. ▸ checkpoint+clear between substantial tickets.
 
 ## Frozen contract
 `docs/demos/contract.md` v1.0.0 @ 01f6d06 — DO NOT change mid-test. Backend (6 endpoints, k6, `scripts/bench/config.sh`) + event-path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag & gateway-429 (probe, per demo) + Console CWV (Playwright on /event-hub).
@@ -30,7 +30,7 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
 ## Cycle log
 - Cycle 0 baseline: **DONE** @ 01f6d06 — event-metrics.sh harness, contract.md frozen, baseline.md (idle+backend).
-- Demo 1 (Auto-Profiler, demo.sensors_raw.*): **step 1 (build & start) DONE** ← generator + armed reaction running. step 2 (soak & measure) = NEXT. Artifacts: `deploy/demos/demo1/` (cronjob.yaml, reaction.json, sensors-seed.ndjson, apply.sh, README).
+- Demo 1 (Auto-Profiler, demo.sensors_raw.*): **steps 1-2 DONE** — generator+reaction running; correctness 3/3 PASS (3 batches→3 agents 1:1 dedupe, correct profiles, read-only, dead-man untripped); delta captured (docs/demos/demo1.md): backend p95 flat vs baseline (no regression), cluster +0.6pp cpu/+1.1pp mem, drain lag 0, dispatch ~1.04s. step 3 (review) = NEXT.
 - Demo 2 (PII Sentinel, events:schema/column.added → masking): NOT STARTED
 - Demo 3 (Pipeline→Auto-Profiler→Cost-Watchdog cascade, demo.orders_*): NOT STARTED
 - Final soak report: NOT STARTED
@@ -38,16 +38,17 @@ Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 ## Delta table (vs frozen baseline; p95 ms)
 | metric | baseline | demo1 | demo1+2 | demo1+2+3 |
 |--------|----------|-------|---------|-----------|
-| list_runtimes p95 | 6108 | | | |
-| list_workspaces p95 | 3454 | | | |
-| runtime_series p95 | 2694 | | | |
-| capacity_native p95 | 170 | | | |
-| api_health p95 | 713 | | | |
-| node_cpu_busy% | 10.4 | | | |
-| node_mem_used% | 23.0 | | | |
-| drain_group_lag | 0 | | | |
-| agents_in_flight | 0 | | | |
-| dispatch_lag (probe) | n/a (no armed rx) | | | |
+| list_runtimes p95 | 6108 | 6113 | | |
+| list_workspaces p95 | 3454 | 3298 | | |
+| runtime_series p95 | 2694 | 2279 | | |
+| capacity_native p95 | 170 | 207 | | |
+| capacity_named p95 | 158 | 293 | | |
+| api_health p95 | 713 | 716 | | |
+| node_cpu_busy% | 10.4 | 11.0 | | |
+| node_mem_used% | 23.0 | 24.1 | | |
+| drain_group_lag | 0 | 0 | | |
+| agents_in_flight | 0 | 1 | | |
+| dispatch_lag (probe) | n/a | ~1.04s | | |
 
 ## Open tickets (Hadron WS, spec 027664d7)
 - (none filed yet; the backend-p95 baseline observation is a candidate — file during Demo-1 review with attribution evidence, not before.)
