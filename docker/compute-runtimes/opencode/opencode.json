@@ -3,6 +3,12 @@
   "model": "catalyst/catalyst/code",
   "small_model": "catalyst/catalyst/fast",
   "default_agent": "build",
+  "_comment_permission": "Headless Agent Runtimes run non-interactively (no human to approve tool use). Auto-allow tools so lake-ACTING agents (curl/ingest/policy) work; the agent stays sandboxed by its own namespace, the agent-tier gateway key, read-only query_sql (MCP), and the AGENTS.md refuse-shared-mutation rule.",
+  "permission": {
+    "edit": "allow",
+    "bash": "allow",
+    "webfetch": "allow"
+  },
   "provider": {
     "catalyst": {
       "npm": "@ai-sdk/openai-compatible",
