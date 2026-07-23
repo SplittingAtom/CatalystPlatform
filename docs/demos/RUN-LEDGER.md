@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: (pending) @ Demo 1 #1 leader-gate DONE + p95 RESOLVED (client artifact) → land #3+#7 then Demo 2
+Updated: 16ca488 @ Demo 1 #1 leader-gate DONE + p95 RESOLVED (client artifact) → land #3+#7 then Demo 2
 Branch: `demos/soak` (off `feat/agent-runtime-headless` — the deployed event-driven platform)
 Spec: WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28` · System under test: `0caa3c5e`
 
