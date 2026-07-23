@@ -1,6 +1,15 @@
 # Catalyst Perf — Run Ledger
 Updated: perf/lake-cycle-0 @ 811d23a — ✅ **CYCLE 1 PART 1 COMPLETE**. C0-F4 RESOLVED (p95 13.57s→~1.0s, tput 5.14→~14 req/s). A–D re-measured on frozen harness; report in docs/perf-lake/cycle-1-part1.md. Workstream-D review found + FIXED 2 regressions (commit 811d23a, deployed digest sha256:3d8c5e2b). ▸ NEXT = **Cycle 1 Part 2 (data & engines)**.
 
+## PART 2 IN PROGRESS (@ 6a83b86)
+Spec f03c0ee3 (review) + tickets CAT-110..114 filed (docs/perf-lake/cycle-1-part2-spec.md). Code for A/B/C/D DONE + committed; api (P2-D) deployed; flight-rust (A+B+C) rebuilding.
+- **P2-A CAT-110 (C0-F3)** commit 9ea133f: DataFusion FairSpillPool (DATAFUSION_MEMORY_POOL_MB=3072) + flight-rust mem 1Gi→4Gi. cargo-check clean.
+- **P2-B CAT-111 (C0-F2 lock)** commit 9ea133f: registered_tables→Mutex<HashSet>, execute path &self, callers read-lock (admin invalidate keeps write). Note: flight CPU still =1 → concurrency win bounded by CPU for CPU-bound queries.
+- **P2-C CAT-112 (C0-F2 count)** commit 6a83b86: count(*) metadata fast-path via Iceberg total-records summary; parse_metadata_count + 4 unit tests green.
+- **P2-D CAT-113 (C0-F1)** commit 85ea890: DuckDB zero-copy VIEW (drop CTAS copy #2). DEPLOYED api digest sha256:6c2f62a0. VALIDATED live: customer 1.5M/part 2M/partsupp 8M aggregates OK, no OOM.
+- **P2-E CAT-114 (q6)**: live triage during re-measure (not a code change yet).
+NEXT after flight deploy: run frozen suite `engine_suite.py --engines datafusion --warm 1 --timeout 240` (SAFE — NEVER DuckDB lineitem) → capture count fast-path + q5 spill + q6; concurrency probe (scratchpad/concurrency_probe.sh); medium-table parity (customer/part both engines); then delta table + cycle-1.md + ledger + Hadron completions.
+
 ## NEXT ACTION
 **Start Cycle 1 Part 2 — data & engines (§7 step 5).** Spec → tickets → implement → re-measure Workstream E on the frozen dual-engine suite (correctness-parity diff). Targets: DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85, data-plane concurrency=1), DataFusion metadata-count, flight mem+spill (≈CAT-87 — 1Gi OOM on 6-way join over 60M lineitem), q6 NULL correctness. LINK parked CAT-8x, NEVER promote. Candidate supply-side complement: raise DB_POOL_MAX. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1); recover api CrashLoop via `kubectl delete pod`.
 Also FILE the /metrics-daemon follow-up ticket (make the once/5-min ~15s sweep a true background daemon — one scrape still waits ~15s off-loop).
