@@ -1,0 +1,16 @@
+[engine_suite] engines=['datafusion'] warm=1
+[engine_suite] micro_scan_count             datafusion  ... cold=101928ms warm_p50=90506ms rows=1
+[engine_suite] micro_scan_filter            datafusion  ... cold=10046ms warm_p50=9775ms rows=1
+[engine_suite] micro_groupby                datafusion  ... cold=17443ms warm_p50=17850ms rows=4
+[engine_suite] micro_join2                  datafusion  ... cold=18802ms warm_p50=15002ms rows=1
+[engine_suite] tpch_q1                      datafusion  ... cold=43827ms warm_p50=42800ms rows=4
+[engine_suite] tpch_q3                      datafusion  ... cold=47374ms warm_p50=45304ms rows=10
+[engine_suite] tpch_q5                      datafusion  ... ERR HTTP 502: Bad Gateway
+  [health] recovered after 1 poll(s)
+[engine_suite] tpch_q6                      datafusion  ... ERR HTTP 502: Bad Gateway
+  [health] recovered after 1 poll(s)
+[engine_suite] tpch_q10                     datafusion  ... ERR HTTP 503: no available server
+
+  [health] recovered after 1 poll(s)
+
+[engine_suite] wrote docs/perf-lake/results/cycle-0/engine-tpch-df.json / .md
