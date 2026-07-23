@@ -1,5 +1,5 @@
 # Demos & Soak — Run Ledger
-Updated: 1dbbffd @ Demo 2 build+deploy done, opencode-permission fix landed → verify agent acts + measure demo1+2
+Updated: 7a10f30 @ Demo 2 agent-acts VERIFIED → measure demo1+2 + Shield-JWT keep-best NEXT
 Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28`. SUT `0caa3c5e`.
 
 ## NEXT ACTION
