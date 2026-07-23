@@ -4,6 +4,8 @@
 //! data directly from S3 using credentials provided by the REST Catalog.
 
 use anyhow::{Context, Result};
+use arrow::array::Int64Array;
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
 use datafusion::execution::context::SessionContext;
@@ -87,6 +89,38 @@ fn build_spill_session_context() -> SessionContext {
         .expect("failed to build DataFusion RuntimeEnv with spill pool");
 
     SessionContext::new_with_config_rt(session_config, runtime)
+}
+
+/// Detect a metadata-only `SELECT count(*) [AS <alias>] FROM <table>` (C0-F2).
+///
+/// Returns `(table_id, output_column_name)` only for a bare single-table count
+/// with no WHERE/GROUP BY/JOIN/DISTINCT — anything else must go through the
+/// scan path. The output column preserves the query alias (parity fingerprints
+/// hash column names) and defaults to `count(*)` when unaliased.
+fn parse_metadata_count(sql: &str, table_refs: &[String]) -> Option<(String, String)> {
+    if table_refs.len() != 1 {
+        return None;
+    }
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        // ^ select count(*) [as alias] from <table> ;? $  (case-insensitive)
+        regex::Regex::new(
+            r#"(?i)^\s*select\s+count\s*\(\s*\*\s*\)\s*(?:as\s+([a-z_][a-z0-9_]*)\s+)?from\s+([a-z0-9_."]+)\s*;?\s*$"#,
+        )
+        .expect("count fast-path regex is valid")
+    });
+    let caps = re.captures(sql)?;
+    let output_col = caps
+        .get(1)
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "count(*)".to_string());
+    let target = caps.get(2)?.as_str().replace('"', "");
+    // Only fire when the FROM target is exactly the one extracted table reference.
+    if target.eq_ignore_ascii_case(&table_refs[0]) {
+        Some((table_refs[0].clone(), output_col))
+    } else {
+        None
+    }
 }
 
 impl QueryExecutor {
@@ -208,6 +242,25 @@ impl QueryExecutor {
             }
         }
 
+        // C0-F2: metadata-only count(*) fast-path. A bare `SELECT count(*) FROM t`
+        // is answered from the Iceberg snapshot's total-records summary instead of
+        // a full table scan (~102s -> a single S3 metadata read). Only when no row
+        // filter applies (a filter changes the count); masking never affects a
+        // count column. Falls back to the scan path if the summary is unavailable.
+        if row_filter_directives.is_empty() {
+            if let Some((count_table, output_col)) = parse_metadata_count(sql, &table_refs) {
+                match self.try_metadata_count(&count_table, &output_col, token).await {
+                    Ok(Some(batch)) => return Ok((vec![batch], masking_directives)),
+                    Ok(None) => {
+                        debug!("count(*) fast-path unavailable for {count_table}, scanning");
+                    }
+                    Err(e) => {
+                        warn!("count(*) fast-path failed for {count_table}: {e} — scanning");
+                    }
+                }
+            }
+        }
+
         // Apply row filters PRE-query (inject WHERE clauses).
         let effective_sql = if row_filter_directives.is_empty() {
             sql.to_string()
@@ -251,6 +304,67 @@ impl QueryExecutor {
 
         info!("Query returned {} batches", batches.len());
         Ok((batches, masking_directives))
+    }
+
+    /// Answer a bare `count(*)` from Iceberg metadata instead of scanning (C0-F2).
+    ///
+    /// Reads the current snapshot's `total-records` summary property. Returns
+    /// `Ok(None)` (fall back to a full scan) if the table has no snapshot yet or
+    /// the summary lacks `total-records`.
+    async fn try_metadata_count(
+        &self,
+        table_id: &str,
+        output_col: &str,
+        token: Option<&str>,
+    ) -> Result<Option<RecordBatch>> {
+        let (namespace, table_name) = RestCatalogClient::parse_table_identifier(table_id)
+            .context("Invalid table identifier")?;
+        let table_response = self
+            .catalog_client
+            .load_table_with_token(&namespace, &table_name, token)
+            .await
+            .context("Failed to load table from catalog")?;
+
+        let metadata_location = &table_response.metadata_location;
+        let file_io = FileIO::from_path(metadata_location)
+            .context("Failed to create FileIO builder from metadata location")?
+            .with_props(table_response.config.clone())
+            .build()
+            .context("Failed to build FileIO with S3 credentials")?;
+        let metadata_input = file_io
+            .new_input(metadata_location)
+            .context("Failed to create input for metadata file")?;
+        let metadata_bytes = metadata_input
+            .read()
+            .await
+            .context("Failed to read metadata file from S3")?;
+        let table_metadata: iceberg::spec::TableMetadata =
+            serde_json::from_slice(&metadata_bytes)
+                .context("Failed to parse Iceberg metadata JSON")?;
+
+        let count: i64 = match table_metadata.current_snapshot() {
+            None => 0,
+            Some(snapshot) => match snapshot.summary().additional_properties.get("total-records") {
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) => n,
+                    Err(_) => return Ok(None),
+                },
+                None => return Ok(None),
+            },
+        };
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            output_col,
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![count]))])
+            .context("Failed to build count(*) result batch")?;
+        info!(
+            "count(*) metadata fast-path for {}: {} rows (no scan)",
+            table_id, count
+        );
+        Ok(Some(batch))
     }
 
     /// Register a table with DataFusion using REST Catalog metadata.
@@ -592,7 +706,45 @@ impl QueryExecutor {
 
 #[cfg(test)]
 mod tests {
+    use super::parse_metadata_count;
     use crate::query::sql_parser::extract_table_references;
+
+    #[test]
+    fn test_metadata_count_bare_with_alias() {
+        let refs = vec!["bench.bench_tpch.lineitem".to_string()];
+        let got = parse_metadata_count(
+            "SELECT count(*) AS n FROM bench.bench_tpch.lineitem",
+            &refs,
+        );
+        assert_eq!(got, Some(("bench.bench_tpch.lineitem".to_string(), "n".to_string())));
+    }
+
+    #[test]
+    fn test_metadata_count_bare_no_alias_defaults_to_count_star() {
+        let refs = vec!["a.b.c".to_string()];
+        let got = parse_metadata_count("select COUNT( * ) from a.b.c", &refs);
+        assert_eq!(got, Some(("a.b.c".to_string(), "count(*)".to_string())));
+    }
+
+    #[test]
+    fn test_metadata_count_rejects_filtered_grouped_joined() {
+        let refs = vec!["a.b.c".to_string()];
+        // WHERE / GROUP BY / extra columns must NOT use the fast-path.
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c WHERE x > 1", &refs), None);
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c GROUP BY x", &refs), None);
+        assert_eq!(parse_metadata_count("SELECT x, count(*) FROM a.b.c", &refs), None);
+        assert_eq!(parse_metadata_count("SELECT count(x) FROM a.b.c", &refs), None);
+    }
+
+    #[test]
+    fn test_metadata_count_rejects_multi_table_and_mismatch() {
+        // More than one referenced table (e.g. a join) → not a bare count.
+        let two = vec!["a.b.c".to_string(), "a.b.d".to_string()];
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c", &two), None);
+        // FROM target differs from the extracted ref → reject.
+        let refs = vec!["a.b.c".to_string()];
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM x.y.z", &refs), None);
+    }
 
     #[test]
     fn test_extract_table_references() {
