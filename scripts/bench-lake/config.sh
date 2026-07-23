@@ -20,7 +20,9 @@ export BENCH_NS_PREFIX="${BENCH_NS_PREFIX:-bench_}"     # all bench namespaces s
 export BENCH_DATA_DIR="${BENCH_DATA_DIR:-$HOME/catalyst-bench-data}"
 
 # --- Python (data stack lives in repo .venv) ---
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Guard BASH_SOURCE for robustness when sourced under zsh / set -u.
+_cfg_src="${BASH_SOURCE[0]:-${(%):-%x}}"
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$_cfg_src")/../.." && pwd)}"
 export REPO_ROOT
 export BENCH_PY="${BENCH_PY:-$REPO_ROOT/.venv/bin/python}"
 
