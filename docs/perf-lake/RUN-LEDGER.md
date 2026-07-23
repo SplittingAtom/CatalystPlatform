@@ -1,5 +1,5 @@
 # Catalyst Perf — Run Ledger
-Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — T1 reverted; T2+T3 DONE+KEPT (within noise); **DB-pool root-cause DISPROVEN** ▸ NEXT = T4/CAT-107 (get_table S3-metadata cache — now the prime suspect-FIX) + confirm event-loop-blocking diagnosis
+Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — ✅ **C0-F4 RESOLVED** (p95 13.57s→~1.0s, tput 5.14→~14 req/s). Root cause = /metrics sweep blocking the event loop; fixed (run in executor + rare sweep). T2/T3/T4 kept. ▸ NEXT = Part 1 re-measure Workstreams A-D + cycle report, then Cycle 1 Part 2 (engines)
 
 ## NEXT ACTION
 **Cycle 1 Part 1 tickets FILED + T1 INVESTIGATED.** Tickets: **CAT-104 (T1), CAT-105 (T2), CAT-106 (T3), CAT-107 (T4)** — spec_id 0a0f336b, labels perf+cycle-1+area. CAT-104 linked `related` to parked CAT-84 (thread hygiene — do NOT promote).
@@ -10,9 +10,10 @@ Updated: perf/lake-cycle-0 @ Cycle 1 Part 1 — T1 reverted; T2+T3 DONE+KEPT (wi
 
 **T3/CAT-106 DONE+KEPT (commits d6ff03c→65cf84a→3301597, deployed digest sha256:d3a1a7c3; completed→in_review).** Cached positive auth resolutions (JWT users + verified API keys, keyed by sha256(secret)) + the every-request `is_auth_enabled` flag (fail-safe: only enabled cached). New `KeyedTTLCache`; froze `CurrentUser`. **Independent security review verdict = SHIP** (expired JWT never served from cache; negatives never cached; no collision; bounded; secrets hashed; no bypass-path leak). 1717 unit tests green; auth enforcement verified live (invalid/none→401). **Result: within noise (p95 ~15-18s).**
 
-🔴 **MAJOR FINDING — C0-F4 is NOT DB-connection-pool-bound. Both prior root-cause hypotheses are now FALSIFIED:** CPU oversubscription (T1: 0% CFS throttling) AND DB-pool saturation (T2/T3 caching away DB queries didn't help; **raising DB_POOL_MAX 10→30 gave NO improvement** — decisive supply-side test, reverted). The uniform ~15s ceiling hits even `/health` (readiness flaps) → the whole event-loop/sync-threadpool freezes periodically = **event-loop-blocking synchronous work** on the hot path. Evidence: `list_namespaces` is a SYNC handler hitting pyiceberg; `get_table()` does a synchronous pyiceberg `load_table` → **S3 `metadata.json` read from MinIO** per referenced table. That blocking S3/pyiceberg call fits the signature and is immune to DB caching/pool size. Evidence: results/cycle-1/T3-CAT-106-result.md.
+✅ **C0-F4 SOLVED (root cause FOUND + FIXED).** ROOT CAUSE = `GET /metrics` (Prometheus scrape every ~15s) ran `_update_catalog_metrics()` **synchronously on the event loop**; it sweeps EVERY table (get_table = DB + S3 metadata.json read + snapshot list) → ~15s → **froze the whole pod on the scrape cadence** → the uniform ~15s tail on every endpoint incl /health (readiness flaps). Immune to all per-request levers because it was a periodic background sweep on the loop, not per-request work. This is why T1 (CPU, 0% throttling), T2/T3 (DB caching), and DB_POOL_MAX 10→30 all correctly failed to move p95.
+FIX: (1) **commit 9f50791** — run the sweep in a thread executor (`run_in_executor`) so the loop stays free (decisive); (2) **T4/CAT-107 (commit 71537ec)** — `get_table(use_cache=True)` read cache makes the sweep cheap + removes S3 metadata reads from request read paths; (3) **commit f09c77c** — raise sweep interval 10s→300s + gate the legacy gauge loop so ~19/20 scrapes return in ~30ms. Deployed digest for f09c77c is live. RESULT: **p95 13.57s→~0.9-1.4s, throughput 5.14→~14 req/s, p50 ~200ms, 0 errors** across 4 runs. Evidence: results/cycle-1/C0-F4-RESOLVED.md + k6-after-metricsfix-*/k6-final-confirm.json.
 
-NEXT = **claim CAT-107 (T4): cache `get_table` bucket-resolution + Iceberg table metadata** (core/catalog.py:696,339). REFRAMED: T4 is now the prime suspect-FIX — not for DB-pool reasons but because it removes the repeated **synchronous S3 metadata.json reads** that likely block the event loop. FIRST confirm the diagnosis: check which catalog/table/data handlers run blocking DB/S3 work in the event loop vs `run_in_executor` (tables.py uses executors; namespaces.py `list_namespaces` is sync def; get_table path may block). Then cache get_table (TTL + invalidation on write/commit), redeploy, measure. If T4 collapses the tail → C0-F4 root cause confirmed = blocking S3 metadata reads. Clear between tickets.
+NEXT = **Cycle 1 Part 1 wrap-up (§7 step 4)**: re-measure Workstreams A–D on the frozen harness → results/cycle-1/ (A=k6 done; B=UI CWV; C=admin; D=code review of the changed surface). Then the cycle-1 Part-1 report + delta table, then **Cycle 1 Part 2** (engines: DuckDB double-copy ≈CAT-92, rust-flight write-lock ≈CAT-85, df metadata-count, flight mem+spill ≈CAT-87, q6 NULL). Also file a follow-up for the once/5-min ~15s /metrics sweep (make it a true background daemon). Clear between tickets.
 Deploy runbook (VALIDATED this session): rsync to compute1:~/catalyst-src (exclude node_modules/.git/.next/__pycache__/.env/.venv/apps/deploy/docs/demos) → `sudo docker build --build-arg GIT_SHA=<sha> -t localhost:30500/catalyst/api:latest -f Dockerfile .` → `sudo docker push` (capture `latest: digest: sha256:…`) → `sudo kubectl set image deployment/api api=localhost:30500/catalyst/api@sha256:<digest> -n catalyst` AND same for `deployment/scheduler-worker worker=…` → `rollout status`. NOTE: first k6 run after a rollout is a COLD-START transient (30s timeouts, high errors) — always warm the pod + discard the first run; measure 2+ warm runs (cluster is noisy).
 Part 2 (engines, spec later at §7 step 5): DuckDB double-copy (≈CAT-92), rust-flight SessionContext/write-lock (≈CAT-85), df metadata-count, flight mem+spill (≈CAT-87), q6 NULL correctness. LINK parked CAT-8x, never promote. Also candidate: raise `DB_POOL_MAX` (supply-side complement to T2-T4 demand-side caching).
 GUARDRAIL: baseline before change; re-measure on FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time; **cluster is NOISY — replicate/interleave, don't trust a single k6 run** (T1 lesson). NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1). Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`.
@@ -62,9 +63,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Delta table (vs frozen baseline @ e92f766)
 | metric | baseline | c1 | c2 | c3 | c4 | c5 | verdict |
-| backend p95 latency (15VU) | 13.57s | T1 reverted; T2+T3=~15-18s (within noise, KEPT); pool 10→30 no help | | | | | C0-F4 NOT CPU & NOT DB-pool (both disproven); = event-loop-blocking sync work |
-| backend p50 latency (15VU) | 267ms | ~230-540ms (noisy) | | | | | |
-| backend throughput | 5.14 req/s | T2+T3=~3-4 (flat/noisy) | | | | | reframed: blocking S3 metadata reads (get_table) suspected → T4 |
+| backend p95 latency (15VU) | 13.57s | **~1.0s ✅ (−93%)** | | | | | FIXED: /metrics sweep off the event loop (+T4 cache) |
+| backend p50 latency (15VU) | 267ms | **~200ms ✅** | | | | | |
+| backend throughput | 5.14 req/s | **~14 req/s ✅ (+2.7×)** | | | | | root cause = /metrics event-loop block, not CPU/DB-pool |
 | df count(*) lineitem cold | 101928ms | | | | | | |
 | df tpch_q1 cold | 43827ms | | | | | | |
 | df tpch_q3 cold | 47374ms | | | | | | |
@@ -76,7 +77,8 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 - **CAT-104 (T1)** right-size DuckDB threads — DONE→in_review (hypothesis disproven, reverted). Linked related→CAT-84 (parked hygiene).
 - **CAT-105 (T2)** cache `_get_available_views()` — DONE→in_review (correct, kept; isolated effect within noise). commit 7a8be26, digest sha256:ef5db7d9.
 - **CAT-106 (T3)** cache auth (JWT user + verified keys + enabled-flag) — DONE→in_review (correct, security-reviewed SHIP, kept; within noise). commits d6ff03c/65cf84a/3301597, digest sha256:d3a1a7c3.
-- **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — ready to claim (NEXT). REFRAMED as the prime C0-F4 suspect-FIX (removes blocking S3 metadata.json reads).
+- **CAT-107 (T4)** cache bucket + Iceberg metadata in `get_table()` — DONE (commit 71537ec, opt-in read cache; enables the cheap metrics sweep). Complete in Hadron.
+- **C0-F4 FIX (metrics endpoint)** commits 9f50791 + f09c77c — the actual resolution. FILE a Hadron ticket + complete with the win evidence. Follow-up: make the once/5-min ~15s /metrics sweep a true background daemon.
 - (Parked, LINK-only, never promote: CAT-81, CAT-82..93 incl CAT-84/85/87/92.)
 
 ## Decisions taken unattended
