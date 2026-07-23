@@ -47,6 +47,21 @@ def _owns_or_super(user: CurrentUser, reaction: Reaction) -> bool:
     return getattr(user, "is_super_admin", False) or reaction.owner_id == user.id
 
 
+async def _destroy_reaction_groups(reaction: Reaction) -> None:
+    """Destroy the dispatcher consumer groups for a reaction's streams so
+    disarm/delete don't leak orphan `reaction:{id}` groups (WS 417b46c6)."""
+    try:
+        from core.event_hub import get_event_hub
+        hub = get_event_hub()
+        if hub is None:
+            return
+        group = f"reaction:{reaction.id}"
+        for stream in reaction.match.streams:
+            await run_in_threadpool(hub.destroy_consumer_group, stream, group)
+    except Exception as e:
+        logger.warning("destroy groups for reaction %s failed: %s", reaction.id, e)
+
+
 async def _load_owned(reaction_id: UUID, user: CurrentUser) -> Reaction:
     r = await run_in_threadpool(get_reaction_repo().get, reaction_id)
     if r is None:
@@ -107,10 +122,11 @@ async def arm_reaction(reaction_id: UUID,
 async def disarm_reaction(reaction_id: UUID,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
-    await _load_owned(reaction_id, user)
+    r0 = await _load_owned(reaction_id, user)
     r = await run_in_threadpool(
         get_reaction_repo().set_status, reaction_id, ReactionStatus.DISARMED,
         disarmed_reason="disarmed by user")
+    await _destroy_reaction_groups(r0)
     try:
         from core.event_publishers import publish_reaction_event
         publish_reaction_event("disarmed", str(reaction_id), r.name, user_id=str(user.id))
@@ -123,7 +139,8 @@ async def disarm_reaction(reaction_id: UUID,
 async def delete_reaction(reaction_id: UUID,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
-    await _load_owned(reaction_id, user)
+    r0 = await _load_owned(reaction_id, user)
+    await _destroy_reaction_groups(r0)
     await run_in_threadpool(get_reaction_repo().delete, reaction_id)
 
 

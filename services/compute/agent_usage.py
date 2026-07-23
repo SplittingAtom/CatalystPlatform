@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -25,6 +27,13 @@ logger = logging.getLogger(__name__)
 
 _MODELS_STREAM = "events:models"
 _COMPLETED = "models.request.completed"
+
+# The reaction dispatcher calls token_usage_by_workspace on the HOT PATH (budget
+# guardrail, per matching event) — an O(max_events) Valkey scan. Cache the
+# default-window result for a few seconds so a burst of events doesn't re-scan
+# the stream each time (WS 2d54b618).
+_USAGE_CACHE_TTL = float(os.getenv("REACTION_USAGE_CACHE_TTL", "5"))
+_usage_cache: dict[str, Any] = {"ts": -1e9, "val": {}}
 
 
 def _blank_tokens() -> dict[str, int]:
@@ -37,6 +46,11 @@ def token_usage_by_workspace(max_events: int = 5000) -> dict[str, dict[str, int]
     Returns ``{slug: {requests, prompt_tokens, completion_tokens, total_tokens}}``.
     Empty (not an error) when the Event Hub is unavailable — usage is best-effort.
     """
+    # Short-TTL cache of the default window (the guardrail hot path).
+    now = time.monotonic()
+    if max_events == 5000 and (now - _usage_cache["ts"]) < _USAGE_CACHE_TTL:
+        return _usage_cache["val"]
+
     try:
         from core.event_hub import get_event_hub
         hub = get_event_hub()
@@ -62,6 +76,9 @@ def token_usage_by_workspace(max_events: int = 5000) -> dict[str, dict[str, int]
         b["prompt_tokens"] += int(data.get("prompt_tokens", 0) or 0)
         b["completion_tokens"] += int(data.get("completion_tokens", 0) or 0)
         b["total_tokens"] += int(data.get("total_tokens", 0) or 0)
+    if max_events == 5000:
+        _usage_cache["ts"] = now
+        _usage_cache["val"] = out
     return out
 
 
