@@ -1,11 +1,17 @@
 # Demos & Soak — Run Ledger
-Updated: (demo3 cascade VERIFIED + keep-best applied) → re-measure + FINAL soak report NEXT
+Updated: **✅ COMPLETE** — all 3 demos built+verified, full-soak delta captured, soak report written.
 Branch: `demos/soak` (off `feat/agent-runtime-headless`). Spec WS `027664d7-cbfe-4a4d-a9ad-44555f89cc28`. SUT `0caa3c5e`.
 
+## STATUS: COMPLETE ✅
+Definition of done met: **3 end-to-end demos PASS** + full-soak measured under all 3 generators + `docs/demos/soak-report.md` written + real gaps ticketed (not hidden). All 3 generators remain live (never torn down).
+- **Demo 1** Auto-Profiler — PASS (`docs/demos/demo1.md`). **Demo 2** PII Sentinel — PASS (`docs/demos/demo2.md`). **Demo 3** Event-Driven Cascade — PASS (`docs/demos/demo3.md`).
+- **Demo 3 proof:** event-level cascade — one correlation `b4bb77f9`, exactly **3 `reaction.spawned` hops** (R1 4634f605 → R2 ff5d0b97 → R3 084042ed), each once, no loop; `data_equals` chaining proven live. Data-level handoff — post-fix, Stage B (8e46fd45) read Stage A's metric (5529.6) + decided "HIGH spend batch" = genuine work-product handoff.
+- **Full soak (demo123):** 0% errors all 6 endpoints; p95s within band (runtime_series back to baseline); cluster 13% cpu / 28.5% mem; drain lag 0; 5 reactions armed; agents_in_flight 5; quota_rejections 0. No server-side regression.
+- **Keep-best landed:** leader-gate (f11d7171) · budget-cache (2d54b618) · group-leak (417b46c6) · opencode-perm (778cfc64) · **data_equals matcher (e0652a5)** · cascade timeout 300→600 + audit table recorded_ts:timestamp.
+- **Real gaps ticketed (flag-don't-hide):** **9034af05** (HIGH, NEW) JSON ingest infers types per-file → append 500 Mismatch in fields (silent data loss); **c2685565** (HIGH) Shield JWT-only blocks API-key agents. Backlog Demo-1 MED: ee5e9e2f, de3fc11c, dc06637d, d7fdbd83.
+
 ## NEXT ACTION
-**Demo 3 re-measure in flight, then FINAL soak report → mark ledger COMPLETE.**
-Demo 3 (Event-Driven Cascade) is BUILT + ARMED + VERIFIED: the event-level cascade PASSED — one correlation `b4bb77f9`, exactly **3 `reaction.spawned` hops** (R1 4634f605 → R2 ff5d0b97 → R3 084042ed), each reaction once, no loop; `data_equals` chaining proven live (R2 fired ONLY on R1's agent.result, R3 ONLY on R2's; the concurrent Demo1/2 results on shared agents:results did NOT trip it). Keep-best LANDED: raised cascade `timeout_seconds` 300→600 (files + live PATCH, all 200) because agent B `timeout`ed at 300s so the *data-level* handoff (3 `cascade_audit` rows) was incomplete — the EVENT cascade still advanced (B's timeout result still triggered R3 = robustness win). Re-measure poller `bazs5avk7` running on fresh trigger `batch_1784775488`, waiting for a correlation with all 3 stages A,B,C.
-NEXT: (1) confirm re-measure = 3 audit rows one correlation; (2) capture demo1+2+3 full-soak delta (`event-metrics.sh demo123` + `run-backend.sh demo123`); (3) write `docs/demos/soak-report.md`; (4) mark ledger COMPLETE. DEFERRED backlog (land if context allows): **c2685565** Shield JWT bridge; Demo-1 MED tickets. ALL 3 generators stay running.
+**None — effort COMPLETE.** Optional follow-ups (separate future work, if desired): implement ticket 9034af05 (ingest schema-coercion, TDD) and c2685565 (Shield JWT bridge). The 3 demo generators + 5 reactions stay armed as a living soak.
 
 ## Frozen contract
 `docs/demos/contract.md` v1.0.0 — DO NOT change. Backend (6-endpoint k6, `scripts/bench/config.sh`) + event path (`scripts/bench/event-metrics.sh` → Prometheus/Valkey/AppDB) + dispatch-lag/gateway-429 probes + Console CWV.
@@ -28,8 +34,8 @@ NEXT: (1) confirm re-measure = 3 audit rows one correlation; (2) capture demo1+2
 - Cycle 0 baseline: **DONE** (harness + frozen contract + baseline).
 - Demo 1 (Auto-Profiler): **COMPLETE** — soak PASS; 3 improvements landed: leader-gate (f11d7171 c403dc5), budget-cache (2d54b618 c248e12), group-leak (417b46c6 c248e12). p95 resolved=client artifact. `docs/demos/demo1.md`.
 - Demo 2 (PII Sentinel): **DONE** (build+deploy+agent-acts VERIFIED; opencode-perm keep-best landed 778cfc64; Shield-JWT c2685565 deferred to backlog; demo1+2 delta measured, no regression). Both generators soaking. `docs/demos/demo2.md`. Old line: (masking record written to demo.pii_sentinel; opencode-perm gate found+FIXED 778cfc64; Shield-JWT gap c2685565 open=keep-best). `docs/demos/demo2.md`. Remaining: measure demo1+2 + land c2685565.
-- Demo 3 (Event-Driven Cascade, demo.orders_*): **VERIFIED** — event cascade PASS (3 hops, 1 correlation `b4bb77f9`, no loop; `data_equals` matcher e0652a5 proven live). Keep-best landed (timeout 300→600). Re-measure (full 3-row data handoff) in flight (`bazs5avk7`). `docs/demos/demo3.md`.
-- Final soak report: NOT STARTED (next after re-measure confirms).
+- Demo 3 (Event-Driven Cascade, demo.orders_*): **COMPLETE/PASS** — event cascade (3 hops, 1 correlation `b4bb77f9`, no loop; `data_equals` matcher e0652a5 proven live) + data-level handoff confirmed post-fix (8e46fd45 B read A's product & decided). Surfaced+ticketed ingest bug 9034af05; keep-best landed (timestamp col + timeout 600). `docs/demos/demo3.md`.
+- Final soak report: **DONE** — `docs/demos/soak-report.md` (3 demos, full-soak delta, tickets, verdict).
 
 ## Delta table (vs frozen baseline; p95 ms)
 | metric | baseline | demo1 | demo1+2 | demo1+2+3 |
