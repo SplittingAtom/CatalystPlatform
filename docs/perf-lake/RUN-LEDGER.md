@@ -1,25 +1,24 @@
 # Catalyst Perf — Run Ledger
-Updated: 939dae6 @ Cycle 0 / harnesses hardened+built; engine-tpch baseline RUNNING (bg)
+Updated: e92f766 @ Cycle 0 DONE (baseline measured + frozen) ▸ NEXT = Cycle 1 spec
 
 ## NEXT ACTION
-Cycle-0 baseline in progress. Remaining order (do the next incomplete one):
-1. [DONE @cfb8f5c] Harden engine_suite.py: `--engines duckdb|datafusion|both` + health-gate + single-engine md. Committed.
-2. ENGINE BASELINE — [DONE @7678fb1]. Authoritative: results/cycle-0/engine-tpch.md.
-   - DuckDB: 9/9 lineitem queries OOM the api pod (exit137). C0-F1. Evidence: engine-tpch-duckdb-oom.log. NOT re-run (cluster DoS — see incident).
-   - DataFusion: clean pass results/cycle-0/engine-tpch-df.{json,md} (6/9) + direct probes for q5/q6/q10. Numbers: scan_count 102s/90s, scan_filter 10s, groupby 17s, join2 19s, q1 44s, q3 47s, q6 28s(⚠NULL), q10 45s; q5(6-way join) OOMs flight-rust (1Gi) = C0-F3.
-   FINDINGS: C0-F1 (DuckDB api OOM), C0-F2 (df count(*) 102s no metadata fast-path), C0-F3 (df/flight-rust 1Gi OOM on 6-way join q5; fix=CAT-87 mem+spill), q6-correctness (df returns NULL/zero-rows, unverifiable vs DuckDB). All in Hadron memories.
-   INCIDENT (resolved): DuckDB lineitem OOMs (9×) → api pod CrashLoopBackOff; cascaded DataFusion 500. RECOVERED via `kubectl delete pod` → fresh pod healthy. Also flight-rust OOM'd on q5 (1Gi), recovered by itself. Memory: [[api-oom-lineitem-crashloop]]. k6 mix stays on mlb.lahman.* (small) to avoid.
-   TUNING (unattended, reversible): warm 3→1, timeout 120→240 (df count >120s). Contract not frozen yet.
-3. [READY @a9f2f23] k6 backend: `set -a; source scripts/bench-lake/config.sh; set +a; k6 run --summary-export docs/perf-lake/results/cycle-0/k6-backend.json scripts/bench-lake/k6-backend.js 2>&1 | tee docs/perf-lake/results/cycle-0/k6-backend.txt`. RUN AFTER step 2 (serialize to keep latency clean). Mix = mlb.lahman.* (NOT lineitem) → no OOM.
-4. [READY @939dae6] UI CWV: `node scripts/bench-lake/ui_cwv.mjs 2>&1 | tee docs/perf-lake/results/cycle-0/ui-cwv.txt`. System Chrome via Playwright, logs in via /login form. RUN AFTER step 3. ~few min.
-5. Write baseline.md (numbers by path+SHA), FREEZE contract.md (config.sh + suites/tpch.json + engine_suite.py + k6-backend.js + ui_cwv.mjs hashes; params warm=1/timeout=240; DuckDB-suite = OOM-documented not live-run), master bottleneck list merging bottlenecks-prelim.md + C0-F1 + C0-F2. Then Cycle 0 DONE ▸ checkpoint → Cycle 1.
-NOTE: api pod = 6Gi limit. Health check = `curl $API/health | jq .status`==healthy. If CrashLoopBackOff after OOM: `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'` (bypasses 5m backoff → clean restart). Never health-check via lineitem count.
+**Cycle 0 is DONE.** ▸ checkpoint boundary — safe to /clear after committing this. Begin **Cycle 1, Part 1, step 1 (§7): SPEC the targets.**
+Write `docs/perf-lake/cycle-1-spec.md` (problem, measured baseline number, proposed change, expected delta, objective acceptance criteria, risks, out-of-scope) for the top Cycle-1 levers from `results/cycle-0/bottlenecks.md` §"Cycle-1 target ranking". Then `POST $BASE/specs` (author `Catalyst Perf Agent`) → transition to `review`. Then ▸ /clear and continue to step 2 (file tickets).
+Cycle-1 candidate levers (pick a coherent Part-1 backend/admin subset; leave engine levers for Part 2):
+  1. Cache Iceberg Table metadata in `get_table()` (attacks C0-F4; high/low)
+  2. Cache resolved CurrentUser + verified API keys, short TTL (C0-F4; high/med)
+  3. Push filter/limit/projection into Iceberg scans for /data, count, stats (high/low-med)
+  4. Right-size api workers vs DUCKDB_MEMORY_LIMIT vs pool; raise flight-rust mem+spill (C0-F1/F3; high/low-med)
+  8. Make /metrics cheap + authenticated; background catalog walk (may relieve C0-F4; high/med)
+Part 2 (data/engines): DuckDB double-copy (C0-F1, ≈CAT-92), per-request SessionContext (C0-F2, ≈CAT-85), df metadata-count fast-path, flight mem/spill (C0-F3, ≈CAT-87), q6 correctness. LINK parked CAT-8x, never promote.
+GUARDRAIL: baseline before change; re-measure on the FROZEN harness (contract.md hashes) unchanged; keep-best/revert; one lever at a time. NEVER run the DuckDB lineitem suite live (cluster DoS — C0-F1); treat it as fixed baseline until the double-copy fix lands. Recover api CrashLoop via `ssh claude@compute1 'sudo kubectl delete pod <api-pod> -n catalyst'`.
 
 ## Frozen contract
-docs/perf-lake/contract.md — NOT YET WRITTEN (freeze at end of Cycle 0, after baseline measured).
+docs/perf-lake/contract.md @ e92f766 — FROZEN. Harness sha256:16 — config.sh 5f8a0230, tpch.json 76d4085e, engine_suite.py 66f06a9b, k6-backend.js 23ea8ff3, ui_cwv.mjs 9d6c0fb1. Params: engine warm=1/timeout=240; k6 15VU/60s; CWV settle 4500ms. DO NOT change mid-run.
 
 ## Baseline
-docs/perf-lake/baseline.md — NOT YET WRITTEN. Component results landing under docs/perf-lake/results/cycle-0/.
+docs/perf-lake/baseline.md @ e92f766 — WRITTEN. Master ranked bottlenecks: results/cycle-0/bottlenecks.md. Findings C0-F1..F5 + q6-bug.
+Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oom.log), k6-backend.md/.txt/.json, ui-cwv.md/.json/.txt, bottlenecks.md, review-{code-platform,admin}.md, backend-recon.md.
 
 ## Footprint budget
 - Local disk free at cold start: 39 GiB → cap ~19.5 GiB local transient (datasets land in MinIO). TPC-H SF10 used 2.36 GiB local. MinIO capacity: still TBD (probe via /storage endpoints next window).
@@ -45,23 +44,32 @@ docs/perf-lake/baseline.md — NOT YET WRITTEN. Component results landing under 
 - Auth: `POST /auth/login {email,password}` → {access_token}. claude@splittingatom.com / catalyst123.
 
 ## Cycle log
-- Cycle 0 baseline: IN PROGRESS. DONE: env probe, harness core, TPC-H gen, reviews A/C/D, TPC-H SF10 ingest+verify, load_tpch.py + suites/tpch.json committed. PENDING: pin OOM trigger, engine-suite baseline (both engines, tpch), k6 backend, UI CWV (B), freeze contract, master bottleneck list.
-- FINDING C0-F1 (CRITICAL): DuckDB queries on lineitem (60M) OOMKill the 6Gi api pod (exit 137) via full double-materialization (query.py:799,803-807); count(*) fast-path exists but alias `AS n` appears to defeat it; api down cascades DataFusion→500. Full: results/cycle-0/ingest-notes.md.
-- Cycles 1–5: NOT STARTED
+- Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.
+- Cycle 1: NOT STARTED — NEXT = spec (Part 1). Targets from bottlenecks.md ranking.
+- Cycles 2–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
 ## Reviews complete (do not re-run; read the file if needed)
 - Workstream D (code+platform): results/cycle-0/review-code-platform.md — 5 Crit, ~20 High.
 - Workstream C (admin scorecard): results/cycle-0/review-admin.md — 12-item ranked list.
-- Workstream A (backend recon + k6 plan): results/cycle-0/backend-recon.md.
-- MERGED synthesis + provisional Cycle-1 targets: results/cycle-0/bottlenecks-prelim.md  ← read THIS one first.
+- Workstream A (backend recon): results/cycle-0/backend-recon.md. k6 result: k6-backend.md (C0-F4).
+- Workstream B (UI CWV): results/cycle-0/ui-cwv.md (C0-F5, UI healthy). Workstream E: engine-tpch.md.
+- MASTER merged ranked bottlenecks (FROZEN): results/cycle-0/bottlenecks.md  ← read THIS first for Cycle 1.
 
-## Delta table (vs frozen baseline)
+## Delta table (vs frozen baseline @ e92f766)
 | metric | baseline | c1 | c2 | c3 | c4 | c5 | verdict |
-| (pending baseline) | | | | | | | |
+| backend p95 latency (15VU) | 13.57s | | | | | | |
+| backend p50 latency (15VU) | 267ms | | | | | | |
+| backend throughput | 5.14 req/s | | | | | | |
+| df count(*) lineitem cold | 101928ms | | | | | | |
+| df tpch_q1 cold | 43827ms | | | | | | |
+| df tpch_q3 cold | 47374ms | | | | | | |
+| df tpch_q5 (6-way join) | OOM(1Gi) | | | | | | |
+| duckdb lineitem (any) | OOM(6Gi) | | | | | | |
+| UI admin_config LCP warm | 1520ms | | | | | | |
 
 ## Open tickets
-- (none filed yet — file perf tickets in Cycle 1 after baseline frozen.)
+- (none filed yet — file perf `cycle-1` tickets after the Cycle-1 spec, per §7 step 2.)
 
 ## Decisions taken unattended
 - Branch `perf/lake-cycle-0` off `main`. Prior Foundry run's `docs/perf/`+`perf/cycle-0..3` untouched (they live on demos/soak, not main). Our run: `docs/perf-lake/` + `scripts/bench-lake/`.
@@ -74,6 +82,9 @@ docs/perf-lake/baseline.md — NOT YET WRITTEN. Component results landing under 
 ## Key facts carried across clears
 - Hadron: X-API-Key auth WORKS (catalyst key). agent id `lake-perf`. DO NOT promote/implement CAT-81 or CAT-82..93 (parked); file own `perf` tickets, link if overlapping (esp. CAT-85 = Rust write lock).
 - rust-flight `executor.write().await` per query (server.rs:304, http/mod.rs:578) = data-plane concurrency 1. Confirmed at baseline.
+- flight-rust pod = **1Gi mem limit** (256Mi req) — OOMs on 6-way join over 60M lineitem (C0-F3). api pod = 6Gi. Both under-provisioned for SF10.
+- C0-F4: api shows ~14s whole-pod stalls under 15-VU read load (p95 13.6s vs p50 0.27s), uniform across cheap+expensive endpoints. UI page-load CWV is healthy (C0-F5) — bottleneck is backend, not frontend.
+- Memory [[api-oom-lineitem-crashloop]]: NEVER run DuckDB lineitem load live (cluster DoS). Recover api CrashLoop via kubectl delete pod.
 - Ingestion parquet route reads whole file into memory (ingestion.py:407) → chunk large uploads.
 - Namespaces strictly two-level. PyIceberg pinned >=0.11.1,<0.12. Columns snake_case.
 - Table create: `POST /tables {catalog:{name},namespace:{name,quality},table:{name,fields:[FieldDefinition],partition_by:[]}}`. Ingest append: `POST /ingest/{ns}/{table}/parquet` (multipart file, mode=append) — requires table to already exist. `POST /ingest/bulk` creates tables from files but names them by filename.
