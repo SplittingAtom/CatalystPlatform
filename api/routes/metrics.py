@@ -20,11 +20,13 @@ def _update_catalog_metrics():
     and also updates the legacy total gauges for backwards compatibility.
     """
     try:
-        # Collect detailed metrics (namespaces by domain, tables by tier)
+        # Collect detailed metrics (namespaces by domain, tables by tier).
+        # Rate-limited: most scrapes skip and return instantly with the last values.
         collector = get_catalog_metrics_collector()
-        collector.collect_metrics()
+        if not collector.collect_metrics():
+            return  # rate-limited this scrape — keep prior gauge values
 
-        # Reuse the collector's catalog for legacy total gauges
+        # Only when we actually collected: refresh the legacy total gauges.
         catalog = collector._get_catalog()
 
         table_count = 0

@@ -183,8 +183,12 @@ class CatalogMetricsCollector:
     Thread-safe for use in multi-worker environments.
     """
 
-    # Minimum seconds between collections
-    COLLECTION_INTERVAL_SECONDS = 10.0
+    # Minimum seconds between full catalog sweeps. The sweep loads every table
+    # (metadata from S3) so it is genuinely expensive; keep it well ABOVE the
+    # Prometheus scrape interval so the vast majority of scrapes skip it and return
+    # instantly (the gauges keep their last values). The sweep never blocks request
+    # handling regardless — /metrics runs it in a thread executor (C0-F4).
+    COLLECTION_INTERVAL_SECONDS = 300.0
 
     def __init__(self):
         self._last_collection_time: float = 0.0
@@ -199,11 +203,12 @@ class CatalogMetricsCollector:
             self._catalog = Catalog()
         return self._catalog
 
-    def collect_metrics(self) -> None:
+    def collect_metrics(self) -> bool:
         """Collect and update all catalog resource metrics.
 
-        Rate-limited to avoid excessive catalog access.
-        Thread-safe via locking.
+        Rate-limited to avoid excessive catalog access. Thread-safe via locking.
+        Returns True if a collection actually ran, False if it was skipped
+        (rate-limited) — callers use this to skip other expensive work too.
         """
         current_time = time.monotonic()
 
@@ -214,7 +219,7 @@ class CatalogMetricsCollector:
                 < self.COLLECTION_INTERVAL_SECONDS
             ):
                 logger.debug("Skipping metrics collection (rate limited)")
-                return
+                return False
             self._last_collection_time = current_time
 
         # Collection happens outside the lock (protected by timestamp)
@@ -223,6 +228,7 @@ class CatalogMetricsCollector:
             self._collect_table_metrics()
         except Exception as e:
             logger.warning(f"Failed to collect catalog metrics: {e}")
+        return True
 
     def _collect_namespace_metrics(self) -> None:
         """Collect namespace counts by domain."""
