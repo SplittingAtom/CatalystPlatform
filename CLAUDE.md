@@ -307,21 +307,28 @@ rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
 ssh claude@compute1.atom.splittingatom.io
 cd ~/catalyst-src
 
-# API (the scheduler-worker deployment shares this image)
+# API (the scheduler-worker AND compute deployments share this image)
 # GIT_SHA feeds GET /health/build (the header Platform Status dialog);
 # ~/catalyst-src has no .git, so compute the sha locally and substitute it:
 sudo docker build --build-arg GIT_SHA=<git-rev-parse-HEAD> \
   -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
 
-# ⚠️ The api and scheduler-worker deployments are pinned to an image DIGEST,
-# not :latest — `kubectl rollout restart` silently redeploys the OLD image.
+# ⚠️ The api, scheduler-worker, AND compute deployments are pinned to an image
+# DIGEST, not :latest — `kubectl rollout restart` silently redeploys the OLD
+# image, so you MUST set the new digest explicitly on each. compute runs
+# services.compute.main (the Foundry control plane) from this same api image;
+# it was digest-pinned after a stray `:latest` rebuild reintroduced a /metrics
+# event-loop crashloop (WS 7c7fcef6) — pinning stops any `:latest` push from
+# silently regressing it on the next restart.
 # Take the sha256 digest printed by `docker push` and set it explicitly
-# (container names: api → "api", scheduler-worker → "worker"):
+# (container names: api → "api", scheduler-worker → "worker", compute → "compute"):
 NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
 sudo kubectl set image deployment/api api=$NEW -n catalyst
 sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
+sudo kubectl set image deployment/compute compute=$NEW -n catalyst
 sudo kubectl rollout status deployment/api -n catalyst
+sudo kubectl rollout status deployment/compute -n catalyst
 
 # UI uses :latest with imagePullPolicy Always, so a restart is enough.
 # UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md) and
@@ -542,7 +549,7 @@ sudo kubectl describe pod <pod-name> -n catalyst
 sudo kubectl get events -n catalyst --sort-by=.lastTimestamp | tail -20
 ```
 
-Deployment names: `api`, `ui`, `flight-rust`, `shield`, `terminal`, `scheduler-worker`, `supabase-auth`, `alertmanager`, `registry`, `postgres-exporter-catalog`, `postgres-exporter-app`. StatefulSets: `postgres`, `supabase-db`, `valkey`, `prometheus`. DaemonSet: `node-exporter`.
+Deployment names: `api`, `ui`, `flight-rust`, `shield`, `terminal`, `scheduler-worker`, `compute` (Foundry control plane — `services.compute.main`, shares the api image, digest-pinned), `supabase-auth`, `alertmanager`, `registry`, `postgres-exporter-catalog`, `postgres-exporter-app`. StatefulSets: `postgres`, `supabase-db`, `valkey`, `prometheus`. DaemonSet: `node-exporter`.
 
 For full operational guidance (image rebuilds, secret rotation, backups, restores, ConfigMap updates), see [k3sdocs/operations.md](k3sdocs/operations.md). For known issues and fixes, see [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md).
 
