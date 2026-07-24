@@ -220,3 +220,73 @@ class TestAuthEnabledFlagCache:
         with patch("api.middleware.auth.is_auth_enabled", return_value=False) as m:
             assert auth_mod.cached_is_auth_enabled() is False  # re-checked after reset
             assert m.call_count == 1
+
+
+class TestAuthEnabledAsyncOffLoop:
+    """CAT-117: the dispatch hot path uses the async variant so a cache MISS runs
+    the sync is_auth_enabled() DB read in a thread, never on the event loop."""
+
+    def test_miss_runs_db_read_off_the_event_loop(self):
+        import threading
+        from api.middleware import auth as auth_mod
+
+        loop_thread = threading.get_ident()
+        ran_on = {}
+
+        def _probe():
+            ran_on["thread"] = threading.get_ident()
+            return True
+
+        async def _call():
+            auth_mod.reset_auth_enabled_cache()
+            with patch("api.middleware.auth.is_auth_enabled", side_effect=_probe):
+                return await auth_mod.cached_is_auth_enabled_async()
+
+        result = asyncio.run(_call())
+        assert result is True
+        # The DB read ran, but in a DIFFERENT thread than the event loop.
+        assert ran_on.get("thread") is not None
+        assert ran_on["thread"] != loop_thread
+
+    def test_hit_does_no_io(self):
+        from api.middleware import auth as auth_mod
+
+        async def _call():
+            auth_mod.reset_auth_enabled_cache()
+            with patch("api.middleware.auth.is_auth_enabled", return_value=True) as m:
+                assert await auth_mod.cached_is_auth_enabled_async() is True  # miss
+                assert await auth_mod.cached_is_auth_enabled_async() is True  # hit
+                return m.call_count
+
+        assert asyncio.run(_call()) == 1  # second call served from cache, no DB
+
+
+class TestAuthEnabledFlagInvalidation:
+    """CAT-117: note_auth_enabled_changed clears the cache only when ENABLING,
+    preserving the fail-safe (disable is left to TTL)."""
+
+    def test_enable_invalidates_immediately(self):
+        from api.middleware import auth as auth_mod
+
+        auth_mod.reset_auth_enabled_cache()
+        with patch("api.middleware.auth.is_auth_enabled", return_value=True):
+            assert auth_mod.cached_is_auth_enabled() is True  # cache now holds True
+        # Admin re-enables -> clear so the next request re-reads immediately.
+        auth_mod.note_auth_enabled_changed(True)
+        with patch("api.middleware.auth.is_auth_enabled", return_value=True) as m:
+            assert auth_mod.cached_is_auth_enabled() is True
+            assert m.call_count == 1  # re-read after invalidation (not a stale hit)
+
+    def test_disable_does_not_invalidate(self):
+        """Fail-safe: disabling must NOT clear the cached True (auth keeps enforcing
+        until the TTL) — consistent with the never-disable-auth policy."""
+        from api.middleware import auth as auth_mod
+
+        auth_mod.reset_auth_enabled_cache()
+        with patch("api.middleware.auth.is_auth_enabled", return_value=True):
+            assert auth_mod.cached_is_auth_enabled() is True  # cache holds True
+        # Admin disables the flag; the cache must retain True (no invalidation).
+        auth_mod.note_auth_enabled_changed(False)
+        with patch("api.middleware.auth.is_auth_enabled", return_value=False) as m:
+            assert auth_mod.cached_is_auth_enabled() is True  # still enforcing
+            assert m.call_count == 0  # served from the retained cache, DB not hit

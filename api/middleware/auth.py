@@ -74,9 +74,43 @@ def cached_is_auth_enabled() -> bool:
     return enabled
 
 
+async def cached_is_auth_enabled_async() -> bool:
+    """Async variant for the request dispatch hot path (CAT-117).
+
+    On a cache HIT (the steady state once auth is enabled) this returns instantly
+    with no I/O. On a MISS it must run ``is_auth_enabled()`` — a synchronous DB
+    query — which would otherwise block the asyncio event loop inside the async
+    middleware. Dispatch it into a thread so the loop stays free. Fail-safe is
+    unchanged: only the ENABLED=True result is cached.
+    """
+    if _auth_enabled_cache.get("enabled") is True:
+        return True
+    loop = asyncio.get_running_loop()
+    enabled = await loop.run_in_executor(None, is_auth_enabled)
+    if enabled:
+        _auth_enabled_cache.set("enabled", True)
+    return enabled
+
+
 def reset_auth_enabled_cache() -> None:
     """Clear the auth-enabled flag cache (used by tests and on explicit flag toggles)."""
     _auth_enabled_cache.clear()
+
+
+def note_auth_enabled_changed(new_enabled: bool) -> None:
+    """Invalidate the flag cache when the ``auth_enabled`` flag is written (CAT-117).
+
+    Direction-aware to preserve the fail-safe contract:
+    - **Enabling** clears the cache so the next request re-reads ``True`` and auth
+      takes effect immediately (in practice enabling is already immediate — only
+      ``True`` is ever cached, so a disabled flag leaves the cache empty — but this
+      makes the guarantee explicit and robust to future caching changes).
+    - **Disabling** is intentionally NOT invalidated: the cached ``True`` lingers
+      up to the TTL so auth keeps enforcing (the safe direction), consistent with
+      the never-disable-auth policy.
+    """
+    if new_enabled:
+        _auth_enabled_cache.clear()
 
 
 def get_module_for_endpoint(path: str) -> Optional[str]:
@@ -396,8 +430,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS":
             return await call_next(request)
 
-        # Check if auth is enabled (cached; fail-safe — enabling is immediate)
-        if not cached_is_auth_enabled():
+        # Check if auth is enabled (cached; fail-safe — enabling is immediate).
+        # Async variant so a cache MISS runs the DB read off the event loop.
+        if not await cached_is_auth_enabled_async():
             # Auth disabled - grant full access
             request.state.user = ANONYMOUS_USER
             request.state.auth_enabled = False
