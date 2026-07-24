@@ -163,16 +163,26 @@ class TestCatalogMetricsCollector:
         # First collection should always work
         with patch.object(collector, "_collect_namespace_metrics") as mock_ns:
             with patch.object(collector, "_collect_table_metrics") as mock_tables:
-                collector.collect_metrics()
-                mock_ns.assert_called_once()
-                mock_tables.assert_called_once()
+                with patch.object(collector, "_collect_legacy_totals"):
+                    collector.collect_metrics()
+                    mock_ns.assert_called_once()
+                    mock_tables.assert_called_once()
 
         # Immediate second call should be skipped (rate limited)
         with patch.object(collector, "_collect_namespace_metrics") as mock_ns:
             with patch.object(collector, "_collect_table_metrics") as mock_tables:
-                collector.collect_metrics()
-                mock_ns.assert_not_called()
-                mock_tables.assert_not_called()
+                with patch.object(collector, "_collect_legacy_totals"):
+                    collector.collect_metrics()
+                    mock_ns.assert_not_called()
+                    mock_tables.assert_not_called()
+
+        # force=True bypasses the rate limit (the daemon is the sole scheduler)
+        with patch.object(collector, "_collect_namespace_metrics") as mock_ns:
+            with patch.object(collector, "_collect_table_metrics") as mock_tables:
+                with patch.object(collector, "_collect_legacy_totals"):
+                    assert collector.collect_metrics(force=True) is True
+                    mock_ns.assert_called_once()
+                    mock_tables.assert_called_once()
 
     def test_collection_after_interval(self):
         """Collector allows collection after rate limit interval."""
@@ -183,7 +193,8 @@ class TestCatalogMetricsCollector:
         # First collection
         with patch.object(collector, "_collect_namespace_metrics"):
             with patch.object(collector, "_collect_table_metrics"):
-                collector.collect_metrics()
+                with patch.object(collector, "_collect_legacy_totals"):
+                    collector.collect_metrics()
 
         # Wait for rate limit to expire
         time.sleep(0.15)
@@ -191,9 +202,10 @@ class TestCatalogMetricsCollector:
         # Second collection should work
         with patch.object(collector, "_collect_namespace_metrics") as mock_ns:
             with patch.object(collector, "_collect_table_metrics") as mock_tables:
-                collector.collect_metrics()
-                mock_ns.assert_called_once()
-                mock_tables.assert_called_once()
+                with patch.object(collector, "_collect_legacy_totals"):
+                    collector.collect_metrics()
+                    mock_ns.assert_called_once()
+                    mock_tables.assert_called_once()
 
     def test_handles_collection_errors(self):
         """Collector handles errors gracefully during collection."""

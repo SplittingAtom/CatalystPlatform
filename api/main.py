@@ -395,6 +395,15 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start storage breakdown refresh task: {e}")
 
+    # Start the catalog-metrics background daemon (CAT-109). Refreshes the
+    # Prometheus catalog gauges off the request path so /metrics never triggers
+    # a catalog+S3 sweep — every scrape stays cheap and the loop never blocks.
+    try:
+        from core.catalog_metrics import start_catalog_metrics_daemon
+        start_catalog_metrics_daemon()
+    except Exception as e:
+        logger.warning(f"Failed to start catalog metrics daemon: {e}")
+
     # Start webhook delivery worker if Event Hub is enabled
     try:
         if is_feature_enabled("event_hub_enabled"):
@@ -540,6 +549,13 @@ async def shutdown_event():
         await stop_background_reconciler()
     except Exception as e:
         logger.warning(f"Error stopping compute reconciler: {e}")
+
+    # Stop the catalog-metrics background daemon (CAT-109).
+    try:
+        from core.catalog_metrics import stop_catalog_metrics_daemon
+        await stop_catalog_metrics_daemon()
+    except Exception as e:
+        logger.warning(f"Error stopping catalog metrics daemon: {e}")
 
     # Stop the storage-breakdown refresh task.
     try:
