@@ -385,6 +385,17 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"Failed to start storage breakdown refresh task: {e}")
 
+    # Start the catalog-metrics background daemon (CAT-109 / C0-F4). Refreshes
+    # the Prometheus catalog gauges off the request path so /metrics never
+    # triggers a catalog+S3 sweep — every scrape stays cheap and the event loop
+    # never blocks. Without this, the sync sweep in the old /metrics handler
+    # starved /healthz and crashlooped the pod under Prometheus scrape load.
+    try:
+        from core.catalog_metrics import start_catalog_metrics_daemon
+        start_catalog_metrics_daemon()
+    except Exception as e:
+        logger.warning(f"Failed to start catalog metrics daemon: {e}")
+
     # Start webhook delivery worker if Event Hub is enabled
     try:
         if is_feature_enabled("event_hub_enabled"):
@@ -537,6 +548,13 @@ async def shutdown_event():
         await stop_breakdown_refresh_task()
     except Exception as e:
         logger.warning(f"Error stopping storage breakdown task: {e}")
+
+    # Stop the catalog-metrics background daemon (CAT-109 / C0-F4).
+    try:
+        from core.catalog_metrics import stop_catalog_metrics_daemon
+        await stop_catalog_metrics_daemon()
+    except Exception as e:
+        logger.warning(f"Error stopping catalog metrics daemon: {e}")
 
     # Close query thread pool executor
     logger.info("Closing query thread pool executor...")
