@@ -10,9 +10,10 @@ Provides endpoints for:
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
+from api.middleware import require_super_admin
 from config.settings import get_app_db_uri
 from core.catalog_backup import CatalogBackupService
 from core.storage_repository import StorageRepository
@@ -50,7 +51,10 @@ def _get_backup_service() -> CatalogBackupService:
 
 
 @router.post("/", response_model=BackupCreateResponse)
-def create_catalog_backup(request: CatalogBackupCreate) -> BackupCreateResponse:
+def create_catalog_backup(
+    request: CatalogBackupCreate,
+    _admin=Depends(require_super_admin),
+) -> BackupCreateResponse:
     """Create a password-protected backup of catalog and storage configuration.
 
     The backup includes:
@@ -71,7 +75,7 @@ def create_catalog_backup(request: CatalogBackupCreate) -> BackupCreateResponse:
 
 
 @router.get("/", response_model=BackupListResponse)
-def list_catalog_backups() -> BackupListResponse:
+def list_catalog_backups(_admin=Depends(require_super_admin)) -> BackupListResponse:
     """List all available catalog backups.
 
     Returns metadata about each backup file without decrypting.
@@ -86,7 +90,11 @@ def list_catalog_backups() -> BackupListResponse:
 
 
 @router.post("/{filename}/info", response_model=CatalogBackupInfo)
-def get_catalog_backup_info(filename: str, request: BackupInfoRequest) -> CatalogBackupInfo:
+def get_catalog_backup_info(
+    filename: str,
+    request: BackupInfoRequest,
+    _admin=Depends(require_super_admin),
+) -> CatalogBackupInfo:
     """Get detailed information about a backup by decrypting it.
 
     This endpoint decrypts the backup to provide accurate bucket and override counts.
@@ -105,7 +113,10 @@ def get_catalog_backup_info(filename: str, request: BackupInfoRequest) -> Catalo
 
 
 @router.get("/{filename}")
-def download_catalog_backup(filename: str) -> Response:
+def download_catalog_backup(
+    filename: str,
+    _admin=Depends(require_super_admin),
+) -> Response:
     """Download a backup file.
 
     Returns the encrypted backup file for external storage or transfer.
@@ -131,7 +142,10 @@ def download_catalog_backup(filename: str) -> Response:
 
 
 @router.post("/restore", response_model=RestoreResponse)
-def restore_catalog_backup(request: RestoreRequest) -> RestoreResponse:
+def restore_catalog_backup(
+    request: RestoreRequest,
+    _admin=Depends(require_super_admin),
+) -> RestoreResponse:
     """Restore catalog configuration from a backup.
 
     This endpoint:
@@ -155,7 +169,10 @@ def restore_catalog_backup(request: RestoreRequest) -> RestoreResponse:
 
 
 @router.delete("/{filename}", response_model=BackupDeleteResponse)
-def delete_catalog_backup(filename: str) -> BackupDeleteResponse:
+def delete_catalog_backup(
+    filename: str,
+    _admin=Depends(require_super_admin),
+) -> BackupDeleteResponse:
     """Delete a backup file.
 
     Permanently removes the backup file from the server.

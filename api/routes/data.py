@@ -205,13 +205,24 @@ def explore_data_get(
                 detail=f"Invalid timestamp format: {as_of}. Use ISO format (e.g., 2024-01-15T12:00:00Z)."
             )
 
+    # Push the page bound into the Iceberg scan when the full table is not
+    # needed in memory: with no server-side filter and no sort, the first
+    # offset+limit rows ARE the requested page, so we cap materialization at
+    # offset+limit rows instead of loading the whole table (C0-F1 OOM class on
+    # the exploration path). total_count then comes from manifest stats.
+    pushdown = not filter and not sort
+    scan_kwargs: dict = {}
+    if resolved_snapshot_id is not None:
+        scan_kwargs["snapshot_id"] = resolved_snapshot_id
+
     try:
         iceberg_table = catalog.get_table(table_identifier, use_cache=True)
-        # Use time travel if snapshot specified
-        if resolved_snapshot_id is not None:
-            arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
+        if pushdown:
+            pushdown_total = iceberg_table.scan(**scan_kwargs).count()
+            arrow_table = iceberg_table.scan(**scan_kwargs, limit=offset + limit).to_arrow()
         else:
-            arrow_table = iceberg_table.scan().to_arrow()
+            pushdown_total = None
+            arrow_table = iceberg_table.scan(**scan_kwargs).to_arrow()
     except HTTPException:
         raise
     except ValueError as e:
@@ -269,7 +280,7 @@ def explore_data_get(
         indices = pc.sort_indices(arrow_table, sort_keys=sort_keys)
         arrow_table = arrow_table.take(indices)
 
-    total_count = arrow_table.num_rows
+    total_count = pushdown_total if pushdown_total is not None else arrow_table.num_rows
 
     # Apply pagination
     if offset > 0:
@@ -353,13 +364,24 @@ def explore_data_post(
                 detail=f"Invalid timestamp format: {request.as_of}. Use ISO format (e.g., 2024-01-15T12:00:00Z)."
             )
 
+    # Push the page bound into the Iceberg scan when the full table is not
+    # needed in memory (see explore_data_get): no filter and no sort → the first
+    # offset+limit rows are the page; cap materialization there (C0-F1).
+    pushdown = not request.filters and not request.sort_by
+    scan_kwargs: dict = {}
+    if resolved_snapshot_id is not None:
+        scan_kwargs["snapshot_id"] = resolved_snapshot_id
+
     try:
         iceberg_table = catalog.get_table(table_identifier, use_cache=True)
-        # Use time travel if snapshot specified
-        if resolved_snapshot_id is not None:
-            arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
+        if pushdown:
+            pushdown_total = iceberg_table.scan(**scan_kwargs).count()
+            arrow_table = iceberg_table.scan(
+                **scan_kwargs, limit=request.offset + request.limit
+            ).to_arrow()
         else:
-            arrow_table = iceberg_table.scan().to_arrow()
+            pushdown_total = None
+            arrow_table = iceberg_table.scan(**scan_kwargs).to_arrow()
     except HTTPException:
         raise
     except ValueError as e:
@@ -396,7 +418,7 @@ def explore_data_post(
         indices = pc.sort_indices(arrow_table, sort_keys=sort_keys)
         arrow_table = arrow_table.take(indices)
 
-    total_count = arrow_table.num_rows
+    total_count = pushdown_total if pushdown_total is not None else arrow_table.num_rows
 
     # Apply pagination
     if request.offset > 0:
@@ -435,12 +457,14 @@ def get_data_schema(catalog_name: str, namespace_name: str, table_name: str):
 
     try:
         iceberg_table = catalog.get_table(table_identifier, use_cache=True)
-        arrow_table = iceberg_table.scan().to_arrow()
+        # Schema only — read the Arrow schema from a batch reader instead of
+        # materializing the whole table (C0-F1 OOM class); no data is scanned.
+        arrow_schema = iceberg_table.scan().to_arrow_batch_reader().schema
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
     schema = []
-    for field in arrow_table.schema:
+    for field in arrow_schema:
         schema.append({
             "name": field.name,
             "type": str(field.type),

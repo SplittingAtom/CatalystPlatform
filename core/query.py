@@ -1388,7 +1388,11 @@ def count_rows(
     if row_filter is not None:
         scan_kwargs["row_filter"] = row_filter
     scan = table.scan(**scan_kwargs)
-    return scan.to_arrow().num_rows
+    # Count from Iceberg manifest row-counts instead of materializing the whole
+    # table into Arrow (C0-F1 OOM class). PyIceberg's DataScan.count() uses
+    # per-datafile record counts and only reads data where a residual filter
+    # can't be resolved from metadata — so an unfiltered count never scans data.
+    return scan.count()
 
 
 def get_column_statistics(
