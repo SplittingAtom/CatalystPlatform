@@ -1,7 +1,7 @@
 # Catalyst Platform — Performance, Operability & Correctness Optimization — Final Report
 
 **Branch:** perf/lake-cycle-0 · **Frozen baseline:** e92f766 · **Harness:** scripts/bench-lake/ ·
-**Work tracking:** Hadron project `catalyst` (CAT-104..129) · **Status:** _in progress — Cycle 5 + Phase C pending_
+**Work tracking:** Hadron project `catalyst` (CAT-104..131) · **Status:** _5 improvement cycles COMPLETE — Phase C (Foundry) pending_
 
 > Re-entrant unattended closed-loop optimization of the Catalyst data platform (`docs/perf-lake/PROMPT.md`).
 > Cycle 0 froze a benchmark contract + baseline; Cycles 1–5 each ran spec → tickets → implement →
@@ -66,9 +66,12 @@ cache thread-safety (locks + double-checked locking); **Shield enforcement parit
 plane** — masking was bypassed on `:8816/:8817`; enabled via env, Flight now masks byte-identical to
 `/query`. k6: no regression (p95 555ms, 0% real errors).
 
-### Cycle 5 — Shield-parity completion (CAT-129 + Part 1)
-_(in progress)_ /data Shield masking enforcement; config_backup 500 fix; Rust-plane Shield **fail-closed**
-default (`SHIELD_FAIL_OPEN`). — filled on completion.
+### Cycle 5 — Shield-parity completion (CAT-129, 130, 131)
+`/data` Shield masking enforcement — masking parity now holds across **all three access planes**
+(DuckDB `/query`, DataFusion Flight, REST `/data`); proven byte-identical on `bench_sec.customers`.
+`config_backup` list 500 fixed (eager mkdir on read-only FS → lazy). Rust-plane Shield **fail-closed**
+default (`SHIELD_FAIL_OPEN`, flight-rust rebuild sha256:4507a811) — parity with the Python fail-closed
+contract. k6: no regression (p95 547ms, 0% real errors). Deployed api sha256:de0796aa.
 
 ## DuckDB vs DataFusion — recommendation (from the engine matrix)
 - **count(*)**: DataFusion metadata fast-path (41ms) — either engine now cheap; DataFusion preferred.
