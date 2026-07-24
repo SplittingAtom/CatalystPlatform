@@ -89,9 +89,21 @@ ARROW_TYPE_MAP = {
 
 
 def arrow_type_to_iceberg(arrow_type: pa.DataType) -> str:
-    """Convert Arrow type to Iceberg type string."""
+    """Convert Arrow type to an Iceberg type string.
+
+    Decimal columns are preserved as parameterized ``decimal(p, s)`` — Iceberg
+    models decimals natively and both query engines (DuckDB, DataFusion via
+    iceberg-datafusion) read them back as Decimal128, so predicate comparisons
+    stay exact. Previously decimals fell through to ``string``, silently
+    corrupting the data and forcing callers to widen decimals to ``double``
+    (which then breaks exact-equality predicates on float representation drift).
+    """
     if arrow_type in ARROW_TYPE_MAP:
         return ARROW_TYPE_MAP[arrow_type]
+    # Decimal128/Decimal256 carry precision+scale, so they can't be a fixed
+    # ARROW_TYPE_MAP key — resolve the parameters off the instance.
+    if pa.types.is_decimal(arrow_type):
+        return f"decimal({arrow_type.precision}, {arrow_type.scale})"
     if pa.types.is_timestamp(arrow_type):
         return "timestamp"
     if pa.types.is_date(arrow_type):
@@ -658,11 +670,19 @@ class Catalog:
             if table_name in existing_tables:
                 return full_name
 
-        # Convert Arrow schema to Iceberg schema
+        # Convert Arrow schema to Iceberg schema. Parse through PyIceberg
+        # (core/iceberg_types.py) rather than the primitive-only TYPE_MAP so
+        # parameterized types — notably decimal(p, s) — survive inference
+        # instead of collapsing to string.
+        from core.iceberg_types import parse_iceberg_type
+
         fields = []
         for i, arrow_field in enumerate(arrow_schema, start=1):
             iceberg_type_name = arrow_type_to_iceberg(arrow_field.type)
-            iceberg_type = TYPE_MAP.get(iceberg_type_name, StringType())
+            try:
+                iceberg_type = parse_iceberg_type(iceberg_type_name)
+            except ValueError:
+                iceberg_type = StringType()
             fields.append(
                 NestedField(
                     field_id=i,
