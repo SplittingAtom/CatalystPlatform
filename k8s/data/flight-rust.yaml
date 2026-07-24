@@ -89,7 +89,12 @@ spec:
               cpu: 250m
             limits:
               memory: 4Gi
-              cpu: "1"
+              # C2-L1 (CAT-116): raised 1->2. P2-B removed the executor write-lock
+              # (concurrency 1.0->2.80x); the flight pod's single vCPU was then the
+              # binding ceiling. tokio worker threads + DataFusion target_partitions
+              # both derive from available_parallelism() (cgroup v2 cpu quota), so 2
+              # vCPU ~doubles query parallelism. Nodes idle 9-16% CPU at baseline.
+              cpu: "2"
           readinessProbe:
             httpGet:
               path: /health
