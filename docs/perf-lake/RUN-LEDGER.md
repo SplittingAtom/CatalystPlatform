@@ -88,9 +88,9 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 
 ## Delta table (vs frozen baseline @ e92f766)
 | metric | baseline | c1 | c2 | c3 | c4 | c5 | verdict |
-| backend p95 latency (15VU) | 13.57s | **~1.0s ✅ (−93%)** | | | | | FIXED: /metrics sweep off the event loop (+T4 cache) |
-| backend p50 latency (15VU) | 267ms | **~200ms ✅** | | | | | |
-| backend throughput | 5.14 req/s | **~14 req/s ✅ (+2.7×)** | | | | | root cause = /metrics event-loop block, not CPU/DB-pool |
+| backend p95 latency (15VU) | 13.57s | **~1.0s ✅ (−93%)** | **~0.66-1.14s ✅** | | | | C2: no regression (0% err, 2 warm runs); Shield fail-closed no 503s under load |
+| backend p50 latency (15VU) | 267ms | **~200ms ✅** | **~174ms ✅** | | | | C2 slightly better |
+| backend throughput | 5.14 req/s | **~14 req/s ✅ (+2.7×)** | **~14.8 req/s ✅** | | | | held/improved |
 | /metrics scrape latency | ~15s | **~22ms ✅ (−99.8%)** | | | | | typical; rare 5-min sweep ~15s off-loop (daemon follow-up) |
 | UI admin_config warm LCP | 1520ms | **200ms ✅ (−87%)** | | | | | page no longer overlaps the pod-freeze window |
 | df count(*) lineitem warm | 90506ms | **41ms ✅ (−99.95%)** | | | | | P2-C metadata fast-path (~2000×) |
