@@ -1013,6 +1013,20 @@ def get_infrastructure_mode(strict: bool = False) -> str:
     return "disabled"
 
 
+def is_shield_fail_open() -> bool:
+    """Whether the query path should FAIL OPEN when the Shield policy engine is
+    unavailable (CAT-118).
+
+    Default is False = **fail closed**: if Shield errors/times out/is unreachable
+    while ``data_policies`` is enabled, the query is BLOCKED rather than returned
+    with masking and row filters silently dropped (a data leak). An operator who
+    explicitly prefers availability over masking guarantees can opt back into the
+    legacy fail-open behavior by setting ``SHIELD_FAIL_OPEN=true`` — an explicit,
+    logged, auditable escape hatch, never a silent default.
+    """
+    return os.getenv("SHIELD_FAIL_OPEN", "false").strip().lower() in ("1", "true", "yes")
+
+
 def is_auth_enabled() -> bool:
     """
     Check if authentication is enabled (fail-closed).

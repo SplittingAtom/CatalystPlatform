@@ -265,9 +265,38 @@ def _check_data_policies_with_masking(
     except PermissionError:
         raise
     except Exception as e:
-        # Shield unavailable - log and allow (fail-open)
-        logger.warning(f"Shield policy check failed (allowing query): {e}")
+        return _on_shield_failure(e)
+
+
+def _on_shield_failure(exc: Exception) -> tuple[list, list]:
+    """Decide what to do when Shield policy evaluation fails (CAT-118).
+
+    FAIL CLOSED by default: block the query so masking/row-filter policies are
+    never silently dropped (returning ``[], []`` here would apply NO masking and
+    NO row filters — a data leak). Operators may opt into the legacy fail-open
+    behavior via ``SHIELD_FAIL_OPEN=true`` (explicit + logged). Steady-state
+    behavior is unchanged — this branch only runs when Shield actually fails.
+    """
+    from config.settings import is_shield_fail_open
+
+    if is_shield_fail_open():
+        logger.warning(
+            "Shield policy check failed; SHIELD_FAIL_OPEN=true so the query is "
+            "ALLOWED WITHOUT policy enforcement (masking/row filters dropped): %s",
+            exc,
+        )
         return [], []
+
+    logger.error(
+        "Shield policy check failed; failing CLOSED (blocking query to prevent "
+        "returning unmasked/unfiltered data): %s",
+        exc,
+    )
+    raise HTTPException(
+        status_code=503,
+        detail="Data policy engine unavailable — query blocked to prevent "
+        "returning unmasked or unfiltered data. Retry shortly.",
+    )
 
 
 def _check_table_policies_with_masking(
@@ -326,8 +355,7 @@ def _check_table_policies_with_masking(
     except PermissionError:
         raise
     except Exception as e:
-        logger.warning(f"Shield policy check failed (allowing query): {e}")
-        return [], []
+        return _on_shield_failure(e)
 
 
 class SQLQueryRequest(BaseModel):
