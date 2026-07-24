@@ -7,10 +7,12 @@ Provides:
 - Rate-limited metrics collection to avoid excessive catalog access
 """
 
+import asyncio
 import functools
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from prometheus_client import Counter, Gauge, Histogram
@@ -183,8 +185,12 @@ class CatalogMetricsCollector:
     Thread-safe for use in multi-worker environments.
     """
 
-    # Minimum seconds between collections
-    COLLECTION_INTERVAL_SECONDS = 10.0
+    # Minimum seconds between full catalog sweeps. The sweep loads every table
+    # (metadata from S3) so it is genuinely expensive; keep it well ABOVE the
+    # Prometheus scrape interval so the vast majority of scrapes skip it and return
+    # instantly (the gauges keep their last values). The sweep never blocks request
+    # handling regardless — /metrics runs it in a thread executor (C0-F4).
+    COLLECTION_INTERVAL_SECONDS = 300.0
 
     def __init__(self):
         self._last_collection_time: float = 0.0
@@ -199,30 +205,60 @@ class CatalogMetricsCollector:
             self._catalog = Catalog()
         return self._catalog
 
-    def collect_metrics(self) -> None:
+    def collect_metrics(self, force: bool = False) -> bool:
         """Collect and update all catalog resource metrics.
 
-        Rate-limited to avoid excessive catalog access.
-        Thread-safe via locking.
+        This performs a full catalog sweep (every table's metadata from S3) and
+        is intended to run OFF the request path — from the background daemon
+        (``start_catalog_metrics_daemon``), which dispatches it into a thread so
+        it never blocks the event loop (C0-F4 / CAT-109).
+
+        Rate-limited to avoid excessive catalog access. Thread-safe via locking.
+        Pass ``force=True`` from the sole scheduler (the daemon) so the daemon's
+        cadence — not the rate-limit floor — drives collection; the rate-limit
+        remains a defensive floor for any other caller.
+        Returns True if a collection actually ran, False if it was skipped
+        (rate-limited).
         """
         current_time = time.monotonic()
 
         # Thread-safe rate limit check
         with self._collection_lock:
             if (
-                current_time - self._last_collection_time
+                not force
+                and current_time - self._last_collection_time
                 < self.COLLECTION_INTERVAL_SECONDS
             ):
                 logger.debug("Skipping metrics collection (rate limited)")
-                return
+                return False
             self._last_collection_time = current_time
 
         # Collection happens outside the lock (protected by timestamp)
         try:
             self._collect_namespace_metrics()
             self._collect_table_metrics()
+            self._collect_legacy_totals()
         except Exception as e:
             logger.warning(f"Failed to collect catalog metrics: {e}")
+        return True
+
+    def _collect_legacy_totals(self) -> None:
+        """Refresh the flat catalog total gauges (backwards compatibility).
+
+        Kept here (not in the /metrics route) so ALL catalog gauge work lives on
+        the background daemon and no scrape ever touches the catalog (CAT-109).
+        """
+        from core.metrics import CATALOG_TABLES_TOTAL, CATALOG_NAMESPACES_TOTAL
+
+        catalog = self._get_catalog()
+        table_count = 0
+        namespace_count = 0
+        for namespace in catalog.list_namespaces():
+            namespace_count += 1
+            table_count += len(catalog.list_tables(namespace))
+
+        CATALOG_TABLES_TOTAL.set(table_count)
+        CATALOG_NAMESPACES_TOTAL.set(namespace_count)
 
     def _collect_namespace_metrics(self) -> None:
         """Collect namespace counts by domain."""
@@ -269,7 +305,9 @@ class CatalogMetricsCollector:
                 for table_name in tables:
                     try:
                         table_id = f"{namespace}.{table_name}"
-                        table = catalog.get_table(table_id)
+                        # Read-only metrics sweep -> use the cache to avoid a fresh
+                        # DB + S3 metadata read per table on every scrape (C0-F4).
+                        table = catalog.get_table(table_id, use_cache=True)
                         snapshots = list(table.snapshots())
                         total_snapshots += len(snapshots)
                     except Exception as e:
@@ -299,3 +337,90 @@ def get_catalog_metrics_collector() -> CatalogMetricsCollector:
             if _collector is None:
                 _collector = CatalogMetricsCollector()
     return _collector
+
+
+# =============================================================================
+# Background collection daemon (CAT-109)
+# =============================================================================
+#
+# C0-F4 moved the catalog sweep off the event loop but still TRIGGERED it from
+# inside a /metrics request (rate-limited to ~1 sweep / 5 min). That left a rare
+# scrape that spawns a ~15s executor job. This daemon makes the sweep a true
+# background task: it runs on its own cadence, entirely off the request path, so
+# /metrics only ever reads the last-collected gauge values and is always cheap.
+
+_daemon_task: Optional["asyncio.Task"] = None
+
+# Dedicated single-thread executor for the sweep. The sweep holds one thread for
+# ~15-30s per run; keeping it OFF the shared default executor prevents it from
+# head-of-line-blocking other run_in_executor(None) work (auth-flag miss reads,
+# storage-breakdown refresh) during that window (C2-D review, Medium).
+_daemon_executor: Optional[ThreadPoolExecutor] = None
+
+
+def _get_daemon_executor() -> ThreadPoolExecutor:
+    global _daemon_executor
+    if _daemon_executor is None:
+        _daemon_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="catalog-metrics"
+        )
+    return _daemon_executor
+
+
+async def _metrics_collection_loop() -> None:
+    """Refresh catalog gauges every COLLECTION_INTERVAL_SECONDS, off-request.
+
+    The sweep is synchronous (DB + S3 metadata reads) so we dispatch it into a
+    dedicated thread; the event loop is never blocked and the shared default
+    executor is never occupied by the long sweep. One collection runs immediately
+    at startup so the first scrape after boot already has fresh gauges.
+    """
+    collector = get_catalog_metrics_collector()
+    loop = asyncio.get_running_loop()
+    executor = _get_daemon_executor()
+    interval = CatalogMetricsCollector.COLLECTION_INTERVAL_SECONDS
+    while True:
+        try:
+            # force=True: the daemon is the sole scheduler, so its own cadence
+            # (not the rate-limit floor) drives collection.
+            await loop.run_in_executor(executor, collector.collect_metrics, True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # a bad tick must never kill the daemon
+            logger.warning(f"catalog metrics daemon tick failed: {e}")
+        await asyncio.sleep(interval)
+
+
+def start_catalog_metrics_daemon() -> None:
+    """Start the background catalog-metrics collector. Idempotent."""
+    global _daemon_task
+    if _daemon_task is not None and not _daemon_task.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("catalog metrics daemon: no running loop at startup")
+        return
+    _daemon_task = loop.create_task(_metrics_collection_loop())
+    logger.info(
+        "catalog metrics daemon started (interval=%ds)",
+        int(CatalogMetricsCollector.COLLECTION_INTERVAL_SECONDS),
+    )
+
+
+async def stop_catalog_metrics_daemon() -> None:
+    """Cancel the background catalog-metrics collector on shutdown."""
+    global _daemon_task, _daemon_executor
+    if _daemon_task is None:
+        return
+    _daemon_task.cancel()
+    try:
+        await _daemon_task
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:  # surface a genuine shutdown error for diagnosis
+        logger.warning(f"catalog metrics daemon stop error: {e}")
+    _daemon_task = None
+    if _daemon_executor is not None:
+        _daemon_executor.shutdown(wait=False)
+        _daemon_executor = None
