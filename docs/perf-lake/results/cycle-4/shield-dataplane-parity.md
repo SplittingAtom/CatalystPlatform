@@ -1,6 +1,6 @@
 # C4-P2 — Shield enforcement parity on the DataFusion data plane
 
-**Ticket:** CAT-127 · **Change:** env-only (no rebuild) on `flight-rust` + `k8s/data/flight-rust.yaml`
+**Ticket:** CAT-128 · **Change:** env-only (no rebuild) on `flight-rust` + `k8s/data/flight-rust.yaml`
 · **Date:** 2026-07-24
 
 ## Problem (security — masking bypass)
