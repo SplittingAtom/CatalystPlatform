@@ -77,11 +77,25 @@ class CatalogBackupService:
         """
         self._storage_repo = storage_repository
         self._connection_string = connection_string
-        self._ensure_backup_dir()
+        # NOTE: the backup directory is created lazily (only when a backup is
+        # actually written) rather than eagerly here. Eagerly creating it made
+        # simple read paths (e.g. list_backups) fail with HTTP 500 whenever the
+        # process ran on a read-only filesystem — the mkdir raised OSError from
+        # the constructor and took down every endpoint that builds the service.
 
     def _ensure_backup_dir(self) -> None:
-        """Ensure backup directory exists."""
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        """Ensure the backup directory exists (needed only for writes).
+
+        Raises:
+            ValueError: If the directory cannot be created (e.g. the filesystem
+                is read-only). Callers surface this as a clear write error.
+        """
+        try:
+            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ValueError(
+                f"Backup directory is not writable ({BACKUP_DIR}): {e}"
+            )
 
     def _validate_filename(self, filename: str) -> Path:
         """Validate filename to prevent path traversal attacks.
@@ -176,6 +190,10 @@ class CatalogBackupService:
             BackupCreateResponse with backup details
         """
         try:
+            # Ensure the backup directory exists before writing (lazy creation;
+            # raises ValueError with a clear message on a read-only filesystem).
+            self._ensure_backup_dir()
+
             # Generate random salt for this backup
             salt = os.urandom(16)
 
@@ -243,7 +261,13 @@ class CatalogBackupService:
             BackupListResponse with list of backup info
         """
         backups = []
-        self._ensure_backup_dir()
+
+        # The backup directory is created lazily on first write. If it does not
+        # exist yet (no backups taken, or not provisioned in this environment),
+        # there is simply nothing to list — return an empty result rather than
+        # attempting to create it (which fails on a read-only filesystem).
+        if not BACKUP_DIR.exists():
+            return BackupListResponse(backups=[], total=0)
 
         for filepath in sorted(BACKUP_DIR.glob("catalog_backup_*.json.enc"), reverse=True):
             try:
