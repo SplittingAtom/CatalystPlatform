@@ -9,6 +9,7 @@ This module provides executors for different job types:
 import ipaddress
 import logging
 import os
+import socket
 import time
 from pathlib import Path
 from typing import Any
@@ -67,8 +68,41 @@ def validate_source_path(source_path: str) -> str:
     )
 
 
+def _is_blocked_address(ip: "ipaddress._BaseAddress") -> bool:
+    """Return True if an IP address is in a range we must never connect to.
+
+    Covers loopback (127/8, ::1), private (10/8, 172.16/12, 192.168/16,
+    fc00::/7), link-local (169.254/16 incl. the 169.254.169.254 cloud-metadata
+    IP, fe80::/10), unspecified (0.0.0.0/::), multicast, and reserved ranges.
+    ``is_private`` also folds in the private and link-local nets, but the
+    explicit checks document intent and guard against stdlib classification
+    quirks across versions.
+    """
+    return (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
 def validate_source_url(url: str) -> str:
     """Validate URL to prevent SSRF attacks.
+
+    Beyond rejecting literal private/loopback/link-local IPs, the hostname is
+    resolved via ``socket.getaddrinfo`` and rejected if ANY resolved address is
+    in a blocked range. This closes the DNS-rebind gap where a public hostname
+    (e.g. ``http://evil.com/``) resolves to ``127.0.0.1`` / ``169.254.169.254``
+    / an RFC-1918 address and httpx would otherwise connect to an internal
+    service or the cloud-metadata endpoint.
+
+    NOTE (residual TOCTOU): the host is validated here, but httpx re-resolves
+    it when it connects, so a hostile DNS server could return a public IP now
+    and a private IP a moment later. Fully closing this requires pinning the
+    validated IP into the HTTP transport (out of scope for this pass);
+    resolve-and-validate substantially raises the bar in the meantime.
 
     Args:
         url: User-provided URL
@@ -91,7 +125,8 @@ def validate_source_url(url: str) -> str:
     if hostname.lower() in BLOCKED_HOSTS:
         raise JobExecutionError(f"URL host not allowed: {hostname}")
 
-    # Check if hostname is an IP address in blocked networks
+    # Defense in depth: reject literal blocked IPs up front (preserves existing
+    # error messages/behavior). Non-IP hostnames fall through to DNS resolution.
     try:
         ip = ipaddress.ip_address(hostname)
         for network in BLOCKED_NETWORKS:
@@ -100,8 +135,27 @@ def validate_source_url(url: str) -> str:
                     f"URL points to internal network: {hostname}"
                 )
     except ValueError:
-        # Not an IP address, hostname will be resolved by httpx
+        # Not an IP literal — will be resolved and validated below.
         pass
+
+    # Resolve the hostname and reject if ANY resolved address is internal.
+    try:
+        addrinfos = socket.getaddrinfo(hostname, parsed.port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        raise JobExecutionError(f"Could not resolve URL host: {hostname}") from e
+
+    for _family, _type, _proto, _canonname, sockaddr in addrinfos:
+        resolved_ip_str = sockaddr[0]
+        try:
+            resolved_ip = ipaddress.ip_address(resolved_ip_str)
+        except ValueError:
+            # Should not happen for getaddrinfo output; skip defensively.
+            continue
+        if _is_blocked_address(resolved_ip):
+            raise JobExecutionError(
+                f"URL host resolves to internal address: "
+                f"{hostname} -> {resolved_ip_str}"
+            )
 
     return url
 

@@ -1,6 +1,7 @@
 """Iceberg catalog management with multi-bucket support."""
 
 import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -133,6 +134,13 @@ class Catalog:
         # In-memory listing cache with TTL
         self._listing_cache: dict[str, tuple[float, Any]] = {}
         self._listing_cache_ttl: float = 30.0  # seconds
+        # A single Catalog instance is shared across the query ThreadPoolExecutor
+        # workers, so the plain-dict caches below need lock guards to avoid
+        # check-then-act races ("dict changed size during iteration", KeyError).
+        # (The KeyedTTLCache _table_cache is already internally locked.)
+        self._listing_cache_lock = threading.Lock()
+        self._bucket_catalogs_lock = threading.Lock()
+        self._catalog_lock = threading.Lock()
         # READ-ONLY loaded-table cache (C0-F4): get_table(..., use_cache=True)
         # skips the DB lookups + the pyiceberg load_table S3 metadata.json read that
         # otherwise saturates the request threadpool under load. Writers never use it
@@ -180,28 +188,37 @@ class Catalog:
         self._audit_context = {}
 
     def _cache_get(self, key: str) -> Optional[Any]:
-        """Get a value from the listing cache if not expired."""
-        entry = self._listing_cache.get(key)
-        if entry is None:
-            return None
-        cached_at, value = entry
-        if time.time() - cached_at > self._listing_cache_ttl:
-            del self._listing_cache[key]
-            return None
-        return value
+        """Get a value from the listing cache if not expired.
+
+        Lock-guarded: the expiry ``del`` is a check-then-act that races with
+        concurrent workers sharing this Catalog.
+        """
+        with self._listing_cache_lock:
+            entry = self._listing_cache.get(key)
+            if entry is None:
+                return None
+            cached_at, value = entry
+            if time.time() - cached_at > self._listing_cache_ttl:
+                del self._listing_cache[key]
+                return None
+            return value
 
     def _cache_set(self, key: str, value: Any) -> None:
         """Set a value in the listing cache."""
-        self._listing_cache[key] = (time.time(), value)
+        with self._listing_cache_lock:
+            self._listing_cache[key] = (time.time(), value)
 
     def _cache_invalidate(self, prefix: Optional[str] = None) -> None:
         """Invalidate cache entries. If prefix is None, clears all."""
-        if prefix is None:
-            self._listing_cache.clear()
-        else:
-            keys_to_remove = [k for k in self._listing_cache if k.startswith(prefix)]
-            for k in keys_to_remove:
-                del self._listing_cache[k]
+        # Guard the read-modify-write against concurrent workers so a snapshot
+        # of keys can't be deleted while another thread mutates the dict.
+        with self._listing_cache_lock:
+            if prefix is None:
+                self._listing_cache.clear()
+            else:
+                keys_to_remove = [k for k in self._listing_cache if k.startswith(prefix)]
+                for k in keys_to_remove:
+                    del self._listing_cache[k]
         # Any catalog mutation (create/drop/rename/commit) may change table
         # metadata, so drop the READ-ONLY loaded-table cache too. Clearing all is
         # cheap and correct; entries repopulate lazily within the TTL.
@@ -316,21 +333,32 @@ class Catalog:
 
     @property
     def catalog(self) -> SqlCatalog:
-        """Lazy-load the default catalog connection."""
-        if self._catalog is None:
-            self._catalog = load_catalog(
-                self.settings.catalog.name,
-                **{
-                    "type": "sql",
-                    "uri": self.settings.catalog.database_uri,
-                    "warehouse": self.settings.s3.warehouse_path,
-                    "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
-                    "s3.endpoint": self.settings.s3.endpoint,
-                    "s3.access-key-id": self.settings.s3.access_key,
-                    "s3.secret-access-key": self.settings.s3.secret_key,
-                    "s3.region": self.settings.s3.region,
-                },
-            )
+        """Lazy-load the default catalog connection.
+
+        Double-checked locking: the connection is built OUTSIDE the lock (so a
+        slow load never serializes readers) and stored under the lock, with a
+        second check so a concurrent initializer wins consistently. Only one
+        instance is ever published; a loser's build is discarded.
+        """
+        if self._catalog is not None:
+            return self._catalog
+
+        new_catalog = load_catalog(
+            self.settings.catalog.name,
+            **{
+                "type": "sql",
+                "uri": self.settings.catalog.database_uri,
+                "warehouse": self.settings.s3.warehouse_path,
+                "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
+                "s3.endpoint": self.settings.s3.endpoint,
+                "s3.access-key-id": self.settings.s3.access_key,
+                "s3.secret-access-key": self.settings.s3.secret_key,
+                "s3.region": self.settings.s3.region,
+            },
+        )
+        with self._catalog_lock:
+            if self._catalog is None:
+                self._catalog = new_catalog
         return self._catalog
 
     def _get_catalog_for_bucket(self, bucket: BucketResolution) -> SqlCatalog:
@@ -340,27 +368,42 @@ class Catalog:
         """
         cache_key = f"{bucket.bucket_name}:{bucket.endpoint}"
 
-        if cache_key not in self._bucket_catalogs:
-            # Use bucket-specific credentials if available, otherwise fall back to default
-            access_key = bucket.access_key_id or self.settings.s3.access_key
-            secret_key = bucket.secret_access_key or self.settings.s3.secret_key
+        # Fast path: return an already-built catalog under the lock.
+        with self._bucket_catalogs_lock:
+            existing = self._bucket_catalogs.get(cache_key)
+        if existing is not None:
+            return existing
 
-            self._bucket_catalogs[cache_key] = load_catalog(
-                self.settings.catalog.name,
-                **{
-                    "type": "sql",
-                    "uri": self.settings.catalog.database_uri,
-                    "warehouse": bucket.warehouse_path,
-                    "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
-                    "s3.endpoint": bucket.endpoint,
-                    "s3.access-key-id": access_key,
-                    "s3.secret-access-key": secret_key,
-                    "s3.region": bucket.region,
-                },
-            )
-            logger.info(f"Created catalog for bucket: {bucket.bucket_name}")
+        # Build OUTSIDE the lock so a slow load_catalog doesn't serialize other
+        # buckets/threads. Use bucket-specific credentials if available,
+        # otherwise fall back to default.
+        access_key = bucket.access_key_id or self.settings.s3.access_key
+        secret_key = bucket.secret_access_key or self.settings.s3.secret_key
 
-        return self._bucket_catalogs[cache_key]
+        new_catalog = load_catalog(
+            self.settings.catalog.name,
+            **{
+                "type": "sql",
+                "uri": self.settings.catalog.database_uri,
+                "warehouse": bucket.warehouse_path,
+                "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
+                "s3.endpoint": bucket.endpoint,
+                "s3.access-key-id": access_key,
+                "s3.secret-access-key": secret_key,
+                "s3.region": bucket.region,
+            },
+        )
+
+        # Publish under the lock, double-checked: if a concurrent caller already
+        # inserted this key, discard our build and return the shared instance.
+        with self._bucket_catalogs_lock:
+            existing = self._bucket_catalogs.get(cache_key)
+            if existing is not None:
+                return existing
+            self._bucket_catalogs[cache_key] = new_catalog
+
+        logger.info(f"Created catalog for bucket: {bucket.bucket_name}")
+        return new_catalog
 
     def resolve_bucket_for_tier(self, tier: StorageTier, namespace: Optional[str] = None) -> Optional[BucketResolution]:
         """Resolve the appropriate bucket for a tier and optional namespace.
