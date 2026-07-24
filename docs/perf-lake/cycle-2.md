@@ -32,10 +32,23 @@ string; decimal predicates are exact and engine-parity-correct.
 pre-fix); q6 on DataFusion still returns NULL — now a data artifact, closed by re-ingesting
 lineitem after dropping the loader's decimal→double widening.
 
-### Target 2 — DuckDB full-lineitem streaming/pushdown (↔CAT-92) — NOT STARTED (next lever)
+### Target 2 — DuckDB full-lineitem streaming/pushdown (↔CAT-92) — COMPLETE. Deployed api `sha256:64e2e45d`.
+CAT-120. `_setup_duckdb_with_tables` now streams a single-pass `scan.to_arrow_batch_reader()`
+when exactly one non-fusion Iceberg table is referenced exactly once, instead of
+`scan.to_arrow()` (which fully materialized the table before DuckDB ran → the 60M-lineitem
+OOM, C0-F1). DuckDB pulls RecordBatches lazily; joins/self-refs/fusion/pagination keep
+materialization; `query_sql` opts in with a materialization-fallback retry; gated `DUCKDB_STREAMING`.
+
+**Live proof:** the 60M-row lineitem q1-shape aggregate — previously OOM → CrashLoop —
+**completes in 21.8s**, Σ cnt = **59,986,052 (exact lineitem count)**, api pod **RESTARTS=0**,
+and results match DataFusion exactly (parity). 10 new unit tests; 80 query/arrow/fusion green.
+Evidence: results/cycle-2/part2-target2-streaming.md.
 
 ## Delta (vs frozen baseline e92f766) — Cycle 2 additions
 | metric | baseline | c2 | verdict |
 |---|---|---|---|
 | decimal predicate correctness (Iceberg decimal col) | decimal→string (corrupted) / wrong | **Decimal128, `=0.05`/BETWEEN/sum correct + DuckDB parity ✓** | platform inference fixed (CAT-115) |
 | q6 revenue on bench.lineitem (DataFusion) | NULL | NULL (data still double) | needs lineitem decimal re-ingest (follow-up) |
+| duckdb full 60M lineitem aggregate | OOM (full materialization, C0-F1) | **completes 21.8s, exact count + DataFusion parity, RESTARTS=0 ✓** | C2-P2-T2 streaming batch reader (CAT-120) — KEEP |
+
+## Cycle 2 — COMPLETE (both parts). NEXT = Cycle 3.
