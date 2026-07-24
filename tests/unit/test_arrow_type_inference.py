@@ -21,6 +21,7 @@ from pyiceberg.types import (
 
 from core.catalog import arrow_type_to_iceberg
 from core.iceberg_types import parse_iceberg_type
+from core.ingestion import arrow_to_iceberg_type
 
 
 class TestArrowTypeToIceberg:
@@ -89,3 +90,32 @@ class TestComposedInferencePath:
         can emit, so swapping TYPE_MAP.get -> parse_iceberg_type is safe."""
         parsed = parse_iceberg_type(arrow_type_to_iceberg(arrow_type))
         assert isinstance(parsed, iceberg_cls)
+
+
+class TestArrowStringToIcebergType:
+    """core/ingestion.py::arrow_to_iceberg_type — the string-matcher variant
+    used by the file-upload ingestion create paths."""
+
+    def test_decimal128_string_preserved(self):
+        assert arrow_to_iceberg_type(str(pa.decimal128(15, 2))) == "decimal(15, 2)"
+
+    def test_decimal256_string_preserved(self):
+        assert arrow_to_iceberg_type(str(pa.decimal256(40, 6))) == "decimal(40, 6)"
+
+    def test_decimal_output_parses_to_decimal(self):
+        parsed = parse_iceberg_type(arrow_to_iceberg_type(str(pa.decimal128(18, 4))))
+        assert isinstance(parsed, DecimalType)
+        assert (parsed.precision, parsed.scale) == (18, 4)
+
+    @pytest.mark.parametrize(
+        "arrow_type,expected",
+        [
+            (pa.string(), "string"),
+            (pa.int64(), "long"),
+            (pa.float64(), "double"),
+            (pa.bool_(), "boolean"),
+            (pa.timestamp("us"), "timestamp"),
+        ],
+    )
+    def test_non_decimal_strings_unchanged(self, arrow_type, expected):
+        assert arrow_to_iceberg_type(str(arrow_type)) == expected

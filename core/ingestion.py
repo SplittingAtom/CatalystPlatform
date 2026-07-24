@@ -38,6 +38,15 @@ def arrow_to_iceberg_type(arrow_type_str: str) -> str:
     # Check string types first (including large_string, utf8, etc.)
     if "string" in t or "utf8" in t:
         return "string"
+    # Preserve decimal precision/scale — e.g. "decimal128(15, 2)" ->
+    # "decimal(15, 2)". Iceberg models decimals natively and both engines read
+    # them back as Decimal128, so predicate comparisons stay exact. Without this
+    # branch decimals fell through to "string", silently corrupting the data
+    # (CAT-115 root cause; mirrors core/catalog.py arrow_type_to_iceberg).
+    if t.startswith("decimal"):
+        m = re.search(r"\((\d+)\s*,\s*(\d+)\)", t)
+        if m:
+            return f"decimal({m.group(1)}, {m.group(2)})"
     if "int64" in t:
         return "long"
     if "int32" in t or "int16" in t or "int8" in t:
