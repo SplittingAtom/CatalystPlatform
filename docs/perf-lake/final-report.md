@@ -1,7 +1,7 @@
 # Catalyst Platform — Performance, Operability & Correctness Optimization — Final Report
 
 **Branch:** perf/lake-cycle-0 · **Frozen baseline:** e92f766 · **Harness:** scripts/bench-lake/ ·
-**Work tracking:** Hadron project `catalyst` (CAT-104..131) · **Status:** _5 improvement cycles COMPLETE — Phase C (Foundry) pending_
+**Work tracking:** Hadron project `catalyst` (CAT-104..131) · **Status:** _5 improvement cycles COMPLETE + deployed + verified; Phase C partial (apps built + proven; Foundry-native deploy blocked on a WS-team control-plane defect)_
 
 > Re-entrant unattended closed-loop optimization of the Catalyst data platform (`docs/perf-lake/PROMPT.md`).
 > Cycle 0 froze a benchmark contract + baseline; Cycles 1–5 each ran spec → tickets → implement →
@@ -72,6 +72,17 @@ plane** — masking was bypassed on `:8816/:8817`; enabled via env, Flight now m
 `config_backup` list 500 fixed (eager mkdir on read-only FS → lazy). Rust-plane Shield **fail-closed**
 default (`SHIELD_FAIL_OPEN`, flight-rust rebuild sha256:4507a811) — parity with the Python fail-closed
 contract. k6: no regression (p95 547ms, 0% real errors). Deployed api sha256:de0796aa.
+
+### Phase C — Foundry data applications
+Two real data apps built + committed (`docs/perf-lake/foundry-apps/`): a **Streamlit** dashboard and a
+**FastAPI** Vega-Lite chart service, both reading **live** lake data through the optimized query planes.
+The chart service was proven end-to-end against the live cluster (DataFusion 2.74 s / DuckDB 5.41 s,
+parity-correct, Vega-Lite spec emitted); app-level improvement kept (default to DataFusion for the
+dashboard-aggregate shape, ~1.8×). The apps inherit every cycle win (no metrics stall, masking parity,
+streaming/pushdown OOM-safety, count fast-path). **Blocked:** deploying them AS Foundry Runtimes +
+notebook kernels + the full ≥2-pass in-Foundry loop require the Foundry `compute` control plane, which
+is CrashLooping on a diagnosed `compute`-schema/search_path defect (WS-team domain; fix filed in WS,
+not fixed here to avoid interfering with active Foundry work). Detail: `docs/perf-lake/foundry-dataapps.md`.
 
 ## DuckDB vs DataFusion — recommendation (from the engine matrix)
 - **count(*)**: DataFusion metadata fast-path (41ms) — either engine now cheap; DataFusion preferred.

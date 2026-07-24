@@ -1,0 +1,5 @@
+streamlit>=1.30
+fastapi>=0.110
+uvicorn>=0.29
+requests>=2.31
+pandas>=2.0
