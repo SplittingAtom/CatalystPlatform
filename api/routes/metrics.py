@@ -5,48 +5,23 @@ import logging
 from fastapi import APIRouter, Response
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
-from core.catalog_metrics import get_catalog_metrics_collector
-from core.metrics import CATALOG_TABLES_TOTAL, CATALOG_NAMESPACES_TOTAL
-
 router = APIRouter(tags=["Metrics"])
 logger = logging.getLogger(__name__)
 
 
-def _update_catalog_metrics():
-    """Update catalog-related metrics before scrape.
-
-    Uses CatalogMetricsCollector for detailed domain/tier breakdowns,
-    and also updates the legacy total gauges for backwards compatibility.
-    """
-    try:
-        # Collect detailed metrics (namespaces by domain, tables by tier)
-        collector = get_catalog_metrics_collector()
-        collector.collect_metrics()
-
-        # Reuse the collector's catalog for legacy total gauges
-        catalog = collector._get_catalog()
-
-        table_count = 0
-        namespace_count = 0
-
-        for namespace in catalog.list_namespaces():
-            namespace_count += 1
-            tables = catalog.list_tables(namespace)
-            table_count += len(tables)
-
-        CATALOG_TABLES_TOTAL.set(table_count)
-        CATALOG_NAMESPACES_TOTAL.set(namespace_count)
-    except Exception as e:
-        logger.warning(f"Failed to update catalog metrics: {e}")
-
-
 @router.get("/metrics")
 async def metrics():
-    """Expose Prometheus metrics."""
-    # Update catalog metrics before generating output
-    _update_catalog_metrics()
+    """Expose Prometheus metrics.
 
+    The catalog gauges (namespaces/tables/snapshots) are refreshed entirely
+    off-request by the background daemon in ``core.catalog_metrics``
+    (``start_catalog_metrics_daemon``). This handler therefore does NO catalog
+    or S3 work on any path — it just serializes the current registry values, so
+    every scrape is cheap and no scrape can ever block the event loop (C0-F4 /
+    CAT-109). The sweep that once ran here — even the rare rate-limited one —
+    now lives on the daemon's own cadence.
+    """
     return Response(
         content=generate_latest(),
-        media_type=CONTENT_TYPE_LATEST
+        media_type=CONTENT_TYPE_LATEST,
     )
