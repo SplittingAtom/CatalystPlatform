@@ -7,10 +7,12 @@ Provides:
 - Rate-limited metrics collection to avoid excessive catalog access
 """
 
+import asyncio
 import functools
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from prometheus_client import Counter, Gauge, Histogram
@@ -347,26 +349,41 @@ def get_catalog_metrics_collector() -> CatalogMetricsCollector:
 # background task: it runs on its own cadence, entirely off the request path, so
 # /metrics only ever reads the last-collected gauge values and is always cheap.
 
-import asyncio  # noqa: E402  (kept local to the daemon section)
+_daemon_task: Optional["asyncio.Task"] = None
 
-_daemon_task: "Optional[asyncio.Task]" = None
+# Dedicated single-thread executor for the sweep. The sweep holds one thread for
+# ~15-30s per run; keeping it OFF the shared default executor prevents it from
+# head-of-line-blocking other run_in_executor(None) work (auth-flag miss reads,
+# storage-breakdown refresh) during that window (C2-D review, Medium).
+_daemon_executor: Optional[ThreadPoolExecutor] = None
+
+
+def _get_daemon_executor() -> ThreadPoolExecutor:
+    global _daemon_executor
+    if _daemon_executor is None:
+        _daemon_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="catalog-metrics"
+        )
+    return _daemon_executor
 
 
 async def _metrics_collection_loop() -> None:
     """Refresh catalog gauges every COLLECTION_INTERVAL_SECONDS, off-request.
 
     The sweep is synchronous (DB + S3 metadata reads) so we dispatch it into a
-    thread; the event loop is never blocked. One collection runs immediately at
-    startup so the first scrape after boot already has fresh gauges.
+    dedicated thread; the event loop is never blocked and the shared default
+    executor is never occupied by the long sweep. One collection runs immediately
+    at startup so the first scrape after boot already has fresh gauges.
     """
     collector = get_catalog_metrics_collector()
     loop = asyncio.get_running_loop()
+    executor = _get_daemon_executor()
     interval = CatalogMetricsCollector.COLLECTION_INTERVAL_SECONDS
     while True:
         try:
             # force=True: the daemon is the sole scheduler, so its own cadence
             # (not the rate-limit floor) drives collection.
-            await loop.run_in_executor(None, collector.collect_metrics, True)
+            await loop.run_in_executor(executor, collector.collect_metrics, True)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # a bad tick must never kill the daemon
@@ -393,12 +410,17 @@ def start_catalog_metrics_daemon() -> None:
 
 async def stop_catalog_metrics_daemon() -> None:
     """Cancel the background catalog-metrics collector on shutdown."""
-    global _daemon_task
+    global _daemon_task, _daemon_executor
     if _daemon_task is None:
         return
     _daemon_task.cancel()
     try:
         await _daemon_task
-    except (asyncio.CancelledError, Exception):
+    except asyncio.CancelledError:
         pass
+    except Exception as e:  # surface a genuine shutdown error for diagnosis
+        logger.warning(f"catalog metrics daemon stop error: {e}")
     _daemon_task = None
+    if _daemon_executor is not None:
+        _daemon_executor.shutdown(wait=False)
+        _daemon_executor = None
