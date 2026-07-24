@@ -70,6 +70,19 @@ spec:
               value: us-east-1
             - name: FLIGHT_REQUIRE_AUTH
               value: "true"
+            # Shield data-policy enforcement on the DataFusion plane (C4-P2).
+            # Without these the Rust plane skipped Shield entirely — masking and
+            # row-filters applied on the Python /query path were BYPASSED on
+            # :8816/:8817 (verified: bench_sec.customers email/phone leaked
+            # unmasked). PYTHON_API_URL backs the group resolver for GBAC.
+            # Fail-open on Shield error (rust-flight/src/policy/mod.rs) — a
+            # fail-closed hardening follow-up is filed. Reversible: remove these.
+            - name: SHIELD_ENABLED
+              value: "true"
+            - name: SHIELD_URL
+              value: "http://shield:8818"
+            - name: PYTHON_API_URL
+              value: "http://api:8000"
             - name: SUPABASE_JWT_SECRET
               valueFrom:
                 secretKeyRef:
