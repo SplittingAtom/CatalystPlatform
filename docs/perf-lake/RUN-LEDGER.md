@@ -2,7 +2,13 @@
 Updated: perf/lake-cycle-0 @ 811d23a — ✅ **CYCLE 1 PART 1 COMPLETE**. C0-F4 RESOLVED (p95 13.57s→~1.0s, tput 5.14→~14 req/s). A–D re-measured on frozen harness; report in docs/perf-lake/cycle-1-part1.md. Workstream-D review found + FIXED 2 regressions (commit 811d23a, deployed digest sha256:3d8c5e2b). ▸ NEXT = **Cycle 1 Part 2 (data & engines)**.
 
 ## NEXT ACTION
-**✅ CYCLE 1 COMPLETE (Part 1 + Part 2). Start Cycle 2.** Read results/cycle-0/bottlenecks.md re-ranked in cycle-1.md §"Re-ranked bottlenecks". Cycle 2 targets (impact×effort): (1) **DataFusion decimal-predicate correctness bug** (HIGH — engine/version fix; see engine-q6-decimal-bug.md) — file+fix; (2) **flight-rust 1-CPU limit** (now the concurrency ceiling — raise CPU, complements P2-B); (3) **DuckDB full-lineitem streaming/pushdown** (to_arrow still materializes once — C0-F1 follow-up); (4) /metrics-daemon (CAT-109); (5) admin P2 Shield fail-open / P4 config-cache / P5 k8s timeouts. Follow §7 loop: Part 1 (platform) then Part 2 (engines), spec→tickets→implement→re-measure on the FROZEN harness. NEVER run DuckDB lineitem live (C0-F1 DoS).
+**CYCLE 2 PART 1 IMPLEMENTATION COMPLETE (L1–L4 done+deployed). ▸ NEXT = §7 step-4: re-measure Workstreams A–D on the FROZEN harness → results/cycle-2/ (A=k6 backend, B=UI CWV, C=admin, D=code review of the changed surface). Watch for Shield fail-closed 503s under k6 load.** Then Part 2 (write cycle-2-part2-spec.md): decimal bug CAT-115 + DuckDB streaming. NEVER run DuckDB lineitem live (C0-F1 DoS). Deploy runbook validated 3× this cycle.
+- **Deployed images now: api/scheduler-worker `sha256:a62c863f` (L2+L3+L4), flight-rust cpu=2 (`:latest`=C1 build, L1).**
+- **Spec `ff05ecd7` (review) + docs/perf-lake/cycle-2-spec.md.** Tickets all DONE→in_review: CAT-116 (L1) @ 1eeee04; CAT-109 (L2) @ 7f2b342; CAT-117 (L3) @ dfb50f4; CAT-118 (L4) @ e83aa68. Follow-up **CAT-119** (Shield cached-fallback) filed backlog — do NOT promote. **CAT-115** (decimal bug) is Part 2.
+- **L1/CAT-116** flight-rust cpu 1->2 live. Frozen 60M groupby: single-q 11.1->6.6s (-41%), concurrent 4x wall 15.9->10.95s (-31%), tput +46%. KEPT (cpu=4 deferred). results/cycle-2/L1-flight-cpu.md.
+- **L2/CAT-109** /metrics true background daemon; route = pure generate_latest. Live: 20 scrapes 11-111ms (zero 15s outliers), gauges fresh. KEPT. results/cycle-2/L2-metrics-daemon.md.
+- **L3/CAT-117** auth_enabled cache: async off-loop miss read + enable-only invalidation (fail-safe). Live auth enforced (401), normal query works. KEPT. results/cycle-2/L3-L4-admin.md.
+- **L4/CAT-118** Shield now FAILS CLOSED on the query path (was FAIL-OPEN silent data leak; data_policies enabled live). Default 503 on Shield failure; SHIELD_FAIL_OPEN=true opt-out. Steady-state unchanged (Shield-healthy query works live). KEPT. results/cycle-2/L3-L4-admin.md.
 
 ## CYCLE 1 PART 2 COMPLETE (@ HEAD, deployed api sha256:6c2f62a0 + flight-rust sha256:1338dd9b)
 Spec f03c0ee3; tickets CAT-110..114. All 5 levers implemented + deployed + measured (results/cycle-1/engine-tpch.md, cycle-1.md):
@@ -69,7 +75,7 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 - Cycle 1 Part 1: spec DONE (0a0f336b); tickets CAT-104..107 FILED. **T1/CAT-104** → CPU-oversubscription hypothesis DISPROVEN (0% CFS throttling); reverted. **T2/CAT-105** (7a8be26, digest ef5db7d9) → cached views/fusion (correct, unit-proven); within noise; KEPT. **T3/CAT-106** (3301597, digest d3a1a7c3) → cached auth users/keys/enabled-flag (correct, security-reviewed SHIP, 1717 tests, froze CurrentUser); within noise; KEPT. **DB_POOL_MAX 10→30 experiment: no help → DB-pool root-cause DISPROVEN.** C0-F4 reframed = event-loop-blocking sync work (suspect: get_table S3 metadata reads). NEXT = T4/CAT-107. Evidence: results/cycle-1/T{1,2,3}-*.md.
 - Cycle 1 Part 1: **COMPLETE @ 811d23a.** A–D re-measured on frozen harness; C0-F4 resolved (p95 −93%, tput +2.7×); report docs/perf-lake/cycle-1-part1.md. Workstream-D review fixed 2 caching regressions (commit_table use_cache + view-cache invalidation), deployed digest sha256:3d8c5e2b, 1727 tests green.
 - Cycle 1 Part 2 (engines): **COMPLETE.** CAT-110..114; deployed api sha256:6c2f62a0 + flight-rust sha256:1338dd9b. count(*) −99.95%, q5 OOM→fixed, concurrency 2.80×, DuckDB re-enabled on medium tables, q6 decimal bug root-caused. Report cycle-1.md + results/cycle-1/engine-tpch.md.
-- **Cycle 2: NOT STARTED — NEXT ACTION.**
+- **Cycle 2 Part 1: IMPLEMENTATION COMPLETE (L1–L4), deployed api sha256:a62c863f + flight-rust cpu=2.** Spec ff05ecd7. CAT-116 (flight cpu 1->2: single-q −41%, concurrent wall −31%), CAT-109 (/metrics true daemon: no in-request sweep, 20 scrapes <120ms), CAT-117 (auth cache off-loop + enable-invalidation), CAT-118 (Shield FAIL-OPEN→CLOSED, security). Follow-up CAT-119 (Shield cached-fallback, backlog). NEXT = re-measure A–D (§7 step-4) then Part 2.
 - Cycles 3–5: NOT STARTED
 - Phase C (Foundry): NOT STARTED
 
@@ -91,7 +97,8 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 | df tpch_q1 cold | 43827ms | 41784ms | | | | | ~flat (runtime) |
 | df tpch_q3 cold | 47374ms | 43276ms | | | | | −9% |
 | df tpch_q5 (6-way join) | OOM(1Gi) | **41.6s, 5 rows ✅** | | | | | P2-A 4Gi + FairSpillPool — no OOM |
-| df concurrency (4× groupby) | 1.0× (write-lock) | **2.80× ✅** | | | | | P2-B read-lock; bound now = flight 1-CPU |
+| df concurrency (4× groupby) | 1.0× (write-lock) | **2.80× ✅** | **wall −31%** | | | | C2-L1 cpu 1→2: single-q 11.1→6.6s (−41%), 4× wall 15.9→10.95s |
+| /metrics scrape max (in-request sweep) | ~15s (1/5min) | ~15s off-loop (1/5min) | **<120ms always ✅** | | | | C2-L2 CAT-109 true daemon — no in-request sweep at all |
 | duckdb medium tables (≤8M) | OOM(6Gi) | **runs ✅** | | | | | P2-D zero-copy view (full 60M lineitem still needs streaming) |
 | df q6 revenue (correctness) | NULL ✗ | NULL ✗ (root-caused) | | | | | DataFusion decimal-predicate bug — CAST workaround; filed |
 | UI admin_config LCP warm | 1520ms | | | | | | |
