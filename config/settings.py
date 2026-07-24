@@ -293,6 +293,15 @@ class DuckDBConfig:
     # Temporary directory for DuckDB spill-to-disk
     temp_directory: str = os.getenv("DUCKDB_TEMP_DIR", "/tmp/duckdb")
 
+    # Stream large single-table scans through DuckDB via a PyIceberg Arrow
+    # batch reader instead of materializing the whole table into Arrow first
+    # (C2-P2-T2 / ↔CAT-92). Bounds peak memory for aggregate queries over huge
+    # tables (e.g. 60M-row lineitem) so the input scan never fully resides in
+    # the pod — DuckDB pulls RecordBatches lazily. Only engages for queries that
+    # reference exactly one non-fusion Iceberg table exactly once (single-pass
+    # safe). Set to "false" to force the legacy full-materialization path.
+    streaming_enabled: bool = os.getenv("DUCKDB_STREAMING", "true").lower() == "true"
+
 
 @dataclass
 class WorkerConfig:

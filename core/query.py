@@ -467,6 +467,26 @@ def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
     return matched_tables
 
 
+def _table_scan_count(sql: str, full_table_name: str) -> int:
+    """Count how many times a fully-qualified table is scanned in the SQL.
+
+    Used to decide whether a single-pass streaming Arrow batch reader is safe
+    (C2-P2-T2): a batch reader can only be consumed once, so streaming is only
+    correct when the table is scanned exactly once. Matches the three-part
+    identifier (``catalog.namespace.table``), allowing optional double-quotes
+    and whitespace around the dots, after string literals/comments are stripped.
+    Conservative by construction: any ambiguity counts as more references, which
+    forces the safe full-materialization path.
+    """
+    normalized = re.sub(r"'[^']*'", "''", sql)
+    normalized = re.sub(r"--[^\n]*", "", normalized)
+    normalized = re.sub(r"/\*.*?\*/", "", normalized, flags=re.DOTALL)
+
+    parts = full_table_name.split(".")
+    pattern = r"\s*\.\s*".join(f'"?{re.escape(p)}"?' for p in parts)
+    return len(re.findall(pattern, normalized, re.IGNORECASE))
+
+
 def _get_available_views() -> dict[str, str]:
     """Available views, memoized behind a short TTL (see :func:`_load_available_views`).
 
@@ -720,6 +740,7 @@ def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
 def _setup_duckdb_with_tables(
     catalog: Catalog,
     sql: str,
+    streaming: bool = False,
 ) -> tuple:
     """
     Shared DuckDB setup: expand views, configure connection, load referenced tables.
@@ -727,6 +748,14 @@ def _setup_duckdb_with_tables(
     Args:
         catalog: The catalog instance
         sql: SQL query string (may be expanded with view CTEs)
+        streaming: When True, large single-table scans are streamed into DuckDB
+            via a PyIceberg Arrow batch reader instead of being fully
+            materialized first (C2-P2-T2 / ↔CAT-92). Only safe for query paths
+            that execute the relation exactly once — callers that re-scan the
+            connection (pagination, column stats) must leave this False. The
+            streaming path is only engaged for queries referencing exactly one
+            non-fusion Iceberg table exactly once (single-pass safe); everything
+            else falls back to full materialization automatically.
 
     Returns:
         Tuple of (duckdb_connection, expanded_sql)
@@ -774,6 +803,14 @@ def _setup_duckdb_with_tables(
 
         # Load fusion table identifiers for hot tier merging
         fusion_identifiers = _get_fusion_identifiers()
+
+        # Streaming is only single-pass safe when exactly one Iceberg table is
+        # referenced (C2-P2-T2). Multi-table joins keep full materialization.
+        stream_candidate = (
+            streaming
+            and duckdb_config.streaming_enabled
+            and len(referenced_tables) == 1
+        )
 
         created_databases: set[str] = set()
         created_schemas: set[str] = set()
@@ -859,12 +896,35 @@ def _setup_duckdb_with_tables(
                         selected_fields=selected_fields,
                     )
 
-                logger.debug(f"Scanning table {full_table_name} to Arrow...")
-                arrow_table = scan.to_arrow()
-                logger.info(f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows")
+                # Stream the scan (single-pass batch reader) when it is safe:
+                # exactly one non-fusion table, referenced exactly once. This
+                # keeps the full table from ever residing in the pod for
+                # aggregate queries over huge tables (C2-P2-T2 / ↔CAT-92). Any
+                # other shape (joins, self-references, fusion tables) falls back
+                # to full materialization, which DuckDB reads through the same
+                # zero-copy VIEW.
+                arrow_table = None
+                stream_this = (
+                    stream_candidate
+                    and full_table_name.lower() not in fusion_identifiers
+                    and _table_scan_count(sql, full_table_name) == 1
+                )
 
                 temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                con.register(temp_name, arrow_table)
+                if stream_this:
+                    batch_reader = scan.to_arrow_batch_reader()
+                    con.register(temp_name, batch_reader)
+                    logger.info(
+                        f"Streaming {full_table_name} into DuckDB "
+                        f"(Arrow batch reader — no full materialization)"
+                    )
+                else:
+                    logger.debug(f"Scanning table {full_table_name} to Arrow...")
+                    arrow_table = scan.to_arrow()
+                    logger.info(
+                        f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows"
+                    )
+                    con.register(temp_name, arrow_table)
                 # Expose the table as a zero-copy VIEW over the registered Arrow
                 # relation instead of a second full copy. The old
                 # `CREATE TABLE ... AS SELECT *` materialized the whole table a
@@ -965,16 +1025,33 @@ def query_sql(
         return fast
 
     duckdb_config = get_duckdb_config()
-    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
 
-    try:
-        result = con.execute(expanded_sql).fetch_arrow_table()
-
-        # Apply max result rows limit if configured
-        if duckdb_config.max_result_rows > 0 and result.num_rows > duckdb_config.max_result_rows:
-            result = result.slice(0, duckdb_config.max_result_rows)
-
+    def _limit(result: pa.Table) -> pa.Table:
+        if (
+            duckdb_config.max_result_rows > 0
+            and result.num_rows > duckdb_config.max_result_rows
+        ):
+            return result.slice(0, duckdb_config.max_result_rows)
         return result
+
+    # Prefer the streaming path (bounded peak memory for aggregate scans over
+    # huge tables, C2-P2-T2). If a streamed single-pass batch reader ever gets
+    # scanned more than once by the plan the execution raises — fall back to a
+    # fresh full-materialization connection and retry once (fail-safe, correct).
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql, streaming=True)
+    try:
+        try:
+            return _limit(con.execute(expanded_sql).fetch_arrow_table())
+        except Exception as e:
+            logger.warning(
+                f"Streaming query execution failed ({e}); "
+                f"retrying with full materialization"
+            )
+            con.close()
+            con, expanded_sql = _setup_duckdb_with_tables(
+                catalog, sql, streaming=False
+            )
+            return _limit(con.execute(expanded_sql).fetch_arrow_table())
     finally:
         con.close()
 
