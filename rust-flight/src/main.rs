@@ -58,7 +58,7 @@ async fn main() -> Result<()> {
 
     // Create Shield (data policies) client
     let shield_client = Arc::new(
-        policy::ShieldClient::new(&config.shield.url, config.shield.enabled),
+        policy::ShieldClient::new(&config.shield.url, config.shield.enabled, config.shield.fail_open),
     );
     if config.shield.enabled {
         info!("Shield data policies enabled: {}", config.shield.url);

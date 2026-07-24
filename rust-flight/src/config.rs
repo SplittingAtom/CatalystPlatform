@@ -83,6 +83,12 @@ pub struct ShieldConfig {
 
     /// Whether data policy evaluation is enabled
     pub enabled: bool,
+
+    /// On a Shield error/timeout: fail OPEN (allow all, data may leak) when
+    /// true, or fail CLOSED (deny the query) when false. Defaults to false to
+    /// match the Python query path's fail-closed contract (CAT-118) so a Shield
+    /// outage cannot silently bypass masking/row-filters on the data plane.
+    pub fail_open: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -160,6 +166,7 @@ impl Default for ShieldConfig {
         Self {
             url: "http://localhost:8818".to_string(),
             enabled: false,
+            fail_open: false,
         }
     }
 }
@@ -235,6 +242,10 @@ impl Config {
                 url: env::var("SHIELD_URL")
                     .unwrap_or_else(|_| "http://localhost:8818".to_string()),
                 enabled: env::var("SHIELD_ENABLED")
+                    .unwrap_or_else(|_| "false".to_string())
+                    .parse()
+                    .unwrap_or(false),
+                fail_open: env::var("SHIELD_FAIL_OPEN")
                     .unwrap_or_else(|_| "false".to_string())
                     .parse()
                     .unwrap_or(false),
