@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -248,7 +248,6 @@ async def reconcile_once(
         if (reaper.get("delete_enabled")
                 and refreshed.status == WorkspaceStatus.STOPPED):
             try:
-                from datetime import datetime, timedelta, timezone
                 cutoff = datetime.now(timezone.utc) - timedelta(
                     days=float(reaper.get("delete_after_hibernated_days", 14)))
                 stopped_at = refreshed.last_stopped_at or refreshed.updated_at
@@ -278,7 +277,6 @@ async def reconcile_once(
     except (TypeError, ValueError):
         retention_h = 48.0
     if retention_h > 0:
-        from datetime import timedelta
         cutoff = datetime.now(timezone.utc) - timedelta(hours=retention_h)
         try:
             orphans = repository.list_workspaces_for_user(
