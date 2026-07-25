@@ -274,6 +274,35 @@ export const pauseWorkload = (id: string) =>
 export const unpauseWorkload = (id: string) =>
   bff<RuntimeDTO>(`/runtimes/${id}/unpause`, { method: "POST", body: "{}" });
 
+// ── Favorites: per-user stars on Projects and Workloads (spec e9523fa8 D15) ──
+export type FavoriteEntity = "project" | "workload";
+
+/** A starred Workload, hydrated enough to render and launch in place. */
+export interface FavoriteWorkload extends RuntimeDTO {
+  project_ref?: string | null;
+  starred_at?: string | null;
+}
+export interface FavoriteProject {
+  ref: string;
+  workspace: string;
+  project: string;
+  workload_count: number;
+  running_count: number;
+  last_commit?: string | null;
+  last_commit_at?: string | null;
+  starred_at?: string | null;
+}
+export interface Favorites {
+  workloads: FavoriteWorkload[];
+  projects: FavoriteProject[];
+}
+
+export const getFavorites = () => bff<Favorites>("/favorites");
+export const addFavorite = (type: FavoriteEntity, id: string) =>
+  bff<void>(`/favorites/${type}/${id}`, { method: "PUT" });
+export const removeFavorite = (type: FavoriteEntity, id: string) =>
+  bff<void>(`/favorites/${type}/${id}`, { method: "DELETE" });
+
 // ── Identity (nav user menu) ──
 export interface Me {
   email: string;

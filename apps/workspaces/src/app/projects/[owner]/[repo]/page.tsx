@@ -9,6 +9,7 @@ import { WorkloadsSection } from "@/components/workloads-section";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
 import { SettingsDialog } from "@/components/settings-dialog";
+import { StarToggle } from "@/components/star-toggle";
 import { VariablesPanel } from "@/components/variables-panel";
 import { deleteProject, renameProject } from "@/lib/api";
 
@@ -44,7 +45,10 @@ export default function ProjectPage({ params }:
           <span className="text-foreground font-medium">{repo}</span>
         </nav>
         <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-semibold tracking-tight">{repo}</h1>
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-2xl font-semibold tracking-tight">{repo}</h1>
+            <StarToggle type="project" id={`${owner}/${repo}`} name={repo} />
+          </div>
           <div className="flex items-center gap-2">
             <button onClick={onRename}
               className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">

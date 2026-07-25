@@ -17,6 +17,7 @@ import {
 } from "@/lib/workload";
 import { countByType, WorkloadTabs } from "@/components/workload-tabs";
 import { WorkloadTile, type WorkloadActions } from "@/components/workload-tile";
+import { StarToggle } from "@/components/star-toggle";
 import { useProjectMetrics } from "@/lib/project-metrics";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import { NewWorkloadDialog, type NewWorkloadPrefill } from "@/components/new-workload-dialog";
@@ -340,7 +341,8 @@ export function WorkloadsSection({ owner, repo, onError }:
              stay near-square. Grid stretch gives row-mates equal heights. */
           <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
             {shown.map((w) => (
-              <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions} />
+              <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions}
+                star={<StarToggle type="workload" id={w.id} name={w.name} size="sm" />} />
             ))}
           </div>
         )}
