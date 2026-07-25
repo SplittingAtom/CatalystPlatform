@@ -221,6 +221,8 @@ async def reconcile_once(
             idle_seconds = int(getattr(refreshed, "idle_timeout_minutes", 30) or 30) * 60
         else:
             idle_seconds = 0
+        # A PAUSED Workload is not READY, so the idle timer above cannot fire
+        # while paused — the pause timer below governs instead (D12).
         if idle_seconds and refreshed.status == WorkspaceStatus.READY:
             try:
                 if await _is_idle(k8s, refreshed, idle_seconds):
@@ -239,6 +241,33 @@ async def reconcile_once(
                     )
             except Exception as e:
                 logger.debug("idle check/hibernate(%s): %s", refreshed.slug, e)
+                stats["errors"] += 1
+
+        # --- Auto-hibernate Workloads left PAUSED too long ---------------
+        # Pause trades RAM for instant resume. Someone who pauses and walks
+        # away would park that memory indefinitely, so the pause has its own
+        # deadline; unpausing resets it by clearing paused_at (D12).
+        if refreshed.status == WorkspaceStatus.PAUSED and settings.pause_max_minutes:
+            paused_at = getattr(refreshed, "paused_at", None)
+            try:
+                if paused_at is not None:
+                    held = (datetime.now(timezone.utc) - paused_at).total_seconds()
+                    if held >= settings.pause_max_minutes * 60:
+                        _pending_idle_stamp.add(refreshed.id)
+                        await provisioner.stop_workspace(refreshed.id, refreshed.owner_id)
+                        stats["hibernated"] = stats.get("hibernated", 0) + 1
+                        logger.info("auto-hibernated paused instance %s after %.0fs",
+                                    refreshed.slug, held)
+                        from core.event_publishers import publish_runtime_event
+                        publish_runtime_event(
+                            "hibernated", refreshed.slug, refreshed.id,
+                            runtime_type=getattr(refreshed, "type", "development"),
+                            legacy_event="workspace.hibernated",
+                            data={"reason": "pause_expired",
+                                  "pause_max_minutes": settings.pause_max_minutes},
+                        )
+            except Exception as e:
+                logger.debug("pause expiry(%s): %s", refreshed.slug, e)
                 stats["errors"] += 1
 
         # --- Auto-delete long-hibernated instances (admin rule) ---------

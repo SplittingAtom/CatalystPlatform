@@ -216,6 +216,26 @@ async def resume_runtime(owner: str, repo: str, runtime_id: str, request: Reques
     return resp.json()
 
 
+@router.post("/runtimes/{runtime_id}/pause")
+async def pause_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    """Freeze a Development Workload (spec e9523fa8 D12). Distinct from
+    /resume, which is already un-hibernate."""
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/pause")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "pause failed"))
+    return resp.json()
+
+
+@router.post("/runtimes/{runtime_id}/unpause")
+async def unpause_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/unpause")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "unpause failed"))
+    return resp.json()
+
+
 @router.delete("/runtimes/{runtime_id}", status_code=204)
 async def delete_runtime(owner: str, repo: str, runtime_id: str, request: Request,
                          user: CatalystUser = Depends(require_user)):

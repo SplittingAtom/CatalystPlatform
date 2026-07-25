@@ -147,6 +147,8 @@ def record_provisioning_duration(seconds: float) -> None:
 # into ``other`` to keep cardinality bounded.
 _TRACKED_STATUSES = {
     "pending",
+    # Held-but-idle capacity: operators need to see RAM parked in pauses.
+    "paused",
     "provisioning",
     "ready",
     "stopped",

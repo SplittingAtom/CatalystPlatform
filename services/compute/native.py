@@ -82,6 +82,7 @@ async def list_containers(
             "id": str(r.id), "slug": r.slug, "name": r.name, "image": r.image,
             "status": r.status, "app_port": int(r.app_port),
             "supported_types": [getattr(t, "value", t) for t in r.supported_types],
+            "supports_pause": bool(getattr(r, "supports_pause", True)),
         }
         for r in runtimes
     ]

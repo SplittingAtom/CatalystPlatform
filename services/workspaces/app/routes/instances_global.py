@@ -56,6 +56,24 @@ async def resume(runtime_id: str, request: Request,
     return resp.json()
 
 
+@router.post("/{runtime_id}/pause")
+async def pause(runtime_id: str, request: Request,
+                user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/pause")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="pause failed")
+    return resp.json()
+
+
+@router.post("/{runtime_id}/unpause")
+async def unpause(runtime_id: str, request: Request,
+                  user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/unpause")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="unpause failed")
+    return resp.json()
+
+
 @router.delete("/{runtime_id}", status_code=204)
 async def delete(runtime_id: str, request: Request,
                  user: CatalystUser = Depends(require_user)):

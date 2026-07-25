@@ -45,6 +45,8 @@ export type RuntimeType = "development" | "application" | "agent";
 export interface Container {
   id: string; slug: string; name: string; image: string;
   supported_types?: RuntimeType[];
+  /** False when the image's supervisor misbehaves under SIGSTOP (D12). */
+  supports_pause?: boolean;
 }
 /**
  * Wire shape of a provisioned unit of compute as the `/runtimes` API returns
@@ -70,6 +72,8 @@ export interface RuntimeDTO {
   mine?: boolean;
   package?: string | null;
   status_message?: string | null;
+  /** When the current pause started; null unless paused. */
+  paused_at?: string | null;
 }
 
 const P = (owner: string, repo: string) =>
@@ -93,6 +97,8 @@ export interface WorkloadQuota {
   unlimited: boolean;
   limits: Record<RuntimeType, number>;
   running: Record<RuntimeType, number>;
+  /** Platform pause policy — same question as quota: what may I do, at what cost. */
+  pause: { enabled: boolean; max_minutes: number };
 }
 export const getWorkloadQuota = () => bff<WorkloadQuota>("/runtimes/quota");
 

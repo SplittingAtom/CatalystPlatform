@@ -18,9 +18,15 @@ import type { WorkloadMetricsSample } from "@/lib/project-metrics";
  *   2. Sparklines render only once they have points; until then the number
  *      stands on its own.
  */
-export function WorkloadBand({ workload, metrics, onLogs }:
-  { workload: Workload; metrics: WorkloadMetricsSample; onLogs: () => void }) {
-  if (workload.state !== "running") return <StateBand workload={workload} onLogs={onLogs} />;
+export function WorkloadBand({ workload, metrics, pauseMaxMinutes = 0, onLogs }: {
+  workload: Workload; metrics: WorkloadMetricsSample;
+  /** 0 = no auto-hibernate deadline. */
+  pauseMaxMinutes?: number;
+  onLogs: () => void;
+}) {
+  if (workload.state !== "running") {
+    return <StateBand workload={workload} pauseMaxMinutes={pauseMaxMinutes} onLogs={onLogs} />;
+  }
   if (workload.type === "application") return <ApplicationBand workload={workload} />;
   if (workload.type === "agent") return <AgentBand workload={workload} />;
   return <DevelopmentBand workload={workload} metrics={metrics} />;
@@ -144,7 +150,8 @@ function AgentBand({ workload }: { workload: Workload }) {
 
 // ── state bands (replace the body when nothing is live) ─────────────────────
 
-function StateBand({ workload, onLogs }: { workload: Workload; onLogs: () => void }) {
+function StateBand({ workload, pauseMaxMinutes, onLogs }:
+  { workload: Workload; pauseMaxMinutes: number; onLogs: () => void }) {
   const since = workload.createdAt ? ageFrom(workload.createdAt) : null;
   const diskGb = workload.storageGb;
 
@@ -166,15 +173,7 @@ function StateBand({ workload, onLogs }: { workload: Workload; onLogs: () => voi
       );
 
     case "paused":
-      // Memory held is the workload's own limit: a frozen process does not
-      // give its pages back, so the reservation is what it costs.
-      return (
-        <p className="text-xs text-muted-foreground">
-          Paused{since ? ` · provisioned ${since} ago` : ""}
-          {workload.memoryMb ? ` · ${Math.round(workload.memoryMb / 1024)} GiB held in memory` : ""}
-          {" · resumes instantly"}
-        </p>
-      );
+      return <PausedBand workload={workload} pauseMaxMinutes={pauseMaxMinutes} />;
 
     case "hibernated":
       return (
@@ -222,6 +221,39 @@ function ErrorBand({ workload, onLogs }: { workload: Workload; onLogs: () => voi
         <p className="text-muted-foreground">restarted {restarts}x</p>
       )}
       <button onClick={onLogs} className="text-primary hover:underline">View logs</button>
+    </div>
+  );
+}
+
+/**
+ * Paused is the one state that costs something invisible: the pod keeps its
+ * memory. The band says so in GiB, and shows how long before the platform
+ * hibernates it anyway (spec e9523fa8 D12).
+ */
+function PausedBand({ workload, pauseMaxMinutes }:
+  { workload: Workload; pauseMaxMinutes: number }) {
+  const heldGib = workload.memoryMb ? Math.round(workload.memoryMb / 1024) : null;
+  const pausedFor = workload.pausedAt ? ageFrom(workload.pausedAt) : null;
+  const remaining = (() => {
+    if (!pauseMaxMinutes || !workload.pausedAt) return null;
+    const elapsedMin = (Date.now() - Date.parse(workload.pausedAt)) / 60000;
+    const left = Math.max(0, Math.round(pauseMaxMinutes - elapsedMin));
+    return left;
+  })();
+
+  return (
+    <div className="text-xs text-muted-foreground space-y-0.5">
+      <p>
+        Paused{pausedFor ? ` ${pausedFor} ago` : ""}
+        {heldGib != null ? ` · ${heldGib} GiB held in memory` : ""} · resumes instantly
+      </p>
+      {remaining != null && (
+        <p>
+          {remaining > 0
+            ? `Auto-hibernates in ~${remaining} min`
+            : "Auto-hibernating now"}
+        </p>
+      )}
     </div>
   );
 }

@@ -118,6 +118,8 @@ export interface Workload {
   packageName: string | null;
   createdAt: string | null;
   ownerName: string | null;
+  /** When the current pause started — the tile counts down from it. */
+  pausedAt: string | null;
   /** False when another member provisioned it — mutations are disabled. */
   mine: boolean;
 }
@@ -141,6 +143,7 @@ export function toWorkload(dto: RuntimeDTO): Workload {
     packageName: dto.package ?? null,
     createdAt: dto.created_at ?? null,
     ownerName: dto.owner_name ?? null,
+    pausedAt: dto.paused_at ?? null,
     mine: dto.mine !== false,
   };
 }

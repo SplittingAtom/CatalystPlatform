@@ -7,10 +7,10 @@ import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { EmptyState, useToast } from "@catalyst/ui";
 import {
-  connectUrl, deleteWorkload, getInjectedEnv, getWorkloadLogs,
-  getWorkloads, getLakeSchema, getLakeTables,
+  connectUrl, deleteWorkload, getContainers, getInjectedEnv, getWorkloadLogs,
+  getWorkloadQuota, getWorkloads, getLakeSchema, getLakeTables,
   hibernateWorkload, pauseWorkload, resumeWorkload, unpauseWorkload, wlGit,
-  type InjectedEnvEntry, type LakeColumn,
+  type InjectedEnvEntry, type LakeColumn, type WorkloadQuota,
 } from "@/lib/api";
 import {
   isRunning, toWorkloads, WORKLOAD_TYPES, type Workload, type WorkloadType,
@@ -226,8 +226,20 @@ export function WorkloadsSection({ owner, repo, onError }:
   const [workloads, setWorkloads] = useState<Workload[] | null>(null);
   // Non-null while the New Workload dialog is open; the value is its prefill.
   const [dialog, setDialog] = useState<NewWorkloadPrefill | null>(null);
+  // Pause policy (platform flag + deadline) and which Containers survive
+  // SIGSTOP — both needed before a Pause button may light up (D12).
+  const [quota, setQuota] = useState<WorkloadQuota | null>(null);
+  const [noPauseContainers, setNoPauseContainers] = useState<Set<string>>(new Set());
   const [tab, setTab] = usePersistentState<WorkloadType>(
     `foundry.workloads.tab.${owner}/${repo}`, "development");
+
+  useEffect(() => {
+    getWorkloadQuota().then(setQuota).catch(() => setQuota(null));
+    getContainers()
+      .then((rows) => setNoPauseContainers(
+        new Set(rows.filter((c) => c.supports_pause === false).map((c) => c.id))))
+      .catch(() => { /* pause simply stays unavailable */ });
+  }, []);
   const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
   const [logsFor, setLogsFor] = useState<Workload | null>(null);
   const [lakeFor, setLakeFor] = useState<Workload | null>(null);
@@ -342,6 +354,11 @@ export function WorkloadsSection({ owner, repo, onError }:
           <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
             {shown.map((w) => (
               <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions}
+                pause={{
+                  enabled: quota?.pause.enabled ?? false,
+                  maxMinutes: quota?.pause.max_minutes ?? 0,
+                  containerSupports: !(w.containerId && noPauseContainers.has(w.containerId)),
+                }}
                 star={<StarToggle type="workload" id={w.id} name={w.name} size="sm" />} />
             ))}
           </div>

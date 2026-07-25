@@ -76,6 +76,11 @@ class ComputeSettings:
     # inactivity (0 = never). PV persists; resume is fast.
     idle_hibernate_seconds: int
 
+    # Auto-hibernate a Workload left PAUSED this long (spec e9523fa8 D12).
+    # Pause holds RAM, so an abandoned pause parks memory indefinitely without
+    # this escape valve. 0 disables the timer.
+    pause_max_minutes: int
+
     # Per-Workspace-namespace ResourceQuota ceilings.
     ns_quota_cpu: str
     ns_quota_memory: str
@@ -225,6 +230,7 @@ def get_compute_settings() -> ComputeSettings:
         agent_default_timeout_seconds=_env_int("COMPUTE_AGENT_DEFAULT_TIMEOUT_SECONDS", 900),
         agent_max_timeout_seconds=_env_int("COMPUTE_AGENT_MAX_TIMEOUT_SECONDS", 86_400),
         idle_hibernate_seconds=_env_int("COMPUTE_IDLE_HIBERNATE_SECONDS", 7200),
+        pause_max_minutes=_env_int("COMPUTE_PAUSE_MAX_MINUTES", 60),
         ns_quota_cpu=os.environ.get("COMPUTE_NS_QUOTA_CPU", "16"),
         ns_quota_memory=os.environ.get("COMPUTE_NS_QUOTA_MEMORY", "32Gi"),
         ns_quota_pods=_env_int("COMPUTE_NS_QUOTA_PODS", 10),

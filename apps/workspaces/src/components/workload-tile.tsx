@@ -45,14 +45,14 @@ export interface WorkloadActions {
  * The frame does NOT change shape per viewer: on someone else's Workload the
  * mutations render disabled with a tooltip rather than disappearing.
  */
-export function WorkloadTile({ workload, metrics, actions, star, pauseEnabled = false }: {
+export function WorkloadTile({ workload, metrics, actions, star, pause }: {
   workload: Workload;
   metrics: ProjectMetrics;
   actions: WorkloadActions;
   /** Star toggle, wired in P1b.2. */
   star?: ReactNode;
-  /** `workloads.pause_enabled` — pause controls stay dark until Phase 1c. */
-  pauseEnabled?: boolean;
+  /** Platform pause policy + whether this Container survives SIGSTOP (D12). */
+  pause?: { enabled: boolean; maxMinutes: number; containerSupports: boolean };
 }) {
   const w = workload;
   const style = WORKLOAD_STATE_STYLE[w.state];
@@ -60,9 +60,13 @@ export function WorkloadTile({ workload, metrics, actions, star, pauseEnabled = 
   const sharedNote = `Provisioned by ${w.ownerName || "another member"}`;
 
   const primary = primaryAction(w, actions);
-  const canPause = pauseEnabled && w.type === "development" && w.state === "running";
+  const pauseEnabled = pause?.enabled ?? false;
+  const containerSupportsPause = pause?.containerSupports ?? true;
+  const canPause = pauseEnabled && containerSupportsPause
+    && w.type === "development" && w.state === "running";
   const pauseNote = !pauseEnabled ? "Pause is not enabled on this platform"
     : w.type !== "development" ? "Pause applies to Development Workloads only"
+    : !containerSupportsPause ? "This Container does not support pause"
     : w.state !== "running" ? "Only a running Workload can be paused"
     : "Freeze the process — memory is held, resumes instantly";
   const canStop = isRunning(w) && w.state !== "provisioning";
@@ -89,7 +93,8 @@ export function WorkloadTile({ workload, metrics, actions, star, pauseEnabled = 
           {sizeLabel(w) && <> · {sizeLabel(w)}</>}
         </div>
 
-        <WorkloadBand workload={w} metrics={sampleFor(metrics, w.id)} onLogs={() => actions.logs(w)} />
+        <WorkloadBand workload={w} metrics={sampleFor(metrics, w.id)}
+          pauseMaxMinutes={pause?.maxMinutes ?? 0} onLogs={() => actions.logs(w)} />
       </div>
 
       <div className="px-3 pl-4 pb-2 flex items-center gap-2 text-xs text-muted-foreground">
