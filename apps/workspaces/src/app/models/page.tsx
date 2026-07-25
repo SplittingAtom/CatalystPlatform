@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, Check, Copy } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
+import { SettingsBackLink } from "@/components/settings-back-link";
 import {
   getMe, getModelsCatalog, getModelsUsage,
   getModelsObserveSummary, getModelsObserveLogs,
@@ -82,6 +83,7 @@ export default function ModelsPage() {
 
   return (
     <AppNav active="models">
+      <SettingsBackLink />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <BrainCircuit className="h-6 w-6 text-primary" /> Models

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Package as PackageIcon, Plus, Trash2, Upload, X } from "lucide-react";
 import { useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
+import { SettingsBackLink } from "@/components/settings-back-link";
 import {
   createPackage, deletePackage, getPackages, updatePackage,
   type Package, type PackageReq,
@@ -79,6 +80,7 @@ export default function PackagesPage() {
 
   return (
     <SettingsShell active="packages">
+      <SettingsBackLink />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <PackageIcon className="h-6 w-6 text-primary" /> Packages

@@ -129,7 +129,7 @@ export const removeCollaborator = (owner: string, repo: string, username: string
 
 // ── Compute settings: containers (images), packages, storage ──
 export interface Package { id: string; name: string; description?: string; requirements?: PackageReq[]; }
-export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; }
+export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; provisioned_at?: string | null; provisioned_by?: string | null; terminated_at?: string | null; reap_at?: string | null; locked?: boolean; }
 export interface RuntimeImage { id: string; slug: string; name: string; image: string; status: string; supported_types?: RuntimeType[]; }
 export interface BuildStatus { id?: string; status?: string; logs?: string; image_tag?: string; }
 
@@ -271,6 +271,19 @@ export const commitInstance = (id: string, message: string) =>
 
 export const deleteVolume = (namespace: string) =>
   bff<void>(`/volumes/${encodeURIComponent(namespace)}`, { method: "DELETE" });
+
+export interface VolumeSummary {
+  volume_count: number; total_storage_gb: number;
+  orphaned_count: number; orphaned_storage_gb: number;
+  by_status: Record<string, { count: number; storage_gb: number }>;
+  by_owner: Record<string, { count: number; storage_gb: number }>;
+}
+export const getVolumesSummary = () => bff<VolumeSummary>("/volumes/summary");
+export const purgeOrphanedVolumes = () =>
+  bff<{ purged: number; skipped_locked: number }>("/volumes/purge-orphaned", { method: "POST" });
+export const pinVolume = (namespace: string, locked: boolean) =>
+  bff<{ locked: boolean }>(`/volumes/${encodeURIComponent(namespace)}/pin`,
+    { method: "POST", body: JSON.stringify({ locked }) });
 
 export interface LonghornMetrics {
   available: boolean; capacity_gib?: number; available_gib?: number; used_gib?: number;

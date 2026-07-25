@@ -223,6 +223,26 @@ async def purge_orphaned_volumes(user: CurrentUser = Depends(get_current_user),
     return {"purged": purged, "skipped_locked": skipped_locked}
 
 
+@router.post("/volumes/{namespace}/pin")
+async def pin_volume(namespace: str, body: dict = Body(default={}),
+                     user: CurrentUser = Depends(get_current_user),
+                     _: None = Depends(require_workspaces_enabled)):
+    """Pin/keep an orphaned volume: exempt it from the 48h reaper (or re-arm it).
+    Body ``{"locked": true|false}`` (default true). Owner or admin."""
+    repo = get_repository()
+    all_ws = repo.list_workspaces_for_user(user.id, is_super_admin=True,
+                                           include_terminated=True)
+    ws = next((w for w in all_ws if w.namespace == namespace), None)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="volume not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your volume")
+    locked = bool(body.get("locked", True))
+    repo.set_workspace_locked(ws.id, locked)
+    logger.info("volume %s locked=%s by %s", namespace, locked, user.id)
+    return {"id": str(ws.id), "namespace": namespace, "locked": locked}
+
+
 @router.delete("/volumes/{namespace}", status_code=204)
 async def delete_volume(namespace: str,
                         user: CurrentUser = Depends(get_current_user),

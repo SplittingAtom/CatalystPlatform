@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Boxes, Container, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
+import { Boxes, BrainCircuit, Container, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
 import { AppNav } from "@/components/app-nav";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
 import { VariablesPanel } from "@/components/variables-panel";
@@ -11,7 +11,8 @@ const AREAS = [
   { label: "Runtimes", href: "/runtimes", icon: Boxes, desc: "Every Runtime across users — lifecycle, sparklines, logs" },
   { label: "Containers", href: "/containers", icon: Container, desc: "Runtime images: import from a registry or build a Dockerfile" },
   { label: "Packages", href: "/packages", icon: Package, desc: "Python bundles installed into containers at provision" },
-  { label: "Storage", href: "/storage", icon: HardDrive, desc: "Volumes, Longhorn capacity, per-user usage, commit & push" },
+  { label: "Models", href: "/models", icon: BrainCircuit, desc: "Model gateway: aliases, health, and per-editor snippets" },
+  { label: "Storage", href: "/storage", icon: HardDrive, desc: "Volumes, Longhorn capacity, per-user usage, orphaned-volume reaper" },
 ];
 
 /** Admin settings panel for Workspaces, linked from the user badge menu. */
@@ -25,7 +26,7 @@ export default function WorkspacesSettingsPage() {
   return (
     <AppNav>
       <h1 className="text-2xl font-semibold flex items-center gap-2">
-        <SettingsIcon className="h-6 w-6 text-primary" /> Workspaces Settings
+        <SettingsIcon className="h-6 w-6 text-primary" /> Foundry Settings
       </h1>
 
       {isAdmin === null ? (

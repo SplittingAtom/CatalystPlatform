@@ -599,6 +599,18 @@ class ComputeRepository(BaseRepository):
                 (str(workspace_id),),
             )
 
+    def set_workspace_locked(self, workspace_id: UUID, locked: bool) -> None:
+        """Set the ``locked`` flag. On an orphaned (terminated) volume this is
+        the Storage-page pin/keep toggle: a locked volume is exempt from the
+        orphaned-volume reaper (see the reconciler) so it is retained until
+        explicitly cleared."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET locked = %s, updated_at = now() "
+                "WHERE id = %s",
+                (bool(locked), str(workspace_id)),
+            )
+
     # =====================================================================
     # Access control
     # =====================================================================

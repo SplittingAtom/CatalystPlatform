@@ -1,13 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Database, GitCommit, HardDrive, Server, Trash2, Users } from "lucide-react";
+import { Clock, Database, GitCommit, HardDrive, Lock, LockOpen, Server, Trash2, Users } from "lucide-react";
 import { Tile, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
+import { SettingsBackLink } from "@/components/settings-back-link";
 import {
   commitInstance, deleteVolume, getAllInstances, getLonghorn, getVolumes,
+  pinVolume, purgeOrphanedVolumes,
   type Instance, type LonghornMetrics, type Volume,
 } from "@/lib/api";
+
+const fmtDate = (s?: string | null) => (s ? new Date(s).toLocaleDateString() : null);
+function reapIn(s?: string | null): string | null {
+  if (!s) return null;
+  const ms = new Date(s).getTime() - Date.now();
+  if (ms <= 0) return "reaping soon";
+  const h = Math.floor(ms / 3.6e6);
+  const d = Math.floor(h / 24);
+  return d >= 1 ? `reaps in ${d}d ${h % 24}h` : `reaps in ${h}h`;
+}
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 
@@ -53,8 +65,31 @@ export default function StoragePage() {
     finally { setBusyNs(null); }
   };
 
+  const onPin = async (v: Volume) => {
+    setBusyNs(v.namespace);
+    try {
+      await pinVolume(v.namespace, !v.locked);
+      toast.success(v.locked ? "Unpinned — reaper re-armed" : "Pinned — kept, exempt from the reaper");
+      load();
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusyNs(null); }
+  };
+
+  const onPurgeAll = async () => {
+    const n = (vols ?? []).filter((v) => v.orphaned && !v.locked).length;
+    if (!window.confirm(`Clear all ${n} orphaned volume(s)?\n\nData is permanently removed. Pinned volumes are skipped.`)) return;
+    setBusyNs("__all__");
+    try {
+      const r = await purgeOrphanedVolumes();
+      toast.success(`Cleared ${r.purged} orphaned volume(s)${r.skipped_locked ? ` · ${r.skipped_locked} pinned skipped` : ""}`);
+      load();
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusyNs(null); }
+  };
+
   return (
     <SettingsShell active="storage">
+      <SettingsBackLink />
       <h1 className="text-2xl font-semibold flex items-center gap-2">
         <HardDrive className="h-6 w-6 text-primary" /> Storage
       </h1>
@@ -102,6 +137,18 @@ export default function StoragePage() {
 
       {/* volume list with actions */}
       <div className="glow-hover rounded-lg border bg-card p-4">
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <Database className="h-4 w-4 text-primary" /> Volumes
+          </h2>
+          {(vols ?? []).some((v) => v.orphaned && !v.locked) && (
+            <button onClick={onPurgeAll} disabled={busyNs === "__all__"}
+              title="Hard-delete every orphaned volume now (pinned skipped)"
+              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs text-status-error hover:bg-secondary disabled:opacity-50">
+              <Trash2 className="h-3.5 w-3.5" /> Clear all orphaned
+            </button>
+          )}
+        </div>
         {vols === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : vols.length === 0 ? (
@@ -110,11 +157,25 @@ export default function StoragePage() {
           <ul className="divide-y">
             {vols.map((v) => (
               <li key={v.namespace} className="flex items-center gap-2 py-2 text-sm">
-                <HardDrive className={`h-4 w-4 ${v.orphaned ? "text-status-error" : "text-muted-foreground"}`} />
+                <HardDrive className={`h-4 w-4 shrink-0 ${v.orphaned ? "text-status-error" : "text-muted-foreground"}`} />
                 <span className="font-mono">{v.instance}</span>
                 <span className="text-xs text-muted-foreground">{v.storage_gb} GiB · {v.status}</span>
                 {v.owner_name && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5">{v.owner_name}</span>}
+                {v.provisioned_at && (
+                  <span className="text-xs text-muted-foreground hidden md:inline" title={`Provisioned ${new Date(v.provisioned_at).toLocaleString()}${v.provisioned_by ? ` by ${v.provisioned_by}` : ""}`}>
+                    since {fmtDate(v.provisioned_at)}
+                  </span>
+                )}
                 {v.orphaned && <span className="text-xs text-status-error border border-status-error/40 rounded px-1.5">orphaned</span>}
+                {v.orphaned && v.locked ? (
+                  <span className="text-xs text-primary border border-primary/40 rounded px-1.5 inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3" /> pinned
+                  </span>
+                ) : v.orphaned && v.reap_at ? (
+                  <span className="text-xs text-muted-foreground inline-flex items-center gap-1" title={`Auto-deleted ${new Date(v.reap_at).toLocaleString()}`}>
+                    <Clock className="h-3 w-3" /> {reapIn(v.reap_at)}
+                  </span>
+                ) : null}
                 <div className="ml-auto flex items-center gap-1">
                   {!v.orphaned && v.mine !== false && RUNNING.has(v.status) && v.id && (
                     <button onClick={() => onCommit(v)} disabled={busyNs === v.namespace}
@@ -124,8 +185,15 @@ export default function StoragePage() {
                     </button>
                   )}
                   {v.orphaned && v.mine !== false && (
+                    <button onClick={() => onPin(v)} disabled={busyNs === v.namespace}
+                      title={v.locked ? "Unpin — re-arm the reaper" : "Pin — keep this volume (exempt from the reaper)"}
+                      className={`p-1.5 rounded hover:bg-secondary disabled:opacity-50 ${v.locked ? "text-primary" : "text-muted-foreground"}`}>
+                      {v.locked ? <Lock className="h-4 w-4" /> : <LockOpen className="h-4 w-4" />}
+                    </button>
+                  )}
+                  {v.orphaned && v.mine !== false && (
                     <button onClick={() => onDelete(v)} disabled={busyNs === v.namespace}
-                      title="Delete orphaned volume"
+                      title="Delete orphaned volume now"
                       className="p-1.5 rounded hover:bg-secondary text-status-error disabled:opacity-50">
                       <Trash2 className="h-4 w-4" />
                     </button>

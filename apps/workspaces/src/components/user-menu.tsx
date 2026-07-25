@@ -103,7 +103,7 @@ export function UserMenu() {
               <div className="-mx-1 my-1 h-px bg-border" />
               <a href="/settings" className={item}>
                 <SlidersHorizontal className="mr-2 h-4 w-4" />
-                Workspaces Settings
+                Foundry Settings
               </a>
             </>
           )}

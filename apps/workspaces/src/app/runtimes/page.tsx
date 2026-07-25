@@ -5,6 +5,7 @@ import { Boxes, Plug, FileText, Moon, Sun, Trash2, RefreshCw, X, Cpu } from "luc
 import { StatusDot, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
+import { SettingsBackLink } from "@/components/settings-back-link";
 import {
   getAllInstances, getMe, giDelete, giHibernate, giLogs, giMetrics, giResume,
   type Instance,
@@ -46,6 +47,7 @@ export default function RuntimesPage() {
 
   return (
     <SettingsShell active="runtimes">
+      <SettingsBackLink />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <Boxes className="h-6 w-6 text-primary" /> Runtimes

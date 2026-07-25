@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Boxes, Download, Hammer, X, RefreshCw } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
+import { SettingsBackLink } from "@/components/settings-back-link";
 import {
   buildContainer, getAdminContainers, getBuildStatus, importContainer,
   type RuntimeImage,
@@ -24,6 +25,7 @@ export default function ContainersPage() {
 
   return (
     <SettingsShell active="containers">
+      <SettingsBackLink />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <Boxes className="h-6 w-6 text-primary" /> Containers
