@@ -389,8 +389,10 @@ class TestDispatcherCallSites:
         dispatcher = WorkloadDispatcher(repository=MagicMock())
         with patch.object(dispatcher, "select_reactor", return_value=None):
             with pytest.raises(NoReactorAvailableError):
-                asyncio.get_event_loop().run_until_complete(
-                    dispatcher.dispatch(self._make_workload())
-                )
+                # asyncio.run, not get_event_loop().run_until_complete: since
+                # 3.12 get_event_loop() raises when no loop is current instead
+                # of making one, so this passed alone and failed in a suite
+                # depending on whether an earlier test left a loop behind.
+                asyncio.run(dispatcher.dispatch(self._make_workload()))
 
         assert mock_publish.call_args[0][0] == "workload.dispatch_failed"
