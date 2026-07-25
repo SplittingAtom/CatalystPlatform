@@ -15,7 +15,7 @@ from .config import Settings, settings_from_env
 from .events import ForgeEventBus
 from .forgejo import ForgejoClient
 from .identity_db import IdentityDB
-from .routes import clusters, env, identity, inspect, instances, metrics, models, projects, sse, webhooks, workspaces
+from .routes import clusters, env, favorites, identity, inspect, instances, metrics, models, projects, sse, webhooks, workspaces
 from .routes import settings as settings_routes
 from .routes import compute_admin as compute_admin_routes
 from .routes import instances_global as instances_global_routes
@@ -69,6 +69,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(metrics.router)
     app.include_router(env.router)
     app.include_router(inspect.router)
+    app.include_router(favorites.router)
 
     @app.on_event("startup")
     async def start_reconcile_loop():

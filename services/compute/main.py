@@ -27,6 +27,7 @@ from api.routes import compute_admin, compute_ws, metrics, workspaces
 from config.settings import is_feature_enabled
 from core.compute.env_errors import EnvVarError
 from services.compute.env_routes import router as env_router
+from services.compute.favorites import router as favorites_router
 from services.compute.agents import router as agents_router
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
@@ -75,6 +76,9 @@ app.include_router(agents_router)
 
 # Reactions — event→agent wire (spec 0caa3c5e P2). CRUD + arm/disarm + dry-run.
 app.include_router(reactions_router)
+
+# Per-user stars for Projects and Workloads (spec e9523fa8 D15).
+app.include_router(favorites_router)
 
 # Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)

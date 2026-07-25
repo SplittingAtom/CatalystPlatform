@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, require_user
+from .favorites import purge_project_favorites
 from ..http_client import get_client
 
 router = APIRouter(prefix="/projects/{owner}/{repo}")
@@ -58,6 +59,9 @@ async def delete_project(owner: str, repo: str, request: Request,
         raise HTTPException(status_code=403, detail="you lack admin on this project")
     if resp.status_code not in (204, 404):
         raise HTTPException(status_code=502, detail=f"delete failed ({resp.status_code})")
+    # The repo is gone — drop every user's star for it (spec e9523fa8 D15).
+    # Authority is established by the delete above, which 403s non-admins.
+    await purge_project_favorites(request, owner, repo)
 
 
 class ProjectRename(BaseModel):
