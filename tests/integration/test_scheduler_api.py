@@ -36,9 +36,22 @@ def api_client():
 
 @pytest.fixture
 def mock_scheduler_enabled():
-    """Mock the scheduler feature flag to be enabled."""
-    with patch("api.routes.scheduler.require_scheduler_enabled", return_value=None):
+    """Treat the scheduler feature flag as enabled.
+
+    Must go through ``dependency_overrides``, NOT a patch of the module
+    attribute: FastAPI captures the callable inside ``Depends(...)`` when the
+    route is declared, so rebinding the name afterwards leaves the real
+    dependency wired in — it then reaches for the config DB and every request
+    comes back 500 "Application database not configured".
+    """
+    from api.main import app
+    from api.routes.scheduler import require_scheduler_enabled
+
+    app.dependency_overrides[require_scheduler_enabled] = lambda: None
+    try:
         yield
+    finally:
+        app.dependency_overrides.pop(require_scheduler_enabled, None)
 
 
 @pytest.fixture
@@ -170,10 +183,26 @@ class TestSchedulerHealth:
         assert data["status"] == "unhealthy"
 
 
+@pytest.fixture
+def real_cron_repository():
+    """A repository that answers cron questions for real.
+
+    validate_cron/describe_cron are pure (croniter + cron_descriptor) and touch
+    no database, so the endpoint can be tested against the actual behaviour
+    instead of a mock that would only ever agree with itself. Constructed via
+    __new__ to skip __init__, which would want a connection string.
+    """
+    from core.scheduler_repository import SchedulerRepository
+
+    repo = SchedulerRepository.__new__(SchedulerRepository)
+    with patch("api.routes.scheduler.get_repository", return_value=repo):
+        yield repo
+
+
 class TestCronValidation:
     """Tests for cron validation endpoint."""
 
-    def test_validate_valid_cron(self, api_client, mock_scheduler_enabled):
+    def test_validate_valid_cron(self, api_client, mock_scheduler_enabled, real_cron_repository):
         """Valid cron expression passes validation."""
         response = api_client.get(
             "/scheduler/cron/validate",
@@ -183,7 +212,7 @@ class TestCronValidation:
         data = response.json()
         assert data["valid"] is True
 
-    def test_validate_invalid_cron(self, api_client, mock_scheduler_enabled):
+    def test_validate_invalid_cron(self, api_client, mock_scheduler_enabled, real_cron_repository):
         """Invalid cron expression fails validation."""
         response = api_client.get(
             "/scheduler/cron/validate",

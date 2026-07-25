@@ -1538,6 +1538,11 @@ class Catalog:
                 if after:
                     update.move_after(column_name, after)
 
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
+
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
                 operation=CatalogOperationType.ADD_COLUMN,
@@ -1602,6 +1607,11 @@ class Catalog:
             # Drop the column
             with table.update_schema() as update:
                 update.delete_column(column_name)
+
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
 
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
@@ -1671,6 +1681,11 @@ class Catalog:
             # Rename the column
             with table.update_schema() as update:
                 update.rename_column(old_name, new_name)
+
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
 
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
@@ -1771,6 +1786,11 @@ class Catalog:
                 if make_optional and field.required:
                     update.make_column_optional(column_name)
 
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
+
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
                 operation=CatalogOperationType.UPDATE_COLUMN,
@@ -1843,6 +1863,10 @@ class Catalog:
                     f"Invalid position '{position}': must be 'first' or 'after:{{column_name}}'"
                 )
 
+        # The commit above changed this table; evict the cached copy so readers
+        # — including the REST load_table path, which reads with use_cache=True —
+        # do not serve the pre-commit schema.
+        self.invalidate_table_cache(table_identifier)
         return self.get_table_schema(table_identifier)
 
     def get_schema_history(self, table_identifier: str) -> list[dict[str, Any]]:
@@ -1975,6 +1999,11 @@ class Catalog:
             # Perform the delete
             table.delete(delete_filter=filter_expression)
 
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
+
             # Get updated snapshot
             table = self.get_table(table_identifier)
             new_snapshot = table.current_snapshot()
@@ -2068,6 +2097,11 @@ class Catalog:
         try:
             # Perform the overwrite with filter
             table.overwrite(arrow_table, overwrite_filter=filter_expression)
+
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
 
             # Get updated snapshot
             table = self.get_table(table_identifier)

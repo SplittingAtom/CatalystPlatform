@@ -28,15 +28,44 @@ def api_client():
 
 @pytest.fixture
 def mock_scheduler_enabled():
-    """Mock the scheduler feature flag to be enabled."""
-    with patch("api.routes.scheduler.require_scheduler_enabled", return_value=None):
+    """Treat the scheduler feature flag as enabled.
+
+    Must go through ``dependency_overrides``, NOT a patch of the module
+    attribute: FastAPI captures the callable inside ``Depends(...)`` when the
+    route is declared, so rebinding the name afterwards leaves the real
+    dependency wired in — it then reaches for the config DB and every request
+    comes back 500 "Application database not configured".
+    """
+    from api.main import app
+    from api.routes.scheduler import require_scheduler_enabled
+
+    app.dependency_overrides[require_scheduler_enabled] = lambda: None
+    try:
         yield
+    finally:
+        app.dependency_overrides.pop(require_scheduler_enabled, None)
 
 
 @pytest.fixture
 def temp_dir():
-    """Create a temporary directory for test files."""
-    with tempfile.TemporaryDirectory() as tmpdir:
+    """A temporary directory INSIDE an allowlisted ingestion root.
+
+    The executor refuses any source path outside ALLOWED_INGESTION_PATHS — a
+    real security control, so the test bends rather than the guard. The default
+    tempdir happens to satisfy it on Linux (/tmp) but not on macOS, where
+    TMPDIR is under /var/folders; these tests passed on CI and failed locally
+    for that reason alone.
+    """
+    from core.scheduler.executors import ALLOWED_INGESTION_PATHS
+
+    root = next(
+        (p.strip() for p in ALLOWED_INGESTION_PATHS
+         if os.path.isdir(p.strip()) and os.access(p.strip(), os.W_OK)),
+        None,
+    )
+    if root is None:
+        pytest.skip(f"no writable ingestion root among {ALLOWED_INGESTION_PATHS}")
+    with tempfile.TemporaryDirectory(dir=root) as tmpdir:
         yield tmpdir
 
 
