@@ -263,6 +263,17 @@ export const wlConnect = (id: string) => bff<{ url: string }>(`/runtimes/${id}/c
 export const wlLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/runtimes/${id}/logs?tail=${tail}`);
 export const wlMetrics = (id: string) => bff<WorkloadMetrics>(`/runtimes/${id}/metrics`);
 
+/**
+ * Freeze / thaw a Development Workload (spec e9523fa8 D12, Phase 1c).
+ *
+ * `/resume` is already un-hibernate, so pause gets its own verb pair rather
+ * than overloading it. Both are inert until `workloads.pause_enabled` is on.
+ */
+export const pauseWorkload = (id: string) =>
+  bff<RuntimeDTO>(`/runtimes/${id}/pause`, { method: "POST", body: "{}" });
+export const unpauseWorkload = (id: string) =>
+  bff<RuntimeDTO>(`/runtimes/${id}/unpause`, { method: "POST", body: "{}" });
+
 // ── Identity (nav user menu) ──
 export interface Me {
   email: string;

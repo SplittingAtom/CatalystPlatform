@@ -2,25 +2,24 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { usePolling } from "@/lib/use-polling";
-import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, Share2, User as UserIcon, Braces, Lock, Activity, Rocket, UploadCloud, Bot } from "lucide-react";
+import { Plus, Cpu, FileText, X, RefreshCw, Database, Braces, Lock } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
-import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
+import { EmptyState, useToast } from "@catalyst/ui";
 import {
   connectUrl, deleteWorkload, getInjectedEnv, getWorkloadLogs,
-  getWorkloadMetrics, getWorkloads, getLakeSchema, getLakeTables,
-  hibernateWorkload, resumeWorkload,
+  getWorkloads, getLakeSchema, getLakeTables,
+  hibernateWorkload, pauseWorkload, resumeWorkload, unpauseWorkload, wlGit,
   type InjectedEnvEntry, type LakeColumn,
 } from "@/lib/api";
 import {
-  isRunning, toWorkloads, WORKLOAD_STATE_STYLE, WORKLOAD_TYPES,
-  type Workload, type WorkloadType,
+  isRunning, toWorkloads, WORKLOAD_TYPES, type Workload, type WorkloadType,
 } from "@/lib/workload";
 import { countByType, WorkloadTabs } from "@/components/workload-tabs";
+import { WorkloadTile, type WorkloadActions } from "@/components/workload-tile";
+import { useProjectMetrics } from "@/lib/project-metrics";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import { NewWorkloadDialog, type NewWorkloadPrefill } from "@/components/new-workload-dialog";
-import { ageFrom } from "@/lib/age";
-import { GitBadge } from "@/components/git-badge";
 import { AppManageModal } from "@/components/app-manage-modal";
 
 /** Publish suggests a subdomain from the Workload name. */
@@ -221,28 +220,6 @@ function EnvInjectedModal({ owner, repo, workload, onClose }:
   );
 }
 
-/** Per-workload CPU/Memory sparklines (accumulated client-side from polls). */
-function WorkloadSparklines({ owner, repo, id }: { owner: string; repo: string; id: string }) {
-  const [cpu, setCpu] = useState<number[]>([]);
-  const [mem, setMem] = useState<number[]>([]);
-  const poll = useCallback(() => {
-    getWorkloadMetrics(owner, repo, id).then((m) => {
-      const cpuPct = m.cpus ? (m.cpu_millicores / (m.cpus * 1000)) * 100 : m.cpu_millicores;
-      const memPct = m.memory_mb ? (m.memory_mib / m.memory_mb) * 100 : m.memory_mib;
-      setCpu((h) => [...h, cpuPct].slice(-24));
-      setMem((h) => [...h, memPct].slice(-24));
-    }).catch(() => {});
-  }, [owner, repo, id]);
-  // Per-workload sparkline: 10s, paused while the tab is hidden (was 5s always on).
-  usePolling(poll, 10000);
-  return (
-    <span className="flex items-center gap-2">
-      <span className="flex items-center gap-1" title="CPU"><Cpu className="h-3 w-3 text-muted-foreground" /><Sparkline data={cpu} max={100} width={56} height={16} /></span>
-      <span className="flex items-center gap-1" title="Memory"><span className="text-[10px] text-muted-foreground">MEM</span><Sparkline data={mem} max={100} width={56} height={16} /></span>
-    </span>
-  );
-}
-
 export function WorkloadsSection({ owner, repo, onError }:
   { owner: string; repo: string; onError: (m: string) => void }) {
   const [workloads, setWorkloads] = useState<Workload[] | null>(null);
@@ -278,12 +255,19 @@ export function WorkloadsSection({ owner, repo, onError }:
 
   const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
-  const remove = async (inst: Workload) => {
-    // Codespaces model: uncommitted work lives on the PV. Warn explicitly.
+  const remove = async (w: Workload) => {
+    // Codespaces model: uncommitted work lives on the PV. Name the actual
+    // damage when we can read it, rather than warning in the abstract.
+    let dirty = 0;
+    if (w.state === "running") {
+      try { dirty = (await wlGit(w.id)).dirty; } catch { /* no git, or not up */ }
+    }
+    const warning = dirty > 0
+      ? `${dirty} uncommitted change${dirty === 1 ? "" : "s"} on its volume will be LOST. `
+      : "Uncommitted changes on its volume will be lost. ";
     if (!window.confirm(
-      `Delete Workload "${inst.name}"?\n\nUncommitted changes on its volume will be lost. ` +
-      `Commit and push first if you want to keep them.`)) return;
-    try { await deleteWorkload(owner, repo, inst.id); toast.success("Workload deleted"); load(); }
+      `Delete Workload "${w.name}"?\n\n${warning}Commit and push first if you want to keep them.`)) return;
+    try { await deleteWorkload(owner, repo, w.id); toast.success("Workload deleted"); load(); }
     catch (e) { const m = (e as Error).message; onError(m); toast.error(m); }
   };
 
@@ -295,6 +279,29 @@ export function WorkloadsSection({ owner, repo, onError }:
   const counts = countByType(workloads ?? []);
   const shown = (workloads ?? []).filter((w) => w.type === tab);
   const typeCard = WORKLOAD_TYPES.find((t) => t.id === tab)!;
+
+  // Series for every live Workload in the project, not just the visible tab,
+  // so switching tabs does not restart the history.
+  const metrics = useProjectMetrics(
+    owner, repo,
+    (workloads ?? []).filter((w) => w.state === "running" && w.type === "development").map((w) => w.id));
+
+  const actions: WorkloadActions = {
+    connect: (w) => connect(w.id),
+    start: (w) => act(resumeWorkload(owner, repo, w.id)),
+    stop: (w) => act(hibernateWorkload(owner, repo, w.id)),
+    pause: (w) => act(pauseWorkload(w.id)),
+    unpause: (w) => act(unpauseWorkload(w.id)),
+    logs: setLogsFor,
+    metrics: setMetricsFor,
+    env: setEnvFor,
+    lake: setLakeFor,
+    share: (w) => share(w.id),
+    manage: setManageFor,
+    console: setConsoleFor,
+    publish: (w) => setDialog({ type: "application", subdomain: slugify(w.name || "app") }),
+    remove,
+  };
 
   return (
     <div className="glow-hover rounded-lg border bg-card p-4">
@@ -323,98 +330,13 @@ export function WorkloadsSection({ owner, repo, onError }:
               </button>
             } />
         ) : (
-          <ul className="space-y-2">
-            {shown.map((i) => (
-              <li key={i.id} className="flex items-center gap-3 rounded-md border px-3 py-2 text-sm">
-                <StatusDot status={WORKLOAD_STATE_STYLE[i.state].tone} pulse={WORKLOAD_STATE_STYLE[i.state].pulse} />
-                <span className="font-medium">{i.name}</span>
-                {i.type === "application" && (
-                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Application Workload">app</span>
-                )}
-                {i.type === "agent" && (
-                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Agent Workload (headless)">agent</span>
-                )}
-                <span className="text-xs text-muted-foreground">{i.status}</span>
-                <span className="text-xs text-muted-foreground">{i.container}</span>
-                {i.type === "application" && i.subdomain && (
-                  <a href={`https://${i.subdomain}.app.foundry.atom.splittingatom.io`} target="_blank" rel="noreferrer"
-                    className="text-xs text-primary hover:underline font-mono" title="Open app">
-                    {i.subdomain}.app.foundry…
-                  </a>
-                )}
-                {i.type === "application" && i.accessTier && (
-                  <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground" title="Access tier">{i.accessTier}</span>
-                )}
-                {(i.cpus || i.memoryMb) && (
-                  <span className="text-xs text-muted-foreground">
-                    {i.cpus} vCPU · {i.memoryMb ? Math.round(i.memoryMb / 1024) : "?"} GiB
-                  </span>
-                )}
-                {i.packageName && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.packageName}</span>}
-                {i.status === "stopped" && i.statusMessage?.includes("idle") && (
-                  <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.statusMessage}>auto-hibernated</span>
-                )}
-                {i.createdAt && <span className="text-xs text-muted-foreground" title={i.createdAt}>· up {ageFrom(i.createdAt)}</span>}
-                {i.mine === false && (
-                  <span className="flex items-center gap-1 text-xs text-muted-foreground border rounded-full px-2 py-0.5"
-                    title="Provisioned by another member">
-                    <UserIcon className="h-3 w-3" /> {i.ownerName || "teammate"}
-                  </span>
-                )}
-                {i.status === "ready" && i.mine !== false && <GitBadge id={i.id} />}
-                {i.status === "ready" && <WorkloadSparklines owner={owner} repo={repo} id={i.id} />}
-                <div className="ml-auto flex items-center gap-1">
-                  <button onClick={() => setLakeFor(i)} title="Lake access"
-                    className="p-1.5 rounded hover:bg-secondary"><Database className="h-4 w-4" /></button>
-                  {i.mine !== false && (
-                    <>
-                      {i.type === "application" && (
-                        <button onClick={() => setManageFor(i)} title="Manage app (health · deploy · rollback)"
-                          className="p-1.5 rounded hover:bg-secondary"><Rocket className="h-4 w-4" /></button>
-                      )}
-                      {i.type === "agent" && (
-                        <button onClick={() => setConsoleFor(i)} title="Agent console (invoke · runs · budget)"
-                          className="p-1.5 rounded hover:bg-secondary"><Bot className="h-4 w-4" /></button>
-                      )}
-                      {i.type !== "application" && i.status === "ready" && (
-                        <button title="Publish as an Application"
-                          onClick={() => setDialog({ type: "application", subdomain: slugify(i.name || "app") })}
-                          className="p-1.5 rounded hover:bg-secondary"><UploadCloud className="h-4 w-4" /></button>
-                      )}
-                      <button onClick={() => setLogsFor(i)} title="Logs"
-                        className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
-                      {i.status === "ready" && (
-                        <button onClick={() => setMetricsFor(i)} title="Metrics"
-                          className="p-1.5 rounded hover:bg-secondary"><Activity className="h-4 w-4" /></button>
-                      )}
-                      {i.status === "ready" && (
-                        <button onClick={() => setEnvFor(i)} title="Environment variables"
-                          className="p-1.5 rounded hover:bg-secondary"><Braces className="h-4 w-4" /></button>
-                      )}
-                      {i.status === "ready" && (
-                        <button onClick={() => share(i.id)} title="Copy share link"
-                          className="p-1.5 rounded hover:bg-secondary"><Share2 className="h-4 w-4" /></button>
-                      )}
-                      {i.status === "ready" && (
-                        <button onClick={() => connect(i.id)} title="Connect"
-                          className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
-                      )}
-                      {i.status === "ready" && (
-                        <button onClick={() => act(hibernateWorkload(owner, repo, i.id))} title="Hibernate"
-                          className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
-                      )}
-                      {i.status === "stopped" && (
-                        <button onClick={() => act(resumeWorkload(owner, repo, i.id))} title="Resume"
-                          className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
-                      )}
-                      <button onClick={() => remove(i)} title="Delete"
-                        className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
-                    </>
-                  )}
-                </div>
-              </li>
+          /* 3 columns >=1280px, 2 at 900-1279, 1 below — never 4, so tiles
+             stay near-square. Grid stretch gives row-mates equal heights. */
+          <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
+            {shown.map((w) => (
+              <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions} />
             ))}
-          </ul>
+          </div>
         )}
       </div>
       {logsFor && <LogsModal owner={owner} repo={repo} workload={logsFor} onClose={() => setLogsFor(null)} />}
