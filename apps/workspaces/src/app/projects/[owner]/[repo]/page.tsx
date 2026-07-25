@@ -68,12 +68,12 @@ export default function ProjectPage({ params }:
             {error}
           </div>
         )}
-        {/* TOP: provisioning panel */}
+        {/* Section order (spec e9523fa8 D1): what is RUNNING first, then the
+            repo, then what changed, then configuration last. */}
         <ProvisioningPanel owner={owner} repo={repo} onError={setError} />
-        <VariablesPanel level="project" scopeRef={`${owner}/${repo}`} />
-        {/* BOTTOM: the Project's git repo — full file browser + README/commits */}
         <FileBrowser owner={owner} repo={repo} onError={setError} />
         <RepoView owner={owner} repo={repo} onError={setError} />
+        <VariablesPanel level="project" scopeRef={`${owner}/${repo}`} collapsible />
       </div>
     </AppNav>
   );
