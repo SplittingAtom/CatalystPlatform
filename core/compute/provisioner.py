@@ -1612,8 +1612,31 @@ class WorkspaceProvisioner:
         ):
             return workspace
 
+        _provisioning_states = (
+            WorkspaceStatus.PENDING,
+            WorkspaceStatus.PROVISIONING,
+            WorkspaceStatus.STARTING,
+        )
+
         dep = await self._k8s.read_workspace_deployment(workspace.namespace, workspace.slug)
         if dep is None:
+            if workspace.status in _provisioning_states:
+                # Mid-create window or a transient API read miss. Flipping to
+                # STOPPED here permanently wedges the runtime (STOPPED is in
+                # the reconcile skip list), so give provisioning its full
+                # deadline before declaring the workload lost.
+                if self._provisioning_deadline_exceeded(workspace):
+                    self._repo.update_workspace_status(
+                        workspace_id, WorkspaceStatus.ERROR,
+                        status_message=(
+                            "Workload not found in cluster after "
+                            f"{self._settings.provisioning_deadline_seconds}s "
+                            "of provisioning"
+                        ),
+                    )
+                    self._repo.set_provision_phase(workspace_id, None)
+                    return self._repo.get_workspace(workspace_id) or workspace
+                return workspace
             # Deployment missing but row thinks we're active — flip to stopped.
             if workspace.status != WorkspaceStatus.STOPPED:
                 self._repo.update_workspace_status(
@@ -1633,7 +1656,13 @@ class WorkspaceProvisioner:
         if (
             ready_replicas == 0
             and workspace.status in (
-                WorkspaceStatus.READY, WorkspaceStatus.STARTING,
+                WorkspaceStatus.READY,
+                WorkspaceStatus.STARTING,
+                # First boot too: a runtime that crash-loops before ever
+                # becoming ready used to sit in `provisioning` forever
+                # because this gate excluded it.
+                WorkspaceStatus.PENDING,
+                WorkspaceStatus.PROVISIONING,
             )
         ):
             try:
@@ -1675,11 +1704,7 @@ class WorkspaceProvisioner:
                 record_provisioning_duration(now - elapsed)
             except Exception:
                 pass
-        elif ready_replicas == 0 and workspace.status in (
-            WorkspaceStatus.PENDING,
-            WorkspaceStatus.PROVISIONING,
-            WorkspaceStatus.STARTING,
-        ):
+        elif ready_replicas == 0 and workspace.status in _provisioning_states:
             # Still provisioning — figure out which sub-phase we're in and
             # record it on the row so the UI can show meaningful detail.
             # Gated on status so a ready workspace whose readiness briefly
@@ -1694,6 +1719,34 @@ class WorkspaceProvisioner:
                 phase = None
             if phase is not None and phase != workspace.provision_phase:
                 self._repo.set_provision_phase(workspace_id, phase)
+
+            # Surface actionable stall causes (image pull failure, missing
+            # config, unschedulable, volume mount failure) that container
+            # statuses/events carry but the row never reflected.
+            try:
+                stall = await self._diagnose_provisioning_stall(
+                    workspace.namespace, workspace.slug,
+                )
+            except Exception as e:
+                logger.debug("diagnose_provisioning_stall(%s): %s",
+                             workspace.slug, e)
+                stall = None
+
+            if self._provisioning_deadline_exceeded(workspace):
+                deadline = self._settings.provisioning_deadline_seconds
+                message = (
+                    f"Runtime did not become ready within {deadline}s"
+                    + (f": {stall}" if stall else "")
+                )
+                self._repo.update_workspace_status(
+                    workspace_id, WorkspaceStatus.ERROR,
+                    status_message=message,
+                )
+                self._repo.set_provision_phase(workspace_id, None)
+            elif stall and stall != workspace.status_message:
+                self._repo.update_workspace_status(
+                    workspace_id, workspace.status, status_message=stall,
+                )
 
         refreshed = self._repo.get_workspace(workspace_id)
         return refreshed or workspace
@@ -1743,6 +1796,75 @@ class WorkspaceProvisioner:
             health = "starting"
         return {"health": health, "ready": ready, "restart_count": restart_count,
                 "crash_reason": crash_reason, "exit_code": exit_code, "replicas": 1}
+
+    def _provisioning_deadline_exceeded(self, workspace) -> bool:
+        """True when the runtime has been provisioning longer than the
+        configured deadline (0 disables the deadline)."""
+        deadline = int(self._settings.provisioning_deadline_seconds or 0)
+        if deadline <= 0:
+            return False
+        from datetime import datetime, timezone
+        baseline = workspace.last_started_at or workspace.created_at
+        if baseline is None:
+            return False
+        if baseline.tzinfo is None:
+            baseline = baseline.replace(tzinfo=timezone.utc)
+        elapsed = (datetime.now(timezone.utc) - baseline).total_seconds()
+        return elapsed > deadline
+
+    _PULL_FAILURE_REASONS = (
+        "ImagePullBackOff", "ErrImagePull", "ErrImageNeverPull",
+        "InvalidImageName",
+    )
+    _CONFIG_FAILURE_REASONS = (
+        "CreateContainerConfigError", "CreateContainerError",
+        "RunContainerError",
+    )
+    _EVENT_FAILURE_REASONS = (
+        "FailedMount", "FailedAttachVolume", "FailedScheduling",
+    )
+
+    async def _diagnose_provisioning_stall(
+        self, namespace: str, slug: str,
+    ) -> Optional[str]:
+        """Actionable one-line cause for a runtime stuck before ready, from
+        container waiting reasons, pod conditions, and pod events. ``None``
+        when provisioning looks healthy (normal pull / init / start)."""
+        pod = await self._k8s.read_workspace_pod(namespace, slug)
+        if pod is not None:
+            status = getattr(pod, "status", None)
+            cstatuses = getattr(status, "container_statuses", None) or []
+            istatuses = getattr(status, "init_container_statuses", None) or []
+            for cs in list(cstatuses) + list(istatuses):
+                waiting = getattr(getattr(cs, "state", None), "waiting", None)
+                reason = getattr(waiting, "reason", "") if waiting else ""
+                if reason in self._PULL_FAILURE_REASONS:
+                    return (
+                        f"Image pull failing ({reason}) — the runtime image "
+                        "cannot be pulled from the registry"
+                    )
+                if reason in self._CONFIG_FAILURE_REASONS:
+                    detail = getattr(waiting, "message", "") or reason
+                    return f"Container cannot start ({reason}): {detail[:200]}"
+            for cond in getattr(status, "conditions", None) or []:
+                if (getattr(cond, "type", "") == "PodScheduled"
+                        and str(getattr(cond, "status", "")) == "False"
+                        and getattr(cond, "reason", "") == "Unschedulable"):
+                    detail = getattr(cond, "message", "") or ""
+                    return (
+                        "Pod is unschedulable — waiting for cluster capacity"
+                        + (f": {detail[:200]}" if detail else "")
+                    )
+        # Events catch what container statuses never show (volume attach/
+        # mount failures, scheduling errors on older control planes).
+        events = await self._k8s.read_workspace_pod_events(namespace, slug)
+        for ev in reversed(events or []):
+            if (ev.get("type") == "Warning"
+                    and ev.get("reason") in self._EVENT_FAILURE_REASONS):
+                return (
+                    f"{ev.get('reason')}: {(ev.get('message') or '')[:200]}"
+                )
+        return None
 
     async def _detect_pod_crash(
         self, namespace: str, slug: str,

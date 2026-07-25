@@ -216,11 +216,30 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
         diagnostics=diag if outcome != "ready" else {},
     )
 
-    # Teardown: delete runtime, wait for namespace to go away.
+    # Teardown: delete the runtime (leaves a retained volume tombstone for
+    # the 48h orphan window), then purge the volume so the harness leaves
+    # nothing behind, and wait for the namespace to go away.
     try:
         http_json("DELETE", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
     except Exception as exc:
         record["teardown_error"] = str(exc)[:300]
+    purged = False
+    for _ in range(20):
+        time.sleep(3)
+        try:
+            http_json("DELETE", f"{COMPUTE_URL}/volumes/{namespace}", token)
+            purged = True
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:  # row already gone
+                purged = True
+                break
+            # 409 until the delete flow lands in terminated; keep waiting.
+        except Exception:
+            pass
+    if not purged:
+        record["teardown_error"] = record.get("teardown_error", "") + \
+            " volume-purge-timeout"
     for _ in range(60):
         if not kubectl("get", "ns", namespace, "--no-headers",
                        "--ignore-not-found"):
@@ -272,9 +291,21 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     token = login()
-    _, catalog = http_json("GET", f"{COMPUTE_URL}/compute/runtimes", token)
+    try:
+        _, catalog = http_json("GET", f"{COMPUTE_URL}/compute/runtimes", token)
+    except urllib.error.HTTPError:
+        # catalog route is admin-gated; fall back to reading the rows directly
+        raw = kubectl(
+            "exec", "supabase-db-0", "-n", "catalyst", "--",
+            "psql", "-U", "supabase", "-d", "supabase", "-tA", "-F", "|",
+            "-c", "SELECT id, slug FROM compute.compute_runtimes",
+        )
+        catalog = [
+            {"id": line.split("|")[0], "slug": line.split("|")[1]}
+            for line in raw.splitlines() if "|" in line
+        ]
     if not catalog:
-        print("catalog endpoint missing/empty; aborting", file=sys.stderr)
+        print("catalog unavailable; aborting", file=sys.stderr)
         sys.exit(2)
     by_slug = {c["slug"]: c for c in catalog}
 

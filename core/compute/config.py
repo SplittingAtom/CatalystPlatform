@@ -76,6 +76,12 @@ class ComputeSettings:
     # inactivity (0 = never). PV persists; resume is fast.
     idle_hibernate_seconds: int
 
+    # A runtime still in pending/provisioning/starting after this many
+    # seconds transitions to ERROR with the best-known cause instead of
+    # hanging forever (0 = no deadline). Must comfortably exceed the k8s
+    # startup-probe budget (~180s) plus a cold image pull.
+    provisioning_deadline_seconds: int
+
     # Per-Workspace-namespace ResourceQuota ceilings.
     ns_quota_cpu: str
     ns_quota_memory: str
@@ -225,6 +231,8 @@ def get_compute_settings() -> ComputeSettings:
         agent_default_timeout_seconds=_env_int("COMPUTE_AGENT_DEFAULT_TIMEOUT_SECONDS", 900),
         agent_max_timeout_seconds=_env_int("COMPUTE_AGENT_MAX_TIMEOUT_SECONDS", 86_400),
         idle_hibernate_seconds=_env_int("COMPUTE_IDLE_HIBERNATE_SECONDS", 7200),
+        provisioning_deadline_seconds=_env_int(
+            "COMPUTE_PROVISIONING_DEADLINE_SECONDS", 600),
         ns_quota_cpu=os.environ.get("COMPUTE_NS_QUOTA_CPU", "16"),
         ns_quota_memory=os.environ.get("COMPUTE_NS_QUOTA_MEMORY", "32Gi"),
         ns_quota_pods=_env_int("COMPUTE_NS_QUOTA_PODS", 10),

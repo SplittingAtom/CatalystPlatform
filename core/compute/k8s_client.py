@@ -782,6 +782,12 @@ class K8sClient:
             ),
             spec=k8s.V1DeploymentSpec(
                 replicas=1,
+                # The workload mounts a Longhorn RWO PVC: the default
+                # RollingUpdate strategy surges a second pod that can never
+                # mount the volume the old pod holds, wedging every rollout
+                # (resume, image change) forever. Recreate kills the old pod
+                # before starting the new one so the volume is free.
+                strategy=k8s.V1DeploymentStrategy(type="Recreate"),
                 selector=k8s.V1LabelSelector(match_labels=selector_labels),
                 template=k8s.V1PodTemplateSpec(
                     metadata=k8s.V1ObjectMeta(labels=pod_labels),
@@ -1303,6 +1309,49 @@ class K8sClient:
             pods.items,
             key=lambda p: getattr(p.metadata, "creation_timestamp", None) or 0,
         )
+
+    async def read_workspace_pod_events(
+        self, namespace: str, slug: str,
+    ) -> list[dict]:
+        """Recent events for the workspace's pod(s), oldest first.
+
+        Used to surface provisioning failures (FailedMount, FailedScheduling,
+        FailedAttachVolume, …) that never appear in container statuses.
+        Returns ``[{"type", "reason", "message"}]``; best-effort — an API
+        error yields an empty list.
+        """
+        if self._settings.dry_run:
+            return []
+        try:
+            await self.load()
+            events = await self._core().list_namespaced_event(
+                namespace=namespace,
+                field_selector="involvedObject.kind=Pod",
+            )
+        except Exception as e:
+            logger.debug("read_workspace_pod_events(%s): %s", namespace, e)
+            return []
+        app_name = names.workspace_app_name(slug)
+
+        def _event_ts(ev) -> float:
+            ts = (
+                getattr(ev, "last_timestamp", None)
+                or getattr(ev, "event_time", None)
+                or getattr(getattr(ev, "metadata", None), "creation_timestamp", None)
+            )
+            return ts.timestamp() if hasattr(ts, "timestamp") else 0.0
+
+        out = []
+        for ev in sorted(events.items, key=_event_ts):
+            obj_name = getattr(getattr(ev, "involved_object", None), "name", "") or ""
+            if not obj_name.startswith(app_name):
+                continue
+            out.append({
+                "type": getattr(ev, "type", "") or "",
+                "reason": getattr(ev, "reason", "") or "",
+                "message": getattr(ev, "message", "") or "",
+            })
+        return out
 
     # ------------------------------------------------------------------
     # Kaniko builds
