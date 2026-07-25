@@ -6,41 +6,23 @@ import { Plug, Moon, Sun, Trash2, Plus, Cpu, FileText, X, RefreshCw, Database, S
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
-import type { StatusDotStatus } from "@catalyst/ui";
 import {
-  connectUrl, deleteInstance, getAdminContainers, getContainers, getInjectedEnv, getInstanceLogs,
-  getInstanceMetrics, getInstances, getLakeSchema, getLakeTables, getPackages,
-  hibernateInstance, provisionInstance, resumeInstance,
-  type Container, type Instance, type InjectedEnvEntry, type LakeColumn, type Package,
-  type RuntimeType, type AccessTier,
+  connectUrl, deleteWorkload, getAdminContainers, getContainers, getInjectedEnv, getWorkloadLogs,
+  getWorkloadMetrics, getWorkloads, getLakeSchema, getLakeTables, getPackages,
+  hibernateWorkload, provisionWorkload, resumeWorkload,
+  type Container, type InjectedEnvEntry, type LakeColumn, type Package,
+  type AccessTier,
 } from "@/lib/api";
+import {
+  isRunning, toWorkloads, WORKLOAD_STATE_STYLE, WORKLOAD_TYPES,
+  type Workload, type WorkloadType,
+} from "@/lib/workload";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
 import { AppManageModal } from "@/components/app-manage-modal";
 
-const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
-
-// Foundry Runtime types (spec 1f94d8b3). Only Development is provisionable in
-// v1; Application/Agent are shown but disabled until their releases.
-const RUNTIME_TYPES: {
-  id: RuntimeType; label: string; available: boolean; blurb: string;
-}[] = [
-  { id: "development", label: "Development", available: true,
-    blurb: "Interactive dev environments — notebooks, editors, agents." },
-  { id: "application", label: "Application", available: true,
-    blurb: "Deploy a repo (or third-party app) served at its own subdomain." },
-  { id: "agent", label: "Agent", available: true,
-    blurb: "Headless invokable services — call them via the platform." },
-];
-
-const supportsType = (c: Container, t: RuntimeType) =>
+const supportsType = (c: Container, t: WorkloadType) =>
   (c.supported_types ?? ["development"]).includes(t);
-function dot(status: string): StatusDotStatus {
-  if (status === "ready") return "success";
-  if (status === "error") return "error";
-  if (status === "stopped") return "neutral";
-  return "warning";
-}
 
 /** Searchable lake table list; clicking a table reveals its real columns. */
 function LakeBrowser() {
@@ -101,8 +83,8 @@ function LakeBrowser() {
 
 /** Modal showing the container's injected lake credentials + a starter
  * snippet matched to the runtime. Env var VALUES are never displayed. */
-function LakeAccessModal({ instance, onClose }: { instance: Instance; onClose: () => void }) {
-  const slug = (instance.container || "").toLowerCase();
+function LakeAccessModal({ workload, onClose }: { workload: Workload; onClose: () => void }) {
+  const slug = (workload.container || "").toLowerCase();
   const python = `import catalyst_lake\n\nres = catalyst_lake.sql("""\n  SELECT player_id, SUM(hr) AS hr\n  FROM mlb.lahman.batting\n  GROUP BY player_id ORDER BY hr DESC LIMIT 10\n""")\nprint(res["data"])  # or catalyst_lake.df(...) with pandas`;
   const n8n = `HTTP Request node:\n  URL:    {{ $env.CATALYST_API_URL }}/query/sql\n  Header: X-API-Key = {{ $env.CATALYST_API_KEY }}\n  Body:   {"sql": "SELECT ... FROM catalog.namespace.table"}\n(or pick the preloaded "Catalyst API" credential)`;
   const shell = `curl -s -X POST "$CATALYST_API_URL/query/sql" \\\n  -H "X-API-Key: $CATALYST_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"sql": "SELECT 1"}'`;
@@ -114,17 +96,17 @@ function LakeAccessModal({ instance, onClose }: { instance: Instance; onClose: (
       <div className="bg-card border rounded-lg w-full max-w-xl">
         <div className="flex items-center gap-2 p-3 border-b">
           <Database className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Lake access — {instance.name}</span>
+          <span className="font-semibold">Lake access — {workload.name}</span>
           <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
         </div>
         <div className="p-4 space-y-3 text-sm">
           <p className="text-muted-foreground">
-            This Runtime was provisioned with <strong>user-bound Catalyst credentials</strong> as
-            environment variables (values are injected into the Runtime, never shown here):
+            This Workload was provisioned with <strong>user-bound Catalyst credentials</strong> as
+            environment variables (values are injected into the Workload, never shown here):
           </p>
           <ul className="font-mono text-xs space-y-1">
             <li>CATALYST_API_URL <span className="text-muted-foreground">— REST API base</span></li>
-            <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-Runtime lake key</span></li>
+            <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-Workload lake key</span></li>
             <li>CATALYST_ICEBERG_URI <span className="text-muted-foreground">— Iceberg REST catalog</span></li>
           </ul>
           <div>
@@ -145,22 +127,22 @@ function LakeAccessModal({ instance, onClose }: { instance: Instance; onClose: (
   );
 }
 
-/** Modal streaming a Runtime's recent logs. */
-function LogsModal({ owner, repo, instance, onClose }:
-  { owner: string; repo: string; instance: Instance; onClose: () => void }) {
+/** Modal streaming a Workload's recent logs. */
+function LogsModal({ owner, repo, workload, onClose }:
+  { owner: string; repo: string; workload: Workload; onClose: () => void }) {
   const [logs, setLogs] = useState("Loading…");
   const load = useCallback(() => {
-    getInstanceLogs(owner, repo, instance.id)
+    getWorkloadLogs(owner, repo, workload.id)
       .then((r) => setLogs(r.logs || "(no output yet)"))
       .catch((e) => setLogs(`Error: ${(e as Error).message}`));
-  }, [owner, repo, instance.id]);
+  }, [owner, repo, workload.id]);
   usePolling(load, 4000);
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">
         <div className="flex items-center gap-2 p-3 border-b">
           <FileText className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Logs — {instance.name}</span>
+          <span className="font-semibold">Logs — {workload.name}</span>
           <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
           <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
         </div>
@@ -170,17 +152,17 @@ function LogsModal({ owner, repo, instance, onClose }:
   );
 }
 
-/** Modal listing the env vars injected into a Runtime. */
-function EnvInjectedModal({ owner, repo, instance, onClose }:
-  { owner: string; repo: string; instance: Instance; onClose: () => void }) {
+/** Modal listing the env vars injected into a Workload. */
+function EnvInjectedModal({ owner, repo, workload, onClose }:
+  { owner: string; repo: string; workload: Workload; onClose: () => void }) {
   const [entries, setEntries] = useState<InjectedEnvEntry[] | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(() => {
     setError("");
-    getInjectedEnv(owner, repo, instance.id)
+    getInjectedEnv(owner, repo, workload.id)
       .then((r) => setEntries(r.entries))
       .catch((e) => setError((e as Error).message));
-  }, [owner, repo, instance.id]);
+  }, [owner, repo, workload.id]);
   useEffect(() => { load(); }, [load]);
 
   const groups: { type: InjectedEnvEntry["type"]; label: string; hint: string }[] = [
@@ -194,7 +176,7 @@ function EnvInjectedModal({ owner, repo, instance, onClose }:
       <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[85vh] flex flex-col">
         <div className="flex items-center gap-2 p-3 border-b">
           <Braces className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Environment — {instance.name}</span>
+          <span className="font-semibold">Environment — {workload.name}</span>
           <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
           <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
         </div>
@@ -202,7 +184,7 @@ function EnvInjectedModal({ owner, repo, instance, onClose }:
           {error && <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error">{error}</div>}
           {!error && entries === null && <p className="text-muted-foreground">Loading…</p>}
           {!error && entries !== null && entries.length === 0 && (
-            <p className="text-muted-foreground">No variables were injected into this Runtime.</p>
+            <p className="text-muted-foreground">No variables were injected into this Workload.</p>
           )}
           {!error && entries && entries.length > 0 && groups.map((g) => {
             const rows = entries.filter((e) => e.type === g.type);
@@ -228,7 +210,7 @@ function EnvInjectedModal({ owner, repo, instance, onClose }:
             );
           })}
           <p className="text-xs text-muted-foreground mt-2">
-            Shows what was injected at this Runtime&apos;s last spin-up/resume. Edits apply on the next resume.
+            Shows what was injected at this Workload&apos;s last spin-up/resume. Edits apply on the next resume.
           </p>
         </div>
       </div>
@@ -236,19 +218,19 @@ function EnvInjectedModal({ owner, repo, instance, onClose }:
   );
 }
 
-/** Per-instance CPU/Memory sparklines (accumulated client-side from polls). */
-function InstanceSparklines({ owner, repo, id }: { owner: string; repo: string; id: string }) {
+/** Per-workload CPU/Memory sparklines (accumulated client-side from polls). */
+function WorkloadSparklines({ owner, repo, id }: { owner: string; repo: string; id: string }) {
   const [cpu, setCpu] = useState<number[]>([]);
   const [mem, setMem] = useState<number[]>([]);
   const poll = useCallback(() => {
-    getInstanceMetrics(owner, repo, id).then((m) => {
+    getWorkloadMetrics(owner, repo, id).then((m) => {
       const cpuPct = m.cpus ? (m.cpu_millicores / (m.cpus * 1000)) * 100 : m.cpu_millicores;
       const memPct = m.memory_mb ? (m.memory_mib / m.memory_mb) * 100 : m.memory_mib;
       setCpu((h) => [...h, cpuPct].slice(-24));
       setMem((h) => [...h, memPct].slice(-24));
     }).catch(() => {});
   }, [owner, repo, id]);
-  // Per-instance sparkline: 10s, paused while the tab is hidden (was 5s always on).
+  // Per-workload sparkline: 10s, paused while the tab is hidden (was 5s always on).
   usePolling(poll, 10000);
   return (
     <span className="flex items-center gap-2">
@@ -261,8 +243,8 @@ function InstanceSparklines({ owner, repo, id }: { owner: string; repo: string; 
 export function ProvisioningPanel({ owner, repo, onError }:
   { owner: string; repo: string; onError: (m: string) => void }) {
   const [containers, setContainers] = useState<Container[]>([]);
-  const [instances, setInstances] = useState<Instance[] | null>(null);
-  const [rtype, setRtype] = useState<RuntimeType>("development");
+  const [workloads, setWorkloads] = useState<Workload[] | null>(null);
+  const [rtype, setRtype] = useState<WorkloadType>("development");
   const [containerId, setContainerId] = useState("");
   const [runtimeStatus, setRuntimeStatus] = useState<Record<string, string>>({});
   const [packages, setPackages] = useState<Package[]>([]);
@@ -275,12 +257,12 @@ export function ProvisioningPanel({ owner, repo, onError }:
   const [accessTier, setAccessTier] = useState<AccessTier>("workspace");
   const [alwaysOn, setAlwaysOn] = useState(false);
   const [tokenQuota, setTokenQuota] = useState("");
-  const [consoleFor, setConsoleFor] = useState<Instance | null>(null);
-  const [logsFor, setLogsFor] = useState<Instance | null>(null);
-  const [lakeFor, setLakeFor] = useState<Instance | null>(null);
-  const [envFor, setEnvFor] = useState<Instance | null>(null);
-  const [metricsFor, setMetricsFor] = useState<Instance | null>(null);
-  const [manageFor, setManageFor] = useState<Instance | null>(null);
+  const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
+  const [logsFor, setLogsFor] = useState<Workload | null>(null);
+  const [lakeFor, setLakeFor] = useState<Workload | null>(null);
+  const [envFor, setEnvFor] = useState<Workload | null>(null);
+  const [metricsFor, setMetricsFor] = useState<Workload | null>(null);
+  const [manageFor, setManageFor] = useState<Workload | null>(null);
   const toast = useToast();
 
   const share = async (id: string) => {
@@ -292,7 +274,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   };
 
   const load = useCallback(() => {
-    getInstances(owner, repo).then(setInstances).catch((e) => onError((e as Error).message));
+    getWorkloads(owner, repo).then((r) => setWorkloads(toWorkloads(r))).catch((e) => onError((e as Error).message));
   }, [owner, repo, onError]);
 
   useEffect(() => {
@@ -314,7 +296,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
   }, [rtype, containers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live-ish refresh while anything is transitioning (and the tab is visible).
-  const transitioning = instances?.some((i) => RUNNING.has(i.status) && i.status !== "ready") ?? false;
+  const transitioning = workloads?.some((w) => isRunning(w) && w.state !== "running") ?? false;
   usePolling(load, 5000, transitioning);
 
   const isApp = rtype === "application";
@@ -324,7 +306,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
     if (isApp && !subdomain.trim()) { onError("Applications need a subdomain."); return; }
     setBusy(true);
     try {
-      await provisionInstance(owner, repo, {
+      await provisionWorkload(owner, repo, {
         container_id: containerId, type: rtype, storage_gb: storageGb, cpus, memory_mb: memoryMb,
         ...(packageId ? { package_id: packageId } : {}),
         ...(isApp ? { subdomain: subdomain.trim().toLowerCase(), access_tier: accessTier } : {}),
@@ -341,12 +323,12 @@ export function ProvisioningPanel({ owner, repo, onError }:
 
   const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
-  const remove = async (inst: Instance) => {
+  const remove = async (inst: Workload) => {
     // Codespaces model: uncommitted work lives on the PV. Warn explicitly.
     if (!window.confirm(
-      `Delete Runtime "${inst.name}"?\n\nUncommitted changes on its volume will be lost. ` +
+      `Delete Workload "${inst.name}"?\n\nUncommitted changes on its volume will be lost. ` +
       `Commit and push first if you want to keep them.`)) return;
-    try { await deleteInstance(owner, repo, inst.id); toast.success("Runtime deleted"); load(); }
+    try { await deleteWorkload(owner, repo, inst.id); toast.success("Workload deleted"); load(); }
     catch (e) { const m = (e as Error).message; onError(m); toast.error(m); }
   };
 
@@ -357,14 +339,14 @@ export function ProvisioningPanel({ owner, repo, onError }:
   return (
     <div className="glow-hover rounded-lg border bg-card p-4">
       <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
-        <Cpu className="h-5 w-5 text-primary" /> Runtimes
+        <Cpu className="h-5 w-5 text-primary" /> Workloads
       </h2>
 
-      {/* Step 1 — pick a Runtime type. Only Development is selectable in v1. */}
+      {/* Step 1 — pick a Workload type. */}
       <div className="mb-3">
-        <span className="block text-sm text-muted-foreground mb-1.5">Runtime type</span>
+        <span className="block text-sm text-muted-foreground mb-1.5">Workload type</span>
         <div className="flex flex-wrap gap-2">
-          {RUNTIME_TYPES.map((t) => (
+          {WORKLOAD_TYPES.map((t) => (
             <button key={t.id} type="button" disabled={!t.available}
               onClick={() => t.available && setRtype(t.id)}
               title={t.blurb}
@@ -404,7 +386,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
               })}
             </select>
             {containerId && runtimeStatus[containerId] && (
-              <span className="flex items-center gap-1 text-xs text-muted-foreground" title="Runtime status">
+              <span className="flex items-center gap-1 text-xs text-muted-foreground" title="Container status">
                 <StatusDot status={runtimeStatus[containerId] === "ready" ? "success"
                   : runtimeStatus[containerId] === "error" ? "error" : "warning"} />
                 {runtimeStatus[containerId]}
@@ -482,22 +464,22 @@ export function ProvisioningPanel({ owner, repo, onError }:
       </div>
 
       <div className="pt-3">
-        {instances === null ? (
-          <p className="text-sm text-muted-foreground">Loading Runtimes…</p>
-        ) : instances.length === 0 ? (
-          <EmptyState icon={<Cpu />} title="No Runtimes"
+        {workloads === null ? (
+          <p className="text-sm text-muted-foreground">Loading Workloads…</p>
+        ) : workloads.length === 0 ? (
+          <EmptyState icon={<Cpu />} title="No Workloads"
             description="Provision one above to start working in this Project." />
         ) : (
           <ul className="space-y-2">
-            {instances.map((i) => (
+            {workloads.map((i) => (
               <li key={i.id} className="flex items-center gap-3 rounded-md border px-3 py-2 text-sm">
-                <StatusDot status={dot(i.status)} pulse={RUNNING.has(i.status) && i.status !== "ready"} />
+                <StatusDot status={WORKLOAD_STATE_STYLE[i.state].tone} pulse={WORKLOAD_STATE_STYLE[i.state].pulse} />
                 <span className="font-medium">{i.name}</span>
                 {i.type === "application" && (
-                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Application Runtime">app</span>
+                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Application Workload">app</span>
                 )}
                 {i.type === "agent" && (
-                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Agent Runtime (headless)">agent</span>
+                  <span className="text-[10px] uppercase tracking-wide rounded-full border border-primary/40 text-primary px-1.5 py-0.5" title="Agent Workload (headless)">agent</span>
                 )}
                 <span className="text-xs text-muted-foreground">{i.status}</span>
                 <span className="text-xs text-muted-foreground">{i.container}</span>
@@ -507,27 +489,27 @@ export function ProvisioningPanel({ owner, repo, onError }:
                     {i.subdomain}.app.foundry…
                   </a>
                 )}
-                {i.type === "application" && i.access_tier && (
-                  <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground" title="Access tier">{i.access_tier}</span>
+                {i.type === "application" && i.accessTier && (
+                  <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground" title="Access tier">{i.accessTier}</span>
                 )}
-                {(i.cpus || i.memory_mb) && (
+                {(i.cpus || i.memoryMb) && (
                   <span className="text-xs text-muted-foreground">
-                    {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
+                    {i.cpus} vCPU · {i.memoryMb ? Math.round(i.memoryMb / 1024) : "?"} GiB
                   </span>
                 )}
-                {i.package && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.package}</span>}
-                {i.status === "stopped" && i.status_message?.includes("idle") && (
-                  <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.status_message}>auto-hibernated</span>
+                {i.packageName && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.packageName}</span>}
+                {i.status === "stopped" && i.statusMessage?.includes("idle") && (
+                  <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.statusMessage}>auto-hibernated</span>
                 )}
-                {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
+                {i.createdAt && <span className="text-xs text-muted-foreground" title={i.createdAt}>· up {ageFrom(i.createdAt)}</span>}
                 {i.mine === false && (
                   <span className="flex items-center gap-1 text-xs text-muted-foreground border rounded-full px-2 py-0.5"
                     title="Provisioned by another member">
-                    <UserIcon className="h-3 w-3" /> {i.owner_name || "teammate"}
+                    <UserIcon className="h-3 w-3" /> {i.ownerName || "teammate"}
                   </span>
                 )}
                 {i.status === "ready" && i.mine !== false && <GitBadge id={i.id} />}
-                {i.status === "ready" && <InstanceSparklines owner={owner} repo={repo} id={i.id} />}
+                {i.status === "ready" && <WorkloadSparklines owner={owner} repo={repo} id={i.id} />}
                 <div className="ml-auto flex items-center gap-1">
                   <button onClick={() => setLakeFor(i)} title="Lake access"
                     className="p-1.5 rounded hover:bg-secondary"><Database className="h-4 w-4" /></button>
@@ -565,11 +547,11 @@ export function ProvisioningPanel({ owner, repo, onError }:
                           className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
                       )}
                       {i.status === "ready" && (
-                        <button onClick={() => act(hibernateInstance(owner, repo, i.id))} title="Hibernate"
+                        <button onClick={() => act(hibernateWorkload(owner, repo, i.id))} title="Hibernate"
                           className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
                       )}
                       {i.status === "stopped" && (
-                        <button onClick={() => act(resumeInstance(owner, repo, i.id))} title="Resume"
+                        <button onClick={() => act(resumeWorkload(owner, repo, i.id))} title="Resume"
                           className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
                       )}
                       <button onClick={() => remove(i)} title="Delete"
@@ -582,12 +564,12 @@ export function ProvisioningPanel({ owner, repo, onError }:
           </ul>
         )}
       </div>
-      {logsFor && <LogsModal owner={owner} repo={repo} instance={logsFor} onClose={() => setLogsFor(null)} />}
-      {lakeFor && <LakeAccessModal instance={lakeFor} onClose={() => setLakeFor(null)} />}
-      {envFor && <EnvInjectedModal owner={owner} repo={repo} instance={envFor} onClose={() => setEnvFor(null)} />}
-      {metricsFor && <RuntimeMetricsModal instance={metricsFor} onClose={() => setMetricsFor(null)} />}
-      {manageFor && <AppManageModal instance={manageFor} onClose={() => setManageFor(null)} onError={onError} />}
-      {consoleFor && <AgentConsoleModal instance={consoleFor} onClose={() => setConsoleFor(null)} onError={onError} />}
+      {logsFor && <LogsModal owner={owner} repo={repo} workload={logsFor} onClose={() => setLogsFor(null)} />}
+      {lakeFor && <LakeAccessModal workload={lakeFor} onClose={() => setLakeFor(null)} />}
+      {envFor && <EnvInjectedModal owner={owner} repo={repo} workload={envFor} onClose={() => setEnvFor(null)} />}
+      {metricsFor && <RuntimeMetricsModal workload={metricsFor} onClose={() => setMetricsFor(null)} />}
+      {manageFor && <AppManageModal workload={manageFor} onClose={() => setManageFor(null)} onError={onError} />}
+      {consoleFor && <AgentConsoleModal workload={consoleFor} onClose={() => setConsoleFor(null)} onError={onError} />}
     </div>
   );
 }

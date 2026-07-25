@@ -34,7 +34,7 @@ export const createProject = (org: string, name: string) =>
     body: JSON.stringify({ name }),
   });
 
-// ── Project page: repo view + instances ──
+// ── Project page: repo view + workloads ──
 
 export interface TreeEntry { path: string; type: string; }
 
@@ -46,8 +46,12 @@ export interface Container {
   id: string; slug: string; name: string; image: string;
   supported_types?: RuntimeType[];
 }
-// A provisioned Foundry Runtime (formerly "instance"/"running container").
-export interface Instance {
+/**
+ * Wire shape of a provisioned unit of compute as the `/runtimes` API returns
+ * it. Components do NOT consume this directly — `lib/workload.ts` maps it to
+ * the `Workload` type the UI is written against (spec e9523fa8 D2).
+ */
+export interface RuntimeDTO {
   id: string;
   slug: string;
   name: string;
@@ -56,6 +60,7 @@ export interface Instance {
   subdomain?: string | null;
   access_tier?: string | null;
   container?: string;
+  container_id?: string;
   cpus?: number;
   memory_mb?: number;
   storage_gb?: number;
@@ -79,17 +84,17 @@ export const getCommits = (owner: string, repo: string) =>
 
 export const getContainers = () => bff<Container[]>("/containers");
 
-export const getInstances = (owner: string, repo: string) =>
-  bff<Instance[]>(`${P(owner, repo)}/runtimes`);
-export const provisionInstance = (
+export const getWorkloads = (owner: string, repo: string) =>
+  bff<RuntimeDTO[]>(`${P(owner, repo)}/runtimes`);
+export const provisionWorkload = (
   owner: string, repo: string,
   body: { container_id: string; type?: RuntimeType; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string; subdomain?: string; access_tier?: AccessTier },
-) => bff<Instance>(`${P(owner, repo)}/runtimes`, { method: "POST", body: JSON.stringify(body) });
-export const hibernateInstance = (owner: string, repo: string, id: string) =>
-  bff<Instance>(`${P(owner, repo)}/runtimes/${id}/hibernate`, { method: "POST", body: "{}" });
-export const resumeInstance = (owner: string, repo: string, id: string) =>
-  bff<Instance>(`${P(owner, repo)}/runtimes/${id}/resume`, { method: "POST", body: "{}" });
-export const deleteInstance = (owner: string, repo: string, id: string) =>
+) => bff<RuntimeDTO>(`${P(owner, repo)}/runtimes`, { method: "POST", body: JSON.stringify(body) });
+export const hibernateWorkload = (owner: string, repo: string, id: string) =>
+  bff<RuntimeDTO>(`${P(owner, repo)}/runtimes/${id}/hibernate`, { method: "POST", body: "{}" });
+export const resumeWorkload = (owner: string, repo: string, id: string) =>
+  bff<RuntimeDTO>(`${P(owner, repo)}/runtimes/${id}/resume`, { method: "POST", body: "{}" });
+export const deleteWorkload = (owner: string, repo: string, id: string) =>
   bff<void>(`${P(owner, repo)}/runtimes/${id}`, { method: "DELETE" });
 export const connectUrl = (owner: string, repo: string, id: string) =>
   bff<{ url: string }>(`${P(owner, repo)}/runtimes/${id}/connect`);
@@ -209,9 +214,9 @@ export const getWorkspaceRollup = (org: string) =>
   bff<WorkspaceRollup>(`/metrics/query?query=workspace_rollup&workspace=${encodeURIComponent(org)}`);
 
 // ── Observability ──
-export interface InstanceMetrics { cpu_millicores: number; memory_mib: number; cpus?: number; memory_mb?: number; }
-export const getInstanceMetrics = (owner: string, repo: string, id: string) =>
-  bff<InstanceMetrics>(`${P(owner, repo)}/runtimes/${id}/metrics`);
+export interface WorkloadMetrics { cpu_millicores: number; memory_mib: number; cpus?: number; memory_mb?: number; }
+export const getWorkloadMetrics = (owner: string, repo: string, id: string) =>
+  bff<WorkloadMetrics>(`${P(owner, repo)}/runtimes/${id}/metrics`);
 
 // ── Cycle 1: delete/rename, logs, package mgmt ──
 export const deleteProject = (owner: string, repo: string) =>
@@ -220,7 +225,7 @@ export const renameProject = (owner: string, repo: string, name: string) =>
   bff<{ name: string }>(P(owner, repo), { method: "PATCH", body: JSON.stringify({ name }) });
 export const deleteWorkspace = (org: string, cascade = false) =>
   bff<void>(`/workspaces/${encodeURIComponent(org)}?cascade=${cascade}`, { method: "DELETE" });
-export const getInstanceLogs = (owner: string, repo: string, id: string, tail = 300) =>
+export const getWorkloadLogs = (owner: string, repo: string, id: string, tail = 300) =>
   bff<{ logs: string }>(`${P(owner, repo)}/runtimes/${id}/logs?tail=${tail}`);
 export interface PackageReq { name: string; version?: string; }
 export const createPackage = (body: { name: string; description?: string; requirements: PackageReq[] }) =>
@@ -231,15 +236,15 @@ export const deletePackage = (id: string) =>
   bff<void>(`/packages/${id}`, { method: "DELETE" });
 
 // ── Landing workspace cards ──
-export const getAllInstances = () => bff<Instance[]>("/runtimes");
+export const getAllWorkloads = () => bff<RuntimeDTO[]>("/runtimes");
 
-// ── Cycle 2: global instance actions (by id) ──
-export const giHibernate = (id: string) => bff<Instance>(`/runtimes/${id}/hibernate`, { method: "POST" });
-export const giResume = (id: string) => bff<Instance>(`/runtimes/${id}/resume`, { method: "POST" });
-export const giDelete = (id: string) => bff<void>(`/runtimes/${id}`, { method: "DELETE" });
-export const giConnect = (id: string) => bff<{ url: string }>(`/runtimes/${id}/connect`);
-export const giLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/runtimes/${id}/logs?tail=${tail}`);
-export const giMetrics = (id: string) => bff<InstanceMetrics>(`/runtimes/${id}/metrics`);
+// ── Cycle 2: global workload actions (by id, no project scope) ──
+export const wlHibernate = (id: string) => bff<RuntimeDTO>(`/runtimes/${id}/hibernate`, { method: "POST" });
+export const wlResume = (id: string) => bff<RuntimeDTO>(`/runtimes/${id}/resume`, { method: "POST" });
+export const wlDelete = (id: string) => bff<void>(`/runtimes/${id}`, { method: "DELETE" });
+export const wlConnect = (id: string) => bff<{ url: string }>(`/runtimes/${id}/connect`);
+export const wlLogs = (id: string, tail = 300) => bff<{ logs: string }>(`/runtimes/${id}/logs?tail=${tail}`);
+export const wlMetrics = (id: string) => bff<WorkloadMetrics>(`/runtimes/${id}/metrics`);
 
 // ── Identity (nav user menu) ──
 export interface Me {
@@ -265,7 +270,7 @@ export interface TreeMetaEntry {
 export const getTreeMeta = (owner: string, repo: string, ref = "main") =>
   bff<{ sha: string; tree: TreeMetaEntry[]; truncated: boolean }>(`${P(owner, repo)}/tree-meta?ref=${ref}`);
 
-export const commitInstance = (id: string, message: string) =>
+export const commitWorkload = (id: string, message: string) =>
   bff<{ committed: boolean; commit_sha?: string; detail?: string }>(
     `/runtimes/${id}/commit`, { method: "POST", body: JSON.stringify({ message }) });
 
@@ -321,7 +326,7 @@ export interface GitStatus {
   last_sha: string; last_message: string; last_when: string; repo: string;
   files?: GitFile[];
 }
-export const giGit = (id: string, files = false) =>
+export const wlGit = (id: string, files = false) =>
   bff<GitStatus>(`/runtimes/${id}/git${files ? "?files=true" : ""}`);
 
 // ── Models: gateway catalog (adapter via BFF, WS 9ef270c6) ──

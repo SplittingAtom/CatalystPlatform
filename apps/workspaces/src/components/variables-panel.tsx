@@ -358,7 +358,7 @@ export function VariablesPanel({ level, scopeRef, collapsible = false }:
       )}
 
       <p className="text-xs text-muted-foreground mt-3 pt-3 border-t">
-        Environment changes apply on next resume — running Runtimes keep the values they started
+        Environment changes apply on next resume — running Workloads keep the values they started
         with until hibernated and resumed (or reprovisioned).
       </p>
       </>)}

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Shield } from "lucide-react";
 import { useToast } from "@catalyst/ui";
 import {
-  getReaper, getReaperPreview, giDelete, giHibernate, putReaper,
+  getReaper, getReaperPreview, wlDelete, wlHibernate, putReaper,
   type ReaperConfig, type ReaperPreview,
 } from "@/lib/api";
 
@@ -34,7 +34,7 @@ export function AdminReaperPanel({ onActed }: { onActed: () => void }) {
     setBusy(true);
     let ok = 0;
     for (const id of ids) {
-      try { await (action === "hibernate" ? giHibernate(id) : giDelete(id)); ok++; }
+      try { await (action === "hibernate" ? wlHibernate(id) : wlDelete(id)); ok++; }
       catch { /* per-instance failures surface in the count */ }
     }
     toast.success(`${action} applied to ${ok}/${ids.length}`);

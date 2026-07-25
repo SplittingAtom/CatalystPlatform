@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
 import { Sparkline } from "@catalyst/ui";
-import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type Instance, type MetricQuery, type MetricWindow } from "@/lib/api";
+import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type MetricQuery, type MetricWindow } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 import { streamMetric } from "@/lib/metrics-stream";
 
 const WINDOWS: MetricWindow[] = ["1h", "24h", "7d"];
@@ -28,27 +29,27 @@ const AGENT_METRICS: MetricDef[] = [
   { q: "agent_queue_depth", label: "In-flight", icon: AlertTriangle, fmt: (v) => `${v.toFixed(0)}` },
 ];
 
-/** Live per-Runtime metrics: CPU / memory / network / volume sparklines over a
+/** Live per-Workload metrics: CPU / memory / network / volume sparklines over a
  * selectable window, seeded from history and appended live via the proxy SSE.
  * The browser only ever calls /bff — never Prometheus. */
-export function RuntimeMetricsModal({ instance, onClose }:
-  { instance: Instance; onClose: () => void }) {
+export function RuntimeMetricsModal({ workload, onClose }:
+  { workload: Workload; onClose: () => void }) {
   const [window, setWindow] = useState<MetricWindow>("1h");
   // Single source of truth: the sparkline series. The "current" value is just its
   // last element — so one state + one setState per SSE frame (was two of each).
   const [data, setData] = useState<Record<string, number[]>>({});
 
   // Apps/agents get their extra charts in addition to the resource sparklines.
-  const METRICS = instance.type === "application"
+  const METRICS = workload.type === "application"
     ? [...RUNTIME_METRICS, ...APP_METRICS]
-    : instance.type === "agent"
+    : workload.type === "agent"
       ? [...RUNTIME_METRICS, ...AGENT_METRICS]
       : RUNTIME_METRICS;
 
   // Seed history when the window changes.
   useEffect(() => {
     let active = true;
-    Promise.all(METRICS.map((m) => getRuntimeSeries(instance.id, m.q, window).catch(() => null)))
+    Promise.all(METRICS.map((m) => getRuntimeSeries(workload.id, m.q, window).catch(() => null)))
       .then((results) => {
         if (!active) return;
         const seeded: Record<string, number[]> = {};
@@ -58,24 +59,24 @@ export function RuntimeMetricsModal({ instance, onClose }:
         setData(seeded);
       });
     return () => { active = false; };
-  }, [instance.id, window]);
+  }, [workload.id, window]);
 
   // Live append via one SSE stream per metric.
   useEffect(() => {
     const stops = METRICS.map((m) =>
-      streamMetric(`/runtimes/${instance.id}/metrics/stream?query=${m.q}&window=${window}`, (frame) => {
+      streamMetric(`/runtimes/${workload.id}/metrics/stream?query=${m.q}&window=${window}`, (frame) => {
         const v = Number((frame as { value?: number }).value ?? 0);
         setData((d) => ({ ...d, [m.q]: [...(d[m.q] ?? []), v].slice(-BUF) }));
       }),
     );
     return () => stops.forEach((stop) => stop());
-  }, [instance.id, window]);
+  }, [workload.id, window]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-card border rounded-lg w-full max-w-2xl">
         <div className="flex items-center gap-2 p-3 border-b">
-          <span className="font-semibold">Metrics — {instance.name}</span>
+          <span className="font-semibold">Metrics — {workload.name}</span>
           <div className="ml-auto flex items-center gap-1">
             {WINDOWS.map((w) => (
               <button key={w} onClick={() => setWindow(w)}

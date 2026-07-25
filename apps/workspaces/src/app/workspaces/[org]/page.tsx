@@ -8,9 +8,10 @@ import { SettingsDialog } from "@/components/settings-dialog";
 import { VariablesPanel } from "@/components/variables-panel";
 import { WorkspaceMetrics } from "@/components/workspace-metrics";
 import {
-  createProject, getAllInstances, getProjects,
-  type Instance, type Project,
+  createProject, getAllWorkloads, getProjects,
+  type Project,
 } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 function projectTag(owner: string, repo: string): string {
@@ -21,12 +22,12 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
   const { org } = use(params);
   const toast = useToast();
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [instances, setInstances] = useState<Instance[]>([]);
+  const [instances, setWorkloads] = useState<Workload[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const load = useCallback(() => {
     getProjects(org).then(setProjects).catch((e) => toast.error((e as Error).message));
-    getAllInstances().then(setInstances).catch(() => {});
+    getAllWorkloads().then((r) => setWorkloads(toWorkloads(r))).catch(() => {});
   }, [org, toast]);
   useEffect(load, [load]);
 
@@ -34,7 +35,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
   const mine = instances.filter((i) => prefixes.some((p) => i.name.startsWith(p)));
   const running = mine.filter((i) => RUNNING.has(i.status)).length;
   const totCpu = mine.reduce((s, i) => s + (i.cpus || 0), 0);
-  const totMem = mine.reduce((s, i) => s + (i.memory_mb || 0), 0);
+  const totMem = mine.reduce((s, i) => s + (i.memoryMb || 0), 0);
 
   const onNewProject = async () => {
     const name = window.prompt(`New project in "${org}":`);

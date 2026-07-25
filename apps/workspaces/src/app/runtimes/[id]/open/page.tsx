@@ -7,9 +7,10 @@ import {
 } from "lucide-react";
 import { ThemeToggle, useToast } from "@catalyst/ui";
 import {
-  commitInstance, getAllInstances, giConnect, giGit,
-  type GitFile, type GitStatus, type Instance,
+  commitWorkload, getAllWorkloads, wlConnect, wlGit,
+  type GitFile, type GitStatus,
 } from "@/lib/api";
+import { toWorkload, type Workload } from "@/lib/workload";
 
 /** Map porcelain status codes to a label + color. */
 function fileState(code: string): { label: string; cls: string } {
@@ -19,14 +20,14 @@ function fileState(code: string): { label: string; cls: string } {
   return { label: "modified", cls: "text-amber-500" };
 }
 
-/** Full-screen wrapper: git-status bar on top, the instance's own web UI in
+/** Full-screen wrapper: git-status bar on top, the workload's own web UI in
  * an iframe below. The bar polls compute for branch/dirty/ahead and offers
  * commit & push with a message — users can't work without seeing whether
  * they owe a commit. */
-export default function InstanceOpenPage({ params }: { params: Promise<{ id: string }> }) {
+export default function WorkloadOpenPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const toast = useToast();
-  const [instance, setInstance] = useState<Instance | null>(null);
+  const [workload, setWorkload] = useState<Workload | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [git, setGit] = useState<GitStatus | null>(null);
   const [gitErr, setGitErr] = useState<string | null>(null);
@@ -40,20 +41,20 @@ export default function InstanceOpenPage({ params }: { params: Promise<{ id: str
     setFilesOpen(next);
     if (next) {
       setFiles(null);
-      try { setFiles((await giGit(id, true)).files ?? []); }
+      try { setFiles((await wlGit(id, true)).files ?? []); }
       catch (e) { toast.error((e as Error).message); setFilesOpen(false); }
     }
   };
 
   useEffect(() => {
-    getAllInstances()
-      .then((all) => setInstance(all.find((i) => i.id === id) ?? null))
+    getAllWorkloads()
+      .then((all) => { const hit = all.find((i) => i.id === id); setWorkload(hit ? toWorkload(hit) : null); })
       .catch((e) => toast.error((e as Error).message));
-    giConnect(id).then((r) => setUrl(r.url)).catch((e) => toast.error((e as Error).message));
+    wlConnect(id).then((r) => setUrl(r.url)).catch((e) => toast.error((e as Error).message));
   }, [id, toast]);
 
   const pollGit = useCallback(() => {
-    giGit(id)
+    wlGit(id)
       .then((g) => { setGit(g); setGitErr(null); })
       .catch((e) => setGitErr((e as Error).message));
   }, [id]);
@@ -66,7 +67,7 @@ export default function InstanceOpenPage({ params }: { params: Promise<{ id: str
   const commit = async () => {
     setBusy(true);
     try {
-      const r = await commitInstance(id, message.trim() || "checkpoint from Catalyst Foundry");
+      const r = await commitWorkload(id, message.trim() || "checkpoint from Catalyst Foundry");
       if (r.committed) { toast.success(`Pushed ${r.commit_sha}`); setMessage(""); setFilesOpen(false); }
       else toast.toast("Nothing to commit — working tree clean");
       pollGit();
@@ -88,7 +89,7 @@ export default function InstanceOpenPage({ params }: { params: Promise<{ id: str
       <div className="flex items-center gap-3 border-b bg-card px-3 py-1.5 text-sm shrink-0">
         <a href="/runtimes" title="Back to Runtimes"
           className="p-1 rounded hover:bg-secondary"><ArrowLeft className="h-4 w-4" /></a>
-        <span className="font-medium truncate max-w-48">{instance?.name ?? "…"}</span>
+        <span className="font-medium truncate max-w-48">{workload?.name ?? "…"}</span>
 
         {git && (
           <>
@@ -171,7 +172,7 @@ export default function InstanceOpenPage({ params }: { params: Promise<{ id: str
 
       {/* ── embedded runtime UI ── */}
       {url ? (
-        <iframe src={url} title={instance?.name ?? "workspace"} className="flex-1 w-full border-0" />
+        <iframe src={url} title={workload?.name ?? "workspace"} className="flex-1 w-full border-0" />
       ) : (
         <div className="flex-1 grid place-items-center text-sm text-muted-foreground">
           <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Connecting…</span>

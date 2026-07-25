@@ -10,8 +10,8 @@ import "@xterm/xterm/css/xterm.css";
  * container with the volume mounted at /home/workspace + git, and opens a
  * browser terminal into it (portal xterm -> BFF WS proxy -> compute pod-exec).
  * The container is torn down when the modal closes. */
-export function InspectTerminalModal({ namespace, instance, onClose }:
-  { namespace: string; instance: string; onClose: () => void }) {
+export function InspectTerminalModal({ namespace, workload, onClose }:
+  { namespace: string; workload: string; onClose: () => void }) {
   const termRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<"starting" | "ready" | "error">("starting");
   const [err, setErr] = useState<string | null>(null);
@@ -91,7 +91,7 @@ export function InspectTerminalModal({ namespace, instance, onClose }:
         <div className="flex items-center justify-between border-b px-4 py-2">
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <SquareTerminal className="h-4 w-4 text-primary" /> Inspect volume —{" "}
-            <span className="font-mono">{instance}</span>
+            <span className="font-mono">{workload}</span>
           </h2>
           <button onClick={onClose} className="p-1 rounded hover:bg-secondary" title="Close (stops the container)">
             <X className="h-4 w-4" />

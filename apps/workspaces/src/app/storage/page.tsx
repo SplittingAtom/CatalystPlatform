@@ -7,10 +7,11 @@ import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { InspectTerminalModal } from "@/components/inspect-terminal-modal";
 import {
-  commitInstance, deleteVolume, getAllInstances, getLonghorn, getVolumes,
+  commitWorkload, deleteVolume, getAllWorkloads, getLonghorn, getVolumes,
   pinVolume, purgeOrphanedVolumes,
-  type Instance, type LonghornMetrics, type Volume,
+  type LonghornMetrics, type Volume,
 } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 
 const fmtDate = (s?: string | null) => (s ? new Date(s).toLocaleDateString() : null);
 function reapIn(s?: string | null): string | null {
@@ -27,7 +28,7 @@ const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
 export default function StoragePage() {
   const [vols, setVols] = useState<Volume[] | null>(null);
   const [lh, setLh] = useState<LonghornMetrics | null>(null);
-  const [instances, setInstances] = useState<Instance[]>([]);
+  const [instances, setWorkloads] = useState<Workload[]>([]);
   const [busyNs, setBusyNs] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState<Volume | null>(null);
   const toast = useToast();
@@ -35,15 +36,15 @@ export default function StoragePage() {
   const load = useCallback(() => {
     getVolumes().then(setVols).catch((e) => toast.error((e as Error).message));
     getLonghorn().then(setLh).catch(() => setLh({ available: false }));
-    getAllInstances().then(setInstances).catch(() => {});
+    getAllWorkloads().then((r) => setWorkloads(toWorkloads(r))).catch(() => {});
   }, [toast]);
   useEffect(load, [load]);
 
   // Per-user provisioned GiB from live instances (owner labels).
   const byUser = new Map<string, number>();
   for (const i of instances) {
-    const key = i.owner_name || "unknown";
-    byUser.set(key, (byUser.get(key) || 0) + (i.storage_gb || 0));
+    const key = i.ownerName || "unknown";
+    byUser.set(key, (byUser.get(key) || 0) + (i.storageGb || 0));
   }
   const userRows = [...byUser.entries()].sort((a, b) => b[1] - a[1]);
 
@@ -60,7 +61,7 @@ export default function StoragePage() {
     if (message === null) return;
     setBusyNs(v.namespace);
     try {
-      const r = await commitInstance(v.id!, message);
+      const r = await commitWorkload(v.id!, message);
       if (r.committed) toast.success(`Pushed ${r.commit_sha} to the project repo`);
       else toast.toast("Nothing to commit — working tree clean");
     } catch (e) { toast.error((e as Error).message); }
@@ -217,7 +218,7 @@ export default function StoragePage() {
       {inspecting && (
         <InspectTerminalModal
           namespace={inspecting.namespace}
-          instance={inspecting.instance}
+          workload={inspecting.instance}
           onClose={() => setInspecting(null)}
         />
       )}
