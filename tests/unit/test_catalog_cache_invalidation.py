@@ -95,3 +95,65 @@ def test_committing_method_invalidates_the_table_cache(method_name):
         f"get_table(use_cache=True) would keep seeing the pre-commit state "
         f"until the TTL expires."
     )
+
+
+class TestBothCacheLayersAreCleared:
+    """A write has to clear the in-process table cache AND the Valkey cache of
+    REST loadTable responses. Clearing only the first left an external engine
+    reading a cached pre-write response; clearing only the second left the UI's
+    own reads stale."""
+
+    def test_single_table_invalidation_hits_both_layers(self):
+        from unittest.mock import patch
+
+        from core.catalog import Catalog
+
+        cat = Catalog()
+        cat._table_cache.set("c.n.t", "stale")
+        with patch("core.iceberg_rest_cache.invalidate_identifier") as rest:
+            cat.invalidate_table_cache("c.n.t")
+        assert cat._table_cache.get("c.n.t") is None
+        rest.assert_called_once_with("c.n.t")
+
+    def test_clear_all_hits_both_layers(self):
+        from unittest.mock import patch
+
+        from core.catalog import Catalog
+
+        cat = Catalog()
+        cat._table_cache.set("c.n.t", "stale")
+        with patch("core.iceberg_rest_cache.invalidate_all") as rest:
+            cat.invalidate_table_cache()
+        assert cat._table_cache.get("c.n.t") is None
+        rest.assert_called_once()
+
+    def test_a_valkey_failure_never_breaks_the_write(self):
+        from unittest.mock import patch
+
+        from core.catalog import Catalog
+
+        cat = Catalog()
+        with patch("core.iceberg_rest_cache.invalidate_identifier",
+                   side_effect=RuntimeError("valkey down")):
+            cat.invalidate_table_cache("c.n.t")  # must not raise
+
+    def test_identifier_split_matches_the_rest_cache_key(self):
+        """The native side speaks catalog.namespace.table; the REST cache is
+        keyed by (namespace, table). Getting this seam wrong invalidates
+        nothing, silently."""
+        from unittest.mock import patch
+
+        from core import iceberg_rest_cache
+
+        with patch("core.iceberg_rest_cache.invalidate_table") as inv:
+            iceberg_rest_cache.invalidate_identifier("baseball.mlb.batting")
+        inv.assert_called_once_with("baseball.mlb", "batting")
+
+    def test_a_bare_namespace_is_not_treated_as_a_table(self):
+        from unittest.mock import patch
+
+        from core import iceberg_rest_cache
+
+        with patch("core.iceberg_rest_cache.invalidate_table") as inv:
+            iceberg_rest_cache.invalidate_identifier("baseball.mlb")
+        inv.assert_not_called()

@@ -243,9 +243,12 @@ class Catalog:
                 for k in keys_to_remove:
                     del self._listing_cache[k]
         # Any catalog mutation (create/drop/rename/commit) may change table
-        # metadata, so drop the READ-ONLY loaded-table cache too. Clearing all is
-        # cheap and correct; entries repopulate lazily within the TTL.
-        self._table_cache.clear()
+        # metadata, so drop the loaded-table cache AND the REST response cache
+        # too. Clearing all is cheap and correct; entries repopulate lazily.
+        # Routed through invalidate_table_cache so both layers stay in step —
+        # this is the path a native drop_table takes, and it is what stopped a
+        # dropped table still answering 200 over REST for the TTL.
+        self.invalidate_table_cache()
 
     def _audit_log(
         self,
@@ -844,17 +847,37 @@ class Catalog:
         return self.catalog.load_table(table_identifier)
 
     def invalidate_table_cache(self, table_identifier: Optional[str] = None) -> None:
-        """Evict a table (or all tables) from the READ-ONLY get_table cache.
+        """Evict a table (or all tables) from BOTH caches that can go stale.
 
-        Call after any write/commit/schema-change/drop so readers see the new state
-        before the TTL would expire. Best-effort per Catalog instance: other route
-        modules hold their own Catalog (and other pods their own process), so the
-        short TTL remains the cross-instance staleness bound.
+        Call after any write/commit/schema-change/drop so readers see the new
+        state before either TTL would expire:
+
+        1. the in-process READ-ONLY get_table cache, shared by every Catalog
+           instance in this process;
+        2. the Valkey cache of Iceberg REST ``loadTable`` responses, which sits
+           one layer further out and is what an external engine actually reads.
+
+        Both matter: clearing only (1) still left Trino/Spark reading a cached
+        pre-write response, and clearing only (2) left the UI's own reads stale.
+        Other PODS keep their own in-process cache, so the short TTL remains the
+        cross-pod staleness bound — the Valkey layer, being shared, does not
+        have that gap.
         """
         if table_identifier is None:
             self._table_cache.clear()
         else:
             self._table_cache.invalidate(table_identifier)
+
+        # Fail-safe: a cache problem must never break the write that triggered it.
+        try:
+            from core import iceberg_rest_cache
+
+            if table_identifier is None:
+                iceberg_rest_cache.invalidate_all()
+            else:
+                iceberg_rest_cache.invalidate_identifier(table_identifier)
+        except Exception as e:
+            logger.warning(f"REST response cache invalidation failed: {e}")
 
     def get_table_schema(self, table_identifier: str) -> list[dict[str, Any]]:
         """Get table schema as a list of field dictionaries."""

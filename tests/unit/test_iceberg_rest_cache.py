@@ -65,7 +65,7 @@ class TestValkeyCache:
         key = _table_cache_key("baseball.mlb", "batting", "refs")
         assert key == "iceberg:table:v2:baseball.mlb:batting:refs"
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_get_cached_table_hit(self, mock_get_valkey):
         from api.routes.iceberg_rest import _get_cached_table
 
@@ -77,7 +77,7 @@ class TestValkeyCache:
         result = _get_cached_table("iceberg:table:ns:tbl:all")
         assert result == '{"metadata-location":"s3://test"}'
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_get_cached_table_miss(self, mock_get_valkey):
         from api.routes.iceberg_rest import _get_cached_table
 
@@ -89,7 +89,7 @@ class TestValkeyCache:
         result = _get_cached_table("iceberg:table:ns:tbl:all")
         assert result is None
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_get_cached_table_unavailable(self, mock_get_valkey):
         from api.routes.iceberg_rest import _get_cached_table
 
@@ -100,7 +100,7 @@ class TestValkeyCache:
         result = _get_cached_table("iceberg:table:ns:tbl:all")
         assert result is None
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_get_cached_table_exception(self, mock_get_valkey):
         from api.routes.iceberg_rest import _get_cached_table
 
@@ -108,7 +108,7 @@ class TestValkeyCache:
         result = _get_cached_table("iceberg:table:ns:tbl:all")
         assert result is None
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_cache_table_sets_with_ttl(self, mock_get_valkey):
         from api.routes.iceberg_rest import TABLE_CACHE_TTL, _cache_table
 
@@ -122,7 +122,7 @@ class TestValkeyCache:
             "iceberg:table:ns:tbl:all", '{"test": true}', ex=TABLE_CACHE_TTL
         )
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_cache_table_unavailable_noop(self, mock_get_valkey):
         from api.routes.iceberg_rest import _cache_table
 
@@ -133,7 +133,7 @@ class TestValkeyCache:
         _cache_table("key", "value")
         mock_client.set.assert_not_called()
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_invalidate_deletes_both_modes(self, mock_get_valkey):
         from api.routes.iceberg_rest import _invalidate_table_cache
 
@@ -148,7 +148,7 @@ class TestValkeyCache:
             "iceberg:table:v2:baseball.mlb:batting:refs",
         )
 
-    @patch("api.routes.iceberg_rest.get_valkey_client")
+    @patch("core.iceberg_rest_cache.get_valkey_client")
     def test_invalidate_unavailable_noop(self, mock_get_valkey):
         from api.routes.iceberg_rest import _invalidate_table_cache
 
@@ -429,3 +429,18 @@ class TestListTablesPagination:
         assert len(second.identifiers) == 1
         assert second.identifiers[0]["name"] == "t3"
         assert second.next_page_token is None
+
+
+class TestRouteModuleReExports:
+    """The route module keeps its private names as aliases of the core
+    implementation, so both sides invalidate the SAME cache. If these ever
+    drift apart, a native write stops clearing the REST response cache."""
+
+    def test_aliases_are_the_core_functions(self):
+        from api.routes import iceberg_rest
+        from core import iceberg_rest_cache
+
+        assert iceberg_rest._table_cache_key is iceberg_rest_cache.table_cache_key
+        assert iceberg_rest._get_cached_table is iceberg_rest_cache.get_cached_table
+        assert iceberg_rest._cache_table is iceberg_rest_cache.cache_table
+        assert iceberg_rest._invalidate_table_cache is iceberg_rest_cache.invalidate_table

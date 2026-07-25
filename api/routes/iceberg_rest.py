@@ -24,6 +24,7 @@ from fastapi.responses import Response
 
 from config.settings import is_auth_enabled
 from core.iceberg_identifiers import identifier_error
+from core import iceberg_rest_cache as rest_cache
 from core.iceberg_rest_adapter import IcebergRestAdapter
 from core.valkey_client import get_valkey_client
 from models.iceberg_rest import (
@@ -52,59 +53,17 @@ router = APIRouter(prefix="/v1", tags=["Iceberg REST Catalog"])
 _adapter: Optional[IcebergRestAdapter] = None
 _adapter_lock = threading.Lock()
 
-# Valkey cache settings for loadTable responses. The v2 prefix marks the
-# PyIceberg-model serialization (CAT-70) — bumping it prevents serving
-# cached responses in the old hand-rolled shape.
-TABLE_CACHE_PREFIX = "iceberg:table:v2"
-TABLE_CACHE_TTL = 30  # seconds
-
-
-def _table_cache_key(namespace_str: str, table: str, snapshot_mode: str = "all") -> str:
-    """Generate Valkey cache key for a loadTable response."""
-    return f"{TABLE_CACHE_PREFIX}:{namespace_str}:{table}:{snapshot_mode}"
-
-
-def _get_cached_table(cache_key: str) -> Optional[str]:
-    """Retrieve cached JSON from Valkey. Returns None on miss or unavailability."""
-    try:
-        valkey = get_valkey_client()
-        if not valkey.is_available():
-            return None
-        cached = valkey.get(cache_key)
-        if cached:
-            logger.debug(f"Cache hit for {cache_key}")
-        return cached
-    except Exception as e:
-        logger.warning(f"Cache read error for {cache_key}: {e}")
-        return None
-
-
-def _cache_table(cache_key: str, json_str: str) -> None:
-    """Cache serialized JSON in Valkey with TTL. Silently fails if unavailable."""
-    try:
-        valkey = get_valkey_client()
-        if not valkey.is_available():
-            return
-        valkey.set(cache_key, json_str, ex=TABLE_CACHE_TTL)
-        logger.debug(f"Cached {cache_key} (TTL={TABLE_CACHE_TTL}s)")
-    except Exception as e:
-        logger.warning(f"Cache write error for {cache_key}: {e}")
-
-
-def _invalidate_table_cache(namespace_str: str, table: str) -> None:
-    """Invalidate all cached entries for a table (all snapshot modes)."""
-    try:
-        valkey = get_valkey_client()
-        if not valkey.is_available():
-            return
-        keys = [
-            _table_cache_key(namespace_str, table, "all"),
-            _table_cache_key(namespace_str, table, "refs"),
-        ]
-        valkey.delete(*keys)
-        logger.debug(f"Invalidated cache for {namespace_str}.{table}")
-    except Exception as e:
-        logger.warning(f"Cache invalidation error: {e}")
+# loadTable response cache. The implementation lives in core so the NATIVE
+# write paths (core.catalog) can invalidate it too — when only these REST
+# endpoints invalidated, a native drop or schema change left this cache
+# answering with the pre-write response for the whole TTL.
+# The private aliases keep the existing call sites (and their tests) intact.
+_table_cache_key = rest_cache.table_cache_key
+_get_cached_table = rest_cache.get_cached_table
+_cache_table = rest_cache.cache_table
+_invalidate_table_cache = rest_cache.invalidate_table
+TABLE_CACHE_PREFIX = rest_cache.TABLE_CACHE_PREFIX
+TABLE_CACHE_TTL = rest_cache.TABLE_CACHE_TTL
 
 
 def get_adapter() -> IcebergRestAdapter:
