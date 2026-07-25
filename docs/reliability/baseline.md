@@ -156,7 +156,28 @@ contract cannot see, ticketed separately and verified in Round 2.
 
 ### Round-0 lifecycle pass (create → stop → start → ready, N=10/runtime)
 
-Appended when the run completes.
+| Runtime | Ready/N | Hang | Fail | resume p50 | resume p95 | resume max |
+|---|---|---|---|---|---|---|
+| jupyterlab | 10/10 | 0 | 0 | 13.2s | 17.9s | 17.9s |
+| claude-code | 10/10 | 0 | 0 | 11.2s | 16.0s | 16.0s |
+| code-server | 10/10 | 0 | 0 | 6.5s | 15.8s | 15.8s |
+| opencode-tui | 10/10 | 0 | 0 | 8.9s | 13.7s | 13.7s |
+| opencode-web | 10/10 | 0 | 0 | 4.3s | 4.6s | 4.6s |
+
+### Round-0 verdict
+
+Steady-state create and resume at concurrency 1 on a quiet cluster meet the
+exit bar already (100 % / 0 hangs / p95 ≪ 120s). The reported symptoms are
+therefore **fault-path defects, not steady-state ones**, proven by:
+- fault injection (`results/round-0/fault-injection-baseline.md`): unpullable
+  image ⇒ `provisioning` forever, ImagePullBackOff never surfaced;
+- live specimens (`results/round-0/live-specimens.md`): RollingUpdate-over-RWO
+  rollout wedge (3d16h), stale Longhorn mount (59m+), both silent.
+
+**Round-1 acceptance therefore is:** (a) the frozen harness stays at 100 %
+(no regression), and (b) the fault specimen and injected failures become
+terminal `error` states with actionable causes within the deadline, and
+(c) new Deployments carry strategy Recreate (rollout wedge class eliminated).
 
 ---
 
