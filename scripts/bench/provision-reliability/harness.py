@@ -207,6 +207,12 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     else:
         outcome = "hung"
 
+    # Lifecycle mode: after a successful create, exercise the resume path
+    # (stop -> start -> ready again). This is where RWO volume-handover races
+    # live; the create-only pass never sees them.
+    if MODE == "lifecycle" and outcome == "ready":
+        outcome, _ = run_lifecycle_leg(token, ws_id, record, deadline_s)
+
     record.update(
         outcome=outcome,
         final_status=status,
@@ -253,6 +259,65 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     return record
 
 
+MODE = "create"
+
+
+def _wait_status(token, ws_id, wanted, deadline_s):
+    t0 = time.monotonic()
+    status = None
+    while time.monotonic() - t0 < deadline_s:
+        time.sleep(POLL_INTERVAL_S)
+        try:
+            _, ws = http_json("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
+        except Exception:
+            continue
+        status = ws.get("status")
+        if status in wanted or status == "error":
+            return status, round(time.monotonic() - t0, 1), ws
+    return status, round(time.monotonic() - t0, 1), None
+
+
+def run_lifecycle_leg(token, ws_id, record, deadline_s):
+    """stop -> stopped -> start -> ready again. Mutates record in place and
+    returns (outcome, elapsed_of_resume)."""
+    try:
+        http_json("POST", f"{COMPUTE_URL}/runtimes/{ws_id}/stop", token)
+    except Exception as exc:
+        record["lifecycle_error"] = f"stop: {str(exc)[:200]}"
+        return "lifecycle-failed", 0
+    status, t_stop, _ = _wait_status(token, ws_id, ("stopped",), deadline_s)
+    record["stop_s"] = t_stop
+    if status != "stopped":
+        record["lifecycle_error"] = f"never stopped (last={status})"
+        return "lifecycle-failed", t_stop
+    try:
+        http_json("POST", f"{COMPUTE_URL}/runtimes/{ws_id}/start", token)
+    except Exception as exc:
+        record["lifecycle_error"] = f"start: {str(exc)[:200]}"
+        return "lifecycle-failed", 0
+    status, t_resume, ws = _wait_status(token, ws_id, ("ready",), deadline_s)
+    record["resume_s"] = t_resume
+    record["resume_final_status"] = status
+    if status != "ready":
+        ns = record.get("namespace", "")
+        record["resume_diagnostics"] = pod_diagnostics(ns) if ns else {}
+        record["taxonomy_override"] = (
+            "resume-" + classify_failure(
+                record.get("resume_diagnostics", {}), status,
+                (ws or {}).get("status_message") if ws else None)
+        )
+        return ("resume-hung" if status not in TERMINAL_STATUSES
+                else "resume-failed"), t_resume
+    host = (ws or {}).get("ingress_host")
+    if host:
+        reachable, code = probe_endpoint(host)
+        record["resume_endpoint_http"] = code
+        if not reachable:
+            record["taxonomy_override"] = "resume-endpoint-unreachable"
+            return "resume-failed", t_resume
+    return "ready", t_resume
+
+
 def summarize(records):
     by_rt = {}
     for r in records:
@@ -273,15 +338,29 @@ def summarize(records):
         for r in recs:
             if r["taxonomy"] != "none":
                 taxonomy[r["taxonomy"]] = taxonomy.get(r["taxonomy"], 0) + 1
+        resume = sorted(r["resume_s"] for r in recs
+                        if r["outcome"] == "ready" and "resume_s" in r)
+
+        def rpct(p):
+            if not resume:
+                return None
+            rank = max(1, -(-int(p * 100 * len(resume)) // 100))
+            return resume[min(len(resume), rank) - 1]
+
         summary[rt] = {
             "n": n,
             "ready": len(ready),
             "success_rate": round(len(ready) / n, 3) if n else None,
-            "hung": sum(1 for r in recs if r["outcome"] == "hung"),
+            "hung": sum(1 for r in recs if r["outcome"] in
+                        ("hung", "resume-hung")),
             "failed": sum(1 for r in recs if r["outcome"] in
-                          ("failed", "ready-but-unreachable", "create-rejected")),
+                          ("failed", "ready-but-unreachable",
+                           "create-rejected", "lifecycle-failed",
+                           "resume-failed")),
             "ttr_p50": pct(0.50), "ttr_p95": pct(0.95),
             "ttr_max": ready[-1] if ready else None,
+            "resume_p50": rpct(0.50), "resume_p95": rpct(0.95),
+            "resume_max": resume[-1] if resume else None,
             "taxonomy": taxonomy,
         }
     return summary
@@ -294,8 +373,14 @@ def main():
     ap.add_argument("--attempts", type=int, default=20)
     ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--deadline", type=int, default=300)
+    ap.add_argument("--mode", choices=["create", "lifecycle"], default="create",
+                    help="lifecycle adds stop->start->ready after each "
+                         "successful create (resume-path reliability)")
     ap.add_argument("--out", default="/tmp/bench-results")
     args = ap.parse_args()
+
+    global MODE
+    MODE = args.mode
 
     os.makedirs(args.out, exist_ok=True)
     token = login()
