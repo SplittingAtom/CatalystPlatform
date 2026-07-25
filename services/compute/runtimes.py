@@ -219,6 +219,41 @@ async def create_runtime(payload: WorkspaceCreate,
     return await ws_routes.create_workspace(payload, user, None)
 
 
+@router.get("/quota")
+async def runtime_quota(user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    """Per-type running caps + the caller's current usage.
+
+    Feeds the New Workload dialog's preflight (spec e9523fa8 D5): the Create
+    button is disabled with an explicit reason when a limit is already hit, so
+    a 429 from POST /runtimes is never the error channel. ``limit = 0`` means
+    unlimited; super-admins are uncapped.
+
+    NOTE: declared before ``/{runtime_id}`` — a single-segment literal route
+    must win over the UUID path parameter.
+    """
+    from core.compute.config import get_compute_settings
+
+    settings = get_compute_settings()
+    repo = get_repository()
+    unlimited = bool(getattr(user, "is_super_admin", False))
+    limits = {
+        "development": settings.max_running_per_user,
+        "application": settings.max_application_runtimes,
+        "agent": settings.max_agent_runtimes,
+    }
+    running = {
+        rtype: await run_in_threadpool(
+            repo.count_running_workspaces_for_owner, user.id, rtype)
+        for rtype in limits
+    }
+    return {
+        "unlimited": unlimited,
+        "limits": {k: (0 if unlimited else v) for k, v in limits.items()},
+        "running": running,
+    }
+
+
 @router.get("/{runtime_id}")
 async def get_runtime(runtime_id: UUID,
                       user: CurrentUser = Depends(get_current_user),

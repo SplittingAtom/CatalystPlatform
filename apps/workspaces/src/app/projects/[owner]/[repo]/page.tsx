@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ChevronRight, Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
 import { useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
-import { ProvisioningPanel } from "@/components/provisioning-panel";
+import { WorkloadsSection } from "@/components/workloads-section";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -70,7 +70,7 @@ export default function ProjectPage({ params }:
         )}
         {/* Section order (spec e9523fa8 D1): what is RUNNING first, then the
             repo, then what changed, then configuration last. */}
-        <ProvisioningPanel owner={owner} repo={repo} onError={setError} />
+        <WorkloadsSection owner={owner} repo={repo} onError={setError} />
         <FileBrowser owner={owner} repo={repo} onError={setError} />
         <RepoView owner={owner} repo={repo} onError={setError} />
         <VariablesPanel level="project" scopeRef={`${owner}/${repo}`} collapsible />

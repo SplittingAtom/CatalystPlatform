@@ -84,11 +84,28 @@ export const getCommits = (owner: string, repo: string) =>
 
 export const getContainers = () => bff<Container[]>("/containers");
 
+/**
+ * Per-type running caps + the caller's current usage (spec e9523fa8 D5).
+ * The New Workload dialog preflights against this so a limit is shown as a
+ * disabled Create button with a reason, never as a failed POST. 0 = unlimited.
+ */
+export interface WorkloadQuota {
+  unlimited: boolean;
+  limits: Record<RuntimeType, number>;
+  running: Record<RuntimeType, number>;
+}
+export const getWorkloadQuota = () => bff<WorkloadQuota>("/runtimes/quota");
+
 export const getWorkloads = (owner: string, repo: string) =>
   bff<RuntimeDTO[]>(`${P(owner, repo)}/runtimes`);
 export const provisionWorkload = (
   owner: string, repo: string,
-  body: { container_id: string; type?: RuntimeType; label?: string; storage_gb?: number; cpus?: number; memory_mb?: number; package_id?: string; subdomain?: string; access_tier?: AccessTier },
+  body: {
+    container_id: string; type?: RuntimeType; label?: string; storage_gb?: number;
+    cpus?: number; memory_mb?: number; package_id?: string;
+    subdomain?: string; access_tier?: AccessTier;
+    always_on?: boolean; token_quota_monthly?: number;
+  },
 ) => bff<RuntimeDTO>(`${P(owner, repo)}/runtimes`, { method: "POST", body: JSON.stringify(body) });
 export const hibernateWorkload = (owner: string, repo: string, id: string) =>
   bff<RuntimeDTO>(`${P(owner, repo)}/runtimes/${id}/hibernate`, { method: "POST", body: "{}" });

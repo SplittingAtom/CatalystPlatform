@@ -7,22 +7,20 @@ import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { StatusDot, EmptyState, Sparkline, useToast } from "@catalyst/ui";
 import {
-  connectUrl, deleteWorkload, getAdminContainers, getContainers, getInjectedEnv, getWorkloadLogs,
-  getWorkloadMetrics, getWorkloads, getLakeSchema, getLakeTables, getPackages,
-  hibernateWorkload, provisionWorkload, resumeWorkload,
-  type Container, type InjectedEnvEntry, type LakeColumn, type Package,
-  type AccessTier,
+  connectUrl, deleteWorkload, getInjectedEnv, getWorkloadLogs,
+  getWorkloadMetrics, getWorkloads, getLakeSchema, getLakeTables,
+  hibernateWorkload, resumeWorkload,
+  type InjectedEnvEntry, type LakeColumn,
 } from "@/lib/api";
-import {
-  isRunning, toWorkloads, WORKLOAD_STATE_STYLE, WORKLOAD_TYPES,
-  type Workload, type WorkloadType,
-} from "@/lib/workload";
+import { isRunning, toWorkloads, WORKLOAD_STATE_STYLE, type Workload } from "@/lib/workload";
+import { NewWorkloadDialog, type NewWorkloadPrefill } from "@/components/new-workload-dialog";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
 import { AppManageModal } from "@/components/app-manage-modal";
 
-const supportsType = (c: Container, t: WorkloadType) =>
-  (c.supported_types ?? ["development"]).includes(t);
+/** Publish suggests a subdomain from the Workload name. */
+const slugify = (s: string) =>
+  s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 
 /** Searchable lake table list; clicking a table reveals its real columns. */
 function LakeBrowser() {
@@ -240,23 +238,11 @@ function WorkloadSparklines({ owner, repo, id }: { owner: string; repo: string; 
   );
 }
 
-export function ProvisioningPanel({ owner, repo, onError }:
+export function WorkloadsSection({ owner, repo, onError }:
   { owner: string; repo: string; onError: (m: string) => void }) {
-  const [containers, setContainers] = useState<Container[]>([]);
   const [workloads, setWorkloads] = useState<Workload[] | null>(null);
-  const [rtype, setRtype] = useState<WorkloadType>("development");
-  const [containerId, setContainerId] = useState("");
-  const [runtimeStatus, setRuntimeStatus] = useState<Record<string, string>>({});
-  const [packages, setPackages] = useState<Package[]>([]);
-  const [packageId, setPackageId] = useState("");
-  const [storageGb, setStorageGb] = useState(5);
-  const [cpus, setCpus] = useState(1);
-  const [memoryMb, setMemoryMb] = useState(2048);
-  const [busy, setBusy] = useState(false);
-  const [subdomain, setSubdomain] = useState("");
-  const [accessTier, setAccessTier] = useState<AccessTier>("workspace");
-  const [alwaysOn, setAlwaysOn] = useState(false);
-  const [tokenQuota, setTokenQuota] = useState("");
+  // Non-null while the New Workload dialog is open; the value is its prefill.
+  const [dialog, setDialog] = useState<NewWorkloadPrefill | null>(null);
   const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
   const [logsFor, setLogsFor] = useState<Workload | null>(null);
   const [lakeFor, setLakeFor] = useState<Workload | null>(null);
@@ -277,49 +263,11 @@ export function ProvisioningPanel({ owner, repo, onError }:
     getWorkloads(owner, repo).then((r) => setWorkloads(toWorkloads(r))).catch((e) => onError((e as Error).message));
   }, [owner, repo, onError]);
 
-  useEffect(() => {
-    getAdminContainers().then((rows) =>
-      setRuntimeStatus(Object.fromEntries(rows.map((r) => [r.id, r.status])))).catch(() => {});
-    getPackages().then(setPackages).catch(() => {});
-    getContainers().then(setContainers)
-      .catch((e) => onError((e as Error).message));
-    load();
-  }, [load, onError]);
-
-  // Containers available for the selected type. Keep the selection valid when
-  // the type (or the fetched list) changes.
-  const visibleContainers = containers.filter((c) => supportsType(c, rtype));
-  useEffect(() => {
-    if (!visibleContainers.some((c) => c.id === containerId)) {
-      setContainerId(visibleContainers[0]?.id ?? "");
-    }
-  }, [rtype, containers]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
 
   // Live-ish refresh while anything is transitioning (and the tab is visible).
   const transitioning = workloads?.some((w) => isRunning(w) && w.state !== "running") ?? false;
   usePolling(load, 5000, transitioning);
-
-  const isApp = rtype === "application";
-  const isAgent = rtype === "agent";
-  const provision = async () => {
-    if (!containerId) return;
-    if (isApp && !subdomain.trim()) { onError("Applications need a subdomain."); return; }
-    setBusy(true);
-    try {
-      await provisionWorkload(owner, repo, {
-        container_id: containerId, type: rtype, storage_gb: storageGb, cpus, memory_mb: memoryMb,
-        ...(packageId ? { package_id: packageId } : {}),
-        ...(isApp ? { subdomain: subdomain.trim().toLowerCase(), access_tier: accessTier } : {}),
-        ...(isAgent ? {
-          always_on: alwaysOn,
-          ...(tokenQuota.trim() ? { token_quota_monthly: Number(tokenQuota) } : {}),
-        } : {}),
-      });
-      toast.success(isAgent ? "Agent provisioning started" : isApp ? "App provisioning started" : "Provisioning started");
-      setSubdomain("");
-      load();
-    } catch (e) { const m = (e as Error).message; onError(m); toast.error(m); } finally { setBusy(false); }
-  };
 
   const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
@@ -338,128 +286,13 @@ export function ProvisioningPanel({ owner, repo, onError }:
 
   return (
     <div className="glow-hover rounded-lg border bg-card p-4">
-      <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
-        <Cpu className="h-5 w-5 text-primary" /> Workloads
-      </h2>
-
-      {/* Step 1 — pick a Workload type. */}
-      <div className="mb-3">
-        <span className="block text-sm text-muted-foreground mb-1.5">Workload type</span>
-        <div className="flex flex-wrap gap-2">
-          {WORKLOAD_TYPES.map((t) => (
-            <button key={t.id} type="button" disabled={!t.available}
-              onClick={() => t.available && setRtype(t.id)}
-              title={t.blurb}
-              aria-pressed={rtype === t.id}
-              className={
-                "rounded-md border px-3 py-1.5 text-sm text-left transition " +
-                (rtype === t.id
-                  ? "border-primary bg-primary/10 text-foreground"
-                  : t.available
-                    ? "bg-background hover:bg-secondary"
-                    : "bg-background opacity-50 cursor-not-allowed")
-              }>
-              <span className="font-medium">{t.label}</span>
-              {!t.available && (
-                <span className="ml-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {t.id === "application" ? "v1.3" : "v1.4"}
-                </span>
-              )}
-              <span className="block text-xs text-muted-foreground">{t.blurb}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Step 2 — pick a Container that supports the selected type. */}
-      <div className="flex flex-wrap items-end gap-3 pb-4 border-b">
-        <label className="text-sm">
-          <span className="block text-muted-foreground mb-1">Container</span>
-          <div className="flex items-center gap-2">
-            <select value={containerId} onChange={(e) => setContainerId(e.target.value)}
-              disabled={visibleContainers.length === 0}
-              className="rounded-md border bg-background px-3 py-1.5 text-sm min-w-48 disabled:opacity-50">
-              {visibleContainers.length === 0 && <option value="">No Containers for this type</option>}
-              {visibleContainers.map((c) => {
-                const s = runtimeStatus[c.id];
-                return <option key={c.id} value={c.id}>{c.name}{s && s !== "ready" ? ` — ${s}` : ""}</option>;
-              })}
-            </select>
-            {containerId && runtimeStatus[containerId] && (
-              <span className="flex items-center gap-1 text-xs text-muted-foreground" title="Container status">
-                <StatusDot status={runtimeStatus[containerId] === "ready" ? "success"
-                  : runtimeStatus[containerId] === "error" ? "error" : "warning"} />
-                {runtimeStatus[containerId]}
-              </span>
-            )}
-          </div>
-        </label>
-        <label className="text-sm">
-          <span className="block text-muted-foreground mb-1">CPU (vCPU)</span>
-          <select value={cpus} onChange={(e) => setCpus(Number(e.target.value))}
-            className="rounded-md border bg-background px-3 py-1.5 text-sm w-24">
-            {[0.5, 1, 2, 4, 8].map((v) => <option key={v} value={v}>{v}</option>)}
-          </select>
-        </label>
-        <label className="text-sm">
-          <span className="block text-muted-foreground mb-1">RAM</span>
-          <select value={memoryMb} onChange={(e) => setMemoryMb(Number(e.target.value))}
-            className="rounded-md border bg-background px-3 py-1.5 text-sm w-28">
-            {[[1024, "1 GiB"], [2048, "2 GiB"], [4096, "4 GiB"], [8192, "8 GiB"], [16384, "16 GiB"]].map(
-              ([v, label]) => <option key={v} value={v}>{label}</option>)}
-          </select>
-        </label>
-        <label className="text-sm">
-          <span className="block text-muted-foreground mb-1">Packages</span>
-          <select value={packageId} onChange={(e) => setPackageId(e.target.value)}
-            className="rounded-md border bg-background px-3 py-1.5 text-sm w-36">
-            <option value="">none</option>
-            {packages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </label>
-        <label className="text-sm">
-          <span className="block text-muted-foreground mb-1">Volume (GiB)</span>
-          <input type="number" min={1} max={100} value={storageGb}
-            onChange={(e) => setStorageGb(Number(e.target.value))}
-            className="rounded-md border bg-background px-3 py-1.5 text-sm w-24" />
-        </label>
-        {isApp && (
-          <>
-            <label className="text-sm">
-              <span className="block text-muted-foreground mb-1">Subdomain</span>
-              <input value={subdomain} placeholder="myapp"
-                onChange={(e) => setSubdomain(e.target.value)}
-                className="rounded-md border bg-background px-3 py-1.5 text-sm w-36 font-mono" />
-            </label>
-            <label className="text-sm">
-              <span className="block text-muted-foreground mb-1">Access</span>
-              <select value={accessTier} onChange={(e) => setAccessTier(e.target.value as AccessTier)}
-                className="rounded-md border bg-background px-3 py-1.5 text-sm w-36">
-                <option value="private">Private (owner)</option>
-                <option value="workspace">Workspace</option>
-                <option value="authenticated">Authenticated</option>
-                <option value="public">Public</option>
-              </select>
-            </label>
-          </>
-        )}
-        {isAgent && (
-          <>
-            <label className="text-sm">
-              <span className="block text-muted-foreground mb-1">Token quota / mo</span>
-              <input type="number" min={0} value={tokenQuota} placeholder="off"
-                onChange={(e) => setTokenQuota(e.target.value)}
-                className="rounded-md border bg-background px-3 py-1.5 text-sm w-28" />
-            </label>
-            <label className="text-sm flex items-center gap-1.5 mt-5">
-              <input type="checkbox" checked={alwaysOn} onChange={(e) => setAlwaysOn(e.target.checked)} />
-              <span className="text-muted-foreground">Always-on</span>
-            </label>
-          </>
-        )}
-        <button onClick={provision} disabled={busy || !containerId}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-          <Plus className="h-4 w-4" /> {busy ? "Provisioning…" : "Provision"}
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-lg font-semibold flex items-center gap-2">
+          <Cpu className="h-5 w-5 text-primary" /> Workloads
+        </h2>
+        <button onClick={() => setDialog({})}
+          className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+          <Plus className="h-4 w-4" /> New Workload
         </button>
       </div>
 
@@ -468,7 +301,13 @@ export function ProvisioningPanel({ owner, repo, onError }:
           <p className="text-sm text-muted-foreground">Loading Workloads…</p>
         ) : workloads.length === 0 ? (
           <EmptyState icon={<Cpu />} title="No Workloads"
-            description="Provision one above to start working in this Project." />
+            description="Provision one to start working in this Project."
+            action={
+              <button onClick={() => setDialog({})}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+                <Plus className="h-4 w-4" /> New Workload
+              </button>
+            } />
         ) : (
           <ul className="space-y-2">
             {workloads.map((i) => (
@@ -525,7 +364,7 @@ export function ProvisioningPanel({ owner, repo, onError }:
                       )}
                       {i.type !== "application" && i.status === "ready" && (
                         <button title="Publish as an Application"
-                          onClick={() => { setRtype("application"); setSubdomain((i.name || "app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40)); window.scrollTo({ top: 0, behavior: "smooth" }); toast.success("Publish: pick an app Container + subdomain above, then Provision"); }}
+                          onClick={() => setDialog({ type: "application", subdomain: slugify(i.name || "app") })}
                           className="p-1.5 rounded hover:bg-secondary"><UploadCloud className="h-4 w-4" /></button>
                       )}
                       <button onClick={() => setLogsFor(i)} title="Logs"
@@ -570,6 +409,11 @@ export function ProvisioningPanel({ owner, repo, onError }:
       {metricsFor && <RuntimeMetricsModal workload={metricsFor} onClose={() => setMetricsFor(null)} />}
       {manageFor && <AppManageModal workload={manageFor} onClose={() => setManageFor(null)} onError={onError} />}
       {consoleFor && <AgentConsoleModal workload={consoleFor} onClose={() => setConsoleFor(null)} onError={onError} />}
+      {dialog && (
+        <NewWorkloadDialog owner={owner} repo={repo} prefill={dialog}
+          existingNames={(workloads ?? []).map((w) => w.name)}
+          onClose={() => setDialog(null)} onProvisioned={load} />
+      )}
     </div>
   );
 }

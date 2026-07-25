@@ -123,6 +123,10 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         # Application-type inputs (v1.3): passed through for apps, ignored for dev.
         "subdomain": body.get("subdomain"),
         "access_tier": body.get("access_tier"),
+        # Agent-type inputs (v1.4). These were collected by the portal but never
+        # forwarded, so always_on / token quota silently defaulted server-side.
+        "always_on": body.get("always_on"),
+        "token_quota_monthly": body.get("token_quota_monthly"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     resp = await _compute(request, "POST", "/runtimes", json=payload)

@@ -28,6 +28,16 @@ async def _compute(request: Request, method: str, path: str):
         raise HTTPException(status_code=502, detail="compute service unavailable")
 
 
+@router.get("/quota")
+async def quota(request: Request, user: CatalystUser = Depends(require_user)):
+    """Running caps + the caller's usage for the New Workload preflight.
+    Declared first so the literal path wins over ``/{runtime_id}``."""
+    resp = await _compute(request, "GET", "/runtimes/quota")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="quota unavailable")
+    return resp.json()
+
+
 @router.post("/{runtime_id}/hibernate")
 async def hibernate(runtime_id: str, request: Request,
                     user: CatalystUser = Depends(require_user)):
