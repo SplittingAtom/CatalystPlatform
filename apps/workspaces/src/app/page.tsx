@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppNav } from "@/components/app-nav";
 import { ClusterTiles } from "@/components/cluster-tiles";
+import { StarredSection } from "@/components/starred-section";
 import { WorkspacesList } from "@/components/workspaces-list";
 import { catalystLoginUrl, getSessionToken } from "@/lib/session";
 
@@ -33,6 +34,9 @@ export default function LandingPage() {
           </div>
         ) : (
           <>
+            {/* Starred first — it is why the page was opened; the cluster
+                tiles below it are ambient context (spec e9523fa8 D16). */}
+            <StarredSection />
             <section>
               <h1 className="text-2xl font-semibold tracking-tight mb-4">Cluster</h1>
               <ClusterTiles onAuthError={onAuthError} />
