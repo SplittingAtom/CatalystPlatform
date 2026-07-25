@@ -1248,9 +1248,15 @@ class WorkspaceProvisioner:
             token_quota_monthly=getattr(workspace, "token_quota_monthly", None),
         )
 
+        # started_at_now resets the provisioning-deadline baseline: without
+        # it the deadline would measure from the PREVIOUS start (hours/days
+        # ago) during the STARTING window and could flip a healthy resume to
+        # ERROR — which the orphan reaper hard-purges after the retention
+        # window.
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.STARTING,
             status_message="Recreating workload",
+            started_at_now=True,
         )
 
         # Decrypt the original token (best effort) so the restarted pod keeps
@@ -1685,7 +1691,7 @@ class WorkspaceProvisioner:
             ssh_port = await self._k8s.read_ssh_nodeport(workspace.namespace, workspace.slug)
             self._repo.update_workspace_status(
                 workspace_id, WorkspaceStatus.READY,
-                status_message=None,
+                clear_status_message=True,
                 ssh_nodeport=ssh_port,
                 ready_at_now=True,
             )
@@ -1732,7 +1738,12 @@ class WorkspaceProvisioner:
                              workspace.slug, e)
                 stall = None
 
-            if self._provisioning_deadline_exceeded(workspace):
+            # The deadline is exempt while user-specified packages install —
+            # that phase is legitimately unbounded (e.g. torch). Hung clones
+            # and pulls stay covered.
+            effective_phase = phase or workspace.provision_phase
+            if (self._provisioning_deadline_exceeded(workspace)
+                    and effective_phase != "installing_packages"):
                 deadline = self._settings.provisioning_deadline_seconds
                 message = (
                     f"Runtime did not become ready within {deadline}s"
@@ -1831,8 +1842,10 @@ class WorkspaceProvisioner:
         container waiting reasons, pod conditions, and pod events. ``None``
         when provisioning looks healthy (normal pull / init / start)."""
         pod = await self._k8s.read_workspace_pod(namespace, slug)
+        pod_phase = ""
         if pod is not None:
             status = getattr(pod, "status", None)
+            pod_phase = getattr(status, "phase", "") or ""
             cstatuses = getattr(status, "container_statuses", None) or []
             istatuses = getattr(status, "init_container_statuses", None) or []
             for cs in list(cstatuses) + list(istatuses):
@@ -1856,15 +1869,34 @@ class WorkspaceProvisioner:
                         + (f": {detail[:200]}" if detail else "")
                     )
         # Events catch what container statuses never show (volume attach/
-        # mount failures, scheduling errors on older control planes).
+        # mount failures, scheduling errors). Only consulted while the pod is
+        # absent or still Pending — a Running pod with old FailedMount/
+        # FailedScheduling events (routine transients during Recreate volume
+        # handover) must not have them reported as the current cause.
+        if pod is not None and pod_phase != "Pending":
+            return None
         events = await self._k8s.read_workspace_pod_events(namespace, slug)
         for ev in reversed(events or []):
             if (ev.get("type") == "Warning"
-                    and ev.get("reason") in self._EVENT_FAILURE_REASONS):
+                    and ev.get("reason") in self._EVENT_FAILURE_REASONS
+                    and self._event_is_recent(ev)):
                 return (
                     f"{ev.get('reason')}: {(ev.get('message') or '')[:200]}"
                 )
         return None
+
+    _EVENT_RECENCY_SECONDS = 600
+
+    @classmethod
+    def _event_is_recent(cls, event: dict) -> bool:
+        """Events persist ~1h; only report ones fresh enough to plausibly be
+        the current stall cause. Missing timestamp = assume recent."""
+        ts = event.get("ts")
+        if not ts:
+            return True
+        from datetime import datetime, timezone
+        age = datetime.now(timezone.utc).timestamp() - float(ts)
+        return age <= cls._EVENT_RECENCY_SECONDS
 
     async def _detect_pod_crash(
         self, namespace: str, slug: str,

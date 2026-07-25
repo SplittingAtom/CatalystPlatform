@@ -1350,6 +1350,7 @@ class K8sClient:
                 "type": getattr(ev, "type", "") or "",
                 "reason": getattr(ev, "reason", "") or "",
                 "message": getattr(ev, "message", "") or "",
+                "ts": _event_ts(ev) or None,
             })
         return out
 

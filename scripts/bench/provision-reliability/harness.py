@@ -199,6 +199,8 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
             reachable, code = probe_endpoint(host)
         record["endpoint_http"] = code
         outcome = "ready" if reachable else "ready-but-unreachable"
+        if not reachable:
+            record["taxonomy_override"] = "endpoint-unreachable"
         record["time_to_ready_s"] = round(elapsed, 1)
     elif status == "error":
         outcome = "failed"
@@ -211,8 +213,9 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
         status_message=status_message,
         transitions=transitions,
         duration_s=round(elapsed, 1),
-        taxonomy=classify_failure(diag, status, status_message)
-        if outcome != "ready" else "none",
+        taxonomy=record.get("taxonomy_override")
+        or (classify_failure(diag, status, status_message)
+            if outcome != "ready" else "none"),
         diagnostics=diag if outcome != "ready" else {},
     )
 
@@ -259,8 +262,13 @@ def summarize(records):
         ready = sorted(r["time_to_ready_s"] for r in recs
                        if r["outcome"] == "ready")
         n = len(recs)
+
         def pct(p):
-            return ready[min(len(ready) - 1, int(p * len(ready)))] if ready else None
+            # nearest-rank percentile: ceil(p*n)-th value
+            if not ready:
+                return None
+            rank = max(1, -(-int(p * 100 * len(ready)) // 100))
+            return ready[min(len(ready), rank) - 1]
         taxonomy = {}
         for r in recs:
             if r["taxonomy"] != "none":
