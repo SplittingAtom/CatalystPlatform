@@ -122,7 +122,41 @@ opportunistically reconciles, same as the UI detail view) → strict Ready check
 ingress) → k8s diagnostics on non-ready → delete + wait namespace gone).
 
 Results: `docs/reliability/results/round-0/` (per-attempt JSONL + summary.json).
-Baseline tables are appended to this file once the Round-0 run completes.
+
+### Round-0 create pass (N=20/runtime, concurrency 1, deadline 300s) — measured 2026-07-25
+
+| Runtime | Ready/N | Hang | Fail | ttr p50 | ttr p95 | ttr max |
+|---|---|---|---|---|---|---|
+| jupyterlab | 20/20 | 0 | 0 | 20.2s | 22.9s | 23.0s |
+| claude-code | 20/20 | 0 | 0 | 19.1s | 20.9s | 21.9s |
+| code-server | 20/20 | 0 | 0 | 19.0s | 20.7s | 20.9s |
+| opencode-tui | 20/20 | 0 | 0 | 20.4s | 21.0s | 21.0s |
+| opencode-web | 20/20 | 0 | 0 | 20.2s | 20.9s | 21.0s |
+
+**Interpretation.** On a quiet cluster, with warm node image caches and a
+healthy registry, the create path at concurrency 1 is reliable and fast. This
+is itself a finding: the reported "never starts / hangs in provisioning"
+symptoms are NOT a steady-state create-path defect — they are produced by
+(a) the resume/rollout path (RWO volume handover; live wedge specimens), and
+(b) environmental conditions (cold pulls, registry outage, DiskPressure,
+stale Longhorn mounts) combined with (c) the absence of any provisioning
+deadline or error surfacing, which converts every such incident into a
+permanent silent wedge. The lifecycle pass below measures (a); (c) is fixed
+in Round 1 and verified by fault injection.
+
+Two attempts in the first claude-code segment failed with `create-rejected
+(Invalid or expired token)` — a harness defect (JWT expiry at ~65 min), fixed
+in commit 2800f8e; that segment was re-run clean and the raw records of the
+aborted segment are not part of the baseline.
+
+*claude-code caveat*: "Ready" here means ttyd serves the terminal page. The
+construction review (Workstream B) shows the `claude` CLI inside is
+unreachable via PATH in the ttyd login shell — a defect the readiness
+contract cannot see, ticketed separately and verified in Round 2.
+
+### Round-0 lifecycle pass (create → stop → start → ready, N=10/runtime)
+
+Appended when the run completes.
 
 ---
 
