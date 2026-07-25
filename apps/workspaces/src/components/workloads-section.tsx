@@ -12,7 +12,12 @@ import {
   hibernateWorkload, resumeWorkload,
   type InjectedEnvEntry, type LakeColumn,
 } from "@/lib/api";
-import { isRunning, toWorkloads, WORKLOAD_STATE_STYLE, type Workload } from "@/lib/workload";
+import {
+  isRunning, toWorkloads, WORKLOAD_STATE_STYLE, WORKLOAD_TYPES,
+  type Workload, type WorkloadType,
+} from "@/lib/workload";
+import { countByType, WorkloadTabs } from "@/components/workload-tabs";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import { NewWorkloadDialog, type NewWorkloadPrefill } from "@/components/new-workload-dialog";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
@@ -243,6 +248,8 @@ export function WorkloadsSection({ owner, repo, onError }:
   const [workloads, setWorkloads] = useState<Workload[] | null>(null);
   // Non-null while the New Workload dialog is open; the value is its prefill.
   const [dialog, setDialog] = useState<NewWorkloadPrefill | null>(null);
+  const [tab, setTab] = usePersistentState<WorkloadType>(
+    `foundry.workloads.tab.${owner}/${repo}`, "development");
   const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
   const [logsFor, setLogsFor] = useState<Workload | null>(null);
   const [lakeFor, setLakeFor] = useState<Workload | null>(null);
@@ -284,33 +291,40 @@ export function WorkloadsSection({ owner, repo, onError }:
     try { await fn; load(); } catch (e) { onError((e as Error).message); }
   };
 
+  // Grouped client-side from the list already fetched — no per-tab request.
+  const counts = countByType(workloads ?? []);
+  const shown = (workloads ?? []).filter((w) => w.type === tab);
+  const typeCard = WORKLOAD_TYPES.find((t) => t.id === tab)!;
+
   return (
     <div className="glow-hover rounded-lg border bg-card p-4">
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Cpu className="h-5 w-5 text-primary" /> Workloads
         </h2>
-        <button onClick={() => setDialog({})}
+        <button onClick={() => setDialog({ type: tab })}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
           <Plus className="h-4 w-4" /> New Workload
         </button>
       </div>
 
+      <WorkloadTabs counts={counts} active={tab} onChange={setTab} />
+
       <div className="pt-3">
         {workloads === null ? (
           <p className="text-sm text-muted-foreground">Loading Workloads…</p>
-        ) : workloads.length === 0 ? (
-          <EmptyState icon={<Cpu />} title="No Workloads"
-            description="Provision one to start working in this Project."
+        ) : shown.length === 0 ? (
+          <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
+            description={typeCard.blurb}
             action={
-              <button onClick={() => setDialog({})}
+              <button onClick={() => setDialog({ type: tab })}
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
                 <Plus className="h-4 w-4" /> New Workload
               </button>
             } />
         ) : (
           <ul className="space-y-2">
-            {workloads.map((i) => (
+            {shown.map((i) => (
               <li key={i.id} className="flex items-center gap-3 rounded-md border px-3 py-2 text-sm">
                 <StatusDot status={WORKLOAD_STATE_STYLE[i.state].tone} pulse={WORKLOAD_STATE_STYLE[i.state].pulse} />
                 <span className="font-medium">{i.name}</span>
