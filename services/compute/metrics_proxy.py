@@ -204,6 +204,22 @@ async def _range_series(promql: str, window_s: int, step_s: int) -> list[list[fl
     return out
 
 
+async def _by_namespace(promql: str) -> dict[str, float]:
+    """One instant query that returns a value PER namespace.
+
+    The multiplexed project stream uses this so a project with nine Workloads
+    costs two Prometheus queries per tick instead of eighteen.
+    """
+    d = await _prom("/api/v1/query", {"query": promql})
+    out: dict[str, float] = {}
+    for row in ((d.get("data") or {}).get("result") or []):
+        try:
+            out[row["metric"]["namespace"]] = float(row["value"][1])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return out
+
+
 async def _scalar(promql: str) -> float:
     d = await _prom("/api/v1/query", {"query": promql})
     result = (d.get("data") or {}).get("result") or []
@@ -374,6 +390,85 @@ async def runtime_metric_stream(runtime_id: UUID, request: Request, query: str,
     async def tick():
         return {"query": query, "unit": _unit_for(query), "t": time.time(),
                 "value": await runtime_instant(ws.namespace, query)}
+    return await _sse(request, tick)
+
+
+# ── Route: multiplexed project stream (N connections -> 1) ──────────────────
+
+# Fixed vocabulary, same rule as everywhere else in this proxy: the caller
+# picks nothing, {ns} is injected server-side. Grouped by namespace so one
+# query answers for every Workload in the project at once.
+PROJECT_QUERIES: dict[str, str] = {
+    "cpu_cores": 'sum by (namespace) (rate(container_cpu_usage_seconds_total{{{ns},container!="",image!=""}}[5m]))',
+    "memory_bytes": 'sum by (namespace) (container_memory_working_set_bytes{{{ns},container!="",image!=""}})',
+}
+
+# A project page with more Workloads than this is not a real shape; the cap
+# keeps one request from building an unbounded label matcher.
+MAX_STREAM_RUNTIMES = 24
+
+
+@router.get("/metrics/runtimes/stream")
+async def project_runtime_stream(request: Request, ids: str,
+                                 user: CurrentUser = Depends(get_current_user),
+                                 _: None = Depends(require_workspaces_enabled)):
+    """Status + CPU/memory for MANY Runtimes over ONE connection (spec
+    e9523fa8 D13).
+
+    Every Runtime opening its own ``/metrics/stream`` meant a project with nine
+    Workloads held nine SSE connections, and the tile grid makes that the norm.
+    The BFF resolves a project to its Runtime ids and calls this; the
+    per-Runtime stream stays for the metrics dialog.
+
+    Scoping is identical to the per-Runtime endpoint: every id goes through
+    ``_runtime_or_403``, so a non-member is rejected rather than served an
+    empty stream.
+    """
+    raw = [part.strip() for part in ids.split(",") if part.strip()]
+    if not raw:
+        raise HTTPException(status_code=400, detail="ids is required")
+    if len(raw) > MAX_STREAM_RUNTIMES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"at most {MAX_STREAM_RUNTIMES} runtimes per stream")
+    try:
+        runtime_ids = [UUID(part) for part in raw]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ids must be runtime UUIDs")
+
+    def _scope() -> list[tuple[str, str]]:
+        """(runtime_id, namespace) for each id, after the same authz check as
+        the per-Runtime stream. A 403 on any id fails the whole request."""
+        return [(str(rid), _runtime_or_403(rid, user).namespace) for rid in runtime_ids]
+
+    scoped = await run_in_threadpool(_scope)
+    namespaces = [ns for _rid, ns in scoped]
+    selector = _ns_selector(namespaces)
+    repo = get_repository()
+
+    async def tick() -> dict:
+        cpu, memory = await asyncio.gather(
+            _by_namespace(PROJECT_QUERIES["cpu_cores"].format(ns=selector)),
+            _by_namespace(PROJECT_QUERIES["memory_bytes"].format(ns=selector)),
+        )
+        # Status comes from the database, not Prometheus: it is the thing the
+        # tiles and tab badges key off, and it must be exact.
+        rows = await run_in_threadpool(
+            lambda: {str(w.id): w for w in
+                     (repo.get_workspace(UUID(rid)) for rid, _ns in scoped) if w is not None})
+        workloads: dict[str, dict] = {}
+        for rid, ns in scoped:
+            row = rows.get(rid)
+            workloads[rid] = {
+                "status": getattr(row, "status", None),
+                "status_message": getattr(row, "status_message", None),
+                "cpu_cores": round(cpu.get(ns, 0.0), 4),
+                "cpu_limit": float(getattr(row, "cpus", 0) or 0),
+                "memory_bytes": round(memory.get(ns, 0.0), 0),
+                "memory_limit_bytes": int(getattr(row, "memory_mb", 0) or 0) * 2 ** 20,
+            }
+        return {"t": time.time(), "workloads": workloads}
+
     return await _sse(request, tick)
 
 

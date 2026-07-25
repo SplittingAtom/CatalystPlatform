@@ -249,9 +249,10 @@ export function WorkloadsSection({ owner, repo, onError }:
 
   useEffect(() => { load(); }, [load]);
 
-  // Live-ish refresh while anything is transitioning (and the tab is visible).
+  // Backstop only: the project stream drives refreshes now, but if it is down
+  // a transitioning Workload should still land on its final state.
   const transitioning = workloads?.some((w) => isRunning(w) && w.state !== "running") ?? false;
-  usePolling(load, 5000, transitioning);
+  usePolling(load, 15000, transitioning);
 
   const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
@@ -280,11 +281,16 @@ export function WorkloadsSection({ owner, repo, onError }:
   const shown = (workloads ?? []).filter((w) => w.type === tab);
   const typeCard = WORKLOAD_TYPES.find((t) => t.id === tab)!;
 
-  // Series for every live Workload in the project, not just the visible tab,
-  // so switching tabs does not restart the history.
-  const metrics = useProjectMetrics(
-    owner, repo,
-    (workloads ?? []).filter((w) => w.state === "running" && w.type === "development").map((w) => w.id));
+  // ONE stream for the whole project — every Workload, not just the visible
+  // tab, so switching tabs does not restart the history.
+  const { metrics, statuses } = useProjectMetrics(owner, repo, (workloads ?? []).map((w) => w.id));
+
+  // The stream carries status, but a tile needs the whole DTO — refetch the
+  // list when the stream reports a Workload has moved.
+  useEffect(() => {
+    if (!workloads) return;
+    if (workloads.some((w) => statuses[w.id] && statuses[w.id] !== w.status)) load();
+  }, [statuses, workloads, load]);
 
   const actions: WorkloadActions = {
     connect: (w) => connect(w.id),
