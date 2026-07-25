@@ -9,10 +9,13 @@ The Foundry **Runtime** surface (the provisioned instance) lives in
 users), unlike the quota-scoped /workspaces/dashboard.
 """
 
+import asyncio
+import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, WebSocket
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import get_repository, require_workspaces_enabled
@@ -241,6 +244,159 @@ async def pin_volume(namespace: str, body: dict = Body(default={}),
     repo.set_workspace_locked(ws.id, locked)
     logger.info("volume %s locked=%s by %s", namespace, locked, user.id)
     return {"id": str(ws.id), "namespace": namespace, "locked": locked}
+
+
+# ── Volume inspector (WS 3477a6f7 Phase 2) ──────────────────────────────
+# An "Inspect" action spins up an ephemeral container mounting the retained
+# volume, so the user can browse/recover files and git commit/push through a
+# browser terminal (portal xterm -> BFF WS proxy -> this WS -> pod exec).
+
+_INSPECTOR_TTL_SECONDS = int(os.getenv("COMPUTE_INSPECTOR_TTL_SECONDS", "3600"))
+
+
+def _inspector_image() -> str:
+    """Image for the inspector pod — a lightweight runtime with git + a shell.
+    Configurable; defaults to the code-server runtime (has git, sh)."""
+    explicit = os.getenv("COMPUTE_INSPECTOR_IMAGE")
+    if explicit:
+        return explicit
+    registry = os.getenv(
+        "COMPUTE_IMAGE_REGISTRY",
+        "git.atom.splittingatom.io/catalyst-containers").rstrip("/")
+    runtime = os.getenv("COMPUTE_INSPECTOR_RUNTIME", "code-server")
+    return f"{registry}/workspace-{runtime}:latest"
+
+
+def _resolve_volume_ws(user: CurrentUser, namespace: str):
+    """Resolve a volume's workspace row by namespace + authorize owner/admin."""
+    repo = get_repository()
+    ws = next((w for w in repo.list_workspaces_for_user(
+        user.id, is_super_admin=True, include_terminated=True)
+        if w.namespace == namespace), None)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="volume not found")
+    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
+        raise HTTPException(status_code=403, detail="not your volume")
+    return ws
+
+
+@router.post("/volumes/{namespace}/inspect")
+async def start_inspector(namespace: str,
+                          user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    """Provision the inspector pod on the retained volume. Owner or admin."""
+    from core.compute import names
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = _resolve_volume_ws(user, namespace)
+    k8s = get_k8s_client()
+    if not await k8s.namespace_exists(namespace):
+        raise HTTPException(status_code=409, detail="volume storage no longer exists")
+    await k8s.create_inspector_pod(
+        namespace, ws.slug, names.workspace_app_name(ws.slug),
+        _inspector_image(), ttl_seconds=_INSPECTOR_TTL_SECONDS)
+    phase = await k8s.get_inspector_pod_phase(namespace, ws.slug)
+    logger.info("inspector started for %s (slug=%s) by %s", namespace, ws.slug, user.id)
+    return {"namespace": namespace, "slug": ws.slug,
+            "phase": phase or "Pending", "ttl_seconds": _INSPECTOR_TTL_SECONDS}
+
+
+@router.get("/volumes/{namespace}/inspect")
+async def inspector_status(namespace: str,
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    """Poll the inspector pod phase; ``ready`` once it can accept a terminal."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = _resolve_volume_ws(user, namespace)
+    phase = await get_k8s_client().get_inspector_pod_phase(namespace, ws.slug)
+    return {"namespace": namespace, "phase": phase, "ready": phase == "Running"}
+
+
+@router.delete("/volumes/{namespace}/inspect", status_code=204)
+async def stop_inspector(namespace: str,
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    """Tear down the inspector pod (the PVC/volume is untouched)."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = _resolve_volume_ws(user, namespace)
+    await get_k8s_client().delete_inspector_pod(namespace, ws.slug)
+    logger.info("inspector stopped for %s by %s", namespace, user.id)
+
+
+@router.websocket("/volumes/{namespace}/inspect/ws/terminal")
+async def inspector_terminal_ws(websocket: WebSocket, namespace: str):
+    """Browser terminal into the inspector pod (same wire protocol as the
+    workspace terminal: JSON ``{token}`` handshake, then binary stdin / text
+    resize). Reuses the pod-exec relay. Owner/admin (Editor+) only."""
+    from api.routes.compute_ws import (
+        AUTH_TIMEOUT_SECONDS, _relay_session, _resolve_workspace_session,
+    )
+    from core.compute.k8s_client import get_k8s_client
+    from models.compute import WorkspaceAccessLevel
+
+    await websocket.accept()
+    try:
+        raw = await asyncio.wait_for(websocket.receive_text(),
+                                     timeout=AUTH_TIMEOUT_SECONDS)
+        token = json.loads(raw).get("token", "")
+    except Exception:
+        await websocket.close(code=4401, reason="Invalid auth message")
+        return
+
+    # System lookup by namespace -> workspace id (access is checked next).
+    repo = get_repository()
+    try:
+        with repo._get_cursor() as cur:  # noqa: SLF001
+            cur.execute(
+                "SELECT id, slug FROM compute_workspaces WHERE namespace = %s",
+                (namespace,))
+            row = cur.fetchone()
+    except Exception as e:
+        await websocket.close(code=4500, reason=f"lookup error: {e}")
+        return
+    if not row:
+        await websocket.close(code=4404, reason="volume not found")
+        return
+
+    from uuid import UUID
+    session = _resolve_workspace_session(token, UUID(str(row["id"])))
+    if session is None:
+        await websocket.close(code=4401, reason="Not authorized for this volume")
+        return
+    _uid, access_level, slug = session
+    rank = {WorkspaceAccessLevel.READER: 1, WorkspaceAccessLevel.EDITOR: 2,
+            WorkspaceAccessLevel.ADMIN: 3}
+    if rank.get(access_level, 0) < rank[WorkspaceAccessLevel.EDITOR]:
+        await websocket.close(code=4403, reason="Editor access required")
+        return
+
+    k8s = get_k8s_client()
+    phase = await k8s.get_inspector_pod_phase(namespace, slug)
+    if phase != "Running":
+        await websocket.send_text(
+            f"\r\nInspector container not ready (phase={phase}). "
+            f"Wait a moment and reopen.\r\n")
+        await websocket.close(code=4409, reason="inspector not running")
+        return
+
+    shell_cmd = [
+        "/bin/sh", "-c",
+        "cd /home/workspace 2>/dev/null; "
+        "if command -v bash > /dev/null 2>&1; then exec bash; else exec sh; fi",
+    ]
+    try:
+        stream_cm = k8s.open_pod_exec_stream(
+            namespace, slug, command=shell_cmd, container="workspace", tty=True)
+        async with stream_cm as k8s_ws:
+            await _relay_session(websocket, k8s_ws)
+    except Exception as e:
+        logger.info("inspector terminal ended: %s", e)
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @router.delete("/volumes/{namespace}", status_code=204)

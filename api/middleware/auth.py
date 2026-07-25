@@ -190,6 +190,10 @@ def is_public_endpoint(path: str) -> bool:
     # middleware. Pattern: /workspaces/<id>/ws/<anything>
     if path.startswith("/workspaces/") and "/ws/" in path:
         return True
+    # Volume Inspector terminal WS (WS 3477a6f7 P2): same first-message JWT
+    # auth. Pattern: /volumes/<namespace>/inspect/ws/terminal
+    if path.startswith("/volumes/") and "/inspect/ws/" in path:
+        return True
     return False
 
 

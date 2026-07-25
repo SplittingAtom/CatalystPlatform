@@ -52,7 +52,9 @@ rules:
   - apiGroups: [""]
     resources:
       - pods
-    verbs: ["get", "list", "watch"]
+    # create/delete: the volume Inspector (WS 3477a6f7 P2) spins up a bare
+    # ephemeral pod that mounts a retained PVC for terminal recovery.
+    verbs: ["get", "list", "watch", "create", "delete"]
 
   - apiGroups: [""]
     resources:

@@ -426,6 +426,87 @@ class K8sClient:
                 raise
 
     # ------------------------------------------------------------------
+    # Volume inspector (ephemeral pod on a retained PVC — WS 3477a6f7 P2)
+    # ------------------------------------------------------------------
+
+    async def create_inspector_pod(
+        self, namespace: str, slug: str, pvc_name: str, image: str,
+        *, ttl_seconds: int = 3600,
+    ) -> None:
+        """Create an ephemeral inspector pod that mounts an existing (retained)
+        PVC at ``/home/workspace`` so a user can browse/recover/commit its files
+        through a terminal. Bare pod, ``restartPolicy: Never`` with an
+        ``activeDeadlineSeconds`` TTL (auto-teardown). Labelled with the
+        workspace slug so the existing pod-exec selector finds it. Idempotent
+        (a 409 = already inspecting is tolerated)."""
+        if self._settings.dry_run:
+            logger.info("[dry-run] create_inspector_pod(%s/%s)", namespace, slug)
+            return
+        await self.load()
+        labels = {
+            **names.workspace_selector_labels(slug),
+            "catalyst.io/inspector": "true",
+            "app.kubernetes.io/managed-by": "catalyst-compute",
+        }
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name=f"inspect-{slug}", namespace=namespace, labels=labels),
+            spec=k8s.V1PodSpec(
+                restart_policy="Never",
+                active_deadline_seconds=ttl_seconds,
+                image_pull_secrets=[
+                    k8s.V1LocalObjectReference(name=self._settings.registry_pull_secret)],
+                security_context=k8s.V1PodSecurityContext(
+                    fs_group=1000, fs_group_change_policy="OnRootMismatch"),
+                containers=[k8s.V1Container(
+                    name="workspace",
+                    image=image,
+                    command=["/bin/sh", "-c", "sleep infinity"],
+                    volume_mounts=[k8s.V1VolumeMount(
+                        name="workspace-data", mount_path="/home/workspace")],
+                )],
+                volumes=[k8s.V1Volume(
+                    name="workspace-data",
+                    persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(
+                        claim_name=pvc_name))],
+            ),
+        )
+        try:
+            await self._core().create_namespaced_pod(namespace=namespace, body=pod)
+        except ApiException as e:
+            if e.status != 409:
+                raise
+
+    async def delete_inspector_pod(self, namespace: str, slug: str) -> None:
+        """Delete the inspector pod (idempotent). The PVC is left untouched."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        try:
+            await self._core().delete_namespaced_pod(
+                name=f"inspect-{slug}", namespace=namespace)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+    async def get_inspector_pod_phase(
+        self, namespace: str, slug: str,
+    ) -> Optional[str]:
+        """Return the inspector pod's phase (Pending/Running/…) or None if it
+        does not exist."""
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            pod = await self._core().read_namespaced_pod(
+                name=f"inspect-{slug}", namespace=namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+        return pod.status.phase if pod and pod.status else None
+
+    # ------------------------------------------------------------------
     # ConfigMaps
     # ------------------------------------------------------------------
 
