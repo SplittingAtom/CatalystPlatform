@@ -110,23 +110,117 @@ async def list_volumes(
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_workspaces_enabled),
 ):
-    """Persistent volumes backing instances (Storage page)."""
-    workspaces = get_repository().list_workspaces_for_user(
+    """Persistent volumes backing instances (Storage page).
+
+    Each row carries provisioning provenance (``provisioned_at`` +
+    ``provisioned_by``), size, and — for orphaned volumes (a destroyed runtime
+    whose volume is retained) — ``terminated_at`` and the projected ``reap_at``
+    so the UI can show a "time until reap" countdown.
+    """
+    repo = get_repository()
+    workspaces = repo.list_workspaces_for_user(
         user.id,
         is_super_admin=getattr(user, "is_super_admin", False),
         include_terminated=True,
     )
-    return [
-        {
+    try:
+        retention_h = float(repo.get_reaper_config().get("orphan_retention_hours", 48) or 0)
+    except Exception:
+        retention_h = 48.0
+
+    def _iso(dt):
+        return dt.isoformat() if dt else None
+
+    rows = []
+    for w in workspaces:
+        orphaned = _status_str(w.status) in ("terminated", "error")
+        reap_at = None
+        if orphaned and retention_h > 0 and getattr(w, "terminated_at", None):
+            reap_at = _iso(w.terminated_at + timedelta(hours=retention_h))
+        rows.append({
             "instance": w.slug, "status": w.status, "namespace": w.namespace,
             "storage_gb": int(w.storage_gb),
-            "orphaned": _status_str(w.status) in ("terminated", "error"),
+            "orphaned": orphaned,
             "owner_name": w.owner_name,
+            "provisioned_by": w.owner_name,
+            "provisioned_at": _iso(getattr(w, "created_at", None)),
+            "terminated_at": _iso(getattr(w, "terminated_at", None)),
+            "reap_at": reap_at,
+            "locked": bool(getattr(w, "locked", False)),
             "mine": w.owner_id == user.id,
             "id": str(w.id),
-        }
-        for w in workspaces
-    ]
+        })
+    return rows
+
+
+@router.get("/volumes/summary")
+async def volumes_summary(user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    """Aggregate storage rollup for the Storage page: total count + storage,
+    orphaned totals, and per-status / per-owner breakdowns. Scoped to the
+    caller's visible volumes (all volumes for admins)."""
+    workspaces = get_repository().list_workspaces_for_user(
+        user.id, is_super_admin=getattr(user, "is_super_admin", False),
+        include_terminated=True)
+    total_gb = 0
+    orphaned_gb = 0
+    orphaned_count = 0
+    by_status: dict = {}
+    by_owner: dict = {}
+    for w in workspaces:
+        gb = int(w.storage_gb or 0)
+        st = _status_str(w.status)
+        total_gb += gb
+        bs = by_status.setdefault(st, {"count": 0, "storage_gb": 0})
+        bs["count"] += 1
+        bs["storage_gb"] += gb
+        owner = w.owner_name or "unknown"
+        bo = by_owner.setdefault(owner, {"count": 0, "storage_gb": 0})
+        bo["count"] += 1
+        bo["storage_gb"] += gb
+        if st in ("terminated", "error"):
+            orphaned_count += 1
+            orphaned_gb += gb
+    return {
+        "volume_count": len(workspaces),
+        "total_storage_gb": total_gb,
+        "orphaned_count": orphaned_count,
+        "orphaned_storage_gb": orphaned_gb,
+        "by_status": by_status,
+        "by_owner": by_owner,
+    }
+
+
+@router.post("/volumes/purge-orphaned")
+async def purge_orphaned_volumes(user: CurrentUser = Depends(get_current_user),
+                                 _: None = Depends(require_workspaces_enabled)):
+    """Bulk 'clear all orphaned volumes' — hard-delete (namespace + PVC/Longhorn
+    volume + row) every orphaned volume the caller owns (all, for admins).
+    Locked (pinned) volumes are skipped."""
+    from core.compute.k8s_client import get_k8s_client
+
+    repo = get_repository()
+    is_admin = getattr(user, "is_super_admin", False)
+    all_ws = repo.list_workspaces_for_user(user.id, is_super_admin=True,
+                                           include_terminated=True)
+    k8s = get_k8s_client()
+    purged, skipped_locked = 0, 0
+    for w in all_ws:
+        if _status_str(w.status) not in ("terminated", "error"):
+            continue
+        if not (is_admin or w.owner_id == user.id):
+            continue
+        if getattr(w, "locked", False):
+            skipped_locked += 1
+            continue
+        try:
+            await k8s.delete_namespace(w.namespace)
+            repo.delete_workspace_row(w.id)
+            purged += 1
+        except Exception as e:
+            logger.warning("bulk purge failed for %s: %s", w.namespace, e)
+    logger.info("bulk-purged %d orphaned volumes by %s", purged, user.id)
+    return {"purged": purged, "skipped_locked": skipped_locked}
 
 
 @router.delete("/volumes/{namespace}", status_code=204)

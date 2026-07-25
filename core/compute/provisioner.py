@@ -1501,7 +1501,15 @@ class WorkspaceProvisioner:
         return self._repo.get_workspace(workspace.id) or recorded
 
     async def delete_workspace(self, workspace_id: UUID, actor_id: UUID) -> None:
-        """Permanent teardown: delete the entire namespace and mark row terminated."""
+        """Soft teardown: remove the workload but RETAIN the PVC/volume.
+
+        The volume becomes an *orphaned volume* — visible on the Storage page
+        and recoverable (Inspect / commit-and-push) — until the reconciler's
+        orphaned-volume reaper hard-deletes it after ``orphan_retention_hours``
+        (default 48h). The row is marked ``terminated`` with ``terminated_at``
+        stamping the start of the retention window. Use :meth:`purge_workspace`
+        for an immediate hard delete (namespace + volume + row).
+        """
         workspace = self._repo.get_workspace(workspace_id)
         if workspace is None:
             raise ValueError("Workspace not found")
@@ -1515,11 +1523,10 @@ class WorkspaceProvisioner:
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.TERMINATING,
-            status_message="Deleting namespace",
+            status_message="Removing workload (retaining volume)",
         )
-        # Best-effort teardown of the per-instance env-var objects. The
-        # namespace delete below also removes them; explicit for clarity and
-        # to stay correct if the namespace model ever changes (WS 2e20b90c).
+        # Best-effort teardown of the per-instance env-var objects (WS 2e20b90c).
+        # The PVC is deliberately left in place — that IS the retained volume.
         try:
             await self._k8s.delete_configmap(
                 workspace.namespace, names.workspace_envvars_cm_name(workspace.slug))
@@ -1529,7 +1536,11 @@ class WorkspaceProvisioner:
             logger.warning("env-var teardown failed for %s: %s", workspace.slug, e)
 
         try:
-            await self._k8s.delete_namespace(workspace.namespace)
+            # Tear down Deployment/Services/Ingress but keep the PVC (the same
+            # primitive hibernation uses), so the volume's data survives for the
+            # retention window and can be inspected/recovered before the reaper.
+            await self._k8s.delete_workspace_workload(
+                workspace.namespace, workspace.slug)
         except Exception as e:
             logger.exception("Workspace delete failed for slug=%s", workspace.slug)
             self._repo.update_workspace_status(
@@ -1540,13 +1551,32 @@ class WorkspaceProvisioner:
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.TERMINATED,
-            status_message=None, terminated_at_now=True,
+            status_message="Volume retained (orphaned) — pending reap",
+            terminated_at_now=True,
         )
         self._repo.log_audit(
             action="workspace.delete",
             actor_id=actor_id,
             workspace_id=workspace_id,
         )
+
+    async def purge_workspace(self, workspace_id: UUID,
+                              actor_id: Optional[UUID] = None) -> None:
+        """Hard delete: remove the entire namespace (PVC + Longhorn volume) and
+        the DB row. Used by the orphaned-volume reaper and the Storage page's
+        clear / reap-now actions. Idempotent: a missing namespace is tolerated.
+        """
+        workspace = self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            return
+        try:
+            await self._k8s.delete_namespace(workspace.namespace)
+        except Exception as e:
+            logger.warning("purge: delete_namespace(%s) failed: %s",
+                           workspace.namespace, e)
+        self._repo.delete_workspace_row(workspace_id)
+        logger.info("purged orphaned volume for %s (workspace %s)",
+                    workspace.slug, workspace_id)
 
     # ------------------------------------------------------------------
     # Status reconciliation (called periodically or on-demand)

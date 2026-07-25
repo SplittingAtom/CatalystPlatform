@@ -268,6 +268,49 @@ async def reconcile_once(
                 logger.debug("reaper delete(%s): %s", refreshed.slug, e)
                 stats["errors"] += 1
 
+    # --- 1b. Orphaned-volume reaper -------------------------------------
+    # Destroyed runtimes RETAIN their volume (status terminated/error, PVC kept)
+    # for a grace window so it can be inspected/recovered. Hard-delete the whole
+    # namespace (PVC + Longhorn volume) and the DB row once terminated_at is older
+    # than orphan_retention_hours. Locked rows are exempt (pin/keep). 0 disables.
+    try:
+        retention_h = float(reaper.get("orphan_retention_hours", 48) or 0)
+    except (TypeError, ValueError):
+        retention_h = 48.0
+    if retention_h > 0:
+        from datetime import timedelta
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=retention_h)
+        try:
+            orphans = repository.list_workspaces_for_user(
+                _SYSTEM_USER, is_super_admin=True, include_terminated=True)
+        except Exception as e:
+            logger.debug("reaper: orphan list failed: %s", e)
+            orphans = []
+        for w in orphans:
+            st = str(getattr(w.status, "value", w.status))
+            if st not in ("terminated", "error") or getattr(w, "locked", False):
+                continue
+            ta = w.terminated_at or w.updated_at
+            if ta is not None and ta.tzinfo is None:
+                ta = ta.replace(tzinfo=timezone.utc)
+            if ta is None or ta >= cutoff:
+                continue
+            try:
+                await provisioner.purge_workspace(w.id)
+                stats["orphans_reaped"] = stats.get("orphans_reaped", 0) + 1
+                from core.event_publishers import publish_runtime_event
+                publish_runtime_event(
+                    "deleted", w.slug, w.id,
+                    runtime_type=getattr(w, "type", "development"),
+                    legacy_event="workspace.terminated",
+                    data={"reason": "orphan reaper", "terminated_at": str(ta),
+                          "retention_hours": retention_h},
+                )
+                logger.info("reaped orphaned volume %s (terminated %s)", w.slug, ta)
+            except Exception as e:
+                logger.debug("reaper purge(%s): %s", w.slug, e)
+                stats["errors"] += 1
+
     # --- 2. Orphan namespace cleanup ------------------------------------
     if orphan_cleanup:
         try:
@@ -362,7 +405,11 @@ async def _cleanup_orphan_namespaces(
         if not slug:
             continue
         status = known.get(slug)
-        if status is None or status == "terminated":
+        # Only reap namespaces with NO backing DB row (genuine k8s leftovers).
+        # 'terminated' rows now RETAIN their volume for the retention window and
+        # are hard-deleted by the orphaned-volume reaper above — deleting their
+        # namespace here would destroy the retained volume prematurely.
+        if status is None:
             logger.info(
                 "reconcile: deleting orphan namespace %s (slug=%s, db_status=%s)",
                 ns.metadata.name, slug, status,
@@ -427,7 +474,8 @@ async def _loop(repository: ComputeRepository, interval_seconds: int) -> None:
             else:
                 stats = await reconcile_once(repository, k8s)
                 if any(stats.get(k) for k in
-                       ("marked_terminated", "orphans_deleted", "errors")):
+                       ("marked_terminated", "orphans_deleted", "orphans_reaped",
+                        "hibernated", "reaped", "errors")):
                     logger.info("compute reconcile: %s", stats)
                 else:
                     logger.debug("compute reconcile: %s", stats)

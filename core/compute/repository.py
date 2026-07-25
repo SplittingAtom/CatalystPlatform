@@ -815,6 +815,11 @@ class ComputeRepository(BaseRepository):
         "idle_hibernate_hours": 4,
         "delete_enabled": False,
         "delete_after_hibernated_days": 14,
+        # Orphaned-volume reaper: a destroyed runtime retains its volume as an
+        # orphaned volume (recoverable via the Storage page) for this many hours,
+        # then the reconciler hard-deletes the PVC/Longhorn volume + the DB row.
+        # 0 disables the reaper (volumes are retained indefinitely).
+        "orphan_retention_hours": 48,
     }
 
     def _ensure_reaper_table(self, cursor) -> None:
