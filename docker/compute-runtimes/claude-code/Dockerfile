@@ -43,9 +43,17 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
     && cp -L  /home/workspace/.local/bin/claude   /opt/claude-code/claude \
     && chmod +x /opt/claude-code/claude
 
-ENV PATH="/opt/claude-code:${PATH}"
-
 USER root
+
+# The ttyd shell is a login shell: Debian's /etc/profile REASSIGNS PATH,
+# discarding any ENV PATH prefix, and ~/.profile is shadowed by the PVC
+# mounted over /home/workspace — so /opt/claude-code must be reachable via
+# the default PATH. /usr/local/bin survives /etc/profile.
+RUN ln -sf /opt/claude-code/claude /usr/local/bin/claude \
+    && printf 'export PATH="/opt/claude-code:$PATH"\n' > /etc/profile.d/claude-code.sh
+
+ENV PATH="/opt/claude-code:${PATH}" \
+    DISABLE_AUTOUPDATER=1
 
 EXPOSE 7681 22
 COPY entrypoint.sh /entrypoint.sh

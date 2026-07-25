@@ -40,6 +40,13 @@ if [[ -n "${WORKSPACE_SSH_PASSWORD:-}" ]]; then
 fi
 /usr/sbin/sshd
 
+# Fail fast (-> CrashLoopBackOff, surfaced by the platform) instead of
+# serving a terminal/server whose inner command cannot start.
+if ! gosu workspace bash -lc 'command -v opencode' >/dev/null 2>&1; then
+    echo "FATAL: opencode not resolvable on the login-shell PATH" >&2
+    exit 1
+fi
+
 if [[ "$MODE" == "web" ]]; then
     # Web serve. A per-instance password protects the HTTP server; fall back
     # to the bootstrap access token, else run open (dev only).
