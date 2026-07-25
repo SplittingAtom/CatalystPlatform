@@ -10,11 +10,22 @@ invalidate. These tests pin exactly that.
 
 from unittest.mock import patch
 
-from core.catalog import Catalog
+import pytest
+
+from core.catalog import Catalog, _get_shared_table_cache
 
 
 def _catalog():
     return Catalog()
+
+
+@pytest.fixture(autouse=True)
+def _clean_table_cache():
+    """The table cache is PROCESS-WIDE — one object shared by every Catalog
+    instance — so isolation has to be asked for rather than assumed."""
+    _get_shared_table_cache().clear()
+    yield
+    _get_shared_table_cache().clear()
 
 
 class TestGetTableCache:
@@ -78,3 +89,27 @@ class TestGetTableCache:
             a = cat.get_table("c.n.a", use_cache=True)
             b = cat.get_table("c.n.b", use_cache=True)
         assert a == "v:c.n.a" and b == "v:c.n.b"
+
+
+class TestCacheIsSharedAcrossInstances:
+    """The app builds a dozen Catalog objects (one per route module, plus the
+    Iceberg REST adapter). They must share one cache, or the instance that
+    writes is never the instance holding the stale copy — which is how a native
+    add-column stayed invisible to REST clients for the whole TTL."""
+
+    def test_two_instances_share_one_cache(self):
+        a, b = _catalog(), _catalog()
+        assert a._table_cache is b._table_cache
+
+    def test_invalidation_by_the_writer_reaches_a_different_reader(self):
+        writer, reader = _catalog(), _catalog()
+        with patch.object(reader, "_load_table", side_effect=lambda tid: "old") as load_old:
+            assert reader.get_table("c.n.t", use_cache=True) == "old"
+            assert load_old.call_count == 1
+
+        # The writer commits through its OWN Catalog and invalidates.
+        writer.invalidate_table_cache("c.n.t")
+
+        with patch.object(reader, "_load_table", side_effect=lambda tid: "new") as load_new:
+            assert reader.get_table("c.n.t", use_cache=True) == "new"
+            assert load_new.call_count == 1, "reader served a stale table after a write"

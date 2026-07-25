@@ -121,6 +121,25 @@ def arrow_type_to_iceberg(arrow_type: pa.DataType) -> str:
     return "string"
 
 
+# Shared across every Catalog instance in the process (see __init__ for why).
+# Built lazily so worker config is read at first use, not at import time.
+_shared_table_cache: Optional[KeyedTTLCache] = None
+_shared_table_cache_lock = threading.Lock()
+
+
+def _get_shared_table_cache() -> KeyedTTLCache:
+    global _shared_table_cache
+    if _shared_table_cache is None:
+        with _shared_table_cache_lock:
+            if _shared_table_cache is None:
+                _wc = get_worker_config()
+                _shared_table_cache = KeyedTTLCache(
+                    ttl_seconds=_wc.catalog_table_cache_ttl,
+                    max_entries=_wc.catalog_table_cache_max,
+                )
+    return _shared_table_cache
+
+
 class Catalog:
     """Manages the Iceberg catalog and table operations with multi-bucket support."""
 
@@ -145,11 +164,15 @@ class Catalog:
         # skips the DB lookups + the pyiceberg load_table S3 metadata.json read that
         # otherwise saturates the request threadpool under load. Writers never use it
         # (use_cache defaults False); writes call invalidate_table_cache().
-        _wc = get_worker_config()
-        self._table_cache: KeyedTTLCache = KeyedTTLCache(
-            ttl_seconds=_wc.catalog_table_cache_ttl,
-            max_entries=_wc.catalog_table_cache_max,
-        )
+        #
+        # PROCESS-WIDE, not per instance. The app builds roughly a dozen
+        # independent Catalog objects — one per route module, plus the Iceberg
+        # REST adapter — so a per-instance cache means the instance that writes
+        # is never the instance that cached the stale copy: the UI adds a column
+        # through tables.py while a Trino client reads through the REST
+        # adapter's own Catalog and keeps seeing the old schema. Sharing the
+        # cache is what makes invalidate_table_cache() actually reach the reader.
+        self._table_cache: KeyedTTLCache = _get_shared_table_cache()
 
     def _get_auditor(self):
         """Lazy-load the catalog auditor."""
