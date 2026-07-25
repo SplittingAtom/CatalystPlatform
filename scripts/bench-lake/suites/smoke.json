@@ -1,0 +1,6 @@
+[
+  {"name":"point_filter", "sql":"SELECT player_id, year_id, hr, rbi FROM mlb.lahman.batting WHERE year_id = 2001 LIMIT 10", "tags":["filter","point"]},
+  {"name":"grouped_agg_year", "sql":"SELECT year_id, SUM(hr) AS hrs FROM mlb.lahman.batting GROUP BY year_id ORDER BY year_id DESC LIMIT 10", "tags":["agg"]},
+  {"name":"career_leaders", "sql":"SELECT player_id, SUM(hr) AS career_hr FROM mlb.lahman.batting GROUP BY player_id ORDER BY career_hr DESC LIMIT 10", "tags":["agg","sort"]},
+  {"name":"full_count", "sql":"SELECT count(*) AS n FROM mlb.lahman.batting", "tags":["scan"]}
+]

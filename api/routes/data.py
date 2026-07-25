@@ -5,11 +5,16 @@ from typing import Any, Optional, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from core.catalog import Catalog
+from core.data_policies.masking import apply_masking
 from core.query import get_column_statistics, sanitize_for_json
+# Reuse the exact Shield policy-evaluation helper the /query path uses so the
+# masking / row-filter / access-deny semantics stay identical across paths.
+# Imported into this module's namespace so tests can patch it here.
+from api.routes.query import _check_table_policies_with_masking
 
 router = APIRouter(prefix="/data", tags=["Data Exploration"])
 
@@ -134,8 +139,30 @@ def _apply_filters_to_arrow(table: pa.Table, filters: list[DataFilterParam]) -> 
     return table
 
 
+def _shield_row_filter_expression(
+    row_filter_directives: list, table_identifier: str
+) -> Optional[str]:
+    """Combine Shield row-filter directives for a table into one expression.
+
+    Mirrors the /query path: directives scoped to this table are AND-ed
+    together into a single PyIceberg-compatible filter expression string.
+    Returns None when no row filter applies.
+    """
+    if not row_filter_directives:
+        return None
+    exprs = [
+        d.expression
+        for d in row_filter_directives
+        if getattr(d, "table", None) == table_identifier
+    ]
+    if not exprs:
+        return None
+    return " AND ".join(f"({e})" for e in exprs)
+
+
 @router.get("/{catalog_name}/{namespace_name}/{table_name}")
 def explore_data_get(
+    request: Request,
     catalog_name: str,
     namespace_name: str,
     table_name: str,
@@ -169,6 +196,17 @@ def explore_data_get(
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
+
+    # Enforce Shield data policies (masking + row filters + access) — the same
+    # gate the /query path applies. Without this, /data would return raw,
+    # unmasked, unfiltered rows and bypass every policy.
+    try:
+        masking_directives, row_filter_directives = _check_table_policies_with_masking(
+            table_identifier, request
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    row_filter_expr = _shield_row_filter_expression(row_filter_directives, table_identifier)
 
     # Validate time travel params
     if snapshot_id is not None and as_of is not None:
@@ -205,13 +243,30 @@ def explore_data_get(
                 detail=f"Invalid timestamp format: {as_of}. Use ISO format (e.g., 2024-01-15T12:00:00Z)."
             )
 
+    # Push the page bound into the Iceberg scan when the full table is not
+    # needed in memory: with no server-side filter and no sort, the first
+    # offset+limit rows ARE the requested page, so we cap materialization at
+    # offset+limit rows instead of loading the whole table (C0-F1 OOM class on
+    # the exploration path). total_count then comes from manifest stats.
+    # A Shield row filter is an extra WHERE constraint applied inside the scan.
+    # Because it reduces rows, the offset+limit page bound can no longer be
+    # pushed down (limit-before-filter would drop visible rows), so filtered
+    # requests fall back to full materialization with the filter in the scan.
+    pushdown = not filter and not sort and row_filter_expr is None
+    scan_kwargs: dict = {}
+    if resolved_snapshot_id is not None:
+        scan_kwargs["snapshot_id"] = resolved_snapshot_id
+    if row_filter_expr is not None:
+        scan_kwargs["row_filter"] = row_filter_expr
+
     try:
-        iceberg_table = catalog.get_table(table_identifier)
-        # Use time travel if snapshot specified
-        if resolved_snapshot_id is not None:
-            arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
+        iceberg_table = catalog.get_table(table_identifier, use_cache=True)
+        if pushdown:
+            pushdown_total = iceberg_table.scan(**scan_kwargs).count()
+            arrow_table = iceberg_table.scan(**scan_kwargs, limit=offset + limit).to_arrow()
         else:
-            arrow_table = iceberg_table.scan().to_arrow()
+            pushdown_total = None
+            arrow_table = iceberg_table.scan(**scan_kwargs).to_arrow()
     except HTTPException:
         raise
     except ValueError as e:
@@ -269,7 +324,7 @@ def explore_data_get(
         indices = pc.sort_indices(arrow_table, sort_keys=sort_keys)
         arrow_table = arrow_table.take(indices)
 
-    total_count = arrow_table.num_rows
+    total_count = pushdown_total if pushdown_total is not None else arrow_table.num_rows
 
     # Apply pagination
     if offset > 0:
@@ -279,6 +334,11 @@ def explore_data_get(
 
     schema = [{"name": f.name, "type": str(f.type)} for f in arrow_table.schema]
     data = sanitize_for_json(arrow_table.to_pydict())
+
+    # Apply Shield column masking to the result data (same as /query).
+    if masking_directives:
+        result_columns = [col["name"] for col in schema]
+        data = apply_masking(data, masking_directives, result_columns)
 
     response = {
         "table": table_identifier,
@@ -305,6 +365,7 @@ def explore_data_post(
     namespace_name: str,
     table_name: str,
     request: DataExploreRequest,
+    http_request: Request,
 ):
     """Explore table data with complex filters via POST body.
 
@@ -317,6 +378,16 @@ def explore_data_post(
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
+
+    # Enforce Shield data policies (masking + row filters + access), mirroring
+    # the /query path so /data cannot bypass them.
+    try:
+        masking_directives, row_filter_directives = _check_table_policies_with_masking(
+            table_identifier, http_request
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    row_filter_expr = _shield_row_filter_expression(row_filter_directives, table_identifier)
 
     # Validate time travel params
     if request.snapshot_id is not None and request.as_of is not None:
@@ -353,13 +424,28 @@ def explore_data_post(
                 detail=f"Invalid timestamp format: {request.as_of}. Use ISO format (e.g., 2024-01-15T12:00:00Z)."
             )
 
+    # Push the page bound into the Iceberg scan when the full table is not
+    # needed in memory (see explore_data_get): no filter and no sort → the first
+    # offset+limit rows are the page; cap materialization there (C0-F1).
+    # A Shield row filter forces full materialization (see explore_data_get):
+    # the limit page bound cannot be pushed when rows are filtered out.
+    pushdown = not request.filters and not request.sort_by and row_filter_expr is None
+    scan_kwargs: dict = {}
+    if resolved_snapshot_id is not None:
+        scan_kwargs["snapshot_id"] = resolved_snapshot_id
+    if row_filter_expr is not None:
+        scan_kwargs["row_filter"] = row_filter_expr
+
     try:
-        iceberg_table = catalog.get_table(table_identifier)
-        # Use time travel if snapshot specified
-        if resolved_snapshot_id is not None:
-            arrow_table = iceberg_table.scan(snapshot_id=resolved_snapshot_id).to_arrow()
+        iceberg_table = catalog.get_table(table_identifier, use_cache=True)
+        if pushdown:
+            pushdown_total = iceberg_table.scan(**scan_kwargs).count()
+            arrow_table = iceberg_table.scan(
+                **scan_kwargs, limit=request.offset + request.limit
+            ).to_arrow()
         else:
-            arrow_table = iceberg_table.scan().to_arrow()
+            pushdown_total = None
+            arrow_table = iceberg_table.scan(**scan_kwargs).to_arrow()
     except HTTPException:
         raise
     except ValueError as e:
@@ -396,7 +482,7 @@ def explore_data_post(
         indices = pc.sort_indices(arrow_table, sort_keys=sort_keys)
         arrow_table = arrow_table.take(indices)
 
-    total_count = arrow_table.num_rows
+    total_count = pushdown_total if pushdown_total is not None else arrow_table.num_rows
 
     # Apply pagination
     if request.offset > 0:
@@ -406,6 +492,11 @@ def explore_data_post(
 
     schema = [{"name": f.name, "type": str(f.type)} for f in arrow_table.schema]
     data = sanitize_for_json(arrow_table.to_pydict())
+
+    # Apply Shield column masking to the result data (same as /query).
+    if masking_directives:
+        result_columns = [col["name"] for col in schema]
+        data = apply_masking(data, masking_directives, result_columns)
 
     response = {
         "table": table_identifier,
@@ -427,20 +518,34 @@ def explore_data_post(
 
 
 @router.get("/{catalog_name}/{namespace_name}/{table_name}/schema")
-def get_data_schema(catalog_name: str, namespace_name: str, table_name: str):
+def get_data_schema(
+    request: Request, catalog_name: str, namespace_name: str, table_name: str
+):
     """Get the schema for a table."""
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
 
+    # Enforce access-deny policies. Column masking does not apply to a
+    # schema-only response (no data values are returned); a denied table,
+    # however, must still 403 rather than leak its column layout.
+    # TODO(shield): masked column names are still exposed here; if a policy
+    # should hide columns entirely from the schema, extend this handler.
     try:
-        iceberg_table = catalog.get_table(table_identifier)
-        arrow_table = iceberg_table.scan().to_arrow()
+        _check_table_policies_with_masking(table_identifier, request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+    try:
+        iceberg_table = catalog.get_table(table_identifier, use_cache=True)
+        # Schema only — read the Arrow schema from a batch reader instead of
+        # materializing the whole table (C0-F1 OOM class); no data is scanned.
+        arrow_schema = iceberg_table.scan().to_arrow_batch_reader().schema
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
     schema = []
-    for field in arrow_table.schema:
+    for field in arrow_schema:
         schema.append({
             "name": field.name,
             "type": str(field.type),
@@ -456,6 +561,7 @@ def get_data_schema(catalog_name: str, namespace_name: str, table_name: str):
 
 @router.get("/{catalog_name}/{namespace_name}/{table_name}/stats")
 def get_data_stats(
+    request: Request,
     catalog_name: str,
     namespace_name: str,
     table_name: str,
@@ -465,6 +571,17 @@ def get_data_stats(
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
+
+    # Enforce access-deny policies before computing stats.
+    # TODO(shield): column stats (min/max/etc.) of a masked column can still
+    # leak information about its real values; masking is not yet applied to the
+    # stats path. Filed as a follow-up — the row-level PII leak on /data
+    # (GET/POST data) is closed by this change; stats masking is a smaller,
+    # aggregate-level exposure.
+    try:
+        _check_table_policies_with_masking(table_identifier, request)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
     try:
         col_list = columns.split(",") if columns else None

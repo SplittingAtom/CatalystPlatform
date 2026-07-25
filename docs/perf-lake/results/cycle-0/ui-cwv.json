@@ -1,0 +1,178 @@
+{
+  "ui": "https://catalyst.atom.splittingatom.io",
+  "settle_ms": 4500,
+  "duration_s": 76,
+  "routes": [
+    {
+      "route": "login",
+      "path": "/login",
+      "cold": {
+        "lcp_ms": 212,
+        "cls": 0.001,
+        "fcp_ms": 48,
+        "tbt_ms": 0,
+        "ttfb_ms": 14,
+        "dcl_ms": 31,
+        "load_ms": 59,
+        "js_kb": 0
+      },
+      "warm": {
+        "lcp_ms": 192,
+        "cls": 0.001,
+        "fcp_ms": 52,
+        "tbt_ms": 0,
+        "ttfb_ms": 19,
+        "dcl_ms": 27,
+        "load_ms": 53,
+        "js_kb": 0
+      }
+    },
+    {
+      "route": "home_dashboard",
+      "path": "/",
+      "cold": {
+        "lcp_ms": 196,
+        "cls": 0.001,
+        "fcp_ms": 44,
+        "tbt_ms": 0,
+        "ttfb_ms": 8,
+        "dcl_ms": 28,
+        "load_ms": 67,
+        "js_kb": 0
+      },
+      "warm": {
+        "lcp_ms": 196,
+        "cls": 0.001,
+        "fcp_ms": 56,
+        "tbt_ms": 0,
+        "ttfb_ms": 18,
+        "dcl_ms": 32,
+        "load_ms": 77,
+        "js_kb": 0
+      }
+    },
+    {
+      "route": "admin_config",
+      "path": "/admin",
+      "cold": {
+        "lcp_ms": 0,
+        "cls": 0,
+        "fcp_ms": 48,
+        "tbt_ms": 0,
+        "ttfb_ms": 25,
+        "dcl_ms": 31,
+        "load_ms": 481,
+        "js_kb": 252
+      },
+      "warm": {
+        "lcp_ms": 1520,
+        "cls": 0,
+        "fcp_ms": 48,
+        "tbt_ms": 0,
+        "ttfb_ms": 9,
+        "dcl_ms": 29,
+        "load_ms": 73,
+        "js_kb": 0
+      }
+    },
+    {
+      "route": "user_management",
+      "path": "/user-management",
+      "cold": {
+        "lcp_ms": 188,
+        "cls": 0,
+        "fcp_ms": 76,
+        "tbt_ms": 0,
+        "ttfb_ms": 55,
+        "dcl_ms": 60,
+        "load_ms": 105,
+        "js_kb": 53
+      },
+      "warm": {
+        "lcp_ms": 148,
+        "cls": 0,
+        "fcp_ms": 56,
+        "tbt_ms": 0,
+        "ttfb_ms": 20,
+        "dcl_ms": 30,
+        "load_ms": 58,
+        "js_kb": 0
+      }
+    },
+    {
+      "route": "compute",
+      "path": "/compute",
+      "cold": {
+        "lcp_ms": 48,
+        "cls": 0,
+        "fcp_ms": 48,
+        "tbt_ms": 0,
+        "ttfb_ms": 15,
+        "dcl_ms": 28,
+        "load_ms": 61,
+        "js_kb": 67
+      },
+      "warm": {
+        "lcp_ms": 196,
+        "cls": 0.001,
+        "fcp_ms": 48,
+        "tbt_ms": 0,
+        "ttfb_ms": 18,
+        "dcl_ms": 28,
+        "load_ms": 61,
+        "js_kb": 0
+      }
+    },
+    {
+      "route": "gists",
+      "path": "/gists",
+      "cold": {
+        "lcp_ms": 676,
+        "cls": 0,
+        "fcp_ms": 384,
+        "tbt_ms": 0,
+        "ttfb_ms": 330,
+        "dcl_ms": 363,
+        "load_ms": 558,
+        "js_kb": 170
+      },
+      "warm": {
+        "lcp_ms": 172,
+        "cls": 0,
+        "fcp_ms": 60,
+        "tbt_ms": 0,
+        "ttfb_ms": 18,
+        "dcl_ms": 30,
+        "load_ms": 87,
+        "js_kb": 0
+      }
+    },
+    {
+      "route": "settings",
+      "path": "/settings",
+      "cold": {
+        "lcp_ms": 92,
+        "cls": 0,
+        "fcp_ms": 92,
+        "tbt_ms": 0,
+        "ttfb_ms": 51,
+        "dcl_ms": 67,
+        "load_ms": 100,
+        "js_kb": 50
+      },
+      "warm": {
+        "lcp_ms": 68,
+        "cls": 0,
+        "fcp_ms": 68,
+        "tbt_ms": 0,
+        "ttfb_ms": 29,
+        "dcl_ms": 36,
+        "load_ms": 75,
+        "js_kb": 0
+      }
+    }
+  ],
+  "query_first_row": {
+    "note": "query editor (.cm-content) not found — skipped"
+  }
+}

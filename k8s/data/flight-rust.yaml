@@ -70,6 +70,19 @@ spec:
               value: us-east-1
             - name: FLIGHT_REQUIRE_AUTH
               value: "true"
+            # Shield data-policy enforcement on the DataFusion plane (C4-P2).
+            # Without these the Rust plane skipped Shield entirely — masking and
+            # row-filters applied on the Python /query path were BYPASSED on
+            # :8816/:8817 (verified: bench_sec.customers email/phone leaked
+            # unmasked). PYTHON_API_URL backs the group resolver for GBAC.
+            # Fail-open on Shield error (rust-flight/src/policy/mod.rs) — a
+            # fail-closed hardening follow-up is filed. Reversible: remove these.
+            - name: SHIELD_ENABLED
+              value: "true"
+            - name: SHIELD_URL
+              value: "http://shield:8818"
+            - name: PYTHON_API_URL
+              value: "http://api:8000"
             - name: SUPABASE_JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -79,13 +92,22 @@ spec:
               value: "https://catalyst.atom.splittingatom.io"
             - name: RUST_LOG
               value: "info,catalyst_flight_rust=debug"
+            # DataFusion memory-pool budget (C0-F3). Sized below the 4Gi limit so
+            # heavy joins spill/back-pressure instead of OOM-killing the pod.
+            - name: DATAFUSION_MEMORY_POOL_MB
+              value: "3072"
           resources:
             requests:
-              memory: 256Mi
+              memory: 1Gi
               cpu: 250m
             limits:
-              memory: 1Gi
-              cpu: "1"
+              memory: 4Gi
+              # C2-L1 (CAT-116): raised 1->2. P2-B removed the executor write-lock
+              # (concurrency 1.0->2.80x); the flight pod's single vCPU was then the
+              # binding ceiling. tokio worker threads + DataFusion target_partitions
+              # both derive from available_parallelism() (cgroup v2 cpu quota), so 2
+              # vCPU ~doubles query parallelism. Nodes idle 9-16% CPU at baseline.
+              cpu: "2"
           readinessProbe:
             httpGet:
               path: /health

@@ -1,7 +1,9 @@
 //! Shield policy client for data access control.
 //!
 //! Calls the Shield microservice to evaluate data policies before query execution.
-//! When the Shield service is unavailable, queries are allowed (fail-open).
+//! When the Shield service is unavailable, queries are denied (fail-closed) by
+//! default, matching the Python query path (CAT-118); set `SHIELD_FAIL_OPEN=true`
+//! to allow queries through when Shield is unreachable.
 
 pub mod masking;
 pub mod models;
@@ -18,11 +20,16 @@ pub struct ShieldClient {
     client: reqwest::Client,
     base_url: String,
     enabled: bool,
+    fail_open: bool,
 }
 
 impl ShieldClient {
     /// Create a new Shield client.
-    pub fn new(base_url: &str, enabled: bool) -> Self {
+    ///
+    /// `fail_open` controls behavior on a Shield error/timeout: allow-all when
+    /// true, deny (error) when false. Defaults to fail-closed at the config
+    /// layer to match the Python query path (CAT-118).
+    pub fn new(base_url: &str, enabled: bool, fail_open: bool) -> Self {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
             .build()
@@ -32,6 +39,7 @@ impl ShieldClient {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             enabled,
+            fail_open,
         }
     }
 
@@ -75,14 +83,31 @@ impl ShieldClient {
                 } else {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
-                    warn!("Shield returned error {}: {}", status, body);
-                    // Fail-open: allow all on Shield error
-                    Ok(Self::allow_all_response(request))
+                    if self.fail_open {
+                        warn!("Shield returned error {} (fail-open, allowing): {}", status, body);
+                        Ok(Self::allow_all_response(request))
+                    } else {
+                        warn!("Shield returned error {} (fail-closed, denying): {}", status, body);
+                        anyhow::bail!(
+                            "Shield policy evaluation failed ({}); denying query (fail-closed). \
+                             Set SHIELD_FAIL_OPEN=true to allow queries when Shield is unavailable.",
+                            status
+                        )
+                    }
                 }
             }
             Err(e) => {
-                warn!("Shield unreachable (fail-open): {}", e);
-                Ok(Self::allow_all_response(request))
+                if self.fail_open {
+                    warn!("Shield unreachable (fail-open, allowing): {}", e);
+                    Ok(Self::allow_all_response(request))
+                } else {
+                    warn!("Shield unreachable (fail-closed, denying): {}", e);
+                    anyhow::bail!(
+                        "Shield unreachable ({}); denying query (fail-closed). \
+                         Set SHIELD_FAIL_OPEN=true to allow queries when Shield is unavailable.",
+                        e
+                    )
+                }
             }
         }
     }

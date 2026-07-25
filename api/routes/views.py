@@ -4,6 +4,7 @@ Apache Iceberg Views provide a way to save and share SQL queries as named,
 reusable objects within the catalog hierarchy.
 """
 
+import logging
 from typing import Optional
 from uuid import UUID
 
@@ -25,6 +26,8 @@ from models.views import (
     ViewField,
     TagSuggestion,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/views", tags=["Views"])
 
@@ -192,6 +195,20 @@ def list_views(
 
 
 @router.post("", response_model=View, status_code=201)
+def _invalidate_view_metadata_cache() -> None:
+    """Best-effort: drop the query hot path's cached view list so a create/update/
+    delete is visible in this worker immediately (the short metadata-cache TTL
+    bounds visibility across the other uvicorn workers). Never fail the request on
+    cache housekeeping.
+    """
+    try:
+        from core.query import invalidate_metadata_caches
+
+        invalidate_metadata_caches()
+    except Exception as cache_err:  # pragma: no cover - defensive only
+        logger.debug(f"view metadata cache invalidation skipped: {cache_err}")
+
+
 def create_view(
     view: ViewCreate,
     user: CurrentUser = Depends(get_current_user),
@@ -209,7 +226,9 @@ def create_view(
             )
 
     try:
-        return repo.create_view(view, get_view_user_id(user))
+        created = repo.create_view(view, get_view_user_id(user))
+        _invalidate_view_metadata_cache()
+        return created
     except Exception as e:
         # Handle duplicate view name
         if "unique_view_identifier" in str(e).lower() or "duplicate" in str(e).lower():
@@ -261,6 +280,9 @@ def update_view(
             detail=f"View not found or you don't have permission: {view_id}",
         )
 
+    # A redefined view (esp. changed SQL) must not keep resolving to its old
+    # definition on the query hot path — drop the cached view list.
+    _invalidate_view_metadata_cache()
     return view
 
 
@@ -279,6 +301,8 @@ def delete_view(
             detail=f"View not found or you don't have permission: {view_id}",
         )
 
+    # A deleted view must stop resolving on the query hot path immediately.
+    _invalidate_view_metadata_cache()
     return {"success": True, "message": f"View {view_id} deleted"}
 
 

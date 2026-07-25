@@ -265,9 +265,38 @@ def _check_data_policies_with_masking(
     except PermissionError:
         raise
     except Exception as e:
-        # Shield unavailable - log and allow (fail-open)
-        logger.warning(f"Shield policy check failed (allowing query): {e}")
+        return _on_shield_failure(e)
+
+
+def _on_shield_failure(exc: Exception) -> tuple[list, list]:
+    """Decide what to do when Shield policy evaluation fails (CAT-118).
+
+    FAIL CLOSED by default: block the query so masking/row-filter policies are
+    never silently dropped (returning ``[], []`` here would apply NO masking and
+    NO row filters — a data leak). Operators may opt into the legacy fail-open
+    behavior via ``SHIELD_FAIL_OPEN=true`` (explicit + logged). Steady-state
+    behavior is unchanged — this branch only runs when Shield actually fails.
+    """
+    from config.settings import is_shield_fail_open
+
+    if is_shield_fail_open():
+        logger.warning(
+            "Shield policy check failed; SHIELD_FAIL_OPEN=true so the query is "
+            "ALLOWED WITHOUT policy enforcement (masking/row filters dropped): %s",
+            exc,
+        )
         return [], []
+
+    logger.error(
+        "Shield policy check failed; failing CLOSED (blocking query to prevent "
+        "returning unmasked/unfiltered data): %s",
+        exc,
+    )
+    raise HTTPException(
+        status_code=503,
+        detail="Data policy engine unavailable — query blocked to prevent "
+        "returning unmasked or unfiltered data. Retry shortly.",
+    )
 
 
 def _check_table_policies_with_masking(
@@ -326,8 +355,7 @@ def _check_table_policies_with_masking(
     except PermissionError:
         raise
     except Exception as e:
-        logger.warning(f"Shield policy check failed (allowing query): {e}")
-        return [], []
+        return _on_shield_failure(e)
 
 
 class SQLQueryRequest(BaseModel):
@@ -917,6 +945,31 @@ async def execute_query(body: QueryRequest, request: Request):
         raise HTTPException(status_code=404, detail=f"Query failed for table: {body.table_identifier}")
 
 
+@router.get("/{namespace:path}/{table_name}/count")
+async def get_row_count(namespace: str, table_name: str):
+    """Get row count for a table.
+
+    Registered BEFORE the greedy ``/{namespace:path}/{table_name}`` route below:
+    ``:path`` would otherwise swallow ``.../count`` (namespace="ns/table",
+    table="count") and 404. The count runs in a thread pool to avoid blocking.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    loop = asyncio.get_event_loop()
+
+    try:
+        count = await loop.run_in_executor(
+            _get_executor(),
+            count_rows,
+            catalog,
+            table_identifier
+        )
+        return {"count": count, "table": table_identifier}
+    except Exception as e:
+        logger.error(f"Row count failed for {table_identifier}: {e}")
+        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+
+
 @router.get("/{namespace:path}/{table_name}")
 async def query_table_get(
     request: Request,
@@ -969,29 +1022,6 @@ async def query_table_get(
         return result
     except Exception as e:
         logger.error(f"Table query GET failed for {table_identifier}: {e}")
-        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
-
-
-@router.get("/{namespace:path}/{table_name}/count")
-async def get_row_count(namespace: str, table_name: str):
-    """Get row count for a table.
-
-    The count runs in a thread pool to avoid blocking other requests.
-    """
-    catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
-    loop = asyncio.get_event_loop()
-
-    try:
-        count = await loop.run_in_executor(
-            _get_executor(),
-            count_rows,
-            catalog,
-            table_identifier
-        )
-        return {"count": count, "table": table_identifier}
-    except Exception as e:
-        logger.error(f"Row count failed for {table_identifier}: {e}")
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 

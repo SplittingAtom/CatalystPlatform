@@ -214,7 +214,13 @@ class TestSecurityValidation:
     """Tests for security validation functions."""
 
     def test_validate_source_url_valid(self):
-        """Should accept valid public URLs."""
+        """Should accept valid public URLs.
+
+        DNS is mocked to a public IP so the SSRF resolve-and-validate step is
+        deterministic and never hits the network.
+        """
+        from unittest.mock import patch
+
         from core.scheduler.executors import validate_source_url
 
         valid_urls = [
@@ -222,9 +228,12 @@ class TestSecurityValidation:
             "http://public-api.com/v1/users",
             "https://data.gov/api/dataset",
         ]
-        for url in valid_urls:
-            result = validate_source_url(url)
-            assert result == url
+        public_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        with patch("core.scheduler.executors.socket.getaddrinfo",
+                   return_value=public_addrinfo):
+            for url in valid_urls:
+                result = validate_source_url(url)
+                assert result == url
 
     def test_validate_source_url_blocks_localhost(self):
         """Should block localhost URLs (SSRF protection)."""

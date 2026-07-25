@@ -1,0 +1,47 @@
+[
+  {
+    "name": "micro_scan_count",
+    "tags": ["micro", "scan"],
+    "sql": "SELECT count(*) AS n FROM bench.bench_tpch.lineitem"
+  },
+  {
+    "name": "micro_scan_filter",
+    "tags": ["micro", "scan", "filter"],
+    "sql": "SELECT count(*) AS n FROM bench.bench_tpch.lineitem WHERE l_shipdate >= DATE '1996-01-01'"
+  },
+  {
+    "name": "micro_groupby",
+    "tags": ["micro", "aggregate"],
+    "sql": "SELECT l_returnflag, l_linestatus, count(*) AS n, sum(l_quantity) AS qty FROM bench.bench_tpch.lineitem GROUP BY l_returnflag, l_linestatus ORDER BY l_returnflag, l_linestatus"
+  },
+  {
+    "name": "micro_join2",
+    "tags": ["micro", "join"],
+    "sql": "SELECT count(*) AS n FROM bench.bench_tpch.orders o JOIN bench.bench_tpch.lineitem l ON l.l_orderkey = o.o_orderkey WHERE o.o_orderdate >= DATE '1996-01-01' AND o.o_orderdate < DATE '1996-04-01'"
+  },
+  {
+    "name": "tpch_q1",
+    "tags": ["tpch", "aggregate"],
+    "sql": "SELECT l_returnflag, l_linestatus, sum(l_quantity) AS sum_qty, sum(l_extendedprice) AS sum_base_price, sum(l_extendedprice * (1 - l_discount)) AS sum_disc_price, sum(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge, avg(l_quantity) AS avg_qty, avg(l_extendedprice) AS avg_price, avg(l_discount) AS avg_disc, count(*) AS count_order FROM bench.bench_tpch.lineitem WHERE l_shipdate <= DATE '1998-09-02' GROUP BY l_returnflag, l_linestatus ORDER BY l_returnflag, l_linestatus"
+  },
+  {
+    "name": "tpch_q3",
+    "tags": ["tpch", "join"],
+    "sql": "SELECT l_orderkey, sum(l_extendedprice * (1 - l_discount)) AS revenue, o_orderdate, o_shippriority FROM bench.bench_tpch.customer, bench.bench_tpch.orders, bench.bench_tpch.lineitem WHERE c_mktsegment = 'BUILDING' AND c_custkey = o_custkey AND l_orderkey = o_orderkey AND o_orderdate < DATE '1995-03-15' AND l_shipdate > DATE '1995-03-15' GROUP BY l_orderkey, o_orderdate, o_shippriority ORDER BY revenue DESC, o_orderdate LIMIT 10"
+  },
+  {
+    "name": "tpch_q5",
+    "tags": ["tpch", "join6"],
+    "sql": "SELECT n_name, sum(l_extendedprice * (1 - l_discount)) AS revenue FROM bench.bench_tpch.customer, bench.bench_tpch.orders, bench.bench_tpch.lineitem, bench.bench_tpch.supplier, bench.bench_tpch.nation, bench.bench_tpch.region WHERE c_custkey = o_custkey AND l_orderkey = o_orderkey AND l_suppkey = s_suppkey AND c_nationkey = s_nationkey AND s_nationkey = n_nationkey AND n_regionkey = r_regionkey AND r_name = 'ASIA' AND o_orderdate >= DATE '1994-01-01' AND o_orderdate < DATE '1995-01-01' GROUP BY n_name ORDER BY revenue DESC"
+  },
+  {
+    "name": "tpch_q6",
+    "tags": ["tpch", "scan", "filter"],
+    "sql": "SELECT sum(l_extendedprice * l_discount) AS revenue FROM bench.bench_tpch.lineitem WHERE l_shipdate >= DATE '1994-01-01' AND l_shipdate < DATE '1995-01-01' AND l_discount BETWEEN 0.05 AND 0.07 AND l_quantity < 24"
+  },
+  {
+    "name": "tpch_q10",
+    "tags": ["tpch", "join"],
+    "sql": "SELECT c_custkey, c_name, sum(l_extendedprice * (1 - l_discount)) AS revenue, c_acctbal, n_name, c_address, c_phone, c_comment FROM bench.bench_tpch.customer, bench.bench_tpch.orders, bench.bench_tpch.lineitem, bench.bench_tpch.nation WHERE c_custkey = o_custkey AND l_orderkey = o_orderkey AND o_orderdate >= DATE '1993-10-01' AND o_orderdate < DATE '1994-01-01' AND l_returnflag = 'R' AND c_nationkey = n_nationkey GROUP BY c_custkey, c_name, c_acctbal, c_phone, n_name, c_address, c_comment ORDER BY revenue DESC LIMIT 20"
+  }
+]

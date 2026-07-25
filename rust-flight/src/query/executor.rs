@@ -4,9 +4,13 @@
 //! data directly from S3 using credentials provided by the REST Catalog.
 
 use anyhow::{Context, Result};
+use arrow::array::Int64Array;
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
 use datafusion::execution::context::SessionContext;
+use datafusion::execution::memory_pool::FairSpillPool;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::datasource::listing::ListingOptions;
 use datafusion::datasource::memory::MemTable;
 use iceberg::arrow::schema_to_arrow_schema;
@@ -15,8 +19,8 @@ use iceberg::table::Table as IcebergTable;
 use iceberg::{NamespaceIdent, TableIdent};
 use iceberg_datafusion::IcebergTableProvider;
 use object_store::aws::AmazonS3Builder;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
 use url::Url;
 
@@ -42,29 +46,95 @@ pub struct QueryExecutor {
     /// Group resolver for user group lookups
     group_resolver: Option<Arc<GroupResolver>>,
 
-    /// Registered tables (table_id -> registered)
-    registered_tables: HashMap<String, bool>,
+    /// Registered tables (interior-mutable so the query hot path executes under a
+    /// READ lock — C0-F2: registration is idempotent table bookkeeping, not a
+    /// reason to serialize every query behind a global write lock).
+    registered_tables: Mutex<HashSet<String>>,
 
     /// Server configuration
     config: Config,
 }
 
+/// Default DataFusion memory-pool budget (MB) when `DATAFUSION_MEMORY_POOL_MB`
+/// is unset. Sized below the container memory limit (C0-F3: pod is 4Gi) so the
+/// pool triggers spill-or-error before the kernel OOM-kills the pod.
+const DEFAULT_MEMORY_POOL_MB: usize = 3072;
+
+/// Resolve the DataFusion memory-pool budget in bytes from the environment.
+fn datafusion_memory_pool_bytes() -> usize {
+    std::env::var("DATAFUSION_MEMORY_POOL_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|mb| *mb > 0)
+        .unwrap_or(DEFAULT_MEMORY_POOL_MB)
+        .saturating_mul(1024 * 1024)
+}
+
+/// Build a `SessionContext` with a bounded, spill-capable runtime (C0-F3).
+///
+/// A `FairSpillPool` sized to `DATAFUSION_MEMORY_POOL_MB` reserves headroom for
+/// spilling operators and reports back-pressure to memory-tracked operators
+/// (sorts, grouped aggregations, spill-aware joins) instead of allocating
+/// unbounded and OOM-killing the pod. The default `RuntimeEnvBuilder` disk
+/// manager (OS temp dir) provides the spill target.
+fn build_spill_session_context() -> SessionContext {
+    let session_config = SessionConfig::new()
+        .with_information_schema(true)
+        .with_default_catalog_and_schema("catalyst", "public");
+
+    let runtime = RuntimeEnvBuilder::new()
+        .with_memory_pool(Arc::new(FairSpillPool::new(datafusion_memory_pool_bytes())))
+        .build()
+        .map(Arc::new)
+        .expect("failed to build DataFusion RuntimeEnv with spill pool");
+
+    SessionContext::new_with_config_rt(session_config, runtime)
+}
+
+/// Detect a metadata-only `SELECT count(*) [AS <alias>] FROM <table>` (C0-F2).
+///
+/// Returns `(table_id, output_column_name)` only for a bare single-table count
+/// with no WHERE/GROUP BY/JOIN/DISTINCT — anything else must go through the
+/// scan path. The output column preserves the query alias (parity fingerprints
+/// hash column names) and defaults to `count(*)` when unaliased.
+fn parse_metadata_count(sql: &str, table_refs: &[String]) -> Option<(String, String)> {
+    if table_refs.len() != 1 {
+        return None;
+    }
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        // ^ select count(*) [as alias] from <table> ;? $  (case-insensitive)
+        regex::Regex::new(
+            r#"(?i)^\s*select\s+count\s*\(\s*\*\s*\)\s*(?:as\s+([a-z_][a-z0-9_]*)\s+)?from\s+([a-z0-9_."]+)\s*;?\s*$"#,
+        )
+        .expect("count fast-path regex is valid")
+    });
+    let caps = re.captures(sql)?;
+    let output_col = caps
+        .get(1)
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "count(*)".to_string());
+    let target = caps.get(2)?.as_str().replace('"', "");
+    // Only fire when the FROM target is exactly the one extracted table reference.
+    if target.eq_ignore_ascii_case(&table_refs[0]) {
+        Some((table_refs[0].clone(), output_col))
+    } else {
+        None
+    }
+}
+
 impl QueryExecutor {
     /// Create a new query executor.
     pub fn new(catalog_client: Arc<RestCatalogClient>, config: &Config) -> Result<Self> {
-        // Create DataFusion session with default config
-        let session_config = SessionConfig::new()
-            .with_information_schema(true)
-            .with_default_catalog_and_schema("catalyst", "public");
-
-        let ctx = SessionContext::new_with_config(session_config);
+        // Create DataFusion session with a bounded, spill-capable runtime (C0-F3).
+        let ctx = build_spill_session_context();
 
         Ok(Self {
             ctx,
             catalog_client,
             shield_client: None,
             group_resolver: None,
-            registered_tables: HashMap::new(),
+            registered_tables: Mutex::new(HashSet::new()),
             config: config.clone(),
         })
     }
@@ -81,14 +151,14 @@ impl QueryExecutor {
 
     /// Execute a SQL query and return results as Arrow RecordBatches.
     /// Masking directives are discarded for callers that don't need them.
-    pub async fn execute_sql(&mut self, sql: &str) -> Result<Vec<RecordBatch>> {
+    pub async fn execute_sql(&self, sql: &str) -> Result<Vec<RecordBatch>> {
         let (batches, _directives) = self.execute_sql_with_token(sql, None).await?;
         Ok(batches)
     }
 
     /// Execute a SQL query with explicit authentication token.
     /// Returns both the result batches and any masking directives from Shield.
-    pub async fn execute_sql_with_token(&mut self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
+    pub async fn execute_sql_with_token(&self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
         debug!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL using AST parser
@@ -172,6 +242,25 @@ impl QueryExecutor {
             }
         }
 
+        // C0-F2: metadata-only count(*) fast-path. A bare `SELECT count(*) FROM t`
+        // is answered from the Iceberg snapshot's total-records summary instead of
+        // a full table scan (~102s -> a single S3 metadata read). Only when no row
+        // filter applies (a filter changes the count); masking never affects a
+        // count column. Falls back to the scan path if the summary is unavailable.
+        if row_filter_directives.is_empty() {
+            if let Some((count_table, output_col)) = parse_metadata_count(sql, &table_refs) {
+                match self.try_metadata_count(&count_table, &output_col, token).await {
+                    Ok(Some(batch)) => return Ok((vec![batch], masking_directives)),
+                    Ok(None) => {
+                        debug!("count(*) fast-path unavailable for {count_table}, scanning");
+                    }
+                    Err(e) => {
+                        warn!("count(*) fast-path failed for {count_table}: {e} — scanning");
+                    }
+                }
+            }
+        }
+
         // Apply row filters PRE-query (inject WHERE clauses).
         let effective_sql = if row_filter_directives.is_empty() {
             sql.to_string()
@@ -194,7 +283,12 @@ impl QueryExecutor {
 
         // Register each referenced table if not already registered
         for table_ref in &table_refs {
-            if !self.registered_tables.contains_key(table_ref) {
+            let already_registered = self
+                .registered_tables
+                .lock()
+                .expect("registered_tables mutex poisoned")
+                .contains(table_ref);
+            if !already_registered {
                 if let Err(e) = self.register_table_with_token(table_ref, token).await {
                     warn!("Failed to register table {}: {}", table_ref, e);
                     // Continue - table might not exist or query might not actually need it
@@ -212,8 +306,69 @@ impl QueryExecutor {
         Ok((batches, masking_directives))
     }
 
+    /// Answer a bare `count(*)` from Iceberg metadata instead of scanning (C0-F2).
+    ///
+    /// Reads the current snapshot's `total-records` summary property. Returns
+    /// `Ok(None)` (fall back to a full scan) if the table has no snapshot yet or
+    /// the summary lacks `total-records`.
+    async fn try_metadata_count(
+        &self,
+        table_id: &str,
+        output_col: &str,
+        token: Option<&str>,
+    ) -> Result<Option<RecordBatch>> {
+        let (namespace, table_name) = RestCatalogClient::parse_table_identifier(table_id)
+            .context("Invalid table identifier")?;
+        let table_response = self
+            .catalog_client
+            .load_table_with_token(&namespace, &table_name, token)
+            .await
+            .context("Failed to load table from catalog")?;
+
+        let metadata_location = &table_response.metadata_location;
+        let file_io = FileIO::from_path(metadata_location)
+            .context("Failed to create FileIO builder from metadata location")?
+            .with_props(table_response.config.clone())
+            .build()
+            .context("Failed to build FileIO with S3 credentials")?;
+        let metadata_input = file_io
+            .new_input(metadata_location)
+            .context("Failed to create input for metadata file")?;
+        let metadata_bytes = metadata_input
+            .read()
+            .await
+            .context("Failed to read metadata file from S3")?;
+        let table_metadata: iceberg::spec::TableMetadata =
+            serde_json::from_slice(&metadata_bytes)
+                .context("Failed to parse Iceberg metadata JSON")?;
+
+        let count: i64 = match table_metadata.current_snapshot() {
+            None => 0,
+            Some(snapshot) => match snapshot.summary().additional_properties.get("total-records") {
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) => n,
+                    Err(_) => return Ok(None),
+                },
+                None => return Ok(None),
+            },
+        };
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            output_col,
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![count]))])
+            .context("Failed to build count(*) result batch")?;
+        info!(
+            "count(*) metadata fast-path for {}: {} rows (no scan)",
+            table_id, count
+        );
+        Ok(Some(batch))
+    }
+
     /// Register a table with DataFusion using REST Catalog metadata.
-    async fn register_table(&mut self, table_id: &str) -> Result<()> {
+    async fn register_table(&self, table_id: &str) -> Result<()> {
         self.register_table_with_token(table_id, None).await
     }
 
@@ -221,7 +376,7 @@ impl QueryExecutor {
     ///
     /// Attempts native Iceberg manifest-based registration first for partition
     /// pruning and snapshot isolation. Falls back to Parquet glob scan on failure.
-    async fn register_table_with_token(&mut self, table_id: &str, token: Option<&str>) -> Result<()> {
+    async fn register_table_with_token(&self, table_id: &str, token: Option<&str>) -> Result<()> {
         debug!("Registering table: {}", table_id);
 
         // Parse table identifier
@@ -268,7 +423,10 @@ impl QueryExecutor {
             }
         }
 
-        self.registered_tables.insert(table_id.to_string(), true);
+        self.registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .insert(table_id.to_string());
         info!("Registered table: {}", table_id);
 
         Ok(())
@@ -493,8 +651,11 @@ impl QueryExecutor {
     }
 
     /// Clear registered tables (useful for testing).
-    pub fn clear_tables(&mut self) {
-        self.registered_tables.clear();
+    pub fn clear_tables(&self) {
+        self.registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .clear();
     }
 
     /// Reset the session by creating a fresh DataFusion `SessionContext`.
@@ -502,12 +663,11 @@ impl QueryExecutor {
     /// This invalidates all cached table registrations, forcing tables to be
     /// re-loaded from the REST Catalog on the next query.
     pub fn reset_session(&mut self) {
-        let session_config = SessionConfig::new()
-            .with_information_schema(true)
-            .with_default_catalog_and_schema("catalyst", "public");
-
-        self.ctx = SessionContext::new_with_config(session_config);
-        self.registered_tables.clear();
+        self.ctx = build_spill_session_context();
+        self.registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .clear();
         info!("Session reset: cleared all registered tables and recreated SessionContext");
     }
 
@@ -516,12 +676,17 @@ impl QueryExecutor {
     /// Since DataFusion doesn't support unregistering individual tables,
     /// this recreates the entire SessionContext and clears the cache.
     pub fn invalidate_table(&mut self, table_id: &str) {
-        if self.registered_tables.remove(table_id).is_some() {
-            let session_config = SessionConfig::new()
-                .with_information_schema(true)
-                .with_default_catalog_and_schema("catalyst", "public");
-            self.ctx = SessionContext::new_with_config(session_config);
-            self.registered_tables.clear();
+        let was_registered = self
+            .registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .remove(table_id);
+        if was_registered {
+            self.ctx = build_spill_session_context();
+            self.registered_tables
+                .lock()
+                .expect("registered_tables mutex poisoned")
+                .clear();
             info!("Invalidated table {} and reset session", table_id);
         } else {
             debug!("Table {} not in cache, nothing to invalidate", table_id);
@@ -530,13 +695,56 @@ impl QueryExecutor {
 
     /// Get the list of currently registered table IDs.
     pub fn registered_table_ids(&self) -> Vec<String> {
-        self.registered_tables.keys().cloned().collect()
+        self.registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .iter()
+            .cloned()
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::parse_metadata_count;
     use crate::query::sql_parser::extract_table_references;
+
+    #[test]
+    fn test_metadata_count_bare_with_alias() {
+        let refs = vec!["bench.bench_tpch.lineitem".to_string()];
+        let got = parse_metadata_count(
+            "SELECT count(*) AS n FROM bench.bench_tpch.lineitem",
+            &refs,
+        );
+        assert_eq!(got, Some(("bench.bench_tpch.lineitem".to_string(), "n".to_string())));
+    }
+
+    #[test]
+    fn test_metadata_count_bare_no_alias_defaults_to_count_star() {
+        let refs = vec!["a.b.c".to_string()];
+        let got = parse_metadata_count("select COUNT( * ) from a.b.c", &refs);
+        assert_eq!(got, Some(("a.b.c".to_string(), "count(*)".to_string())));
+    }
+
+    #[test]
+    fn test_metadata_count_rejects_filtered_grouped_joined() {
+        let refs = vec!["a.b.c".to_string()];
+        // WHERE / GROUP BY / extra columns must NOT use the fast-path.
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c WHERE x > 1", &refs), None);
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c GROUP BY x", &refs), None);
+        assert_eq!(parse_metadata_count("SELECT x, count(*) FROM a.b.c", &refs), None);
+        assert_eq!(parse_metadata_count("SELECT count(x) FROM a.b.c", &refs), None);
+    }
+
+    #[test]
+    fn test_metadata_count_rejects_multi_table_and_mismatch() {
+        // More than one referenced table (e.g. a join) → not a bare count.
+        let two = vec!["a.b.c".to_string(), "a.b.d".to_string()];
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c", &two), None);
+        // FROM target differs from the extracted ref → reject.
+        let refs = vec!["a.b.c".to_string()];
+        assert_eq!(parse_metadata_count("SELECT count(*) FROM x.y.z", &refs), None);
+    }
 
     #[test]
     fn test_extract_table_references() {

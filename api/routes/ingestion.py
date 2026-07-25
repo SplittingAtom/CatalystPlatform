@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import os
 from typing import Literal, Optional
 
@@ -51,6 +52,8 @@ from core import event_types
 from core.query import sanitize_for_json
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Quality, Table
 from models.storage import BucketResolution, StorageTier
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
 

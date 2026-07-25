@@ -32,6 +32,22 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/config/v2", tags=["Configuration V2"])
 
+# The auth middleware caches the auth_enabled flag (fail-safe: only ENABLED is
+# cached). When that flag is written here, notify the cache so enabling takes
+# effect on the next request; disabling stays TTL-delayed (the safe direction).
+AUTH_ENABLED_FLAG_KEY = "auth_enabled"
+
+
+def _invalidate_auth_flag_cache(flag: FeatureFlag) -> None:
+    """Notify the auth middleware when the auth_enabled flag is written (CAT-117)."""
+    if getattr(flag, "flag_key", None) != AUTH_ENABLED_FLAG_KEY:
+        return
+    try:
+        from api.middleware.auth import note_auth_enabled_changed
+        note_auth_enabled_changed(bool(flag.enabled))
+    except Exception as e:  # never let cache housekeeping break a config write
+        logger.warning("Failed to notify auth_enabled cache of flag change: %s", e)
+
 # Global repository instance
 _repository: Optional[ConfigRepository] = None
 
@@ -278,6 +294,7 @@ def update_feature_flag(key: str, update: FeatureFlagUpdate, request: Request):
         result = repo.update_flag(key, update, actor="api", actor_ip=_get_client_ip(request))
         if not result:
             raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+        _invalidate_auth_flag_cache(result)
         return result
     except HTTPException:
         raise
@@ -294,6 +311,7 @@ def toggle_feature_flag(key: str, request: Request):
         result = repo.toggle_flag(key, actor="api", actor_ip=_get_client_ip(request))
         if not result:
             raise HTTPException(status_code=404, detail=f"Feature flag not found: {key}")
+        _invalidate_auth_flag_cache(result)
 
         try:
             from core.event_publishers import publish_config_event

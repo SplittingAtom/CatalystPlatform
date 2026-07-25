@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+import threading
 from datetime import datetime
 from typing import Any, Optional
 
@@ -18,8 +19,53 @@ from pyiceberg.expressions import (
 )
 
 from core.catalog import Catalog
+from core.ttl_cache import TTLCache
 
 logger = logging.getLogger(__name__)
+
+# Hot-path metadata caches (C0-F4 / T2): the query path used to open a fresh DB
+# connection per request to fetch available views and fusion identifiers, which
+# saturated the DB pool under load. These TTLCaches are built lazily on first
+# use so the TTL is read from live config, and reset by ``invalidate_metadata_caches``.
+_views_cache: Optional[TTLCache] = None
+_fusion_cache: Optional[TTLCache] = None
+_metadata_cache_lock = threading.Lock()
+
+
+def _metadata_cache_ttl() -> float:
+    from config.settings import get_worker_config
+
+    return get_worker_config().query_metadata_cache_ttl
+
+
+def _get_views_cache() -> TTLCache:
+    global _views_cache
+    if _views_cache is None:
+        with _metadata_cache_lock:
+            if _views_cache is None:
+                _views_cache = TTLCache(_metadata_cache_ttl())
+    return _views_cache
+
+
+def _get_fusion_cache() -> TTLCache:
+    global _fusion_cache
+    if _fusion_cache is None:
+        with _metadata_cache_lock:
+            if _fusion_cache is None:
+                _fusion_cache = TTLCache(_metadata_cache_ttl())
+    return _fusion_cache
+
+
+def invalidate_metadata_caches() -> None:
+    """Drop cached views/fusion metadata so the next query reloads from the DB.
+
+    Call after a view or fusion table is created/updated to make the change
+    visible before the TTL would otherwise expire.
+    """
+    if _views_cache is not None:
+        _views_cache.invalidate()
+    if _fusion_cache is not None:
+        _fusion_cache.invalidate()
 
 
 def sanitize_for_json(data: dict[str, Any]) -> dict[str, Any]:
@@ -66,7 +112,7 @@ def query_table(
     if snapshot_id and as_of_timestamp:
         raise ValueError("Cannot specify both snapshot_id and as_of_timestamp")
 
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
 
     # Resolve timestamp to snapshot_id if provided
     if as_of_timestamp:
@@ -421,7 +467,36 @@ def _extract_table_references(sql: str, available_tables: set[str]) -> set[str]:
     return matched_tables
 
 
+def _table_scan_count(sql: str, full_table_name: str) -> int:
+    """Count how many times a fully-qualified table is scanned in the SQL.
+
+    Used to decide whether a single-pass streaming Arrow batch reader is safe
+    (C2-P2-T2): a batch reader can only be consumed once, so streaming is only
+    correct when the table is scanned exactly once. Matches the three-part
+    identifier (``catalog.namespace.table``), allowing optional double-quotes
+    and whitespace around the dots, after string literals/comments are stripped.
+    Conservative by construction: any ambiguity counts as more references, which
+    forces the safe full-materialization path.
+    """
+    normalized = re.sub(r"'[^']*'", "''", sql)
+    normalized = re.sub(r"--[^\n]*", "", normalized)
+    normalized = re.sub(r"/\*.*?\*/", "", normalized, flags=re.DOTALL)
+
+    parts = full_table_name.split(".")
+    pattern = r"\s*\.\s*".join(f'"?{re.escape(p)}"?' for p in parts)
+    return len(re.findall(pattern, normalized, re.IGNORECASE))
+
+
 def _get_available_views() -> dict[str, str]:
+    """Available views, memoized behind a short TTL (see :func:`_load_available_views`).
+
+    Cached to avoid a fresh DB connection per query (C0-F4). The returned dict is
+    shared — treat it as read-only.
+    """
+    return _get_views_cache().get_or_load(_load_available_views)
+
+
+def _load_available_views() -> dict[str, str]:
     """
     Get all available views from the views repository.
 
@@ -459,6 +534,15 @@ def _get_available_views() -> dict[str, str]:
 
 
 def _get_fusion_identifiers() -> dict[str, str]:
+    """Fusion identifiers, memoized behind a short TTL (see :func:`_load_fusion_identifiers`).
+
+    Cached to avoid a fresh DB connection per query (C0-F4). The returned dict is
+    shared — treat it as read-only.
+    """
+    return _get_fusion_cache().get_or_load(_load_fusion_identifiers)
+
+
+def _load_fusion_identifiers() -> dict[str, str]:
     """Get fusion table identifiers and hot tier paths. Returns empty dict on error."""
     try:
         from config.settings import get_catalog_db_uri, is_feature_enabled
@@ -640,7 +724,7 @@ def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
                 full_name = matches[0] if len(matches) == 1 else None
         if not full_name:
             return None
-        tbl = catalog.get_table(full_name)
+        tbl = catalog.get_table(full_name, use_cache=True)
         scan = tbl.scan()
         try:
             total = scan.count()
@@ -656,6 +740,7 @@ def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
 def _setup_duckdb_with_tables(
     catalog: Catalog,
     sql: str,
+    streaming: bool = False,
 ) -> tuple:
     """
     Shared DuckDB setup: expand views, configure connection, load referenced tables.
@@ -663,6 +748,14 @@ def _setup_duckdb_with_tables(
     Args:
         catalog: The catalog instance
         sql: SQL query string (may be expanded with view CTEs)
+        streaming: When True, large single-table scans are streamed into DuckDB
+            via a PyIceberg Arrow batch reader instead of being fully
+            materialized first (C2-P2-T2 / ↔CAT-92). Only safe for query paths
+            that execute the relation exactly once — callers that re-scan the
+            connection (pagination, column stats) must leave this False. The
+            streaming path is only engaged for queries referencing exactly one
+            non-fusion Iceberg table exactly once (single-pass safe); everything
+            else falls back to full materialization automatically.
 
     Returns:
         Tuple of (duckdb_connection, expanded_sql)
@@ -711,6 +804,14 @@ def _setup_duckdb_with_tables(
         # Load fusion table identifiers for hot tier merging
         fusion_identifiers = _get_fusion_identifiers()
 
+        # Streaming is only single-pass safe when exactly one Iceberg table is
+        # referenced (C2-P2-T2). Multi-table joins keep full materialization.
+        stream_candidate = (
+            streaming
+            and duckdb_config.streaming_enabled
+            and len(referenced_tables) == 1
+        )
+
         created_databases: set[str] = set()
         created_schemas: set[str] = set()
 
@@ -732,7 +833,7 @@ def _setup_duckdb_with_tables(
 
             try:
                 logger.info(f"Loading table: {full_table_name}")
-                iceberg_table = catalog.get_table(full_table_name)
+                iceberg_table = catalog.get_table(full_table_name, use_cache=True)
 
                 schema = iceberg_table.schema()
                 column_names = {field.name for field in schema.fields}
@@ -795,18 +896,50 @@ def _setup_duckdb_with_tables(
                         selected_fields=selected_fields,
                     )
 
-                logger.debug(f"Scanning table {full_table_name} to Arrow...")
-                arrow_table = scan.to_arrow()
-                logger.info(f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows")
+                # Stream the scan (single-pass batch reader) when it is safe:
+                # exactly one non-fusion table, referenced exactly once. This
+                # keeps the full table from ever residing in the pod for
+                # aggregate queries over huge tables (C2-P2-T2 / ↔CAT-92). Any
+                # other shape (joins, self-references, fusion tables) falls back
+                # to full materialization, which DuckDB reads through the same
+                # zero-copy VIEW.
+                arrow_table = None
+                stream_this = (
+                    stream_candidate
+                    and full_table_name.lower() not in fusion_identifiers
+                    and _table_scan_count(sql, full_table_name) == 1
+                )
 
                 temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                con.register(temp_name, arrow_table)
+                if stream_this:
+                    batch_reader = scan.to_arrow_batch_reader()
+                    con.register(temp_name, batch_reader)
+                    logger.info(
+                        f"Streaming {full_table_name} into DuckDB "
+                        f"(Arrow batch reader — no full materialization)"
+                    )
+                else:
+                    logger.debug(f"Scanning table {full_table_name} to Arrow...")
+                    arrow_table = scan.to_arrow()
+                    logger.info(
+                        f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows"
+                    )
+                    con.register(temp_name, arrow_table)
+                # Expose the table as a zero-copy VIEW over the registered Arrow
+                # relation instead of a second full copy. The old
+                # `CREATE TABLE ... AS SELECT *` materialized the whole table a
+                # SECOND time inside DuckDB (C0-F1: Arrow copy + DuckDB copy both
+                # resident → OOM-killed the 6Gi pod on large tables). The temp
+                # relation stays registered for the connection's lifetime (the
+                # connection is per-query and closed in the finally path), so the
+                # view reads through to the single Arrow copy.
                 con.execute(
-                    f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
+                    f'CREATE VIEW "{db_name}"."{schema_name}"."{table_name}" '
                     f"AS SELECT * FROM {temp_name}"
                 )
-                con.execute(f"DROP VIEW {temp_name}")
-                logger.debug(f"Registered {full_table_name} with DuckDB")
+                logger.debug(
+                    f"Registered {full_table_name} with DuckDB (zero-copy view)"
+                )
 
                 # Merge hot tier data if this is a fusion table
                 if full_table_name.lower() in fusion_identifiers:
@@ -820,12 +953,15 @@ def _setup_duckdb_with_tables(
                             hot_arrow = _align_arrow_schema(hot_arrow, arrow_table.schema)
                             hot_temp = f"_hot_{db_name}_{schema_name}_{table_name}"
                             con.register(hot_temp, hot_arrow)
+                            # Replace the base view with a UNION-ALL view over both
+                            # registered Arrow relations — still zero-copy (no
+                            # CREATE TABLE materialization; C0-F1). Both temp
+                            # relations stay registered to back the view.
                             con.execute(
-                                f'CREATE OR REPLACE TABLE "{db_name}"."{schema_name}"."{table_name}" AS '
-                                f'SELECT * FROM "{db_name}"."{schema_name}"."{table_name}" '
+                                f'CREATE OR REPLACE VIEW "{db_name}"."{schema_name}"."{table_name}" AS '
+                                f'SELECT * FROM {temp_name} '
                                 f'UNION ALL SELECT * FROM "{hot_temp}"'
                             )
-                            con.execute(f'DROP VIEW IF EXISTS "{hot_temp}"')
                             logger.info(
                                 f"Fusion merge: {full_table_name} += {hot_arrow.num_rows} hot rows"
                             )
@@ -889,16 +1025,33 @@ def query_sql(
         return fast
 
     duckdb_config = get_duckdb_config()
-    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
 
-    try:
-        result = con.execute(expanded_sql).fetch_arrow_table()
-
-        # Apply max result rows limit if configured
-        if duckdb_config.max_result_rows > 0 and result.num_rows > duckdb_config.max_result_rows:
-            result = result.slice(0, duckdb_config.max_result_rows)
-
+    def _limit(result: pa.Table) -> pa.Table:
+        if (
+            duckdb_config.max_result_rows > 0
+            and result.num_rows > duckdb_config.max_result_rows
+        ):
+            return result.slice(0, duckdb_config.max_result_rows)
         return result
+
+    # Prefer the streaming path (bounded peak memory for aggregate scans over
+    # huge tables, C2-P2-T2). If a streamed single-pass batch reader ever gets
+    # scanned more than once by the plan the execution raises — fall back to a
+    # fresh full-materialization connection and retry once (fail-safe, correct).
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql, streaming=True)
+    try:
+        try:
+            return _limit(con.execute(expanded_sql).fetch_arrow_table())
+        except Exception as e:
+            logger.warning(
+                f"Streaming query execution failed ({e}); "
+                f"retrying with full materialization"
+            )
+            con.close()
+            con, expanded_sql = _setup_duckdb_with_tables(
+                catalog, sql, streaming=False
+            )
+            return _limit(con.execute(expanded_sql).fetch_arrow_table())
     finally:
         con.close()
 
@@ -1125,7 +1278,7 @@ def get_table_schema(
     Returns:
         Dictionary with schema information
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     schema = table.schema()
 
     fields = []
@@ -1158,7 +1311,7 @@ def list_snapshots(
     Returns:
         List of snapshot metadata dictionaries
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     snapshots = []
 
     for snapshot in table.snapshots():
@@ -1201,7 +1354,7 @@ def get_table_metadata(
     Returns:
         Dictionary with table metadata
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     metadata = table.metadata
 
     return {
@@ -1230,12 +1383,16 @@ def count_rows(
     Returns:
         Number of rows
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     scan_kwargs: dict[str, Any] = {}
     if row_filter is not None:
         scan_kwargs["row_filter"] = row_filter
     scan = table.scan(**scan_kwargs)
-    return scan.to_arrow().num_rows
+    # Count from Iceberg manifest row-counts instead of materializing the whole
+    # table into Arrow (C0-F1 OOM class). PyIceberg's DataScan.count() uses
+    # per-datafile record counts and only reads data where a residual filter
+    # can't be resolved from metadata — so an unfiltered count never scans data.
+    return scan.count()
 
 
 def get_column_statistics(
@@ -1254,7 +1411,7 @@ def get_column_statistics(
     Returns:
         Dictionary with column statistics
     """
-    table = catalog.get_table(table_identifier)
+    table = catalog.get_table(table_identifier, use_cache=True)
     arrow_table = table.scan().to_arrow()
 
     if columns:

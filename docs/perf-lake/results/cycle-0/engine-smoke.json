@@ -1,0 +1,120 @@
+{
+  "suite": "scripts/bench-lake/suites/smoke.json",
+  "warm": 2,
+  "results": [
+    {
+      "name": "point_filter",
+      "tags": [
+        "filter",
+        "point"
+      ],
+      "sql": "SELECT player_id, year_id, hr, rbi FROM mlb.lahman.batting WHERE year_id = 2001 LIMIT 10",
+      "engines": {
+        "duckdb": {
+          "row_count": 10,
+          "fingerprint": "7297c91c9ae52587",
+          "cold_server_ms": 315.39,
+          "cold_wall_ms": 382.6429843902588,
+          "warm_server_ms_p50": 225.66500000000002,
+          "warm_wall_ms_p50": 278.34510803222656,
+          "warm_runs": 2
+        },
+        "datafusion": {
+          "row_count": 10,
+          "fingerprint": "7297c91c9ae52587",
+          "cold_server_ms": 162.0,
+          "cold_wall_ms": 171.08917236328125,
+          "warm_server_ms_p50": 161.0,
+          "warm_wall_ms_p50": 175.88698863983154,
+          "warm_runs": 2
+        }
+      },
+      "parity_ok": true
+    },
+    {
+      "name": "grouped_agg_year",
+      "tags": [
+        "agg"
+      ],
+      "sql": "SELECT year_id, SUM(hr) AS hrs FROM mlb.lahman.batting GROUP BY year_id ORDER BY year_id DESC LIMIT 10",
+      "engines": {
+        "duckdb": {
+          "row_count": 10,
+          "fingerprint": "d88a0975c268b841",
+          "cold_server_ms": 195.87,
+          "cold_wall_ms": 372.4491596221924,
+          "warm_server_ms_p50": 219.875,
+          "warm_wall_ms_p50": 275.2695083618164,
+          "warm_runs": 2
+        },
+        "datafusion": {
+          "row_count": 10,
+          "fingerprint": "d88a0975c268b841",
+          "cold_server_ms": 122.0,
+          "cold_wall_ms": 140.98095893859863,
+          "warm_server_ms_p50": 109.0,
+          "warm_wall_ms_p50": 128.2724142074585,
+          "warm_runs": 2
+        }
+      },
+      "parity_ok": true
+    },
+    {
+      "name": "career_leaders",
+      "tags": [
+        "agg",
+        "sort"
+      ],
+      "sql": "SELECT player_id, SUM(hr) AS career_hr FROM mlb.lahman.batting GROUP BY player_id ORDER BY career_hr DESC LIMIT 10",
+      "engines": {
+        "duckdb": {
+          "row_count": 10,
+          "fingerprint": "bd0a238d43f0870a",
+          "cold_server_ms": 239.03,
+          "cold_wall_ms": 276.4902114868164,
+          "warm_server_ms_p50": 277.02,
+          "warm_wall_ms_p50": 309.9595308303833,
+          "warm_runs": 2
+        },
+        "datafusion": {
+          "row_count": 10,
+          "fingerprint": "bd0a238d43f0870a",
+          "cold_server_ms": 147.0,
+          "cold_wall_ms": 160.74609756469727,
+          "warm_server_ms_p50": 109.5,
+          "warm_wall_ms_p50": 126.78360939025879,
+          "warm_runs": 2
+        }
+      },
+      "parity_ok": true
+    },
+    {
+      "name": "full_count",
+      "tags": [
+        "scan"
+      ],
+      "sql": "SELECT count(*) AS n FROM mlb.lahman.batting",
+      "engines": {
+        "duckdb": {
+          "row_count": 1,
+          "fingerprint": "6b0b98c64bf6854c",
+          "cold_server_ms": 287.0,
+          "cold_wall_ms": 334.197998046875,
+          "warm_server_ms_p50": 411.785,
+          "warm_wall_ms_p50": 496.23942375183105,
+          "warm_runs": 2
+        },
+        "datafusion": {
+          "row_count": 1,
+          "fingerprint": "6b0b98c64bf6854c",
+          "cold_server_ms": 915.0,
+          "cold_wall_ms": 933.2983493804932,
+          "warm_server_ms_p50": 801.0,
+          "warm_wall_ms_p50": 816.3578510284424,
+          "warm_runs": 2
+        }
+      },
+      "parity_ok": true
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+[engine_suite] engines=['datafusion', 'duckdb'] warm=1
+[engine_suite] micro_scan_count             datafusion  ... cold=124150ms warm_p50=195951ms rows=1
+[engine_suite] micro_scan_count             duckdb      ... ERR HTTP 502: Bad Gateway
+  [health] recovered after 23 poll(s)
+[engine_suite] micro_scan_filter            datafusion  ... cold=33250ms warm_p50=32371ms rows=1
+[engine_suite] micro_scan_filter            duckdb      ... ERR HTTP 502: Bad Gateway
+  [health] recovered after 34 poll(s)
+[engine_suite] micro_groupby                datafusion  ... cold=35607ms warm_p50=40152ms rows=4
+[engine_suite] micro_groupby                duckdb      ... ERR HTTP 503: no available server
+
+  [health] recovered after 59 poll(s)
+[engine_suite] micro_join2                  datafusion  ... cold=62046ms warm_p50=69519ms rows=1
+[engine_suite] micro_join2                  duckdb      ... ERR HTTP 502: Bad Gateway
+  [health] NOT healthy after 180s
+[engine_suite] tpch_q1                      datafusion  ... cold=39230ms warm_p50=80763ms rows=4
+[engine_suite] tpch_q1                      duckdb      ... ERR HTTP 503: no available server
+
+  [health] recovered after 7 poll(s)
+[engine_suite] tpch_q3                      datafusion  ... cold=78311ms warm_p50=43807ms rows=10
+[engine_suite] tpch_q3                      duckdb      ... ERR HTTP 503: no available server
+
+  [health] NOT healthy after 180s
+[engine_suite] tpch_q5                      datafusion  ... ERR HTTP 503: no available server
+
+  [health] recovered after 30 poll(s)
+[engine_suite] tpch_q5                      duckdb      ... ERR HTTP 502: Bad Gateway
+  [health] NOT healthy after 180s
+[engine_suite] tpch_q6                      datafusion  ... ERR HTTP 500: {"error":"Query execution failed"}
+  [health] recovered after 46 poll(s)
+[engine_suite] tpch_q6                      duckdb      ... ERR HTTP 502: Bad Gateway
+  [health] NOT healthy after   [he[engine_suite] tpch_q10      [engine_suite] tpch_q10        ERR HTTP 500: {"error":"Quer ERR HTTP 500: {"erro  [health] recovered after 49 poll(s)
+[engine_suite] tpch_q10                     duckdb      ... ERR HTTP 502: Bad Gateway
+.. ERR HTTP 502: Bad Gateway
+  [health] NOT healthy after 180s
+
+[engine_suite] wrote docs/perf-lake/results/cycle-0/engine-tpch.json / .md

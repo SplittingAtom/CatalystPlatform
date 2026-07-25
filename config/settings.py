@@ -156,6 +156,21 @@ class AuthConfig:
     # API key configuration
     api_key_prefix: str = os.getenv("AUTH_API_KEY_PREFIX", "sk_live_")
 
+    # In-process TTL (seconds) for POSITIVE auth resolutions in the middleware:
+    # resolved JWT users and verified API keys. Caching these avoids re-running
+    # the per-request user-resolution DB queries (+ bcrypt for keys) that saturate
+    # the DB pool under load (C0-F4). The JWT signature/expiry is ALWAYS re-verified
+    # every request — only the DB lookup is cached — and negative results are never
+    # cached.
+    #
+    # SECURITY: the TTL is the sole, guaranteed bound on authz staleness. Within one
+    # TTL window a role/permission change, a user deactivation, or a key revocation
+    # is not yet seen (the cached identity is used). The cache is per pod/worker, so
+    # there is no global invalidation — do NOT rely on invalidate_auth_caches() for
+    # revocation. Therefore keep this SHORT. Set to 0 to disable auth caching.
+    resolved_cache_ttl: float = float(os.getenv("AUTH_RESOLVED_CACHE_TTL", "30.0"))
+    resolved_cache_max_entries: int = int(os.getenv("AUTH_RESOLVED_CACHE_MAX", "10000"))
+
     # Webhook secret for Supabase password change notifications
     # Set AUTH_WEBHOOK_SECRET to enable webhook signature verification
     webhook_secret: str = os.getenv("AUTH_WEBHOOK_SECRET", "")
@@ -278,6 +293,15 @@ class DuckDBConfig:
     # Temporary directory for DuckDB spill-to-disk
     temp_directory: str = os.getenv("DUCKDB_TEMP_DIR", "/tmp/duckdb")
 
+    # Stream large single-table scans through DuckDB via a PyIceberg Arrow
+    # batch reader instead of materializing the whole table into Arrow first
+    # (C2-P2-T2 / ↔CAT-92). Bounds peak memory for aggregate queries over huge
+    # tables (e.g. 60M-row lineitem) so the input scan never fully resides in
+    # the pod — DuckDB pulls RecordBatches lazily. Only engages for queries that
+    # reference exactly one non-fusion Iceberg table exactly once (single-pass
+    # safe). Set to "false" to force the legacy full-materialization path.
+    streaming_enabled: bool = os.getenv("DUCKDB_STREAMING", "true").lower() == "true"
+
 
 @dataclass
 class WorkerConfig:
@@ -303,6 +327,22 @@ class WorkerConfig:
     # Thread pool settings for async operations
     query_thread_pool_size: int = int(os.getenv("QUERY_THREAD_POOL_SIZE", "4"))
     catalog_thread_pool_size: int = int(os.getenv("CATALOG_THREAD_POOL_SIZE", "4"))
+
+    # In-process TTL (seconds) for slowly-changing query hot-path metadata
+    # (available views, fusion identifiers). Caching these avoids a fresh DB
+    # connection per query — the main relief for DB-pool saturation (C0-F4).
+    # Set to 0 to disable caching (always re-fetch).
+    query_metadata_cache_ttl: float = float(os.getenv("QUERY_METADATA_CACHE_TTL", "30.0"))
+
+    # In-process TTL (seconds) for loaded Iceberg table objects on READ paths
+    # (get_table(..., use_cache=True)). Loading a table does 2 DB queries + a
+    # pyiceberg load_table that reads metadata.json from S3/MinIO; under load these
+    # slow reads saturate the request threadpool and stall the whole pod (C0-F4).
+    # READ-ONLY: writers never use the cache (use_cache defaults False); writes
+    # invalidate. Bounded staleness (a new snapshot is seen within the TTL, or
+    # immediately on same-instance write). Set to 0 to disable. Keep SHORT.
+    catalog_table_cache_ttl: float = float(os.getenv("CATALOG_TABLE_CACHE_TTL", "30.0"))
+    catalog_table_cache_max: int = int(os.getenv("CATALOG_TABLE_CACHE_MAX", "2000"))
 
 
 @dataclass
@@ -980,6 +1020,20 @@ def get_infrastructure_mode(strict: bool = False) -> str:
     if env_value in INFRASTRUCTURE_MODES:
         return env_value
     return "disabled"
+
+
+def is_shield_fail_open() -> bool:
+    """Whether the query path should FAIL OPEN when the Shield policy engine is
+    unavailable (CAT-118).
+
+    Default is False = **fail closed**: if Shield errors/times out/is unreachable
+    while ``data_policies`` is enabled, the query is BLOCKED rather than returned
+    with masking and row filters silently dropped (a data leak). An operator who
+    explicitly prefers availability over masking guarantees can opt back into the
+    legacy fail-open behavior by setting ``SHIELD_FAIL_OPEN=true`` — an explicit,
+    logged, auditable escape hatch, never a silent default.
+    """
+    return os.getenv("SHIELD_FAIL_OPEN", "false").strip().lower() in ("1", "true", "yes")
 
 
 def is_auth_enabled() -> bool:

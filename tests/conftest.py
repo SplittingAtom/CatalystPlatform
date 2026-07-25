@@ -11,6 +11,24 @@ from fastapi.testclient import TestClient
 os.environ["CATALOG_DB_PATH"] = ":memory:"
 
 
+@pytest.fixture(autouse=True)
+def _reset_hot_path_caches():
+    """Reset hot-path metadata/auth caches between tests (T2/T3, C0-F4).
+
+    ``core.query`` memoizes available views and fusion identifiers, and
+    ``api.middleware.auth`` memoizes the auth-enabled flag, in module-level TTL
+    caches, so state would otherwise bleed across tests.
+    """
+    import core.query as _query
+    from api.middleware import auth as _auth
+
+    _query.invalidate_metadata_caches()
+    _auth.reset_auth_enabled_cache()
+    yield
+    _query.invalidate_metadata_caches()
+    _auth.reset_auth_enabled_cache()
+
+
 @pytest.fixture(scope="session")
 def temp_dir() -> Generator[str, None, None]:
     """Create a temporary directory for test files."""

@@ -87,6 +87,29 @@ class TestCommitTableSuccess:
         call_args = fake_table.catalog.commit_table.call_args
         assert call_args[0][0] is fake_table  # first positional arg is the table
 
+    def test_loads_base_table_without_read_cache(self, adapter):
+        """Regression (C1/CAT-107): the commit path is a WRITE path and must load
+        its base table FRESH — never from the short-TTL read cache — or it could
+        commit against stale point-in-time metadata (lost update / spurious
+        CommitFailedException). Guards the get_table(use_cache=False) invariant.
+        """
+        fake_table = _setup_adapter_for_commit(adapter)
+        request_body = {
+            "requirements": [],
+            "updates": [
+                {"action": "set-properties", "updates": {"k": "v"}}
+            ],
+        }
+
+        adapter.commit_table(["baseball", "mlb"], "batting", request_body)
+
+        # The FIRST get_table call is the commit base load — it must not read the
+        # short-TTL cache (a later read to build the response may cache freely,
+        # since _cache_invalidate() clears the read cache post-commit).
+        base_call = adapter.catalog.get_table.call_args_list[0]
+        assert base_call.args[0] == "baseball.mlb.batting"
+        assert base_call.kwargs.get("use_cache", False) is False
+
     def test_invalidates_catalog_cache(self, adapter):
         fake_table = _setup_adapter_for_commit(adapter)
         request_body = {

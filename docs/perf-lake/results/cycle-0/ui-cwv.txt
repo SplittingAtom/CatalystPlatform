@@ -1,0 +1,10 @@
+[ui_cwv] login              LCP cold=212 warm=192ms  CLS=0.001  TBT=0ms  JS=0KB
+[ui_cwv] home_dashboard     LCP cold=196 warm=196ms  CLS=0.001  TBT=0ms  JS=0KB
+[ui_cwv] admin_config       LCP cold=0 warm=1520ms  CLS=0  TBT=0ms  JS=252KB
+[ui_cwv] user_management    LCP cold=188 warm=148ms  CLS=0  TBT=0ms  JS=53KB
+[ui_cwv] compute            LCP cold=48 warm=196ms  CLS=0  TBT=0ms  JS=67KB
+[ui_cwv] gists              LCP cold=676 warm=172ms  CLS=0  TBT=0ms  JS=170KB
+[ui_cwv] settings           LCP cold=92 warm=68ms  CLS=0  TBT=0ms  JS=50KB
+[ui_cwv] query time-to-first-row ...
+[ui_cwv] {"note":"query editor (.cm-content) not found — skipped"}
+[ui_cwv] wrote docs/perf-lake/results/cycle-0/ui-cwv.json / .md (76s)

@@ -542,6 +542,13 @@ async def shutdown_event():
     except Exception as e:
         logger.warning(f"Error stopping compute reconciler: {e}")
 
+    # Stop the catalog-metrics background daemon (CAT-109).
+    try:
+        from core.catalog_metrics import stop_catalog_metrics_daemon
+        await stop_catalog_metrics_daemon()
+    except Exception as e:
+        logger.warning(f"Error stopping catalog metrics daemon: {e}")
+
     # Stop the storage-breakdown refresh task.
     try:
         from api.routes.health import stop_breakdown_refresh_task
