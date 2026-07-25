@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Clock, Database, GitCommit, HardDrive, Lock, LockOpen, Server, Trash2, Users } from "lucide-react";
+import { Clock, Database, GitCommit, HardDrive, Lock, LockOpen, Server, SquareTerminal, Trash2, Users } from "lucide-react";
 import { Tile, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
+import { InspectTerminalModal } from "@/components/inspect-terminal-modal";
 import {
   commitInstance, deleteVolume, getAllInstances, getLonghorn, getVolumes,
   pinVolume, purgeOrphanedVolumes,
@@ -28,6 +29,7 @@ export default function StoragePage() {
   const [lh, setLh] = useState<LonghornMetrics | null>(null);
   const [instances, setInstances] = useState<Instance[]>([]);
   const [busyNs, setBusyNs] = useState<string | null>(null);
+  const [inspecting, setInspecting] = useState<Volume | null>(null);
   const toast = useToast();
 
   const load = useCallback(() => {
@@ -177,6 +179,13 @@ export default function StoragePage() {
                   </span>
                 ) : null}
                 <div className="ml-auto flex items-center gap-1">
+                  {(v.orphaned || v.status === "stopped") && v.mine !== false && (
+                    <button onClick={() => setInspecting(v)}
+                      title="Inspect — open a terminal on this volume (git installed) to browse or recover files"
+                      className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-secondary">
+                      <SquareTerminal className="h-3.5 w-3.5" /> Inspect
+                    </button>
+                  )}
                   {!v.orphaned && v.mine !== false && RUNNING.has(v.status) && v.id && (
                     <button onClick={() => onCommit(v)} disabled={busyNs === v.namespace}
                       title="Commit & push project files to the repo"
@@ -204,6 +213,14 @@ export default function StoragePage() {
           </ul>
         )}
       </div>
+
+      {inspecting && (
+        <InspectTerminalModal
+          namespace={inspecting.namespace}
+          instance={inspecting.instance}
+          onClose={() => setInspecting(null)}
+        />
+      )}
     </SettingsShell>
   );
 }

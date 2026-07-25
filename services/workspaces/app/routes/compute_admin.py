@@ -84,6 +84,41 @@ async def longhorn(request: Request, user: CatalystUser = Depends(require_user))
     return await _proxy(request, "GET", "/volumes/longhorn")
 
 
+@router.get("/volumes/summary")
+async def volumes_summary(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "GET", "/volumes/summary")
+
+
+@router.post("/volumes/purge-orphaned")
+async def purge_orphaned(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "POST", "/volumes/purge-orphaned")
+
+
+@router.post("/volumes/{namespace}/pin")
+async def pin_volume(namespace: str, request: Request,
+                     user: CatalystUser = Depends(require_user)):
+    body = await request.json()
+    return await _proxy(request, "POST", f"/volumes/{namespace}/pin", json=body)
+
+
+@router.post("/volumes/{namespace}/inspect")
+async def start_inspect(namespace: str, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "POST", f"/volumes/{namespace}/inspect")
+
+
+@router.get("/volumes/{namespace}/inspect")
+async def inspect_status(namespace: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "GET", f"/volumes/{namespace}/inspect")
+
+
+@router.delete("/volumes/{namespace}/inspect", status_code=204)
+async def stop_inspect(namespace: str, request: Request,
+                       user: CatalystUser = Depends(require_user)):
+    await _proxy(request, "DELETE", f"/volumes/{namespace}/inspect")
+
+
 @router.get("/admin/reaper")
 async def get_reaper(request: Request, user: CatalystUser = Depends(require_user)):
     return await _proxy(request, "GET", "/admin/reaper")

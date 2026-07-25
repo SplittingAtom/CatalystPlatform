@@ -285,6 +285,15 @@ export const pinVolume = (namespace: string, locked: boolean) =>
   bff<{ locked: boolean }>(`/volumes/${encodeURIComponent(namespace)}/pin`,
     { method: "POST", body: JSON.stringify({ locked }) });
 
+// ── Volume Inspector: ephemeral container + terminal on a retained volume ──
+export interface InspectState { namespace: string; slug?: string; phase: string | null; ready?: boolean; }
+export const startInspect = (namespace: string) =>
+  bff<InspectState>(`/volumes/${encodeURIComponent(namespace)}/inspect`, { method: "POST" });
+export const inspectStatus = (namespace: string) =>
+  bff<InspectState>(`/volumes/${encodeURIComponent(namespace)}/inspect`);
+export const stopInspect = (namespace: string) =>
+  bff<void>(`/volumes/${encodeURIComponent(namespace)}/inspect`, { method: "DELETE" });
+
 export interface LonghornMetrics {
   available: boolean; capacity_gib?: number; available_gib?: number; used_gib?: number;
   scheduled_gib?: number; volume_count?: number; degraded_count?: number; node_count?: number;

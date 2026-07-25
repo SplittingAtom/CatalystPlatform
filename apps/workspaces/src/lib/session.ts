@@ -9,6 +9,12 @@
 
 export const BFF_BASE = "/bff";
 
+/** Same-origin WebSocket URL under the BFF (ws:// or wss:// per page scheme). */
+export function bffWsUrl(path: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${BFF_BASE}${path}`;
+}
+
 export function getSessionToken(): string | null {
   if (typeof document === "undefined") return null;
   const match = document.cookie.match(/(?:^|;\s*)catalyst_token=([^;]+)/);
