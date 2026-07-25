@@ -46,14 +46,35 @@ def http_json(method, url, token=None, body=None, timeout=30):
         return resp.status, (json.loads(raw) if raw else None)
 
 
-def login():
-    email = os.environ.get("CATALYST_EMAIL", "claude@splittingatom.com")
-    password = os.environ["CATALYST_PASSWORD"]
-    _, body = http_json(
-        "POST", f"{API_LOGIN_URL}/auth/login",
-        body={"email": email, "password": password},
-    )
-    return body["access_token"]
+class Token:
+    """Auth token that re-logins on 401 (JWTs expire mid-run: ~1h)."""
+
+    def __init__(self):
+        self.value = self._login()
+
+    @staticmethod
+    def _login():
+        email = os.environ.get("CATALYST_EMAIL", "claude@splittingatom.com")
+        password = os.environ["CATALYST_PASSWORD"]
+        _, body = http_json(
+            "POST", f"{API_LOGIN_URL}/auth/login",
+            body={"email": email, "password": password},
+        )
+        return body["access_token"]
+
+    def refresh(self):
+        self.value = self._login()
+
+
+def authed(method, url, token, body=None, timeout=30):
+    """http_json with one automatic re-login + retry on 401."""
+    try:
+        return http_json(method, url, token.value, body=body, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+        token.refresh()
+        return http_json(method, url, token.value, body=body, timeout=timeout)
 
 
 def kubectl(*args):
@@ -130,7 +151,7 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     t0 = time.monotonic()
     ws = None
     try:
-        _, ws = http_json(
+        _, ws = authed(
             "POST", f"{COMPUTE_URL}/runtimes", token,
             body={
                 "name": f"bench {runtime['slug']} #{attempt_idx}",
@@ -152,7 +173,7 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
         for _ in range(10):
             time.sleep(3)
             try:
-                _, listing = http_json("GET", f"{COMPUTE_URL}/runtimes", token)
+                _, listing = authed("GET", f"{COMPUTE_URL}/runtimes", token)
                 ws = next((w for w in listing if w["slug"] == slug), None)
                 if ws:
                     break
@@ -174,7 +195,7 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     while time.monotonic() - t0 < deadline_s:
         time.sleep(POLL_INTERVAL_S)
         try:
-            _, ws = http_json("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
+            _, ws = authed("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
         except Exception as exc:
             record.setdefault("poll_errors", []).append(str(exc)[:200])
             continue
@@ -229,14 +250,14 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     # the 48h orphan window), then purge the volume so the harness leaves
     # nothing behind, and wait for the namespace to go away.
     try:
-        http_json("DELETE", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
+        authed("DELETE", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
     except Exception as exc:
         record["teardown_error"] = str(exc)[:300]
     purged = False
     for _ in range(20):
         time.sleep(3)
         try:
-            http_json("DELETE", f"{COMPUTE_URL}/volumes/{namespace}", token)
+            authed("DELETE", f"{COMPUTE_URL}/volumes/{namespace}", token)
             purged = True
             break
         except urllib.error.HTTPError as exc:
@@ -268,7 +289,7 @@ def _wait_status(token, ws_id, wanted, deadline_s):
     while time.monotonic() - t0 < deadline_s:
         time.sleep(POLL_INTERVAL_S)
         try:
-            _, ws = http_json("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
+            _, ws = authed("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
         except Exception:
             continue
         status = ws.get("status")
@@ -281,7 +302,7 @@ def run_lifecycle_leg(token, ws_id, record, deadline_s):
     """stop -> stopped -> start -> ready again. Mutates record in place and
     returns (outcome, elapsed_of_resume)."""
     try:
-        http_json("POST", f"{COMPUTE_URL}/runtimes/{ws_id}/stop", token)
+        authed("POST", f"{COMPUTE_URL}/runtimes/{ws_id}/stop", token)
     except Exception as exc:
         record["lifecycle_error"] = f"stop: {str(exc)[:200]}"
         return "lifecycle-failed", 0
@@ -291,7 +312,7 @@ def run_lifecycle_leg(token, ws_id, record, deadline_s):
         record["lifecycle_error"] = f"never stopped (last={status})"
         return "lifecycle-failed", t_stop
     try:
-        http_json("POST", f"{COMPUTE_URL}/runtimes/{ws_id}/start", token)
+        authed("POST", f"{COMPUTE_URL}/runtimes/{ws_id}/start", token)
     except Exception as exc:
         record["lifecycle_error"] = f"start: {str(exc)[:200]}"
         return "lifecycle-failed", 0
@@ -383,9 +404,9 @@ def main():
     MODE = args.mode
 
     os.makedirs(args.out, exist_ok=True)
-    token = login()
+    token = Token()
     try:
-        _, catalog = http_json("GET", f"{COMPUTE_URL}/compute/runtimes", token)
+        _, catalog = authed("GET", f"{COMPUTE_URL}/compute/runtimes", token)
     except urllib.error.HTTPError:
         # catalog route is admin-gated; fall back to reading the rows directly
         raw = kubectl(
