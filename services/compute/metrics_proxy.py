@@ -437,9 +437,24 @@ async def project_runtime_stream(request: Request, ids: str,
         raise HTTPException(status_code=400, detail="ids must be runtime UUIDs")
 
     def _scope() -> list[tuple[str, str]]:
-        """(runtime_id, namespace) for each id, after the same authz check as
-        the per-Runtime stream. A 403 on any id fails the whole request."""
-        return [(str(rid), _runtime_or_403(rid, user).namespace) for rid in runtime_ids]
+        """(runtime_id, namespace) for the ids the caller may view.
+
+        Each id goes through the same check as the per-Runtime stream. Ids the
+        caller cannot see are DROPPED rather than failing the request: a shared
+        project legitimately lists a teammate's Workloads, and the per-Runtime
+        stream would equally serve nothing for those. If the caller can see
+        none of them they are not a member at all — that is the 403 case.
+        """
+        out: list[tuple[str, str]] = []
+        for rid in runtime_ids:
+            try:
+                out.append((str(rid), _runtime_or_403(rid, user).namespace))
+            except HTTPException:
+                continue
+        if not out:
+            raise HTTPException(
+                status_code=403, detail="not a member of these runtimes' workspace")
+        return out
 
     scoped = await run_in_threadpool(_scope)
     namespaces = [ns for _rid, ns in scoped]
