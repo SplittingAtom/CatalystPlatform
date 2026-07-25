@@ -332,6 +332,7 @@ for d in /proc/[0-9]*; do
   kill -%(sig)s "$pid" 2>/dev/null && n=$((n+1))
 done
 echo SIGNALLED:$n
+echo PID1:$(sed -e 's/^.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f1)
 """
 
 
@@ -343,6 +344,19 @@ def _signalled(out: str) -> int:
             except ValueError:
                 return 0
     return 0
+
+
+def _pid1_frozen(out: str) -> bool:
+    """Whether pid 1 ended up stopped ('T').
+
+    A PID namespace's init ignores SIGSTOP sent from inside the namespace, so
+    an image whose server IS pid 1 keeps serving through a pause. That is a
+    PARTIAL pause and the product must say so rather than imply a full freeze.
+    """
+    for line in (out or "").splitlines():
+        if line.startswith("PID1:"):
+            return line.split(":", 1)[1].strip() == "T"
+    return False
 
 
 async def _pause_guard(runtime_id: UUID, user: CurrentUser):
@@ -407,13 +421,20 @@ async def pause_runtime(runtime_id: UUID,
             detail="This Container runs its server as PID 1, which cannot be "
                    "frozen from inside the container. Hibernate it instead.")
 
-    repo.update_workspace_status(
-        runtime_id, WorkspaceStatus.PAUSED,
-        status_message=f"Paused by user ({frozen} processes frozen); memory held")
+    full = _pid1_frozen(out)
+    note = (f"Paused by user ({frozen} processes frozen); memory held"
+            if full else
+            f"Partially paused ({frozen} processes frozen); this Container's "
+            "server runs as PID 1 and keeps running")
+    repo.update_workspace_status(runtime_id, WorkspaceStatus.PAUSED, status_message=note)
     repo.mark_workspace_paused(runtime_id)
-    _publish_pause_event("paused", ws, user, {"processes": frozen})
-    logger.info("paused runtime %s (%d processes)", ws.slug, frozen)
-    return {"paused": True, "processes": frozen, "memory_held_mb": int(ws.memory_mb)}
+    _publish_pause_event("paused", ws, user, {"processes": frozen, "full": full})
+    logger.info("paused runtime %s (%d processes, pid1_frozen=%s)", ws.slug, frozen, full)
+    return {
+        "paused": True, "processes": frozen, "memory_held_mb": int(ws.memory_mb),
+        # False = the server itself is still running; only its children froze.
+        "full": full,
+    }
 
 
 @router.post("/{runtime_id}/unpause")

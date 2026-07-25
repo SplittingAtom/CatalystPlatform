@@ -61,7 +61,14 @@ async def pause(runtime_id: str, request: Request,
                 user: CatalystUser = Depends(require_user)):
     resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/pause")
     if resp.status_code != 200:
-        raise HTTPException(status_code=resp.status_code, detail="pause failed")
+        # Pause refusals carry the reason (wrong type, PID-1 server, flag off);
+        # a generic "pause failed" would throw that away.
+        detail = "pause failed"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
 
 
@@ -70,7 +77,14 @@ async def unpause(runtime_id: str, request: Request,
                   user: CatalystUser = Depends(require_user)):
     resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/unpause")
     if resp.status_code != 200:
-        raise HTTPException(status_code=resp.status_code, detail="unpause failed")
+        # Pause refusals carry the reason (wrong type, PID-1 server, flag off);
+        # a generic "unpause failed" would throw that away.
+        detail = "unpause failed"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
 
 

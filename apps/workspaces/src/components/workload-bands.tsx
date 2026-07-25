@@ -233,6 +233,8 @@ function ErrorBand({ workload, onLogs }: { workload: Workload; onLogs: () => voi
 function PausedBand({ workload, pauseMaxMinutes }:
   { workload: Workload; pauseMaxMinutes: number }) {
   const heldGib = workload.memoryMb ? Math.round(workload.memoryMb / 1024) : null;
+  // The server records a partial freeze in status_message when pid 1 survived.
+  const partial = (workload.statusMessage ?? "").startsWith("Partially paused");
   const pausedFor = workload.pausedAt ? ageFrom(workload.pausedAt) : null;
   const remaining = (() => {
     if (!pauseMaxMinutes || !workload.pausedAt) return null;
@@ -247,6 +249,11 @@ function PausedBand({ workload, pauseMaxMinutes }:
         Paused{pausedFor ? ` ${pausedFor} ago` : ""}
         {heldGib != null ? ` · ${heldGib} GiB held in memory` : ""} · resumes instantly
       </p>
+      {partial && (
+        <p className="text-status-warning">
+          Partial: this Container&apos;s server runs as PID 1 and keeps running.
+        </p>
+      )}
       {remaining != null && (
         <p>
           {remaining > 0
