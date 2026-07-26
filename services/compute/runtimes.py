@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 # Canonical surface.
 router = APIRouter(prefix="/runtimes", tags=["runtimes"])
 
+# Cap on how many transitional rows one list request will reconcile against
+# k8s — enough for any realistic "spinning up" set without letting a large
+# fleet turn the grid poll into a k8s fan-out.
+_LIST_REFRESH_MAX_ROWS = 5
+
 
 def _deprecation(response: Response) -> None:
     """Stamp the one-release deprecation notice on legacy-alias responses."""
@@ -63,6 +68,32 @@ async def _list_runtimes(all: bool, user: CurrentUser):
         is_super_admin=all or getattr(user, "is_super_admin", False),
         include_terminated=False,
     )
+
+    # The portal grid polls THIS endpoint every 5s while a Runtime spins up.
+    # Without a refresh here, a transition only lands on the 60s reconciler
+    # tick, so users watch "provisioning" for up to a minute after the pod is
+    # ready. Opportunistically reconcile the (few) transitional rows, bounded
+    # and fail-soft so a k8s hiccup can never break listing.
+    transitional = [
+        w for w in workspaces
+        if str(getattr(w.status, "value", w.status)) in (
+            "pending", "provisioning", "starting", "stopping",
+        )
+    ][:_LIST_REFRESH_MAX_ROWS]
+    if transitional:
+        import asyncio
+
+        provisioner = ws_routes.get_provisioner()
+        refreshed = await asyncio.gather(
+            *(provisioner.refresh_workspace_runtime_status(w.id)
+              for w in transitional),
+            return_exceptions=True,
+        )
+        fresh_by_id = {
+            r.id: r for r in refreshed if not isinstance(r, BaseException)
+        }
+        workspaces = [fresh_by_id.get(w.id, w) for w in workspaces]
+
     return [
         {
             "id": str(w.id), "slug": w.slug, "name": w.name, "status": w.status,

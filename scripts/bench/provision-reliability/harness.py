@@ -195,7 +195,7 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     while time.monotonic() - t0 < deadline_s:
         time.sleep(POLL_INTERVAL_S)
         try:
-            _, ws = authed("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
+            ws = poll_status(token, ws_id)
         except Exception as exc:
             record.setdefault("poll_errors", []).append(str(exc)[:200])
             continue
@@ -281,6 +281,20 @@ def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
 
 
 MODE = "create"
+STATUS_SOURCE = "detail"
+
+
+def poll_status(token, ws_id):
+    """One status read via the configured source. The list endpoint mirrors
+    the UI grid's 5s poll (no opportunistic reconcile server-side today)."""
+    if STATUS_SOURCE == "list":
+        _, listing = authed("GET", f"{COMPUTE_URL}/runtimes", token)
+        ws = next((w for w in listing if w["id"] == ws_id), None)
+        if ws is None:
+            raise LookupError("runtime missing from list")
+        return ws
+    _, ws = authed("GET", f"{COMPUTE_URL}/runtimes/{ws_id}", token)
+    return ws
 
 
 def _wait_status(token, ws_id, wanted, deadline_s):
@@ -397,11 +411,17 @@ def main():
     ap.add_argument("--mode", choices=["create", "lifecycle"], default="create",
                     help="lifecycle adds stop->start->ready after each "
                          "successful create (resume-path reliability)")
+    ap.add_argument("--status-source", choices=["detail", "list"],
+                    default="detail",
+                    help="poll the detail endpoint (reconciles, platform-"
+                         "truth) or the list endpoint (what the UI grid "
+                         "polls — measures user-PERCEIVED time-to-ready)")
     ap.add_argument("--out", default="/tmp/bench-results")
     args = ap.parse_args()
 
-    global MODE
+    global MODE, STATUS_SOURCE
     MODE = args.mode
+    STATUS_SOURCE = args.status_source
 
     os.makedirs(args.out, exist_ok=True)
     token = Token()

@@ -1696,6 +1696,18 @@ class WorkspaceProvisioner:
                 ready_at_now=True,
             )
             self._repo.set_provision_phase(workspace_id, None)
+            # Readiness was the one lifecycle transition with no event —
+            # SSE consumers (Event Hub console, portal live views) could see
+            # created/hibernated/deleted but never "it's up". Fail-safe.
+            try:
+                from core import event_publishers
+                event_publishers.publish_runtime_event(
+                    "ready", workspace.slug, workspace.id,
+                    runtime_type=getattr(workspace, "type", "development"),
+                )
+            except Exception:
+                logger.debug("ready event publish failed for %s",
+                             workspace.slug, exc_info=True)
             # Record provisioning time: pod-ready minus create. Use the
             # workspace's created_at since last_started_at is only set on
             # explicit restarts.
