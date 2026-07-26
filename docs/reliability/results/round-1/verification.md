@@ -24,3 +24,13 @@ each resume rebuilds the Deployment, so the fleet converges organically.)
 
 Create pass N=20×5 + lifecycle N=10×5 chained; results land in this
 directory as `create-*.jsonl` / `lifecycle-*.jsonl` when complete.
+
+## Crashloop fault injection (first boot)
+
+Runtime `fault-crashloop-0` (image whose entrypoint exits immediately —
+python3 REPL with no tty):
+
+| | status | status_message |
+|---|---|---|
+| Old code (per path map) | `provisioning` forever | "Workload created; pulling image" |
+| New code, ~3 restarts (~3 min) | `error` | "Workspace container crashed: Completed (exit 0) after 3 restarts" |
