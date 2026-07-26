@@ -16,6 +16,7 @@ Design choices:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -38,6 +39,10 @@ EXEC_RESIZE_CHANNEL = 4
 
 from core.compute import names
 from core.compute.config import ComputeSettings, get_compute_settings
+
+# How long ensure_namespace waits for a same-name Terminating namespace to
+# finish deleting before giving up with a clear error.
+_TERMINATING_WAIT_SECONDS = 20.0
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +228,13 @@ class K8sClient:
     # ------------------------------------------------------------------
 
     async def ensure_namespace(self, namespace: str, labels: dict[str, str] | None = None) -> None:
-        """Create a namespace if it doesn't exist."""
+        """Create a namespace if it doesn't exist.
+
+        A same-name namespace in ``Terminating`` (delete → recreate race, or
+        the orphan reaper) is NOT usable: every object create inside it fails
+        with a NamespaceTerminating 403. Wait briefly for the deletion to
+        finish, then create fresh; raise a clear error if it doesn't clear.
+        """
         if self._settings.dry_run:
             logger.info("[dry-run] ensure_namespace(%s)", namespace)
             return
@@ -233,9 +244,31 @@ class K8sClient:
         )
         try:
             await self._core().create_namespace(body=body)
+            return
         except ApiException as e:
             if e.status != 409:  # already exists
                 raise
+        try:
+            existing = await self._core().read_namespace(name=namespace)
+            phase = getattr(getattr(existing, "status", None), "phase", "")
+        except ApiException:
+            phase = ""
+        if phase != "Terminating":
+            return  # exists and usable
+        deadline = asyncio.get_event_loop().time() + _TERMINATING_WAIT_SECONDS
+        while asyncio.get_event_loop().time() < deadline:
+            await asyncio.sleep(1)
+            try:
+                await self._core().read_namespace(name=namespace)
+            except ApiException as e:
+                if e.status == 404:  # deletion finished — create fresh
+                    await self._core().create_namespace(body=body)
+                    return
+                raise
+        raise RuntimeError(
+            f"namespace {namespace} is still terminating from a previous "
+            "instance — wait a moment and retry"
+        )
 
     async def apply_resource_quota(
         self, namespace: str, *, cpu: str, memory: str, pods: int,

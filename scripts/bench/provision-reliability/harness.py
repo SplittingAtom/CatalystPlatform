@@ -143,7 +143,8 @@ def classify_failure(diag, status, status_message):
 
 def run_attempt(token, runtime, attempt_idx, deadline_s, out_dir):
     rt_id = runtime["id"]
-    slug = f"bench-{runtime['slug'][:12]}-{attempt_idx}-{int(time.time()) % 100000}"
+    slug = (f"bench-{runtime['slug'][:12]}-{attempt_idx}-"
+            f"{os.urandom(3).hex()}")
     record = {
         "runtime": runtime["slug"], "attempt": attempt_idx, "slug": slug,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
