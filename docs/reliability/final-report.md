@@ -1,9 +1,10 @@
 # Foundry Runtime Provisioning Reliability — Final Report
 
 Effort window: 2026-07-25 → 2026-07-26 · Branch: `fix/runtime-provisioning`
-(base `00f0070`) · Hadron WS tickets: 5 filed, 5 completed with evidence+cost.
-Deployed artifacts: api image digest `c702b54d…` (api/scheduler-worker/compute),
-runtime images `workspace-claude-code@21274a5a…`, `workspace-opencode@89fb0ec9…`.
+(base `00f0070`) · Hadron WS tickets: 8 filed, 8 completed with evidence+cost
+(rounds 1–4). Deployed artifacts: api image digest `74ebbfed…` (final; via
+`c702b54d…`, `75429cdf…`) on api/scheduler-worker/compute, runtime images
+`workspace-claude-code@21274a5a…`, `workspace-opencode@89fb0ec9…`.
 
 ## Headline
 
@@ -40,22 +41,26 @@ the fault paths, which the harness's fault injections measure:
 | FailedMount / FailedAttachVolume / Unschedulable / CreateContainerConfigError | invisible | surfaced into `status_message` (events gated by pod-phase + 10-min recency) |
 | Transient Deployment-read miss during provisioning | flipped to `stopped` = permanent wedge | left alone until the deadline governs |
 | Healthy resume with stale start timestamp | (new-risk found in review) would flap to `error` → 48h reaper purge | `STARTING` stamps `last_started_at`; READY clears stale messages |
+| **Orphan-cleanup TOCTOU** (Round 4) | reconciler reaped namespaces mid-create → opaque 500 (2/350 creates observed) | age grace (15 min) + per-candidate DB re-check; terminating-namespace creates wait-or-clear-error. Post-fix create pass 100/100, zero create-rejected |
+| **Perceived readiness lag** (Round 3) | UI grid showed `provisioning` up to 60s after actual ready (list endpoint never reconciled) | list refreshes transitional rows; perceived ttr p50 36–46s → ~20s; `compute.runtime.ready` now published for SSE |
 
 ## Failure-taxonomy shrink
 
-Round-0 stall-point list: 22 silent stall points (path-map.md). Fixed: #2, #3,
-#4, #5(partial: surfaced), #6, #7, #22 + the RollingUpdate wedge + 3
-construction defects. Remaining (documented, ticket-worthy but outside the
-exit bar): UI grid 60s perceived lag (#15: list endpoint doesn't reconcile),
-no `ready` event (#20), reconciler serial sweep at scale (#17), fail-soft
-key-mint silence (#10/#11), `pending` orphan sweep (#1), batch-agent
-`ready`-at-submission (#21).
+Round-0 stall-point list: 22 silent stall points (path-map.md). Fixed across
+rounds 1–4: #2, #3, #4, #5(partial: surfaced), #6, #7, #15 (list refresh),
+#20 (`ready` event), #22, the RollingUpdate wedge, the orphan-cleanup TOCTOU
+(a 23rd stall point the harness itself uncovered), and 3 construction
+defects. Remaining (documented, outside the exit bar): reconciler serial
+sweep at scale (#17), fail-soft key-mint silence (#10/#11), `pending` orphan
+sweep (#1), batch-agent `ready`-at-submission (#21).
 
 ## Changes kept vs reverted
 
-Kept: everything (commits `efb1787…7f509e8`, 11 commits). Reverted: nothing —
-no change regressed any frozen-harness metric, lifecycle behavior, or unit
-test (suite 2029 → 2042 green, 13 tests added).
+Kept: everything (commits `efb1787…` onward on the branch). Reverted:
+nothing — no change regressed any frozen-harness metric, lifecycle behavior,
+or unit test (suite 2029 → 2049 green, 20 tests added). 600 harness attempts
+recorded across rounds 0–4; the only 2 non-ready outcomes (rounds 0–3) were
+the TOCTOU strikes that became Round 4's fix.
 
 ## Environmental / residual notes
 
@@ -77,7 +82,8 @@ test (suite 2029 → 2042 green, 13 tests added).
 - Raw data: `docs/reliability/results/round-{0,1,2}/` (300 attempt records,
   fault injections, live specimens).
 - Docs: `baseline.md` (path map + scorecard + frozen contract), `path-map.md`
-  (22 stall points), `round-1.md`, `round-2.md`,
+  (22 stall points), `round-1.md` … `round-4.md`,
   `docs/operations/runtime-provisioning-runbook.md`.
-- Hadron WS: 1f047daf, c580a1ab, f14c7956, 24b0277f, 260faff4 — all completed
-  with commit SHAs, verification, and numeric cost.
+- Hadron WS: 1f047daf, c580a1ab, f14c7956, 24b0277f, 260faff4, a57c4a44,
+  e943a2ab, ddd24fe3 — all completed with commit SHAs, verification, and
+  numeric cost.
