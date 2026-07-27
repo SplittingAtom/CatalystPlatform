@@ -67,6 +67,10 @@ the TOCTOU strikes that became Round 4's fix.
 - Stale Longhorn globalmount ("already mounted or mount point busy") is a
   node-level condition; it is now *visible* (FailedMount surfaced + deadline
   errors it) but not *prevented* here. Runbook covers remediation.
+- Cross-node resume pays Longhorn detach/reattach lag (~45s; measured and
+  attributed on opencode-web in rounds 3–4: `Multi-Attach` until the old
+  node releases, then serving in ~3s). Placement-dependent, within budget,
+  pre-existing; same-node resumes stay 5–15s.
 - Live runtime `6249780e4e` (n8n) still carries a pre-fix wedged RollingUpdate
   surge pod (old pod serving fine). Its next stop/start rebuilds the
   Deployment with Recreate; not force-bounced since the workload is in use.
