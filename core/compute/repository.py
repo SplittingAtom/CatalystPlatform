@@ -248,6 +248,7 @@ class ComputeRepository(BaseRepository):
         status: WorkspaceStatus,
         *,
         status_message: Optional[str] = None,
+        clear_status_message: bool = False,
         ingress_host: Optional[str] = None,
         ssh_nodeport: Optional[int] = None,
         ready_at_now: bool = False,
@@ -259,9 +260,13 @@ class ComputeRepository(BaseRepository):
         sets = ["status = %s"]
         params: list[Any] = [status.value]
 
-        # Mutate status_message only when caller provided one (None + "clear" are
-        # distinct). Use a sentinel via kwarg pattern.
-        if status_message is not None:
+        # Mutate status_message only when caller provided one; ``None`` means
+        # "leave unchanged". ``clear_status_message`` wipes it (used on the
+        # READY transition so a stale stall/error message doesn't stick to a
+        # healthy runtime).
+        if clear_status_message:
+            sets.append("status_message = NULL")
+        elif status_message is not None:
             sets.append("status_message = %s")
             params.append(status_message)
 

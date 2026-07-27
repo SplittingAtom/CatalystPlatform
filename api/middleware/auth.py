@@ -361,6 +361,21 @@ class AuthMiddleware(BaseHTTPMiddleware):
             time_fn=clock,
         )
 
+    @property
+    def _positive_cache_enabled(self) -> bool:
+        """Whether ANY resolved principal may be served from cache.
+
+        ``AUTH_USER_CACHE_TTL=0`` is the documented kill switch, and an
+        operator reaches for it precisely when a deactivation or permission
+        change has to take effect NOW. It has to cover the resolved-auth cache
+        (T3/C0-F4) as well as the older per-supabase-id cache — otherwise the
+        switch reads as off while resolutions keep coming from memory.
+
+        Read through a property, not captured at construction, so tests and
+        runtime reconfiguration both see the current value.
+        """
+        return self._user_cache_ttl > 0
+
     @staticmethod
     def _auth_cache_key(kind: str, secret: str) -> str:
         """Derive a cache key from a secret without holding the raw secret.
@@ -523,9 +538,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # key stops working within the TTL — that (short) window is the only bound;
         # see invalidate_auth_caches() for why per-process invalidation is not relied on.
         cache_key = self._auth_cache_key("apikey", api_key)
-        cached = self._resolved_auth_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        if self._positive_cache_enabled:
+            cached = self._resolved_auth_cache.get(cache_key)
+            if cached is not None:
+                return cached
 
         # Check if this is a personal key (pk_live_)
         if is_personal_key(api_key):
@@ -541,7 +557,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             except Exception as e:
                 logger.error(f"Error validating personal API key: {e}")
                 return None
-            if user is not None:  # never cache a failed verification
+            if user is not None and self._positive_cache_enabled:  # never a failure
                 self._resolved_auth_cache.set(cache_key, user)
             return user
 
@@ -558,7 +574,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         except Exception as e:
             logger.error(f"Error validating API key: {e}")
             return None
-        if user is not None:  # never cache a failed verification
+        if user is not None and self._positive_cache_enabled:  # never a failure
             self._resolved_auth_cache.set(cache_key, user)
         return user
 
@@ -586,9 +602,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # from cache (positive results only) to skip the per-request user-resolution
         # DB queries. Keyed by the token, so distinct tokens never collide.
         cache_key = self._auth_cache_key("jwt", token)
-        cached_user = self._resolved_auth_cache.get(cache_key)
-        if cached_user is not None:
-            return cached_user
+        if self._positive_cache_enabled:
+            cached_user = self._resolved_auth_cache.get(cache_key)
+            if cached_user is not None:
+                return cached_user
 
         # Extract user ID
         sub = payload.get("sub")
@@ -605,7 +622,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Resolved-user cache: on a hit within TTL, skip the DB user lookup
         # entirely (the JWT above is already validated). Big win under load /
         # SSE polling where the same user hammers many requests.
-        if self._user_cache_ttl > 0:
+        if self._positive_cache_enabled:
             cached = self._user_cache.get(supabase_id)
             if cached is not None and (time.time() - cached[0]) < self._user_cache_ttl:
                 return cached[1]  # cached CurrentUser (active at cache time)
@@ -663,9 +680,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 effective_permissions=user.effective_permissions,
                 is_service_account=False,
             )
-            if self._user_cache_ttl > 0:
+            if self._positive_cache_enabled:
                 self._user_cache[supabase_id] = (time.time(), current_user)
-            self._resolved_auth_cache.set(cache_key, current_user)
+                self._resolved_auth_cache.set(cache_key, current_user)
             return current_user
 
         except Exception as e:

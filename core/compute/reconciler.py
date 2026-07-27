@@ -54,6 +54,12 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_SECONDS = 60
 
+# A workspace namespace younger than this with no DB row is a create in
+# flight (TOCTOU vs. the orphan-cleanup DB snapshot), never an orphan.
+_ORPHAN_NS_GRACE_SECONDS = int(
+    os.environ.get("COMPUTE_ORPHAN_NS_GRACE_SECONDS", "900")
+)
+
 
 def _interval_from_env() -> int:
     raw = os.environ.get("COMPUTE_RECONCILE_INTERVAL_SECONDS", "")
@@ -397,6 +403,7 @@ async def _cleanup_orphan_namespaces(
         return 0
 
     deleted = 0
+    now = datetime.now(timezone.utc)
     for ns in ns_list.items:
         labels = ns.metadata.labels or {}
         slug = labels.get("catalyst.io/workspace-slug")
@@ -407,16 +414,43 @@ async def _cleanup_orphan_namespaces(
         # 'terminated' rows now RETAIN their volume for the retention window and
         # are hard-deleted by the orphaned-volume reaper above — deleting their
         # namespace here would destroy the retained volume prematurely.
-        if status is None:
-            logger.info(
-                "reconcile: deleting orphan namespace %s (slug=%s, db_status=%s)",
-                ns.metadata.name, slug, status,
-            )
-            try:
-                await k8s.delete_namespace(ns.metadata.name)
-                deleted += 1
-            except Exception as e:
-                logger.warning("delete orphan %s failed: %s", ns.metadata.name, e)
+        if status is not None:
+            continue
+        # TOCTOU guard: the DB snapshot above races in-flight creates (row
+        # INSERT → namespace create happens between our query and the
+        # namespace LIST). A namespace younger than the grace window is a
+        # create in progress, not an orphan — reaping it kills provisioning
+        # mid-flight (observed live: NamespaceTerminating 403s inside
+        # create_workspace).
+        created = getattr(ns.metadata, "creation_timestamp", None)
+        if created is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if (now - created).total_seconds() < _ORPHAN_NS_GRACE_SECONDS:
+                continue
+        # Second guard: re-check the row right before deleting, so a row
+        # committed after the bulk snapshot rescues its namespace.
+        try:
+            with repository._get_cursor() as cursor:  # noqa: SLF001
+                cursor.execute(
+                    "SELECT slug FROM compute_workspaces WHERE slug = %s",
+                    (slug,),
+                )
+                if cursor.fetchone() is not None:
+                    continue
+        except Exception as e:
+            logger.debug("orphan recheck(%s) failed, skipping delete: %s",
+                         slug, e)
+            continue
+        logger.info(
+            "reconcile: deleting orphan namespace %s (slug=%s, db_status=%s)",
+            ns.metadata.name, slug, status,
+        )
+        try:
+            await k8s.delete_namespace(ns.metadata.name)
+            deleted += 1
+        except Exception as e:
+            logger.warning("delete orphan %s failed: %s", ns.metadata.name, e)
     return deleted
 
 

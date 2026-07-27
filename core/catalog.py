@@ -121,6 +121,25 @@ def arrow_type_to_iceberg(arrow_type: pa.DataType) -> str:
     return "string"
 
 
+# Shared across every Catalog instance in the process (see __init__ for why).
+# Built lazily so worker config is read at first use, not at import time.
+_shared_table_cache: Optional[KeyedTTLCache] = None
+_shared_table_cache_lock = threading.Lock()
+
+
+def _get_shared_table_cache() -> KeyedTTLCache:
+    global _shared_table_cache
+    if _shared_table_cache is None:
+        with _shared_table_cache_lock:
+            if _shared_table_cache is None:
+                _wc = get_worker_config()
+                _shared_table_cache = KeyedTTLCache(
+                    ttl_seconds=_wc.catalog_table_cache_ttl,
+                    max_entries=_wc.catalog_table_cache_max,
+                )
+    return _shared_table_cache
+
+
 class Catalog:
     """Manages the Iceberg catalog and table operations with multi-bucket support."""
 
@@ -145,11 +164,15 @@ class Catalog:
         # skips the DB lookups + the pyiceberg load_table S3 metadata.json read that
         # otherwise saturates the request threadpool under load. Writers never use it
         # (use_cache defaults False); writes call invalidate_table_cache().
-        _wc = get_worker_config()
-        self._table_cache: KeyedTTLCache = KeyedTTLCache(
-            ttl_seconds=_wc.catalog_table_cache_ttl,
-            max_entries=_wc.catalog_table_cache_max,
-        )
+        #
+        # PROCESS-WIDE, not per instance. The app builds roughly a dozen
+        # independent Catalog objects — one per route module, plus the Iceberg
+        # REST adapter — so a per-instance cache means the instance that writes
+        # is never the instance that cached the stale copy: the UI adds a column
+        # through tables.py while a Trino client reads through the REST
+        # adapter's own Catalog and keeps seeing the old schema. Sharing the
+        # cache is what makes invalidate_table_cache() actually reach the reader.
+        self._table_cache: KeyedTTLCache = _get_shared_table_cache()
 
     def _get_auditor(self):
         """Lazy-load the catalog auditor."""
@@ -220,9 +243,12 @@ class Catalog:
                 for k in keys_to_remove:
                     del self._listing_cache[k]
         # Any catalog mutation (create/drop/rename/commit) may change table
-        # metadata, so drop the READ-ONLY loaded-table cache too. Clearing all is
-        # cheap and correct; entries repopulate lazily within the TTL.
-        self._table_cache.clear()
+        # metadata, so drop the loaded-table cache AND the REST response cache
+        # too. Clearing all is cheap and correct; entries repopulate lazily.
+        # Routed through invalidate_table_cache so both layers stay in step —
+        # this is the path a native drop_table takes, and it is what stopped a
+        # dropped table still answering 200 over REST for the TTL.
+        self.invalidate_table_cache()
 
     def _audit_log(
         self,
@@ -821,17 +847,37 @@ class Catalog:
         return self.catalog.load_table(table_identifier)
 
     def invalidate_table_cache(self, table_identifier: Optional[str] = None) -> None:
-        """Evict a table (or all tables) from the READ-ONLY get_table cache.
+        """Evict a table (or all tables) from BOTH caches that can go stale.
 
-        Call after any write/commit/schema-change/drop so readers see the new state
-        before the TTL would expire. Best-effort per Catalog instance: other route
-        modules hold their own Catalog (and other pods their own process), so the
-        short TTL remains the cross-instance staleness bound.
+        Call after any write/commit/schema-change/drop so readers see the new
+        state before either TTL would expire:
+
+        1. the in-process READ-ONLY get_table cache, shared by every Catalog
+           instance in this process;
+        2. the Valkey cache of Iceberg REST ``loadTable`` responses, which sits
+           one layer further out and is what an external engine actually reads.
+
+        Both matter: clearing only (1) still left Trino/Spark reading a cached
+        pre-write response, and clearing only (2) left the UI's own reads stale.
+        Other PODS keep their own in-process cache, so the short TTL remains the
+        cross-pod staleness bound — the Valkey layer, being shared, does not
+        have that gap.
         """
         if table_identifier is None:
             self._table_cache.clear()
         else:
             self._table_cache.invalidate(table_identifier)
+
+        # Fail-safe: a cache problem must never break the write that triggered it.
+        try:
+            from core import iceberg_rest_cache
+
+            if table_identifier is None:
+                iceberg_rest_cache.invalidate_all()
+            else:
+                iceberg_rest_cache.invalidate_identifier(table_identifier)
+        except Exception as e:
+            logger.warning(f"REST response cache invalidation failed: {e}")
 
     def get_table_schema(self, table_identifier: str) -> list[dict[str, Any]]:
         """Get table schema as a list of field dictionaries."""
@@ -1538,6 +1584,11 @@ class Catalog:
                 if after:
                     update.move_after(column_name, after)
 
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
+
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
                 operation=CatalogOperationType.ADD_COLUMN,
@@ -1602,6 +1653,11 @@ class Catalog:
             # Drop the column
             with table.update_schema() as update:
                 update.delete_column(column_name)
+
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
 
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
@@ -1671,6 +1727,11 @@ class Catalog:
             # Rename the column
             with table.update_schema() as update:
                 update.rename_column(old_name, new_name)
+
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
 
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
@@ -1771,6 +1832,11 @@ class Catalog:
                 if make_optional and field.required:
                     update.make_column_optional(column_name)
 
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
+
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._audit_log(
                 operation=CatalogOperationType.UPDATE_COLUMN,
@@ -1843,6 +1909,10 @@ class Catalog:
                     f"Invalid position '{position}': must be 'first' or 'after:{{column_name}}'"
                 )
 
+        # The commit above changed this table; evict the cached copy so readers
+        # — including the REST load_table path, which reads with use_cache=True —
+        # do not serve the pre-commit schema.
+        self.invalidate_table_cache(table_identifier)
         return self.get_table_schema(table_identifier)
 
     def get_schema_history(self, table_identifier: str) -> list[dict[str, Any]]:
@@ -1975,6 +2045,11 @@ class Catalog:
             # Perform the delete
             table.delete(delete_filter=filter_expression)
 
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
+
             # Get updated snapshot
             table = self.get_table(table_identifier)
             new_snapshot = table.current_snapshot()
@@ -2068,6 +2143,11 @@ class Catalog:
         try:
             # Perform the overwrite with filter
             table.overwrite(arrow_table, overwrite_filter=filter_expression)
+
+            # The commit above changed this table; evict the cached copy so readers
+            # — including the REST load_table path, which reads with use_cache=True —
+            # do not serve the pre-commit schema.
+            self.invalidate_table_cache(table_identifier)
 
             # Get updated snapshot
             table = self.get_table(table_identifier)

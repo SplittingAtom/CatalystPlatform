@@ -8,6 +8,14 @@ if [[ -n "${WORKSPACE_SSH_PASSWORD:-}" ]]; then
 fi
 /usr/sbin/sshd
 
-echo 'export PATH="/opt/claude-code:$PATH"' >> /home/workspace/.bashrc
+# Fail fast (-> CrashLoopBackOff, which the platform surfaces) instead of
+# serving a terminal whose inner command cannot start.
+if ! gosu workspace bash -lc 'command -v claude' >/dev/null 2>&1; then
+    echo "FATAL: claude CLI not resolvable on the login-shell PATH" >&2
+    exit 1
+fi
 
-exec gosu workspace bash -lc 'ttyd --port 7681 --writable bash -lc "claude"'
+PORT="${CATALYST_EDITOR_PORT:-7681}"
+echo "claude-code runtime: ttyd on :${PORT} ($(gosu workspace bash -lc 'claude --version' 2>/dev/null || echo 'version unknown'))"
+
+exec gosu workspace bash -lc "ttyd --port ${PORT} --writable bash -lc claude"

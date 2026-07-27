@@ -16,6 +16,7 @@ Design choices:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -38,6 +39,10 @@ EXEC_RESIZE_CHANNEL = 4
 
 from core.compute import names
 from core.compute.config import ComputeSettings, get_compute_settings
+
+# How long ensure_namespace waits for a same-name Terminating namespace to
+# finish deleting before giving up with a clear error.
+_TERMINATING_WAIT_SECONDS = 20.0
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +228,13 @@ class K8sClient:
     # ------------------------------------------------------------------
 
     async def ensure_namespace(self, namespace: str, labels: dict[str, str] | None = None) -> None:
-        """Create a namespace if it doesn't exist."""
+        """Create a namespace if it doesn't exist.
+
+        A same-name namespace in ``Terminating`` (delete → recreate race, or
+        the orphan reaper) is NOT usable: every object create inside it fails
+        with a NamespaceTerminating 403. Wait briefly for the deletion to
+        finish, then create fresh; raise a clear error if it doesn't clear.
+        """
         if self._settings.dry_run:
             logger.info("[dry-run] ensure_namespace(%s)", namespace)
             return
@@ -233,9 +244,31 @@ class K8sClient:
         )
         try:
             await self._core().create_namespace(body=body)
+            return
         except ApiException as e:
             if e.status != 409:  # already exists
                 raise
+        try:
+            existing = await self._core().read_namespace(name=namespace)
+            phase = getattr(getattr(existing, "status", None), "phase", "")
+        except ApiException:
+            phase = ""
+        if phase != "Terminating":
+            return  # exists and usable
+        deadline = asyncio.get_event_loop().time() + _TERMINATING_WAIT_SECONDS
+        while asyncio.get_event_loop().time() < deadline:
+            await asyncio.sleep(1)
+            try:
+                await self._core().read_namespace(name=namespace)
+            except ApiException as e:
+                if e.status == 404:  # deletion finished — create fresh
+                    await self._core().create_namespace(body=body)
+                    return
+                raise
+        raise RuntimeError(
+            f"namespace {namespace} is still terminating from a previous "
+            "instance — wait a moment and retry"
+        )
 
     async def apply_resource_quota(
         self, namespace: str, *, cpu: str, memory: str, pods: int,
@@ -782,6 +815,12 @@ class K8sClient:
             ),
             spec=k8s.V1DeploymentSpec(
                 replicas=1,
+                # The workload mounts a Longhorn RWO PVC: the default
+                # RollingUpdate strategy surges a second pod that can never
+                # mount the volume the old pod holds, wedging every rollout
+                # (resume, image change) forever. Recreate kills the old pod
+                # before starting the new one so the volume is free.
+                strategy=k8s.V1DeploymentStrategy(type="Recreate"),
                 selector=k8s.V1LabelSelector(match_labels=selector_labels),
                 template=k8s.V1PodTemplateSpec(
                     metadata=k8s.V1ObjectMeta(labels=pod_labels),
@@ -1303,6 +1342,50 @@ class K8sClient:
             pods.items,
             key=lambda p: getattr(p.metadata, "creation_timestamp", None) or 0,
         )
+
+    async def read_workspace_pod_events(
+        self, namespace: str, slug: str,
+    ) -> list[dict]:
+        """Recent events for the workspace's pod(s), oldest first.
+
+        Used to surface provisioning failures (FailedMount, FailedScheduling,
+        FailedAttachVolume, …) that never appear in container statuses.
+        Returns ``[{"type", "reason", "message"}]``; best-effort — an API
+        error yields an empty list.
+        """
+        if self._settings.dry_run:
+            return []
+        try:
+            await self.load()
+            events = await self._core().list_namespaced_event(
+                namespace=namespace,
+                field_selector="involvedObject.kind=Pod",
+            )
+        except Exception as e:
+            logger.debug("read_workspace_pod_events(%s): %s", namespace, e)
+            return []
+        app_name = names.workspace_app_name(slug)
+
+        def _event_ts(ev) -> float:
+            ts = (
+                getattr(ev, "last_timestamp", None)
+                or getattr(ev, "event_time", None)
+                or getattr(getattr(ev, "metadata", None), "creation_timestamp", None)
+            )
+            return ts.timestamp() if hasattr(ts, "timestamp") else 0.0
+
+        out = []
+        for ev in sorted(events.items, key=_event_ts):
+            obj_name = getattr(getattr(ev, "involved_object", None), "name", "") or ""
+            if not obj_name.startswith(app_name):
+                continue
+            out.append({
+                "type": getattr(ev, "type", "") or "",
+                "reason": getattr(ev, "reason", "") or "",
+                "message": getattr(ev, "message", "") or "",
+                "ts": _event_ts(ev) or None,
+            })
+        return out
 
     # ------------------------------------------------------------------
     # Kaniko builds

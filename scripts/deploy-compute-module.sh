@@ -29,7 +29,11 @@ set -euo pipefail
 SRC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NAMESPACE="catalyst"
 KUBECTL="sudo kubectl"
-REGISTRY="localhost:30500"
+# Runtime images are pulled from the Forgejo registry (catalyst-containers org)
+# by the workspace pods — pushing anywhere else (e.g. the retired in-cluster
+# localhost:30500 registry) silently never reaches running workloads.
+# docker must be logged in: sudo docker login git.atom.splittingatom.io
+REGISTRY="${RUNTIME_REGISTRY:-git.atom.splittingatom.io/catalyst-containers}"
 
 echo "==> Using source root: ${SRC_ROOT}"
 cd "$SRC_ROOT"
