@@ -212,3 +212,86 @@ async def build_status(container_id: str, request: Request,
                        user: CatalystUser = Depends(require_user)):
     """Latest build status/logs for a Container (for the build progress view)."""
     return await _proxy(request, "GET", f"/compute/runtimes/{container_id}/builds/latest")
+
+
+# ── container detail: versions, dockerfile, lifecycle (WS spec bff58c60) ──
+# Thin pass-throughs; compute enforces the `compute` module permission and
+# owns every guard (active-version protection, deprecation rules, builtin
+# immutability). 400 details are forwarded so the UI can show them.
+
+
+@router.patch("/admin/containers/{container_id}")
+async def update_container(container_id: str, request: Request,
+                           user: CatalystUser = Depends(require_user)):
+    """Update name/description/app_port/status (builtins: status only)."""
+    body = await request.json()
+    return await _proxy(request, "PATCH", f"/compute/runtimes/{container_id}", json=body)
+
+
+@router.delete("/admin/containers/{container_id}", status_code=204)
+async def delete_container(container_id: str, request: Request,
+                           user: CatalystUser = Depends(require_user)):
+    await _proxy(request, "DELETE", f"/compute/runtimes/{container_id}")
+
+
+@router.get("/admin/containers/{container_id}/versions")
+async def container_versions(container_id: str, request: Request,
+                             user: CatalystUser = Depends(require_user)):
+    """Every build/version of a Container, newest first, with is_active and
+    deprecated_at flags."""
+    return await _proxy(request, "GET", f"/compute/runtimes/{container_id}/versions")
+
+
+@router.post("/admin/containers/{container_id}/versions/{build_id}/activate")
+async def activate_container_version(container_id: str, build_id: str, request: Request,
+                                     user: CatalystUser = Depends(require_user)):
+    return await _proxy(
+        request, "POST",
+        f"/compute/runtimes/{container_id}/versions/{build_id}/activate")
+
+
+@router.post("/admin/containers/{container_id}/versions/{build_id}/rebuild", status_code=202)
+async def rebuild_container_version(container_id: str, build_id: str, request: Request,
+                                    user: CatalystUser = Depends(require_user)):
+    return await _proxy(
+        request, "POST",
+        f"/compute/runtimes/{container_id}/versions/{build_id}/rebuild")
+
+
+@router.post("/admin/containers/{container_id}/versions/{build_id}/deprecate")
+async def deprecate_container_version(container_id: str, build_id: str, request: Request,
+                                      user: CatalystUser = Depends(require_user)):
+    return await _proxy(
+        request, "POST",
+        f"/compute/runtimes/{container_id}/versions/{build_id}/deprecate")
+
+
+@router.post("/admin/containers/{container_id}/versions/{build_id}/restore")
+async def restore_container_version(container_id: str, build_id: str, request: Request,
+                                    user: CatalystUser = Depends(require_user)):
+    return await _proxy(
+        request, "POST",
+        f"/compute/runtimes/{container_id}/versions/{build_id}/restore")
+
+
+@router.get("/admin/containers/{container_id}/dockerfile")
+async def get_container_dockerfile(container_id: str, request: Request,
+                                   user: CatalystUser = Depends(require_user)):
+    return await _proxy(request, "GET", f"/compute/runtimes/{container_id}/dockerfile")
+
+
+@router.put("/admin/containers/{container_id}/dockerfile")
+async def put_container_dockerfile(container_id: str, request: Request,
+                                   user: CatalystUser = Depends(require_user)):
+    """Save (and optionally build) an edited Dockerfile.
+    Body: {dockerfile, rebuild?, note?}."""
+    body = await request.json()
+    return await _proxy(request, "PUT",
+                        f"/compute/runtimes/{container_id}/dockerfile", json=body)
+
+
+@router.get("/admin/containers/{container_id}/logs")
+async def container_build_logs(container_id: str, request: Request,
+                               user: CatalystUser = Depends(require_user)):
+    """Latest build's persisted or live Kaniko logs."""
+    return await _proxy(request, "GET", f"/compute/runtimes/{container_id}/logs")
