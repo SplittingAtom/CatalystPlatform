@@ -383,13 +383,39 @@ async def runtime_metric_stream(runtime_id: UUID, request: Request, query: str,
                                 window: str = "1h",
                                 user: CurrentUser = Depends(get_current_user),
                                 _: None = Depends(require_workspaces_enabled)):
+    """One SSE stream for one or more named queries (spec 18a40ef3).
+
+    ``query`` accepts a comma-separated list from the fixed vocabulary. A
+    single name keeps the legacy ``{query, unit, t, value}`` frame shape the
+    metrics modal parses; multiple names emit one keyed frame per tick plus
+    the Runtime's limits so the client can normalize to percent without a
+    second call.
+    """
     ws = await run_in_threadpool(_runtime_or_403, runtime_id, user)
-    _validate_query_name(query, _PER_RUNTIME)
+    names = [part.strip() for part in query.split(",") if part.strip()]
+    if not names:
+        raise HTTPException(status_code=400, detail="query is required")
+    for name in names:
+        _validate_query_name(name, _PER_RUNTIME)
     _validate_window(window)
 
+    if len(names) == 1:
+        single = names[0]
+
+        async def tick():
+            return {"query": single, "unit": _unit_for(single), "t": time.time(),
+                    "value": await runtime_instant(ws.namespace, single)}
+        return await _sse(request, tick)
+
+    limits = {"cpus": float(getattr(ws, "cpus", 0) or 0),
+              "memory_mb": int(getattr(ws, "memory_mb", 0) or 0)}
+
     async def tick():
-        return {"query": query, "unit": _unit_for(query), "t": time.time(),
-                "value": await runtime_instant(ws.namespace, query)}
+        values = await asyncio.gather(
+            *(runtime_instant(ws.namespace, name) for name in names))
+        return {"t": time.time(), "limits": limits,
+                "series": {name: {"value": value, "unit": _unit_for(name)}
+                           for name, value in zip(names, values)}}
     return await _sse(request, tick)
 
 
