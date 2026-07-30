@@ -75,7 +75,11 @@ async def list_containers(
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_workspaces_enabled),
 ):
-    """Container definitions (formerly runtimes)."""
+    """Container definitions (formerly runtimes).
+
+    Disabled Containers are hidden here — this list feeds provisioning
+    pickers; the admin surface (/compute/runtimes) still returns them.
+    """
     runtimes = get_repository().list_runtimes()
     return [
         {
@@ -84,6 +88,7 @@ async def list_containers(
             "supported_types": [getattr(t, "value", t) for t in r.supported_types],
         }
         for r in runtimes
+        if getattr(r.status, "value", r.status) != "disabled"
     ]
 
 

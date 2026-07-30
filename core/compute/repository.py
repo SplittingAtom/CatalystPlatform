@@ -1053,6 +1053,8 @@ def _row_to_build(row: dict[str, Any]) -> ComputeBuild:
         dockerfile=row.get("dockerfile"),
         note=row.get("note"),
         is_active=bool(row.get("is_active", False)),
+        deprecated_at=row.get("deprecated_at"),
+        deprecated_by=row.get("deprecated_by"),
     )
 
 

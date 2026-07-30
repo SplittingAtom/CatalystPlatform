@@ -341,11 +341,88 @@ def activate_runtime_version(
             status_code=400,
             detail=f"Cannot activate a build in status '{build.status.value}' (must be 'complete').",
         )
+    if build.deprecated_at is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Version v{build.version_number} is deprecated. Restore it before activating.",
+        )
     updated = repo.set_active_version(runtime_id, build_id)
     if updated is None:
         raise HTTPException(status_code=404, detail="Runtime not found")
     repo.log_audit(
         action="runtime.activate_version",
+        actor_id=user.id,
+        runtime_id=runtime_id,
+        details={"build_id": str(build_id), "version": build.version_number},
+    )
+    return updated
+
+
+@router.post(
+    "/runtimes/{runtime_id}/versions/{build_id}/deprecate",
+    response_model=ComputeBuild,
+)
+def deprecate_runtime_version(
+    runtime_id: UUID,
+    build_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_compute_enabled),
+):
+    """Soft-deprecate a version: it can no longer be activated or pinned by
+    new workspaces. Existing workspaces running it are unaffected. The active
+    version cannot be deprecated — activate another version first."""
+    _require_write(user)
+    repo = get_repository()
+    runtime = repo.get_runtime(runtime_id)
+    if runtime is None:
+        raise HTTPException(status_code=404, detail="Runtime not found")
+    build = repo.get_build(build_id)
+    if build is None or build.runtime_id != runtime.id:
+        raise HTTPException(status_code=404, detail="Version not found for this runtime")
+    if runtime.active_version_id == build.id:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Version v{build.version_number} is the active version. "
+                "Activate another version before deprecating this one."
+            ),
+        )
+    updated = repo.set_version_deprecation(build_id, deprecated=True, actor_id=user.id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+    repo.log_audit(
+        action="runtime.deprecate_version",
+        actor_id=user.id,
+        runtime_id=runtime_id,
+        details={"build_id": str(build_id), "version": build.version_number},
+    )
+    return updated
+
+
+@router.post(
+    "/runtimes/{runtime_id}/versions/{build_id}/restore",
+    response_model=ComputeBuild,
+)
+def restore_runtime_version(
+    runtime_id: UUID,
+    build_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_compute_enabled),
+):
+    """Lift a version's deprecation so it can be activated and pinned again."""
+    _require_write(user)
+    repo = get_repository()
+    runtime = repo.get_runtime(runtime_id)
+    if runtime is None:
+        raise HTTPException(status_code=404, detail="Runtime not found")
+    build = repo.get_build(build_id)
+    if build is None or build.runtime_id != runtime.id:
+        raise HTTPException(status_code=404, detail="Version not found for this runtime")
+    updated = repo.set_version_deprecation(build_id, deprecated=False)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+    repo.log_audit(
+        action="runtime.restore_version",
         actor_id=user.id,
         runtime_id=runtime_id,
         details={"build_id": str(build_id), "version": build.version_number},

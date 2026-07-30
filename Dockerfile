@@ -38,6 +38,9 @@ COPY services/compute/ ./services/compute/
 # models adapter entrypoint (same image, services.models.main:app)
 COPY services/models/ ./services/models/
 COPY services/__init__.py ./services/__init__.py
+# Builtin Container Dockerfile sources — the compute service seeds these into
+# compute_runtimes.dockerfile at startup so builtins are editable in the UI.
+COPY docker/compute-runtimes/ ./docker/compute-runtimes/
 
 # Build provenance for GET /health/build — GIT_SHA comes from the deploy
 # script (the build context has no .git); the stamp records image build time.

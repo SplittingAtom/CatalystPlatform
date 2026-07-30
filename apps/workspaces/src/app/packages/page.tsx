@@ -5,61 +5,11 @@ import { ChevronRight, Package as PackageIcon, Plus, Trash2, Upload, X } from "l
 import { useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
+import { parseRequirements, ReqEditor } from "@/components/package-req-editor";
 import {
   createPackage, deletePackage, getPackages, updatePackage,
   type Package, type PackageReq,
 } from "@/lib/api";
-
-/** Parse requirements.txt text into {name, version} rows. Handles ==, >=,
- * <=, ~=, comments, and blank lines. */
-function parseRequirements(text: string): PackageReq[] {
-  const out: PackageReq[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.replace(/#.*$/, "").trim();
-    if (!line || line.startsWith("-")) continue;
-    const m = line.match(/^([A-Za-z0-9._-]+(?:\[[A-Za-z0-9,_-]+\])?)\s*(?:(==|>=|<=|~=|>|<)\s*([A-Za-z0-9.*+!_-]+))?/);
-    if (m?.[1]) out.push(m[3] ? { name: m[1], version: m[3] } : { name: m[1] });
-  }
-  return out;
-}
-
-/** Editable requirement rows + add-one control, shared by create and edit. */
-function ReqEditor({ reqs, onChange }: { reqs: PackageReq[]; onChange: (r: PackageReq[]) => void }) {
-  const [name, setName] = useState("");
-  const [version, setVersion] = useState("");
-  const add = () => {
-    const n = name.trim();
-    if (!n) return;
-    onChange([...reqs, version.trim() ? { name: n, version: version.trim() } : { name: n }]);
-    setName(""); setVersion("");
-  };
-  return (
-    <div>
-      <ul className="divide-y rounded border bg-background/60 mb-2 max-h-48 overflow-auto">
-        {reqs.length === 0 && <li className="px-3 py-2 text-xs text-muted-foreground">No packages yet — add below or drop a requirements.txt.</li>}
-        {reqs.map((r, i) => (
-          <li key={`${r.name}-${i}`} className="flex items-center gap-2 px-3 py-1.5 text-sm font-mono">
-            <span>{r.name}</span>
-            {r.version && <span className="text-muted-foreground text-xs">=={r.version}</span>}
-            <button onClick={() => onChange(reqs.filter((_, j) => j !== i))} title="Remove"
-              className="ml-auto p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-3.5 w-3.5" /></button>
-          </li>
-        ))}
-      </ul>
-      <div className="flex items-center gap-2">
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="package name"
-          onKeyDown={(e) => e.key === "Enter" && add()}
-          className="flex-1 rounded-md border bg-background px-2 py-1.5 text-sm font-mono" />
-        <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="version (optional)"
-          onKeyDown={(e) => e.key === "Enter" && add()}
-          className="w-36 rounded-md border bg-background px-2 py-1.5 text-sm font-mono" />
-        <button onClick={add} className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-sm hover:bg-secondary">
-          <Plus className="h-4 w-4" /> Add
-        </button>
-      </div>
-    </div>
-  );
-}
 
 export default function PackagesPage() {
   const [rows, setRows] = useState<Package[] | null>(null);

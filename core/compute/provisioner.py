@@ -674,6 +674,11 @@ class WorkspaceProvisioner:
                     f"Runtime version v{build.version_number} is not complete "
                     f"(status={build.status.value})"
                 )
+            if build.deprecated_at is not None:
+                raise ValueError(
+                    f"Runtime version v{build.version_number} is deprecated "
+                    "and cannot be used for new instances. Pick another version."
+                )
             if build.image_tag:
                 # Rewrite the runtime.image tag with the pinned version's tag.
                 base = runtime.image.rsplit(":", 1)[0]

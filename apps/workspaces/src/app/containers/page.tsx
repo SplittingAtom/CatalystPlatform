@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Boxes, Download, Hammer, X, RefreshCw } from "lucide-react";
-import { StatusDot } from "@catalyst/ui";
+import { Boxes, Download, Hammer, Pencil, X, RefreshCw } from "lucide-react";
+import { CodeEditor, StatusDot } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
+import { ContainerDetail, type DetailTab } from "@/components/container-detail";
 import {
   buildContainer, getAdminContainers, getBuildStatus, importContainer,
   type RuntimeImage,
@@ -17,6 +18,7 @@ export default function ContainersPage() {
   const [rows, setRows] = useState<RuntimeImage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<null | "import" | "build">(null);
+  const [detail, setDetail] = useState<{ container: RuntimeImage; tab: DetailTab } | null>(null);
 
   const load = useCallback(() => {
     getAdminContainers().then(setRows).catch((e) => setError((e as Error).message));
@@ -52,10 +54,18 @@ export default function ContainersPage() {
         ) : (
           <ul className="divide-y">
             {rows.map((c) => (
-              <li key={c.id} className="flex items-center gap-3 py-2 text-sm">
-                <StatusDot status={c.status === "ready" ? "success" : c.status === "error" ? "error" : "warning"} />
+              <li key={c.id}
+                onClick={() => setDetail({ container: c, tab: "overview" })}
+                className="flex items-center gap-3 py-2 text-sm cursor-pointer hover:bg-secondary/40 rounded px-1 -mx-1">
+                <StatusDot status={c.status === "ready" ? "success" : c.status === "failed" ? "error" : "warning"} />
                 <span className="font-medium">{c.name}</span>
                 <span className="text-xs text-muted-foreground">{c.status}</span>
+                {c.active_version_number != null && (
+                  <span className="text-[11px] font-mono rounded-full border px-1.5 py-0.5 text-muted-foreground"
+                    title="Active version · total versions">
+                    v{c.active_version_number} · {c.version_count ?? 1}
+                  </span>
+                )}
                 <span className="flex items-center gap-1" title="Runtime types this Container can be provisioned as">
                   {(c.supported_types ?? ["development"]).map((t) => (
                     <span key={t}
@@ -65,6 +75,13 @@ export default function ContainersPage() {
                   ))}
                 </span>
                 <span className="ml-auto text-xs font-mono text-muted-foreground truncate max-w-md">{c.image}</span>
+                <button
+                  onClick={(e) => { e.stopPropagation(); setDetail({ container: c, tab: "dockerfile" }); }}
+                  title="Edit Dockerfile & build a new version"
+                  aria-label={`Edit Dockerfile for ${c.name}`}
+                  className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground">
+                  <Pencil className="h-4 w-4" />
+                </button>
               </li>
             ))}
           </ul>
@@ -73,6 +90,10 @@ export default function ContainersPage() {
 
       {mode && (
         <ContainerDialog mode={mode} onClose={() => setMode(null)} onDone={() => { setMode(null); load(); }} />
+      )}
+      {detail && (
+        <ContainerDetail container={detail.container} initialTab={detail.tab}
+          onClose={() => setDetail(null)} onChanged={load} />
       )}
     </SettingsShell>
   );
@@ -150,11 +171,11 @@ function ContainerDialog({ mode, onClose, onDone }:
                 className="w-full rounded-md border bg-background px-2 py-1.5 text-sm font-mono" />
             </label>
           ) : (
-            <label className="text-sm block">
+            <div className="text-sm">
               <span className="block text-muted-foreground mb-1">Dockerfile</span>
-              <textarea value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} spellCheck={false}
-                className="w-full h-64 rounded-md border bg-background px-3 py-2 text-sm font-mono resize-y" />
-            </label>
+              <CodeEditor value={dockerfile} onChange={setDockerfile} language="dockerfile"
+                height="16rem" aria-label="Dockerfile" />
+            </div>
           )}
           {status && (
             <p className="text-sm inline-flex items-center gap-2">
