@@ -7,8 +7,9 @@ import type { StatusDotStatus } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import {
-  getAllWorkloads, getMe, wlDelete, wlHibernate, wlLogs, wlMetrics, wlResume,
+  getAllWorkloads, getMe, wlDelete, wlHibernate, wlMetrics, wlResume,
 } from "@/lib/api";
+import { LogViewerModal } from "@/components/log-viewer-modal";
 import { toWorkloads, type Workload } from "@/lib/workload";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
 import { ageFrom } from "@/lib/age";
@@ -107,7 +108,7 @@ export default function RuntimesPage() {
         )}
       </div>
       {isAdmin && <AdminReaperPanel onActed={load} />}
-      {logsFor && <LogsModal workload={logsFor} onClose={() => setLogsFor(null)} />}
+      {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
     </SettingsShell>
   );
 }
@@ -133,24 +134,3 @@ function MiniSparks({ id }: { id: string }) {
   );
 }
 
-function LogsModal({ workload, onClose }: { workload: Workload; onClose: () => void }) {
-  const [logs, setLogs] = useState("Loading…");
-  const load = useCallback(() => {
-    wlLogs(workload.id).then((r) => setLogs(r.logs || "(no output yet)"))
-      .catch((e) => setLogs(`Error: ${(e as Error).message}`));
-  }, [workload.id]);
-  usePolling(load, 4000);
-  return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <FileText className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Logs — {workload.name}</span>
-          <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
-          <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <pre className="flex-1 overflow-auto p-3 text-xs font-mono whitespace-pre-wrap bg-background/50">{logs}</pre>
-      </div>
-    </div>
-  );
-}

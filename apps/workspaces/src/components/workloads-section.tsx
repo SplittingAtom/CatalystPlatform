@@ -7,11 +7,12 @@ import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { EmptyState, useToast } from "@catalyst/ui";
 import {
-  connectUrl, deleteWorkload, getContainers, getInjectedEnv, getWorkloadLogs,
+  connectUrl, deleteWorkload, getContainers, getInjectedEnv,
   getWorkloadQuota, getWorkloads, getLakeSchema, getLakeTables,
   hibernateWorkload, pauseWorkload, resumeWorkload, unpauseWorkload, wlGit,
   type InjectedEnvEntry, type LakeColumn, type WorkloadQuota,
 } from "@/lib/api";
+import { LogViewerModal } from "@/components/log-viewer-modal";
 import {
   isRunning, toWorkloads, WORKLOAD_TYPES, type Workload, type WorkloadType,
 } from "@/lib/workload";
@@ -130,30 +131,6 @@ function LakeAccessModal({ workload, onClose }: { workload: Workload; onClose: (
   );
 }
 
-/** Modal streaming a Workload's recent logs. */
-function LogsModal({ owner, repo, workload, onClose }:
-  { owner: string; repo: string; workload: Workload; onClose: () => void }) {
-  const [logs, setLogs] = useState("Loading…");
-  const load = useCallback(() => {
-    getWorkloadLogs(owner, repo, workload.id)
-      .then((r) => setLogs(r.logs || "(no output yet)"))
-      .catch((e) => setLogs(`Error: ${(e as Error).message}`));
-  }, [owner, repo, workload.id]);
-  usePolling(load, 4000);
-  return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <FileText className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Logs — {workload.name}</span>
-          <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
-          <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <pre className="flex-1 overflow-auto p-3 text-xs font-mono whitespace-pre-wrap bg-background/50">{logs}</pre>
-      </div>
-    </div>
-  );
-}
 
 /** Modal listing the env vars injected into a Workload. */
 function EnvInjectedModal({ owner, repo, workload, onClose }:
@@ -364,7 +341,7 @@ export function WorkloadsSection({ owner, repo, onError }:
           </div>
         )}
       </div>
-      {logsFor && <LogsModal owner={owner} repo={repo} workload={logsFor} onClose={() => setLogsFor(null)} />}
+      {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
       {lakeFor && <LakeAccessModal workload={lakeFor} onClose={() => setLakeFor(null)} />}
       {envFor && <EnvInjectedModal owner={owner} repo={repo} workload={envFor} onClose={() => setEnvFor(null)} />}
       {metricsFor && <RuntimeMetricsModal workload={metricsFor} onClose={() => setMetricsFor(null)} />}

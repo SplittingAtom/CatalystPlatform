@@ -15,3 +15,11 @@ export {
   type CodeEditorProps,
   type CodeEditorLanguage,
 } from "./code-editor";
+export {
+  detectLevel,
+  parseAnsiSpans,
+  splitK8sTimestamp,
+  stripAnsi,
+  type LogLevel,
+  type LogSpan,
+} from "./lib/log-parse";
