@@ -174,3 +174,26 @@ describe("DataTable", () => {
     expect(out).toContain("nothing here");
   });
 });
+
+describe("CodeEditor", () => {
+  test("resolveEditorTheme maps catalyst theme classes to CM scheme", async () => {
+    const { resolveEditorTheme } = await import("../src/index");
+    expect(resolveEditorTheme(["light"])).toBe("light");
+    expect(resolveEditorTheme(["dark"])).toBe("dark");
+    expect(resolveEditorTheme(["tokyo-night"])).toBe("dark");
+    // no theme class -> app default (dark)
+    expect(resolveEditorTheme([])).toBe("dark");
+    // unrelated classes ignored
+    expect(resolveEditorTheme(["antialiased", "light"])).toBe("light");
+  });
+
+  test("SSR renders the bordered mono wrapper (editor mounts client-side)", async () => {
+    const { CodeEditor } = await import("../src/index");
+    const out = html(
+      <CodeEditor value="FROM python:3.12-slim" language="dockerfile" aria-label="Dockerfile" />
+    );
+    expect(out).toContain("font-mono");
+    expect(out).toContain('aria-label="Dockerfile"');
+    expect(out).toContain("rounded-md");
+  });
+});

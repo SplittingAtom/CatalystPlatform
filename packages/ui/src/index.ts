@@ -9,3 +9,9 @@ export { DataTable, type DataTableProps, type DataTableColumn } from "./data-tab
 export { ThemeToggle, readTheme, applyTheme, type CatalystTheme } from "./theme-toggle";
 export { Sparkline, type SparklineProps } from "./sparkline";
 export { ToastProvider, useToast } from "./toast";
+export {
+  CodeEditor,
+  resolveEditorTheme,
+  type CodeEditorProps,
+  type CodeEditorLanguage,
+} from "./code-editor";
