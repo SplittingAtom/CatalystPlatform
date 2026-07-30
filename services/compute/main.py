@@ -110,6 +110,18 @@ async def startup():
     except Exception as e:
         logger.warning(f"Failed to start compute reconciler: {e}")
 
+    # Seed stored Dockerfiles (WS spec bff58c60): builtins from the shipped
+    # docker/compute-runtimes sources, imported rows from their source_image.
+    # Idempotent — only NULL dockerfile rows are touched.
+    try:
+        if is_feature_enabled("workspaces_enabled"):
+            from api.routes.compute_admin import get_repository as _get_admin_repo
+            from core.compute.dockerfile_seed import seed_builtin_dockerfiles
+            counts = seed_builtin_dockerfiles(_get_admin_repo())
+            logger.info("Dockerfile seed: %s", counts)
+    except Exception as e:
+        logger.warning(f"Dockerfile seed failed (non-fatal): {e}")
+
     # Reaction dispatcher (spec 0caa3c5e P2) — consumer-group workers that spawn
     # an Agent Runtime per matching event. Runs on every compute replica; the
     # per-Reaction consumer groups make N replicas spawn one agent per event.

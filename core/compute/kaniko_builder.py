@@ -153,6 +153,10 @@ class KanikoBuilder:
         ``/runtimes/import`` route.
         """
         image_ref = names.runtime_image(slug, self._settings.image_registry)
+        # Persist the synthesized Dockerfile on the runtime so imported
+        # containers support the same edit-and-rebuild flow as
+        # Dockerfile-built ones (WS spec bff58c60).
+        dockerfile = f"FROM {source_image}\n"
         runtime = self._repo.create_runtime(
             slug=slug,
             name=name,
@@ -161,11 +165,10 @@ class KanikoBuilder:
             app_port=app_port,
             source_type=ComputeRuntimeSourceType.IMPORTED,
             source_image=source_image,
-            dockerfile=None,
+            dockerfile=dockerfile,
             status=ComputeRuntimeStatus.BUILDING,
             owner_id=started_by,
         )
-        dockerfile = f"FROM {source_image}\n"
         build = await self.build_runtime(
             runtime, dockerfile, started_by=started_by,
         )
