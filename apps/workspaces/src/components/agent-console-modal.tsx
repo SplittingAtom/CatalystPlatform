@@ -5,8 +5,9 @@ import { X, Bot, Send, Coins, Activity } from "lucide-react";
 import { StatusDot, useToast } from "@catalyst/ui";
 import {
   getAgentRuns, invokeAgent,
-  type AgentInvokeResult, type AgentRun, type Instance,
+  type AgentInvokeResult, type AgentRun,
 } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 
 const RUN_DOT: Record<string, "success" | "warning" | "error" | "neutral"> = {
   completed: "success", running: "warning", queued: "warning",
@@ -16,8 +17,8 @@ const RUN_DOT: Record<string, "success" | "warning" | "error" | "neutral"> = {
 /** Agent console (v1.4 D12/D15/D16): invoke the agent through the platform choke
  * point, see the result, a runs history with token accounting, and the monthly
  * token budget. Tokens only — never dollars. */
-export function AgentConsoleModal({ instance, onClose, onError }:
-  { instance: Instance; onClose: () => void; onError: (m: string) => void }) {
+export function AgentConsoleModal({ workload, onClose, onError }:
+  { workload: Workload; onClose: () => void; onError: (m: string) => void }) {
   const [input, setInput] = useState("Who are the top 3 career home run leaders?");
   const [result, setResult] = useState<AgentInvokeResult | null>(null);
   const [runs, setRuns] = useState<AgentRun[]>([]);
@@ -27,16 +28,16 @@ export function AgentConsoleModal({ instance, onClose, onError }:
   const toast = useToast();
 
   const load = useCallback(() => {
-    getAgentRuns(instance.id)
+    getAgentRuns(workload.id)
       .then((d) => { setRuns(d.runs); setBudget({ used: d.month_tokens, quota: d.token_quota_monthly, always_on: d.always_on }); })
       .catch(() => {});
-  }, [instance.id]);
+  }, [workload.id]);
   useEffect(() => { load(); const t = setInterval(load, 6000); return () => clearInterval(t); }, [load]);
 
   const run = async () => {
     if (!input.trim()) return;
     setBusy(true); setResult(null);
-    try { const r = await invokeAgent(instance.id, { input: input.trim() }); setResult(r); load(); }
+    try { const r = await invokeAgent(workload.id, { input: input.trim() }); setResult(r); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -46,7 +47,7 @@ export function AgentConsoleModal({ instance, onClose, onError }:
       <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[85vh] overflow-auto">
         <div className="flex items-center gap-2 p-3 border-b">
           <Bot className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Agent — {instance.name}</span>
+          <span className="font-semibold">Agent — {workload.name}</span>
           <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
             <Coins className="h-3.5 w-3.5" />
             {budget.used.toLocaleString()}{budget.quota ? ` / ${budget.quota.toLocaleString()}` : ""} tokens this month

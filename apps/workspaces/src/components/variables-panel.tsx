@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Layers, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, KeyRound, Layers, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
 import { EmptyState, useToast } from "@catalyst/ui";
 import {
   createEnvVar, deleteEnvVar, getEffectiveEnv, getEnvVars, updateEnvVar,
   type EffectiveEnvSet, type EnvScopeLevel, type EnvSource, type EnvVar, type EnvVarType,
 } from "@/lib/api";
+import { usePersistentState } from "@/lib/use-persistent-state";
 
 const LEVEL_LABEL: Record<EnvScopeLevel, string> = {
   platform: "Platform", workspace: "Workspace", project: "Project",
@@ -37,10 +38,21 @@ function TypeBadge({ type }: { type: EnvVarType | "system-managed" }) {
  * project) of the hierarchical env-var system (WS spec 2e20b90c). Renders
  * only what the BFF returns — all reservation, uniqueness, and authz rules
  * are enforced server-side; errors surface inline via `detail`.
+ *
+ * `collapsible` (spec e9523fa8 D1) folds the panel behind a header with a
+ * count badge — the Project page shows it last and collapsed by default, since
+ * configuration is consulted far less often than the compute above it. Every
+ * other surface keeps the always-open panel.
  */
-export function VariablesPanel({ level, scopeRef }: { level: EnvScopeLevel; scopeRef?: string }) {
+export function VariablesPanel({ level, scopeRef, collapsible = false }:
+  { level: EnvScopeLevel; scopeRef?: string; collapsible?: boolean }) {
   const toast = useToast();
   const projectRef = level === "project" ? scopeRef : undefined;
+  const [expanded, setExpanded] = usePersistentState<boolean>(
+    collapsible ? `foundry.variables.expanded.${level}:${scopeRef ?? ""}` : null,
+    !collapsible,
+  );
+  const open = !collapsible || expanded;
 
   const [tab, setTab] = useState<"level" | "effective">("level");
   const [rows, setRows] = useState<EnvVar[] | null>(null);
@@ -65,11 +77,13 @@ export function VariablesPanel({ level, scopeRef }: { level: EnvScopeLevel; scop
 
   const load = useCallback(() => {
     setLoadError(null);
+    // Rows load even while collapsed — the header badge counts them.
     getEnvVars(level, scopeRef).then(setRows).catch((e) => setLoadError((e as Error).message));
-    if (projectRef) {
+    // The effective set only feeds the expanded view; don't pay for it collapsed.
+    if (projectRef && open) {
       getEffectiveEnv(projectRef).then(setEffective).catch(() => setEffective(null));
     }
-  }, [level, scopeRef, projectRef]);
+  }, [level, scopeRef, projectRef, open]);
 
   useEffect(load, [load]);
 
@@ -152,11 +166,27 @@ export function VariablesPanel({ level, scopeRef }: { level: EnvScopeLevel; scop
 
   return (
     <div className="glow-hover rounded-lg border bg-card p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-lg font-semibold flex items-center gap-2">
-          <KeyRound className="h-5 w-5 text-primary" /> Variables — {LEVEL_LABEL[level]}
-        </h2>
-        {projectRef && (
+      <div className={`flex items-center justify-between ${open ? "mb-3" : ""}`}>
+        {collapsible ? (
+          <button type="button" onClick={() => setExpanded(!expanded)}
+            aria-expanded={open}
+            className="flex items-center gap-2 text-lg font-semibold hover:text-primary transition">
+            {open ? <ChevronDown className="h-4 w-4 text-muted-foreground" />
+              : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+            <KeyRound className="h-5 w-5 text-primary" /> Variables — {LEVEL_LABEL[level]}
+            {rows !== null && (
+              <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-muted-foreground"
+                title={`${rows.length} variable${rows.length === 1 ? "" : "s"} at this level`}>
+                {rows.length}
+              </span>
+            )}
+          </button>
+        ) : (
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <KeyRound className="h-5 w-5 text-primary" /> Variables — {LEVEL_LABEL[level]}
+          </h2>
+        )}
+        {projectRef && open && (
           <div className="flex items-center gap-1 text-sm">
             <button onClick={() => setTab("level")}
               className={`rounded-md border px-3 py-1.5 ${tab === "level" ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/50"}`}>
@@ -170,6 +200,7 @@ export function VariablesPanel({ level, scopeRef }: { level: EnvScopeLevel; scop
         )}
       </div>
 
+      {open && (<>
       {loadError && (
         <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error mb-3">
           {loadError}
@@ -327,9 +358,10 @@ export function VariablesPanel({ level, scopeRef }: { level: EnvScopeLevel; scop
       )}
 
       <p className="text-xs text-muted-foreground mt-3 pt-3 border-t">
-        Environment changes apply on next resume — running Runtimes keep the values they started
+        Environment changes apply on next resume — running Workloads keep the values they started
         with until hibernated and resumed (or reprovisioned).
       </p>
+      </>)}
     </div>
   );
 }

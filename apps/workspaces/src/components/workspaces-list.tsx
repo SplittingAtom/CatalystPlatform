@@ -6,13 +6,13 @@ import { SettingsDialog } from "@/components/settings-dialog";
 import {
   createProject,
   createWorkspace,
-  getAllInstances,
+  getAllWorkloads,
   getProjects,
   getWorkspaces,
-  type Instance,
   type Project,
   type Workspace,
 } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 
 import { SessionError } from "@/lib/session";
 
@@ -24,7 +24,7 @@ function projectTag(owner: string, repo: string): string {
 
 export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
-  const [instances, setInstances] = useState<Instance[]>([]);
+  const [instances, setWorkloads] = useState<Workload[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
@@ -36,7 +36,7 @@ export function WorkspacesList({ onAuthError }: { onAuthError: () => void }) {
         if (e instanceof SessionError) onAuthError();
         else setError(e.message);
       });
-    getAllInstances().then(setInstances).catch(() => {});
+    getAllWorkloads().then((r) => setWorkloads(toWorkloads(r))).catch(() => {});
   }, [onAuthError]);
 
   useEffect(load, [load]);
@@ -109,8 +109,8 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
   const steps = [
     ["Create a Workspace", "A Workspace is your team space (a Forgejo org). Start with one below."],
     ["Add a Project", "A Project is a git repo inside the workspace — your code, notebooks, and files."],
-    ["Provision a Runtime", "Pick a Container (JupyterLab, code-server, marimo, n8n, Langflow, Claude Code), size CPU/RAM/disk, and Provision. Your repo clones in."],
-    ["Connect & work", "Open the Runtime UI, edit and run, commit — your commits appear back on the Project page."],
+    ["Provision a Workload", "Pick a Container (JupyterLab, code-server, marimo, n8n, Langflow, Claude Code), size CPU/RAM/disk, and Provision. Your repo clones in."],
+    ["Connect & work", "Open the Workload UI, edit and run, commit — your commits appear back on the Project page."],
   ];
   return (
     <div className="glow-hover rounded-lg border bg-card p-6">
@@ -119,7 +119,7 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
         <h3 className="text-lg font-semibold">Welcome to Catalyst Foundry</h3>
       </div>
       <p className="text-sm text-muted-foreground mb-4">
-        Notebooks, agents, and apps on the Catalyst platform. Four steps to your first Runtime:
+        Notebooks, agents, and apps on the Catalyst platform. Four steps to your first Workload:
       </p>
       <ol className="space-y-3 mb-5">
         {steps.map(([title, body], idx) => (
@@ -141,20 +141,20 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
 }
 
 function WorkspaceRow({ name, instances, filter = "", onError }:
-  { name: string; instances: Instance[]; filter?: string; onError: (m: string) => void }) {
+  { name: string; instances: Workload[]; filter?: string; onError: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Summary: attribute instances to this workspace via its project tags
-  // (each instance is named <projectTag>--<label>).
+  // (each workload is named <projectTag>--<label>).
   const projectPrefixes = (projects ?? []).map((p) => projectTag(name, p.name) + "--");
   const mine = instances.filter((i) => projectPrefixes.some((p) => i.name.startsWith(p)));
   const running = mine.filter((i) => RUNNING_STATES.has(i.status)).length;
   const hibernated = mine.filter((i) => i.status === "stopped").length;
   const totCpu = mine.reduce((s, i) => s + (i.cpus || 0), 0);
-  const totMem = mine.reduce((s, i) => s + (i.memory_mb || 0), 0);
-  const totGb = mine.reduce((s, i) => s + (i.storage_gb || 0), 0);
+  const totMem = mine.reduce((s, i) => s + (i.memoryMb || 0), 0);
+  const totGb = mine.reduce((s, i) => s + (i.storageGb || 0), 0);
 
   const loadProjects = useCallback(() => {
     getProjects(name).then(setProjects).catch((e) => onError((e as Error).message));

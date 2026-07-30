@@ -7,7 +7,8 @@ import { useCallback, useState } from "react";
 import { AlertOctagon, Bot, Coins, Timer } from "lucide-react";
 import { EmptyState, StatusDot, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
-import { getAllInstances, type Instance } from "@/lib/api";
+import { getAllWorkloads } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 import { usePolling } from "@/lib/use-polling";
 import { ageFrom } from "@/lib/age";
 import {
@@ -17,7 +18,7 @@ import {
 
 const AWAKE = new Set(["ready", "starting", "provisioning", "pending"]);
 
-function instanceDot(status: string): StatusDotStatus {
+function workloadDot(status: string): StatusDotStatus {
   if (status === "ready") return "success";
   if (status === "error") return "error";
   if (status === "stopped") return "neutral";
@@ -33,14 +34,14 @@ function reactionDot(status: ReactionStatus): StatusDotStatus {
 
 export function FleetPanel() {
   const toast = useToast();
-  const [instances, setInstances] = useState<Instance[] | null>(null);
+  const [instances, setWorkloads] = useState<Workload[] | null>(null);
   const [reactions, setReactions] = useState<Reaction[] | null>(null);
   const [usage, setUsage] = useState<Record<string, ReactionUsage>>({});
 
-  const loadInstances = useCallback(() => {
-    getAllInstances().then(setInstances).catch((e) => toast.error((e as Error).message));
+  const loadWorkloads = useCallback(() => {
+    getAllWorkloads().then((r) => setWorkloads(toWorkloads(r))).catch((e) => toast.error((e as Error).message));
   }, [toast]);
-  usePolling(loadInstances, 8000);
+  usePolling(loadWorkloads, 8000);
 
   const loadReactions = useCallback(async () => {
     try {
@@ -74,13 +75,13 @@ export function FleetPanel() {
             <ul className="divide-y">
               {awakeAgents.map((i) => (
                 <li key={i.id} className="flex items-center gap-2 px-3 py-2 text-sm">
-                  <StatusDot status={instanceDot(i.status)} pulse={i.status === "ready"} label={i.status} />
+                  <StatusDot status={workloadDot(i.status)} pulse={i.status === "ready"} label={i.status} />
                   <span className="font-medium">{i.name}</span>
                   <span className="text-xs text-muted-foreground font-mono">{i.slug}</span>
                   <span className="text-xs rounded-full border px-1.5 py-0.5 text-muted-foreground">{i.status}</span>
-                  {i.created_at && (
-                    <span className="ml-auto text-xs text-muted-foreground" title={i.created_at}>
-                      up {ageFrom(i.created_at)}
+                  {i.createdAt && (
+                    <span className="ml-auto text-xs text-muted-foreground" title={i.createdAt}>
+                      up {ageFrom(i.createdAt)}
                     </span>
                   )}
                 </li>

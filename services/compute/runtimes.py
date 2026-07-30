@@ -26,7 +26,7 @@ from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
-from models.compute import WorkspaceCreate
+from models.compute import WorkspaceCreate, WorkspaceStatus
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,10 @@ router = APIRouter(prefix="/runtimes", tags=["runtimes"])
 # k8s — enough for any realistic "spinning up" set without letting a large
 # fleet turn the grid poll into a k8s fan-out.
 _LIST_REFRESH_MAX_ROWS = 5
+
+# Pause ships behind this flag, default off, until validated against every
+# catalog dev image (spec e9523fa8 D12).
+PAUSE_FLAG = "workloads.pause_enabled"
 
 
 def _deprecation(response: Response) -> None:
@@ -109,6 +113,7 @@ async def _list_runtimes(all: bool, user: CurrentUser):
             "mine": w.owner_id == user.id,
             "package": w.package_name,
             "status_message": w.status_message,
+            "paused_at": w.paused_at.isoformat() if getattr(w, "paused_at", None) else None,
         }
         for w in workspaces
     ]
@@ -250,6 +255,49 @@ async def create_runtime(payload: WorkspaceCreate,
     return await ws_routes.create_workspace(payload, user, None)
 
 
+@router.get("/quota")
+async def runtime_quota(user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    """Per-type running caps + the caller's current usage.
+
+    Feeds the New Workload dialog's preflight (spec e9523fa8 D5): the Create
+    button is disabled with an explicit reason when a limit is already hit, so
+    a 429 from POST /runtimes is never the error channel. ``limit = 0`` means
+    unlimited; super-admins are uncapped.
+
+    NOTE: declared before ``/{runtime_id}`` — a single-segment literal route
+    must win over the UUID path parameter.
+    """
+    from core.compute.config import get_compute_settings
+
+    settings = get_compute_settings()
+    repo = get_repository()
+    unlimited = bool(getattr(user, "is_super_admin", False))
+    limits = {
+        "development": settings.max_running_per_user,
+        "application": settings.max_application_runtimes,
+        "agent": settings.max_agent_runtimes,
+    }
+    running = {
+        rtype: await run_in_threadpool(
+            repo.count_running_workspaces_for_owner, user.id, rtype)
+        for rtype in limits
+    }
+    from config.settings import is_feature_enabled
+
+    return {
+        "unlimited": unlimited,
+        "limits": {k: (0 if unlimited else v) for k, v in limits.items()},
+        "running": running,
+        # Pause policy travels with the quota because it is the same question:
+        # what may this caller do, and what does it cost (spec e9523fa8 D12).
+        "pause": {
+            "enabled": is_feature_enabled(PAUSE_FLAG),
+            "max_minutes": settings.pause_max_minutes,
+        },
+    }
+
+
 @router.get("/{runtime_id}")
 async def get_runtime(runtime_id: UUID,
                       user: CurrentUser = Depends(get_current_user),
@@ -286,6 +334,183 @@ async def hibernate_runtime(runtime_id: UUID,
             detail="Application Runtimes cannot be hibernated.",
         )
     return await ws_routes.stop_workspace(runtime_id, user, None)
+
+
+# ── Pause / unpause (spec e9523fa8 D12) ─────────────────────────────────────
+
+
+# Freeze every process in the container EXCEPT pid 1, this shell, and this
+# shell's ancestors — stopping our own exec session would strand the request.
+#
+# Kubernetes has no pod-freeze primitive, so this rides the exec path that
+# already exists; no privileged DaemonSet, no new infrastructure. The
+# documented fallback if SIGSTOP loses the process-spawn race is cgroup v2
+# `cgroup.freeze` via a node agent. CRIU is rejected for this phase: restore
+# into a new pod is not supported in-tree, and notebook kernels holding open
+# sockets are exactly the fragile case.
+_SIGNAL_TREE = r"""
+self=$$
+skip=" 1 "
+p=$self
+while [ -n "$p" ] && [ "$p" != "0" ] && [ "$p" != "1" ]; do
+  skip="$skip $p "
+  p=$(sed -e 's/^.*) //' /proc/$p/stat 2>/dev/null | cut -d' ' -f2)
+done
+n=0
+for d in /proc/[0-9]*; do
+  pid=${d#/proc/}
+  case "$skip" in *" $pid "*) continue;; esac
+  kill -%(sig)s "$pid" 2>/dev/null && n=$((n+1))
+done
+echo SIGNALLED:$n
+echo PID1:$(sed -e 's/^.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f1)
+"""
+
+
+def _signalled(out: str) -> int:
+    for line in (out or "").splitlines():
+        if line.startswith("SIGNALLED:"):
+            try:
+                return int(line.split(":", 1)[1].strip())
+            except ValueError:
+                return 0
+    return 0
+
+
+def _pid1_frozen(out: str) -> bool:
+    """Whether pid 1 ended up stopped ('T').
+
+    A PID namespace's init ignores SIGSTOP sent from inside the namespace, so
+    an image whose server IS pid 1 keeps serving through a pause. That is a
+    PARTIAL pause and the product must say so rather than imply a full freeze.
+    """
+    for line in (out or "").splitlines():
+        if line.startswith("PID1:"):
+            return line.split(":", 1)[1].strip() == "T"
+    return False
+
+
+async def _pause_guard(runtime_id: UUID, user: CurrentUser):
+    """Shared preconditions for /pause and /unpause."""
+    from config.settings import is_feature_enabled
+
+    if not is_feature_enabled(PAUSE_FLAG):
+        raise HTTPException(
+            status_code=409,
+            detail="Pause is not enabled on this platform (workloads.pause_enabled).")
+    ws = _owned_or_403(runtime_id, user)
+    rtype = getattr(ws.type, "value", ws.type)
+    if rtype != "development":
+        # Application: a liveness probe against a frozen process fails and the
+        # kubelet restarts the pod, defeating the pause. Agent: hibernate with
+        # wake already covers it.
+        raise HTTPException(
+            status_code=409,
+            detail=f"Pause applies to Development Workloads only ({rtype} given).")
+    return ws
+
+
+@router.post("/{runtime_id}/pause")
+async def pause_runtime(runtime_id: UUID,
+                        user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    """Freeze a Development Workload's process tree.
+
+    Pause holds the pod's MEMORY — it trades RAM for an instant resume, and
+    counts against the running cap and the namespace ResourceQuota exactly as
+    a running Workload does. ``/resume`` is already un-hibernate, which is why
+    this pair exists rather than an overload.
+    """
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = await _pause_guard(runtime_id, user)
+    if ws.status != "ready":
+        raise HTTPException(
+            status_code=409, detail=f"Only a running Workload can be paused (status: {ws.status}).")
+
+    repo = get_repository()
+    container = repo.get_runtime(ws.runtime_id)
+    if container is not None and not getattr(container, "supports_pause", True):
+        raise HTTPException(
+            status_code=409,
+            detail=f"The {container.name} Container does not support pause.")
+
+    try:
+        out = await get_k8s_client().exec_in_workspace(
+            ws.namespace, ws.slug, ["sh", "-c", _SIGNAL_TREE % {"sig": "STOP"}])
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    frozen = _signalled(out)
+    if frozen == 0:
+        # Nothing outside pid 1 to stop. A namespace's init ignores SIGSTOP
+        # sent from inside the namespace, so an image that runs its server
+        # directly as pid 1 cannot be paused this way — that is what the
+        # cgroup-freeze fallback is for.
+        raise HTTPException(
+            status_code=409,
+            detail="This Container runs its server as PID 1, which cannot be "
+                   "frozen from inside the container. Hibernate it instead.")
+
+    full = _pid1_frozen(out)
+    note = (f"Paused by user ({frozen} processes frozen); memory held"
+            if full else
+            f"Partially paused ({frozen} processes frozen); this Container's "
+            "server runs as PID 1 and keeps running")
+    repo.update_workspace_status(runtime_id, WorkspaceStatus.PAUSED, status_message=note)
+    repo.mark_workspace_paused(runtime_id)
+    _publish_pause_event("paused", ws, user, {"processes": frozen, "full": full})
+    logger.info("paused runtime %s (%d processes, pid1_frozen=%s)", ws.slug, frozen, full)
+    return {
+        "paused": True, "processes": frozen, "memory_held_mb": int(ws.memory_mb),
+        # False = the server itself is still running; only its children froze.
+        "full": full,
+    }
+
+
+@router.post("/{runtime_id}/unpause")
+async def unpause_runtime(runtime_id: UUID,
+                          user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    """Thaw a paused Workload. The process tree resumes with its kernel state
+    intact — open files, sockets and notebook kernels survive, because nothing
+    was ever killed."""
+    from core.compute.k8s_client import get_k8s_client
+
+    ws = await _pause_guard(runtime_id, user)
+    if ws.status != "paused":
+        raise HTTPException(
+            status_code=409, detail=f"Workload is not paused (status: {ws.status}).")
+
+    try:
+        out = await get_k8s_client().exec_in_workspace(
+            ws.namespace, ws.slug, ["sh", "-c", _SIGNAL_TREE % {"sig": "CONT"}])
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    repo = get_repository()
+    repo.update_workspace_status(
+        runtime_id, WorkspaceStatus.READY, status_message="Resumed from pause")
+    repo.mark_workspace_paused(runtime_id, paused=False)
+    _publish_pause_event("unpaused", ws, user, {"processes": _signalled(out)})
+    logger.info("unpaused runtime %s", ws.slug)
+    # The readiness probe needs a cycle (~5s) to re-add the pod to its Service,
+    # so Connect can 503 briefly even though the process is already running.
+    return {"paused": False, "processes": _signalled(out)}
+
+
+def _publish_pause_event(verb: str, ws, user: CurrentUser, data: dict) -> None:
+    """Emit ``compute.runtime.paused|unpaused``. Fail-safe."""
+    try:
+        from core.event_publishers import publish_runtime_event
+        publish_runtime_event(
+            verb, ws.slug, str(ws.id),
+            runtime_type=getattr(ws.type, "value", ws.type) or "development",
+            user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+            data=data,
+        )
+    except Exception as e:
+        logger.warning("publish compute.runtime.%s failed: %s", verb, e)
 
 
 @router.delete("/{runtime_id}", status_code=204)

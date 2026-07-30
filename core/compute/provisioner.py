@@ -399,6 +399,16 @@ class WorkspaceProvisioner:
             logger.warning("lake credential mint failed for %s: %s", slug, e)
             return "", None
 
+    def _purge_favorites(self, workspace_id: UUID) -> None:
+        """Remove every user's star for a Workload being deleted (spec
+        e9523fa8 D15). Fail-safe: a favorites problem must never block a
+        teardown."""
+        try:
+            from services.compute.favorites import purge_favorites
+            purge_favorites("workload", str(workspace_id))
+        except Exception as e:
+            logger.warning("favorites purge for workspace %s failed: %s", workspace_id, e)
+
     def _revoke_lake_credential(self, key_id: "UUID | None") -> None:
         if not key_id:
             return
@@ -1531,6 +1541,12 @@ class WorkspaceProvisioner:
         self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
         # Revoke the Model Gateway key (WS 29c90b93).
         await self._revoke_model_key(getattr(workspace, "model_key_id", None))
+        # Drop every user's star for this Workload (spec e9523fa8 D15). Done
+        # here rather than in an event consumer because this is the single
+        # choke point EVERY delete path goes through — the route, the
+        # reconciler and the reaper all land here — so there is no delivery
+        # window in which a star outlives its Workload.
+        self._purge_favorites(workspace_id)
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.TERMINATING,
@@ -1585,6 +1601,7 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.warning("purge: delete_namespace(%s) failed: %s",
                            workspace.namespace, e)
+        self._purge_favorites(workspace_id)
         self._repo.delete_workspace_row(workspace_id)
         logger.info("purged orphaned volume for %s (workspace %s)",
                     workspace.slug, workspace_id)

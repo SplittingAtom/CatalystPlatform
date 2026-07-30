@@ -25,6 +25,9 @@ class WorkspaceStatus(str, Enum):
     STOPPED = "stopped"
     STARTING = "starting"
     STOPPING = "stopping"
+    # Process tree SIGSTOPped: pod, memory and volume all still allocated
+    # (spec e9523fa8 D12). The only status added in Phase 1.
+    PAUSED = "paused"
     TERMINATING = "terminating"
     TERMINATED = "terminated"
     ERROR = "error"
@@ -190,6 +193,13 @@ class Runtime(BaseModel):
     supported_types: list[RuntimeType] = Field(
         default_factory=lambda: [RuntimeType.DEVELOPMENT],
         description="Runtime types this Container can be provisioned as.",
+    )
+    supports_pause: bool = Field(
+        default=True,
+        description=(
+            "Whether this Container's supervisor survives SIGSTOP/SIGCONT "
+            "(spec e9523fa8 D12). False hides the Pause control."
+        ),
     )
     source_type: ComputeRuntimeSourceType
     source_image: Optional[str]
@@ -495,6 +505,8 @@ class Workspace(BaseModel):
     last_started_at: Optional[datetime]
     last_stopped_at: Optional[datetime]
     terminated_at: Optional[datetime]
+    # When the current pause started (spec e9523fa8 D12); None unless paused.
+    paused_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

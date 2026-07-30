@@ -28,6 +28,16 @@ async def _compute(request: Request, method: str, path: str):
         raise HTTPException(status_code=502, detail="compute service unavailable")
 
 
+@router.get("/quota")
+async def quota(request: Request, user: CatalystUser = Depends(require_user)):
+    """Running caps + the caller's usage for the New Workload preflight.
+    Declared first so the literal path wins over ``/{runtime_id}``."""
+    resp = await _compute(request, "GET", "/runtimes/quota")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="quota unavailable")
+    return resp.json()
+
+
 @router.post("/{runtime_id}/hibernate")
 async def hibernate(runtime_id: str, request: Request,
                     user: CatalystUser = Depends(require_user)):
@@ -43,6 +53,38 @@ async def resume(runtime_id: str, request: Request,
     resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/start")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="resume failed")
+    return resp.json()
+
+
+@router.post("/{runtime_id}/pause")
+async def pause(runtime_id: str, request: Request,
+                user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/pause")
+    if resp.status_code != 200:
+        # Pause refusals carry the reason (wrong type, PID-1 server, flag off);
+        # a generic "pause failed" would throw that away.
+        detail = "pause failed"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
+@router.post("/{runtime_id}/unpause")
+async def unpause(runtime_id: str, request: Request,
+                  user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/unpause")
+    if resp.status_code != 200:
+        # Pause refusals carry the reason (wrong type, PID-1 server, flag off);
+        # a generic "unpause failed" would throw that away.
+        detail = "unpause failed"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
 
 

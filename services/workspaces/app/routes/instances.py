@@ -10,14 +10,17 @@ Runtimes are associated with a Project by a name convention
 project_id; the panel filters the user's Runtimes by that prefix.
 """
 
+import asyncio
 import os
 import re
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, require_user
+from .favorites import purge_project_favorites
 from ..http_client import get_client
 
 router = APIRouter(prefix="/projects/{owner}/{repo}")
@@ -56,6 +59,9 @@ async def delete_project(owner: str, repo: str, request: Request,
         raise HTTPException(status_code=403, detail="you lack admin on this project")
     if resp.status_code not in (204, 404):
         raise HTTPException(status_code=502, detail=f"delete failed ({resp.status_code})")
+    # The repo is gone — drop every user's star for it (spec e9523fa8 D15).
+    # Authority is established by the delete above, which 403s non-admins.
+    await purge_project_favorites(request, owner, repo)
 
 
 class ProjectRename(BaseModel):
@@ -86,6 +92,62 @@ async def list_runtimes(owner: str, repo: str, request: Request,
         raise HTTPException(status_code=resp.status_code, detail="cannot list runtimes")
     tag = _project_tag(owner, repo)
     return [i for i in resp.json() if str(i.get("name", "")).startswith(tag)]
+
+
+@router.get("/runtimes/stream")
+async def stream_runtimes(owner: str, repo: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    """ONE SSE connection carrying status + CPU/memory for every Runtime in
+    this Project (spec e9523fa8 D13).
+
+    Project membership lives here (Runtimes are associated by name prefix), so
+    the BFF resolves the ids and compute does the GBAC check per id — the same
+    check the per-Runtime stream makes.
+    """
+    listed = await _compute(request, "GET", "/runtimes?all=true")
+    if listed.status_code != 200:
+        raise HTTPException(status_code=listed.status_code, detail="cannot list runtimes")
+    tag = _project_tag(owner, repo)
+    ids = [str(rt["id"]) for rt in listed.json()
+           if str(rt.get("name", "")).startswith(tag)][:24]
+    if not ids:
+        # Nothing to stream — an empty keep-alive beats a 4xx the client would
+        # only retry, and tiles fall back to the list they already have.
+        return StreamingResponse(_idle_stream(request), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return _sse_proxy(request, "/metrics/runtimes/stream", {"ids": ",".join(ids)})
+
+
+async def _idle_stream(request: Request):
+    """Heartbeat-only stream for a project with no Runtimes."""
+    while not await request.is_disconnected():
+        yield ": keep-alive\n\n"
+        await asyncio.sleep(15)
+
+
+def _sse_proxy(request: Request, path: str, params: dict[str, str]) -> StreamingResponse:
+    """Relay an upstream text/event-stream to the browser with back-pressure."""
+    token = request.headers.get("Authorization", "")
+
+    async def gen():
+        try:
+            async with get_client().stream("GET", f"{COMPUTE_SERVICE_URL}{path}",
+                                           headers={"Authorization": token},
+                                           params=params, timeout=None) as r:
+                if r.status_code != 200:
+                    body = (await r.aread()).decode("utf-8", "ignore")[:200]
+                    yield f"event: error\ndata: {body}\n\n"
+                    return
+                async for chunk in r.aiter_raw():
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
+        except Exception as e:  # never surface a stack trace to the browser
+            yield f"event: error\ndata: {str(e)[:200]}\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+    })
 
 
 @router.post("/runtimes", status_code=201)
@@ -123,6 +185,10 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         # Application-type inputs (v1.3): passed through for apps, ignored for dev.
         "subdomain": body.get("subdomain"),
         "access_tier": body.get("access_tier"),
+        # Agent-type inputs (v1.4). These were collected by the portal but never
+        # forwarded, so always_on / token quota silently defaulted server-side.
+        "always_on": body.get("always_on"),
+        "token_quota_monthly": body.get("token_quota_monthly"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     resp = await _compute(request, "POST", "/runtimes", json=payload)
@@ -147,6 +213,26 @@ async def resume_runtime(owner: str, repo: str, runtime_id: str, request: Reques
     resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/start")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "resume failed"))
+    return resp.json()
+
+
+@router.post("/runtimes/{runtime_id}/pause")
+async def pause_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    """Freeze a Development Workload (spec e9523fa8 D12). Distinct from
+    /resume, which is already un-hibernate."""
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/pause")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "pause failed"))
+    return resp.json()
+
+
+@router.post("/runtimes/{runtime_id}/unpause")
+async def unpause_runtime(owner: str, repo: str, runtime_id: str, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/unpause")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_detail(resp, "unpause failed"))
     return resp.json()
 
 

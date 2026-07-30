@@ -6,8 +6,9 @@ import { StatusDot, useToast } from "@catalyst/ui";
 import {
   createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
   rollbackRuntime, upgradeRuntime,
-  type DeployRecord, type Instance, type RuntimeHealth, type Snapshot,
+  type DeployRecord, type RuntimeHealth, type Snapshot,
 } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 
 const HEALTH_DOT: Record<string, "success" | "warning" | "error" | "neutral"> = {
   ok: "success", starting: "warning", degraded: "warning",
@@ -16,8 +17,8 @@ const HEALTH_DOT: Record<string, "success" | "warning" | "error" | "neutral"> = 
 
 /** Application management (v1.3 D2/D6/D10): health + crash reason + pre-crash
  * logs, git-ref deploy, rollback over the last 5 SHAs, and access info. */
-export function AppManageModal({ instance, onClose, onError }:
-  { instance: Instance; onClose: () => void; onError: (m: string) => void }) {
+export function AppManageModal({ workload, onClose, onError }:
+  { workload: Workload; onClose: () => void; onError: (m: string) => void }) {
   const [health, setHealth] = useState<RuntimeHealth | null>(null);
   const [deploys, setDeploys] = useState<DeployRecord[]>([]);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
@@ -26,21 +27,21 @@ export function AppManageModal({ instance, onClose, onError }:
   const toast = useToast();
 
   const load = useCallback(() => {
-    getRuntimeHealth(instance.id).then(setHealth).catch(() => {});
-    getRuntimeDeploys(instance.id).then((d) => setDeploys(d.deploys)).catch(() => {});
-    getSnapshots(instance.id).then((d) => setSnapshots(d.snapshots)).catch(() => {});
-  }, [instance.id]);
+    getRuntimeHealth(workload.id).then(setHealth).catch(() => {});
+    getRuntimeDeploys(workload.id).then((d) => setDeploys(d.deploys)).catch(() => {});
+    getSnapshots(workload.id).then((d) => setSnapshots(d.snapshots)).catch(() => {});
+  }, [workload.id]);
 
   const doSnapshot = async () => {
     setBusy(true);
-    try { const r = await createSnapshot(instance.id); toast.success(`Snapshot ${r.snapshot.slice(0, 12)}…`); load(); }
+    try { const r = await createSnapshot(workload.id); toast.success(`Snapshot ${r.snapshot.slice(0, 12)}…`); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
   const doUpgrade = async () => {
     if (!window.confirm("Upgrade to the Container's latest version? The PV (app state) is retained.")) return;
     setBusy(true);
-    try { const r = await upgradeRuntime(instance.id); toast.success(`Upgraded${r.version_number ? ` to v${r.version_number}` : ""} (PV retained)`); load(); }
+    try { const r = await upgradeRuntime(workload.id); toast.success(`Upgraded${r.version_number ? ` to v${r.version_number}` : ""} (PV retained)`); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -49,33 +50,33 @@ export function AppManageModal({ instance, onClose, onError }:
   const doDeploy = async () => {
     if (!ref.trim()) return;
     setBusy(true);
-    try { const r = await deployRuntime(instance.id, ref.trim()); toast.success(`Deployed ${r.commit_sha}`); setRef(""); load(); }
+    try { const r = await deployRuntime(workload.id, ref.trim()); toast.success(`Deployed ${r.commit_sha}`); setRef(""); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
   const doRollback = async (sha?: string) => {
     setBusy(true);
-    try { const r = await rollbackRuntime(instance.id, sha); toast.success(`Rolled back to ${r.commit_sha}`); load(); }
+    try { const r = await rollbackRuntime(workload.id, sha); toast.success(`Rolled back to ${r.commit_sha}`); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
 
-  const url = instance.subdomain
-    ? `https://${instance.subdomain}.app.foundry.atom.splittingatom.io` : null;
+  const url = workload.subdomain
+    ? `https://${workload.subdomain}.app.foundry.atom.splittingatom.io` : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-card border rounded-lg w-full max-w-xl max-h-[85vh] overflow-auto">
         <div className="flex items-center gap-2 p-3 border-b">
           <Rocket className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Manage — {instance.name}</span>
+          <span className="font-semibold">Manage — {workload.name}</span>
           <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
         </div>
         <div className="p-4 space-y-4 text-sm">
           {/* Access */}
           <div className="flex items-center gap-2 flex-wrap">
             {url && <a href={url} target="_blank" rel="noreferrer" className="text-primary hover:underline font-mono text-xs">{url}</a>}
-            {instance.access_tier && <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground">{instance.access_tier}</span>}
+            {workload.accessTier && <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground">{workload.accessTier}</span>}
           </div>
 
           {/* Health */}
@@ -88,7 +89,7 @@ export function AppManageModal({ instance, onClose, onError }:
                 {health?.health ?? "…"}{typeof health?.restart_count === "number" ? ` · ${health.restart_count} restarts` : ""}
               </span>
             </div>
-            <p className="text-xs text-muted-foreground mt-1">Single replica — one instance, no rolling redundancy.</p>
+            <p className="text-xs text-muted-foreground mt-1">Single replica — one workload, no rolling redundancy.</p>
             {health?.crash_reason && (
               <div className="mt-2 text-xs">
                 <p className="flex items-center gap-1 text-status-error"><AlertTriangle className="h-3 w-3" /> {health.crash_reason}</p>

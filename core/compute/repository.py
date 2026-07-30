@@ -56,7 +56,7 @@ _WORKSPACE_COLUMNS = """
     w.annotations, w.locked,
     w.owner_id,
     w.created_at, w.updated_at, w.ready_at,
-    w.last_started_at, w.last_stopped_at, w.terminated_at,
+    w.last_started_at, w.last_stopped_at, w.terminated_at, w.paused_at,
     r.slug AS runtime_slug, r.name AS runtime_name, r.app_port AS runtime_app_port,
     p.name AS package_name,
     u.display_name AS owner_name
@@ -241,6 +241,30 @@ class ComputeRepository(BaseRepository):
                 "UPDATE compute_workspaces SET runtime_version_id = %s WHERE id = %s",
                 (str(version_id) if version_id else None, str(workspace_id)),
             )
+
+    def mark_workspace_paused(self, workspace_id: UUID, paused: bool = True) -> None:
+        """Stamp (or clear) ``paused_at`` — the auto-hibernate timer and the
+        tile countdown both measure from it (spec e9523fa8 D12)."""
+        with self._get_cursor() as cursor:
+            if paused:
+                cursor.execute(
+                    "UPDATE compute_workspaces SET paused_at = NOW() WHERE id = %s",
+                    (str(workspace_id),),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE compute_workspaces SET paused_at = NULL WHERE id = %s",
+                    (str(workspace_id),),
+                )
+
+    def list_paused_workspaces(self) -> list[Workspace]:
+        """Paused Workloads, for the auto-hibernate sweep (spec e9523fa8 D12)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} "
+                "WHERE w.status = 'paused' ORDER BY w.paused_at ASC"
+            )
+            return [_row_to_workspace(row) for row in cursor.fetchall()]
 
     def update_workspace_status(
         self,
@@ -496,7 +520,9 @@ class ComputeRepository(BaseRepository):
             sql = (
                 "SELECT COUNT(*) AS c FROM compute_workspaces "
                 "WHERE owner_id = %s "
-                "AND status IN ('pending', 'provisioning', 'starting', 'ready')"
+                # 'paused' counts: it releases CPU but still holds its RAM, so it
+                # occupies a slot exactly as a running Workload does (D12).
+                "AND status IN ('pending', 'provisioning', 'starting', 'ready', 'paused')"
             )
             params: list[Any] = [str(owner_id)]
             if runtime_type is not None:
@@ -970,6 +996,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         last_started_at=row.get("last_started_at"),
         last_stopped_at=row.get("last_stopped_at"),
         terminated_at=row.get("terminated_at"),
+        paused_at=row.get("paused_at"),
     )
 
 
@@ -1002,6 +1029,7 @@ def _row_to_runtime(row: dict[str, Any]) -> Runtime:
         image=row["image"],
         app_port=int(row["app_port"]),
         supported_types=_parse_supported_types(row.get("supported_types")),
+        supports_pause=bool(row.get("supports_pause", True)),
         source_type=ComputeRuntimeSourceType(row["source_type"]),
         source_image=row.get("source_image"),
         has_dockerfile=bool(row.get("has_dockerfile", False)),

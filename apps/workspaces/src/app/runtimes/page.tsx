@@ -7,9 +7,9 @@ import type { StatusDotStatus } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import {
-  getAllInstances, getMe, giDelete, giHibernate, giLogs, giMetrics, giResume,
-  type Instance,
+  getAllWorkloads, getMe, wlDelete, wlHibernate, wlLogs, wlMetrics, wlResume,
 } from "@/lib/api";
+import { toWorkloads, type Workload } from "@/lib/workload";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
 import { ageFrom } from "@/lib/age";
 import { GitBadge } from "@/components/git-badge";
@@ -24,8 +24,8 @@ function dot(s: string): StatusDotStatus {
 }
 
 export default function RuntimesPage() {
-  const [rows, setRows] = useState<Instance[] | null>(null);
-  const [logsFor, setLogsFor] = useState<Instance | null>(null);
+  const [rows, setRows] = useState<Workload[] | null>(null);
+  const [logsFor, setLogsFor] = useState<Workload | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const toast = useToast();
 
@@ -34,7 +34,7 @@ export default function RuntimesPage() {
   }, []);
 
   const load = useCallback(() => {
-    getAllInstances().then(setRows).catch((e) => toast.error((e as Error).message));
+    getAllWorkloads().then((r) => setRows(toWorkloads(r))).catch((e) => toast.error((e as Error).message));
   }, [toast]);
   // Refresh every 8s, paused while the tab is hidden.
   usePolling(load, 8000);
@@ -68,19 +68,19 @@ export default function RuntimesPage() {
                 <StatusDot status={dot(i.status)} />
                 <span className="font-medium">{i.name}</span>
                 <span className="text-xs text-muted-foreground">{i.container}</span>
-                {(i.cpus || i.memory_mb) && (
+                {(i.cpus || i.memoryMb) && (
                   <span className="text-xs text-muted-foreground">
-                    {i.cpus} vCPU · {i.memory_mb ? Math.round(i.memory_mb / 1024) : "?"} GiB
+                    {i.cpus} vCPU · {i.memoryMb ? Math.round(i.memoryMb / 1024) : "?"} GiB
                   </span>
                 )}
-                {i.package && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.package}</span>}
-                {i.status === "stopped" && i.status_message?.includes("idle") && (
-                  <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.status_message}>auto-hibernated</span>
+                {i.packageName && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.packageName}</span>}
+                {i.status === "stopped" && i.statusMessage?.includes("idle") && (
+                  <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.statusMessage}>auto-hibernated</span>
                 )}
-                {i.created_at && <span className="text-xs text-muted-foreground" title={i.created_at}>· up {ageFrom(i.created_at)}</span>}
+                {i.createdAt && <span className="text-xs text-muted-foreground" title={i.createdAt}>· up {ageFrom(i.createdAt)}</span>}
                 {i.mine === false && (
                   <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5"
-                    title="Provisioned by another member">{i.owner_name || "teammate"}</span>
+                    title="Provisioned by another member">{i.ownerName || "teammate"}</span>
                 )}
                 {i.status === "ready" && i.mine !== false && <GitBadge id={i.id} />}
                 {i.status === "ready" && <MiniSparks id={i.id} />}
@@ -92,11 +92,11 @@ export default function RuntimesPage() {
                         <button onClick={() => connect(i.id)} title="Connect" className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
                       )}
                       {RUNNING.has(i.status) ? (
-                        <button onClick={() => act(giHibernate(i.id), "Hibernated")} title="Hibernate" className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
+                        <button onClick={() => act(wlHibernate(i.id), "Hibernated")} title="Hibernate" className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
                       ) : (
-                        <button onClick={() => act(giResume(i.id), "Resuming")} title="Resume" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
+                        <button onClick={() => act(wlResume(i.id), "Resuming")} title="Resume" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
                       )}
-                      <button onClick={() => { if (window.confirm(`Delete Runtime "${i.name}"?`)) act(giDelete(i.id), "Deleted"); }}
+                      <button onClick={() => { if (window.confirm(`Delete Runtime "${i.name}"?`)) act(wlDelete(i.id), "Deleted"); }}
                         title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
                     </>
                   )}
@@ -107,7 +107,7 @@ export default function RuntimesPage() {
         )}
       </div>
       {isAdmin && <AdminReaperPanel onActed={load} />}
-      {logsFor && <LogsModal instance={logsFor} onClose={() => setLogsFor(null)} />}
+      {logsFor && <LogsModal workload={logsFor} onClose={() => setLogsFor(null)} />}
     </SettingsShell>
   );
 }
@@ -116,7 +116,7 @@ function MiniSparks({ id }: { id: string }) {
   const [cpu, setCpu] = useState<number[]>([]);
   const [mem, setMem] = useState<number[]>([]);
   const poll = useCallback(() => {
-    giMetrics(id).then((m) => {
+    wlMetrics(id).then((m) => {
       const c = m.cpus ? (m.cpu_millicores / (m.cpus * 1000)) * 100 : m.cpu_millicores;
       const me = m.memory_mb ? (m.memory_mib / m.memory_mb) * 100 : m.memory_mib;
       setCpu((h) => [...h, c].slice(-24));
@@ -133,19 +133,19 @@ function MiniSparks({ id }: { id: string }) {
   );
 }
 
-function LogsModal({ instance, onClose }: { instance: Instance; onClose: () => void }) {
+function LogsModal({ workload, onClose }: { workload: Workload; onClose: () => void }) {
   const [logs, setLogs] = useState("Loading…");
   const load = useCallback(() => {
-    giLogs(instance.id).then((r) => setLogs(r.logs || "(no output yet)"))
+    wlLogs(workload.id).then((r) => setLogs(r.logs || "(no output yet)"))
       .catch((e) => setLogs(`Error: ${(e as Error).message}`));
-  }, [instance.id]);
+  }, [workload.id]);
   usePolling(load, 4000);
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col">
         <div className="flex items-center gap-2 p-3 border-b">
           <FileText className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Logs — {instance.name}</span>
+          <span className="font-semibold">Logs — {workload.name}</span>
           <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
           <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
         </div>

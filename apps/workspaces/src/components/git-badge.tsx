@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from "react";
 import { Check } from "lucide-react";
-import { giGit, type GitStatus } from "@/lib/api";
+import { wlGit, type GitStatus } from "@/lib/api";
 import { usePolling } from "@/lib/use-polling";
 
 /** Small git-sync badge for instance rows: green "synced", amber
@@ -14,7 +14,7 @@ export function GitBadge({ id }: { id: string }) {
   const [hidden, setHidden] = useState(false);
 
   const poll = useCallback(() => {
-    giGit(id)
+    wlGit(id)
       .then((g) => setGit(g))
       .catch(() => setHidden(true));
   }, [id]);
