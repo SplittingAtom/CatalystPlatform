@@ -1,0 +1,37 @@
+# Durable TLS for the catalyst ingress.
+#
+# A Kubernetes Ingress can only reference a TLS secret in its OWN namespace,
+# so the catalyst-ingress serves `wildcard-atom-tls` (this namespace). That
+# secret used to be a hand-copied snapshot of the cluster wildcard cert
+# (cert-manager Certificate `wildcard-atom-splittingatom-io` in kube-system).
+# The copy did NOT auto-renew: on 2026-07-14 it expired at 21:35 UTC while the
+# source had already renewed (valid to Sep 12), causing net::ERR_CERT_DATE_INVALID.
+#
+# This Certificate makes cert-manager issue and auto-renew `wildcard-atom-tls`
+# directly in the catalyst namespace via the existing cluster issuer, so there
+# is no manual copy to go stale. cert-manager adopts the already-valid secret
+# without re-issuing and renews it ~30 days before expiry.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: wildcard-atom-tls
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: wildcard-atom-tls
+    app.kubernetes.io/part-of: catalyst
+spec:
+  secretName: wildcard-atom-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: catalyst
+  duration: 2160h    # 90d
+  renewBefore: 720h  # 30d
+  privateKey:
+    rotationPolicy: Always
+  dnsNames:
+    - "*.atom.splittingatom.io"
+    - "atom.splittingatom.io"
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-prod
+    group: cert-manager.io
