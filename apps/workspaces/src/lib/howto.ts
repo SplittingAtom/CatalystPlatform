@@ -29,6 +29,54 @@ export const HOWTOS: HowTo[] = [
 Idle Runtimes auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, the attached bundle, and a git sync badge (green synced / amber uncommitted / blue to-push — click it to open the Runtime and commit).`,
   },
   {
+    slug: "create-a-container",
+    title: "Create a Foundry Container",
+    body: `# Create a Foundry Container
+
+Containers are the images Runtimes launch from. Admins manage them at
+**Settings → Containers**. There are two ways to add one:
+
+## Import an existing image
+
+1. **Containers → Import image**.
+2. Name it, paste the image reference (\`docker.io/…\` or any registry), set the app port.
+3. Import re-tags the image into the platform registry as **v1** and stores a
+   one-line Dockerfile (\`FROM <image>\`) so you can extend it later.
+
+## Build from a Dockerfile
+
+1. **Containers → Build from Dockerfile**.
+2. Write the Dockerfile in the editor (syntax-highlighted), set the app port
+   your server listens on, and click **Build**. The in-cluster builder pushes
+   the image and activates **v1** when it completes.
+
+Rules that matter for the Dockerfile:
+
+- **No COPY/ADD** — there is no build context; write files with \`RUN printf\` or fetch them with \`curl\`.
+- **Serve on the app port** via your \`CMD\`, binding \`0.0.0.0\`.
+- **The persistent volume mounts over \`/home/workspace\`** — anything baked
+  there is shadowed at runtime. Put config in \`/etc\` or \`/opt\`, or seed it
+  from a startup script (copy-if-absent keeps user edits).
+- Runtimes get model-gateway access injected as env (\`OPENAI_BASE_URL\`,
+  \`OPENAI_API_KEY\`, …) — read these at start rather than baking keys in.
+  The key **rotates on resume**, so never cache it to disk.
+- 128 KB Dockerfile limit; one build per container at a time.
+
+## Edit & version
+
+Click a container row (or its pencil icon) to open the detail view:
+
+- **Dockerfile tab** — edit, then **Save only** or **Save & Build new
+  version** (with an optional note). Each build becomes an immutable
+  version \`v1, v2, …\`; a successful build auto-activates.
+- **Versions tab** — every version with status and note. **Activate** an
+  older version to roll back, **Rebuild** to re-run one, **Deprecate** to
+  block a version from activation and new Runtimes (existing ones keep
+  running; **Restore** reverses it). The active version can't be deprecated.
+- **Overview tab** — disable a container to hide it from provisioning
+  pickers without deleting it.`,
+  },
+  {
     slug: "query-the-lake",
     title: "Query Catalyst data",
     body: `# Query Catalyst data from a container
