@@ -130,8 +130,28 @@ export const removeCollaborator = (owner: string, repo: string, username: string
 // ── Compute settings: containers (images), packages, storage ──
 export interface Package { id: string; name: string; description?: string; requirements?: PackageReq[]; }
 export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; provisioned_at?: string | null; provisioned_by?: string | null; terminated_at?: string | null; reap_at?: string | null; locked?: boolean; }
-export interface RuntimeImage { id: string; slug: string; name: string; image: string; status: string; supported_types?: RuntimeType[]; }
-export interface BuildStatus { id?: string; status?: string; logs?: string; image_tag?: string; }
+export interface RuntimeImage {
+  id: string; slug: string; name: string; image: string; status: string;
+  supported_types?: RuntimeType[];
+  description?: string | null;
+  app_port?: number;
+  source_type?: "builtin" | "imported" | "dockerfile";
+  source_image?: string | null;
+  has_dockerfile?: boolean;
+  active_version_id?: string | null;
+  active_version_number?: number | null;
+  active_image_tag?: string | null;
+  version_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+export interface BuildStatus { id?: string; status?: string; logs?: string; image_tag?: string; version_number?: number; }
+export interface ContainerVersion {
+  id: string; runtime_id: string; status: string;
+  version_number?: number | null; image_tag?: string | null;
+  note?: string | null; started_at: string; finished_at?: string | null;
+  is_active: boolean; deprecated_at?: string | null;
+}
 
 export const getPackages = () => bff<Package[]>("/packages");
 export const getVolumes = () => bff<Volume[]>("/volumes");
@@ -141,6 +161,30 @@ export const importContainer = (body: { name: string; source_image: string; app_
 export const buildContainer = (body: { name: string; dockerfile: string; app_port?: number }) =>
   bff<RuntimeImage>("/admin/containers/build", { method: "POST", body: JSON.stringify(body) });
 export const getBuildStatus = (id: string) => bff<BuildStatus>(`/admin/containers/${id}/build`);
+
+// ── Container detail: versions, dockerfile, lifecycle (WS spec bff58c60) ──
+const C = (id: string) => `/admin/containers/${encodeURIComponent(id)}`;
+
+export const patchContainer = (id: string, body: { name?: string; description?: string; app_port?: number; status?: string }) =>
+  bff<RuntimeImage>(C(id), { method: "PATCH", body: JSON.stringify(body) });
+export const deleteContainer = (id: string) =>
+  bff<void>(C(id), { method: "DELETE" });
+export const getContainerVersions = (id: string) =>
+  bff<ContainerVersion[]>(`${C(id)}/versions`);
+export const activateContainerVersion = (id: string, buildId: string) =>
+  bff<RuntimeImage>(`${C(id)}/versions/${buildId}/activate`, { method: "POST" });
+export const rebuildContainerVersion = (id: string, buildId: string) =>
+  bff<ContainerVersion>(`${C(id)}/versions/${buildId}/rebuild`, { method: "POST" });
+export const deprecateContainerVersion = (id: string, buildId: string) =>
+  bff<ContainerVersion>(`${C(id)}/versions/${buildId}/deprecate`, { method: "POST" });
+export const restoreContainerVersion = (id: string, buildId: string) =>
+  bff<ContainerVersion>(`${C(id)}/versions/${buildId}/restore`, { method: "POST" });
+export const getContainerDockerfile = (id: string) =>
+  bff<{ dockerfile: string }>(`${C(id)}/dockerfile`);
+export const putContainerDockerfile = (id: string, body: { dockerfile: string; rebuild: boolean; note?: string }) =>
+  bff<RuntimeImage>(`${C(id)}/dockerfile`, { method: "PUT", body: JSON.stringify(body) });
+export const getContainerLogs = (id: string) =>
+  bff<{ status: string; logs: string }>(`${C(id)}/logs`);
 
 // ── Runtime metrics (named-query proxy) ──
 export type MetricQuery =
