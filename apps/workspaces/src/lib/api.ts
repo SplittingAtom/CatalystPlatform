@@ -267,6 +267,10 @@ export const deleteWorkspace = (org: string, cascade = false) =>
 export const getInstanceLogs = (owner: string, repo: string, id: string, tail = 300) =>
   bff<{ logs: string }>(`${P(owner, repo)}/runtimes/${id}/logs?tail=${tail}`);
 export interface PackageReq { name: string; version?: string; }
+/** All installable releases of a PyPI project, newest first (BFF-cached). */
+export interface PypiVersions { name: string; latest?: string | null; versions: string[]; }
+export const getPypiVersions = (name: string) =>
+  bff<PypiVersions>(`/pypi/${encodeURIComponent(name)}/versions`);
 export const createPackage = (body: { name: string; description?: string; requirements: PackageReq[] }) =>
   bff<Package>("/packages", { method: "POST", body: JSON.stringify(body) });
 export const updatePackage = (id: string, body: { name?: string; requirements?: PackageReq[] }) =>
