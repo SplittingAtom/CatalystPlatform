@@ -202,9 +202,15 @@ async def list_available_runtimes(
     (module=compute) handles creating/editing them. This endpoint is
     read-only and intentionally lives under /workspaces so a reader can
     call it without needing compute-admin permission.
+
+    Disabled runtimes are hidden — they can't be provisioned; the admin
+    console still lists them via /compute/runtimes.
     """
     _require_module_read(user)
-    return get_repository().list_runtimes()
+    return [
+        r for r in get_repository().list_runtimes()
+        if r.status.value != "disabled"
+    ]
 
 
 @router.get("/packages", response_model=list[PackageBundle])

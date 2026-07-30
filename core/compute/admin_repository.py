@@ -432,6 +432,42 @@ class ComputeAdminRepository(ComputeRepository):
             )
             return [_row_to_build(row) for row in cursor.fetchall()]
 
+    def set_version_deprecation(
+        self,
+        build_id: UUID,
+        *,
+        deprecated: bool,
+        actor_id: Optional[UUID] = None,
+    ) -> Optional[ComputeBuild]:
+        """Mark a version deprecated (or restore it).
+
+        Deprecation is soft: the build row and registry tag remain, but the
+        version can no longer be activated or pinned by new workspaces.
+        """
+        with self._get_cursor() as cursor:
+            if deprecated:
+                cursor.execute(
+                    """
+                    UPDATE compute_builds
+                    SET deprecated_at = NOW(), deprecated_by = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (str(actor_id) if actor_id else None, str(build_id)),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE compute_builds
+                    SET deprecated_at = NULL, deprecated_by = NULL
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (str(build_id),),
+                )
+            row = cursor.fetchone()
+            return _row_to_build(row) if row else None
+
     def get_runtime_dockerfile(self, runtime_id: UUID) -> Optional[str]:
         with self._get_cursor() as cursor:
             cursor.execute(

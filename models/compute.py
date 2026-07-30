@@ -236,6 +236,8 @@ class ComputeBuild(BaseModel):
     dockerfile: Optional[str] = None
     note: Optional[str] = None
     is_active: bool = False
+    deprecated_at: Optional[datetime] = None
+    deprecated_by: Optional[UUID] = None
 
     class Config:
         from_attributes = True
