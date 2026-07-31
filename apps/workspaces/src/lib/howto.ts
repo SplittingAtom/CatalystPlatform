@@ -26,7 +26,42 @@ export const HOWTOS: HowTo[] = [
 3. Click **Provision**. The repo clones in, the bundle installs, and lake credentials are injected.
 4. When the row shows **ready**, click the plug icon — the container opens **in its own tab** with a git-status bar above the app (branch, sync badge, Commit & push).
 
-Idle Runtimes auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, the attached bundle, and a git sync badge (green synced / amber uncommitted / blue to-push — click it to open the Runtime and commit).`,
+Idle Runtimes auto-hibernate (volume and uncommitted work survive) — resume from the row. Rows show CPU/memory sparklines, uptime, the attached bundle, and a git sync badge (green synced / amber uncommitted / blue to-push — click it to open the Runtime and commit). Inside the opened view, the top bar adds live CPU/RAM meters and a **Logs** drawer — see [Live telemetry & logs](/docs/live-telemetry-and-logs).`,
+  },
+  {
+    slug: "live-telemetry-and-logs",
+    title: "Live telemetry & logs",
+    body: `# Live telemetry & logs
+
+While you're connected to a container (the embedded view a row's plug icon
+opens), the top bar shows **live telemetry** next to the git status:
+
+- **CPU** — rolling sparkline + current percent of the container's CPU limit.
+- **MEM** — rolling sparkline + current usage (MiB/GiB) against the RAM limit.
+
+Values update every ~7 seconds. Use them to catch a runaway cell or a
+climbing-memory kernel before it dies. Streams pause while the tab is hidden
+and resume on focus.
+
+## The live log viewer
+
+Click **Logs** in the top bar to open a drawer under your notebook (drag its
+top edge to resize) — the same viewer backs the **Logs** action on Runtime
+rows. Lines appear within ~2 seconds of the container writing them. Controls:
+
+- **Follow** — auto-scrolls to new output. Scroll up to pause; click the
+  "N new lines" pill to jump back to live.
+- **Filter** — live text filter over the buffer.
+- **Levels & color** — INFO/WARN/ERROR/DEBUG lines are highlighted; ANSI
+  colors from your tools render as-is.
+- **Toggles** — timestamps (from Kubernetes), line wrap, initial tail
+  length (100/300/1000).
+- **Previous container** — the pre-crash log tail after a restart.
+- **Copy / Download / Clear** — act on the visible (filtered) buffer.
+
+If the container stops or restarts, the stream ends with a visible divider
+and reconnects to the new container automatically. Long sessions are safe:
+the viewer keeps the most recent 5,000 lines and tells you when it trims.`,
   },
   {
     slug: "create-a-container",

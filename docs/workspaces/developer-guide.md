@@ -161,6 +161,19 @@ The project repo is cloned to `/home/workspace` with a push-capable remote
 3. **Storage → Commit & push** — checkpoint a running container from the
    portal (reports the commit sha, or nothing-to-commit).
 
+## Telemetry & logs while you work
+
+The embedded view's top bar shows **live CPU/RAM sparklines** for your
+container (percent of its own limits, ~7s cadence) — useful for spotting a
+runaway cell or an out-of-memory trajectory before the kernel dies. The
+**Logs** button opens a resizable drawer streaming the container's stdout
+live: follow/auto-scroll (scroll up to pause, jump back with the
+"N new lines" pill), text filter, level highlighting, ANSI colors,
+timestamps, previous-container (pre-crash) logs, and copy/download. If the
+container restarts, the stream marks the boundary with a divider and resumes
+on the new container automatically. The same viewer backs the **Logs**
+action on Runtime rows.
+
 ## For agents
 
 Machine-readable how-to guides are served without markup:

@@ -144,6 +144,36 @@ Catalyst's menu — My Gists, User Settings, and for admins a **Workspaces
 Settings** page (`/settings`) hosting area shortcuts and the reaper rules.
 The BFF `/me` normalizes the Catalyst role object to its name string.
 
+## Live telemetry & log streaming (spec 18a40ef3)
+
+The embedded view's top bar shows rolling **CPU/RAM sparklines** (percent of
+the Runtime's own limits), and a **Logs** button opens a resizable drawer with
+a live log viewer; the same viewer replaces the old poll-and-replace log
+modals on the Runtimes page and project grids. Both are fed by SSE through
+the BFF — the browser never talks to Prometheus or Kubernetes:
+
+- **Telemetry**: `GET /runtimes/{id}/metrics/stream?query=runtime_cpu,runtime_memory`
+  (the named-query Prometheus proxy's per-Runtime stream, 7s tick). The
+  comma-form emits one keyed frame per tick carrying the Runtime's limits so
+  the client normalizes to percent without a second call; single-query
+  callers keep the legacy frame shape. Fixed query vocabulary, namespace
+  selector injected server-side from GBAC scope — no raw PromQL, no
+  additional pod execs (the git poll is the bar's only exec-based call).
+- **Logs**: `GET /runtimes/{id}/logs/stream?tail=&timestamps=` — compute
+  follows the pod's stdout (`read_namespaced_pod_log(follow=True)` behind
+  `k8s_client.stream_workspace_logs`, chunk-split so oversized lines can't
+  kill the stream) and emits SSE line batches with `: keepalive` comments
+  every 15s and a terminal `event: end` (`stream_closed`/`no_pod`/`error`)
+  when the follow closes — the viewer renders that as a container-restart
+  divider and reconnects. A bounded server-side queue applies backpressure;
+  read-level (READER) authorization, same as the snapshot `GET /logs`.
+- **Client**: one shared SSE-over-fetch helper (`streamSse`) sends the JWT as
+  an `Authorization` header (tokens never in URLs), reconnects with capped
+  backoff, closes streams on hidden tabs, and runs a 35s **stall watchdog**
+  (any connection silent past 2× the keepalive cadence is aborted and
+  redialed). The viewer keeps a 5,000-line ring buffer with per-frame
+  batched appends, so a log flood cannot freeze the tab.
+
 ## Reclamation (admin reaper)
 
 The compute reconciler (60s sweep) enforces admin-tunable rules stored in
