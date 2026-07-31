@@ -12,7 +12,7 @@ response, never a block.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -185,6 +185,118 @@ class TableBadge(BaseModel):
 
 class TableBadgeResponse(BaseModel):
     badges: list[TableBadge]
+
+
+# ---------------------------------------------------------------------------
+# Training datasets (P2)
+# ---------------------------------------------------------------------------
+
+
+class SpineTable(BaseModel):
+    """Spine sourced from an existing table."""
+
+    type: Literal["table"] = "table"
+    identifier: str = Field(min_length=1, description="catalog.namespace.table")
+    timestamp_column: str = Field(min_length=1)
+
+
+class SpineSQL(BaseModel):
+    """Spine produced by a SQL query over catalog tables."""
+
+    type: Literal["sql"] = "sql"
+    sql: str = Field(min_length=1)
+    timestamp_column: str = Field(min_length=1)
+
+
+Spine = Union[SpineTable, SpineSQL]
+
+
+class DatasetViewRef(BaseModel):
+    """One feature view selected into a dataset, optionally a column subset."""
+
+    view: str = Field(min_length=1, description="feature view name")
+    columns: Optional[list[str]] = Field(
+        default=None, description="column subset; None selects all view columns"
+    )
+
+
+class DatasetOutput(BaseModel):
+    """Output target — always an Iceberg table (D5)."""
+
+    type: Literal["iceberg"] = "iceberg"
+    namespace: str = Field(min_length=1, description="dotted catalog.namespace")
+    table: str = Field(min_length=1)
+
+    @property
+    def identifier(self) -> str:
+        return f"{self.namespace}.{self.table}"
+
+
+class TrainingDatasetCreate(BaseModel):
+    name: str = Field(pattern=NAME_PATTERN, max_length=128)
+    spine: Spine = Field(discriminator="type")
+    feature_views: list[DatasetViewRef] = Field(min_length=1)
+    output: DatasetOutput
+    timeout_seconds: Optional[int] = Field(
+        default=None, ge=60, le=86_400,
+        description="build deadline; defaults to the server-side build timeout",
+    )
+
+
+class TrainingDatasetPreviewRequest(BaseModel):
+    """Wizard preview — same generated SQL as the build, hard row cap."""
+
+    spine: Spine = Field(discriminator="type")
+    feature_views: list[DatasetViewRef] = Field(min_length=1)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class TrainingDataset(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    spine: dict[str, Any]
+    feature_view_refs: list[dict[str, Any]]
+    snapshot_pins: dict[str, Optional[int]]
+    output: dict[str, Any]
+    status: str
+    row_count: Optional[int] = None
+    error_message: Optional[str] = None
+    build_job_id: Optional[UUID] = None
+    created_by: str
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+
+class PinHealth(BaseModel):
+    """Liveness of one snapshot pin (CAT-141 surfaces this in the UI)."""
+
+    table: str
+    snapshot_id: Optional[int] = None
+    live: bool
+
+
+class TrainingDatasetDetail(TrainingDataset):
+    build_report: dict[str, Any] = Field(default_factory=dict)
+    pin_health: list[PinHealth] = Field(default_factory=list)
+    pins_live: Optional[int] = None
+    pins_total: Optional[int] = None
+    regenerable: Optional[bool] = None
+
+
+class TrainingDatasetListResponse(BaseModel):
+    datasets: list[TrainingDataset]
+    total: int
+
+
+class TrainingDatasetPreviewResponse(BaseModel):
+    schema_: list[dict[str, Any]] = Field(serialization_alias="schema")
+    data: dict[str, list[Any]]
+    row_count: int
+    warnings: list[ValidationWarning] = Field(default_factory=list)
+    generated_sql: str
 
 
 EntityDetail.model_rebuild()

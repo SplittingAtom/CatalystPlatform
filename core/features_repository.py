@@ -232,3 +232,126 @@ class FeaturesRepository(BaseRepository):
                 (json.dumps([{"view_id": str(view_id)}]),),
             )
             return int(cursor.fetchone()["n"])
+
+    # -- training datasets (P2) --------------------------------------------
+
+    _DATASET_SELECT = """
+        SELECT id, name, spine, feature_view_refs, snapshot_pins, output,
+               status, row_count, error_message, build_report, build_job_id,
+               created_by, created_at, updated_at, completed_at
+        FROM training_datasets
+    """
+
+    def create_dataset(
+        self,
+        name: str,
+        spine: dict[str, Any],
+        feature_view_refs: list[dict[str, Any]],
+        output: dict[str, Any],
+        created_by: str,
+    ) -> dict[str, Any]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO training_datasets
+                    (name, spine, feature_view_refs, snapshot_pins, output,
+                     status, created_by)
+                VALUES (%s, %s, %s, '{}', %s, 'pending', %s)
+                RETURNING id
+                """,
+                (
+                    name,
+                    json.dumps(spine),
+                    json.dumps(feature_view_refs),
+                    json.dumps(output),
+                    created_by,
+                ),
+            )
+            dataset_id = cursor.fetchone()["id"]
+        created = self.get_dataset(str(dataset_id))
+        assert created is not None
+        return created
+
+    def get_dataset(self, dataset_id: str) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(self._DATASET_SELECT + " WHERE id = %s", (dataset_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_dataset_status(self, dataset_id: str) -> Optional[str]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT status FROM training_datasets WHERE id = %s", (dataset_id,)
+            )
+            row = cursor.fetchone()
+            return row["status"] if row else None
+
+    def list_datasets(self, status: Optional[str] = None) -> list[dict[str, Any]]:
+        where = " WHERE status = %s" if status else ""
+        params = [status] if status else []
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                self._DATASET_SELECT + where + " ORDER BY created_at DESC", params
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def list_datasets_for_output_table(
+        self, namespace: str, table: str
+    ) -> list[dict[str, Any]]:
+        """Datasets that landed in a given output table (lineage panel)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                self._DATASET_SELECT + " WHERE output @> %s::jsonb ORDER BY created_at DESC",
+                (json.dumps({"namespace": namespace, "table": table}),),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def update_dataset(
+        self, dataset_id: str, fields: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Update whitelisted build-bookkeeping columns."""
+        column_sql = {
+            "status": "status = %s",
+            "row_count": "row_count = %s",
+            "error_message": "error_message = %s",
+            "snapshot_pins": "snapshot_pins = %s",
+            "build_report": "build_report = %s",
+            "build_job_id": "build_job_id = %s",
+            "completed_at": "completed_at = %s",
+        }
+        sets: list[str] = []
+        params: list[Any] = []
+        for key, value in fields.items():
+            if key not in column_sql:
+                raise ValueError(f"non-updatable field: {key}")
+            sets.append(column_sql[key])
+            params.append(
+                json.dumps(value) if key in ("snapshot_pins", "build_report") else value
+            )
+        if not sets:
+            return self.get_dataset(dataset_id)
+        params.append(dataset_id)
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE training_datasets SET {', '.join(sets)} WHERE id = %s RETURNING id",
+                params,
+            )
+            if cursor.fetchone() is None:
+                return None
+        return self.get_dataset(dataset_id)
+
+    def transition_dataset_status(
+        self, dataset_id: str, from_statuses: list[str], to_status: str
+    ) -> bool:
+        """Atomically move a dataset between statuses; False when the row is
+        absent or not in one of ``from_statuses`` (lost race)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE training_datasets SET status = %s
+                WHERE id = %s AND status = ANY(%s)
+                RETURNING id
+                """,
+                (to_status, dataset_id, from_statuses),
+            )
+            return cursor.fetchone() is not None
