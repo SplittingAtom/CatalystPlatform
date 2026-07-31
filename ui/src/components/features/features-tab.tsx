@@ -438,7 +438,8 @@ function EntityDetailPanel({ detail }: { detail: EntityDetail }) {
       {detail.candidate_tables.length > 0 && (
         <div>
           <h4 className="font-medium mb-2">
-            Candidate Tables ({detail.candidate_tables.length})
+            Candidate Tables ({detail.candidate_tables.length}
+            {detail.candidate_scan_truncated ? "+, partial scan" : ""})
           </h4>
           <p className="text-xs text-muted-foreground mb-2">
             These tables share every key column of this entity but aren&apos;t

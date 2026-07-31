@@ -13,6 +13,7 @@ freshness reads.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -222,48 +223,79 @@ def get_entity(
     views = repo.list_views(entity=name)
     datasets = repo.list_datasets_for_entity(name)
     candidates: list[str] = []
+    truncated = False
     if include_candidates:
         registered = {
             f"{v['table_namespace']}.{v['table_name']}" for v in views
         }
-        candidates = _candidate_tables(row["key_columns"], registered)
+        candidates, truncated = _candidate_tables(row["key_columns"], registered)
     return EntityDetail(
         **row,
         feature_views=[_row_to_summary(v) for v in views],
         training_datasets=datasets,
         candidate_tables=candidates,
+        candidate_scan_truncated=truncated,
     )
 
 
-def _candidate_tables(key_columns: list[str], registered: set[str]) -> list[str]:
+# CAT-147: the scan is time-boxed and parallelized — a full-catalog serial
+# cold sweep blew the 30s gateway timeout (C0-F4 failure class).
+_CANDIDATE_SCAN_BUDGET_SECONDS = float(os.getenv("FEATURE_CANDIDATE_SCAN_SECONDS", "10"))
+_CANDIDATE_SCAN_WORKERS = 8
+
+
+def _candidate_tables(
+    key_columns: list[str], registered: set[str]
+) -> tuple[list[str], bool]:
     """Tables whose schema contains every entity key column, minus the
-    already-registered ones. Uses cached table loads; per-table failures
-    are skipped so one broken table can't hide the rest."""
+    already-registered ones. Parallel cached loads under a hard time budget;
+    returns (candidates, truncated) — partial results with truncated=True
+    when the budget ran out. Per-table failures are skipped."""
+    import time as time_module
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     catalog = get_catalog()
     keys = set(key_columns)
-    candidates: list[str] = []
     try:
-        namespaces = catalog.list_namespaces()
+        identifiers = [
+            f"{namespace}.{table_name}"
+            for namespace in catalog.list_namespaces()
+            for table_name in catalog.list_tables(namespace)
+            if f"{namespace}.{table_name}" not in registered
+        ]
     except Exception as e:
-        logger.warning("Candidate scan could not list namespaces: %s", e)
-        return []
-    for namespace in namespaces:
+        logger.warning("Candidate scan could not enumerate tables: %s", e)
+        return [], False
+
+    def check(identifier: str) -> Optional[str]:
         try:
-            tables = catalog.list_tables(namespace)
+            table = catalog.get_table(identifier, use_cache=True)
+            field_names = {f.name for f in table.schema().fields}
         except Exception:
-            continue
-        for table_name in tables:
-            identifier = f"{namespace}.{table_name}"
-            if identifier in registered:
-                continue
+            return None
+        return identifier if keys <= field_names else None
+
+    deadline = time_module.monotonic() + _CANDIDATE_SCAN_BUDGET_SECONDS
+    candidates: list[str] = []
+    truncated = False
+    with ThreadPoolExecutor(
+        max_workers=_CANDIDATE_SCAN_WORKERS, thread_name_prefix="fv_candidates"
+    ) as pool:
+        futures = {pool.submit(check, identifier) for identifier in identifiers}
+        for future in as_completed(futures):
+            remaining = deadline - time_module.monotonic()
+            if remaining <= 0:
+                truncated = True
+                for pending in futures:
+                    pending.cancel()
+                break
             try:
-                table = catalog.get_table(identifier, use_cache=True)
-                field_names = {f.name for f in table.schema().fields}
+                match = future.result(timeout=max(remaining, 0.1))
             except Exception:
                 continue
-            if keys <= field_names:
-                candidates.append(identifier)
-    return sorted(candidates)
+            if match:
+                candidates.append(match)
+    return sorted(candidates), truncated
 
 
 @router.delete("/entities/{name}", status_code=204)

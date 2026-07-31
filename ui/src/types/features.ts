@@ -57,6 +57,8 @@ export interface EntityDetail extends Entity {
   training_datasets: DatasetSummary[];
   /** Unregistered tables sharing every key column ("register?" hints). */
   candidate_tables: string[];
+  /** True when the candidate scan hit its time budget (partial list). */
+  candidate_scan_truncated?: boolean;
 }
 
 export interface EntityCreate {

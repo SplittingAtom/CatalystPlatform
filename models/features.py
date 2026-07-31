@@ -97,6 +97,11 @@ class EntityDetail(Entity):
         description="Unregistered tables whose schema contains every entity "
         "key column — candidates to register (populated on request)",
     )
+    candidate_scan_truncated: bool = Field(
+        default=False,
+        description="True when the candidate scan hit its time budget — "
+        "candidate_tables is a partial list (CAT-147)",
+    )
 
 
 class EntityListResponse(BaseModel):
