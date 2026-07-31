@@ -10,7 +10,7 @@ provision.
 
 | Document | Audience | Contents |
 |---|---|---|
-| [getting-started.md](getting-started.md) | New users | Workspace → project → container → the embedded view with its git bar, in four steps |
+| [getting-started.md](getting-started.md) | New users | Workspace → project → container → the embedded view with its git bar, live CPU/RAM meters, and log drawer, in four steps |
 | [overview.md](overview.md) | Operators / contributors | Architecture, services, identity flow, instance model, runtime **types** (development/application/agent) + the agent invocation choke point, runtime-image contract, deploy |
 | [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, n8n, **invoking Foundry agents**, packages, commit & push |
 

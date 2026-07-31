@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..auth import CatalystUser, require_user
 from ..http_client import get_client
+from .metrics import _sse_proxy
 
 router = APIRouter(prefix="/runtimes")
 
@@ -147,6 +148,13 @@ async def logs(runtime_id: str, request: Request, tail: int = 200,
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="logs unavailable")
     return resp.json()
+
+
+@router.get("/{runtime_id}/logs/stream")
+async def logs_stream(runtime_id: str, request: Request,
+                      user: CatalystUser = Depends(require_user)):
+    """Live pod-log SSE relay (spec 18a40ef3); query params pass through."""
+    return _sse_proxy(request, f"/runtimes/{runtime_id}/logs/stream")
 
 
 @router.get("/{runtime_id}/metrics")

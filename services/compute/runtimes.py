@@ -15,18 +15,21 @@ Nouns that are NOT the instance (Container definitions, Packages, Storage,
 Capacity) stay in ``native.py`` unchanged.
 """
 
+import asyncio
+import json
 import logging
 import shlex
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
-from models.compute import WorkspaceCreate, WorkspaceStatus
+from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
 
 logger = logging.getLogger(__name__)
 
@@ -525,6 +528,108 @@ async def runtime_logs(runtime_id: UUID, tail: int = 200,
                        user: CurrentUser = Depends(get_current_user),
                        _: None = Depends(require_workspaces_enabled)):
     return await ws_routes.get_workspace_logs(runtime_id, tail, user, None)
+
+
+# ── Live log streaming (spec 18a40ef3) ───────────────────────────────────────
+
+LOG_STREAM_KEEPALIVE_SECONDS = 15.0
+# Bounded so a slow browser applies backpressure to the k8s follow instead of
+# buffering unboundedly in the pod.
+LOG_STREAM_QUEUE_MAX = 1000
+LOG_STREAM_BATCH_MAX = 50
+
+
+@router.get("/{runtime_id}/logs/stream")
+async def runtime_logs_stream(runtime_id: UUID, request: Request,
+                              tail: int = 200, timestamps: bool = False,
+                              user: CurrentUser = Depends(get_current_user),
+                              _: None = Depends(require_workspaces_enabled)):
+    """Follow the workspace container's stdout/stderr as SSE.
+
+    ``data:`` events carry ``{"lines": [...]}`` batches; ``: keepalive``
+    comments flow through silent periods; a terminal ``event: end`` with a
+    reason (``stream_closed`` / ``no_pod`` / ``error``) fires when the k8s
+    follow closes — e.g. on container restart — so the client can reconnect
+    and render a boundary. Same read-level authorization as GET /logs.
+    """
+    from core.compute.k8s_client import get_k8s_client
+
+    ws_routes._require_module_read(user)
+    ws = await run_in_threadpool(get_repository().get_workspace, runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    ws_routes._require_workspace_access(user, ws, WorkspaceAccessLevel.READER)
+    tail = max(0, min(tail, 5000))
+
+    queue: asyncio.Queue = asyncio.Queue(maxsize=LOG_STREAM_QUEUE_MAX)
+
+    async def pump():
+        try:
+            async for line in get_k8s_client().stream_workspace_logs(
+                    ws.namespace, ws.slug, tail_lines=tail,
+                    timestamps=timestamps):
+                await queue.put(("line", line))
+            await queue.put(("end", "stream_closed"))
+        except asyncio.CancelledError:
+            raise
+        except LookupError:
+            await queue.put(("end", "no_pod"))
+        except Exception as e:
+            logger.warning("log stream for %s failed: %s", runtime_id, e)
+            await queue.put(("end", "error"))
+
+    def _sse_data(lines: list[str]) -> str:
+        return f"data: {json.dumps({'lines': lines})}\n\n"
+
+    def _sse_end(reason: str) -> str:
+        return f"event: end\ndata: {json.dumps({'reason': reason})}\n\n"
+
+    async def gen():
+        pump_task = asyncio.create_task(pump())
+        # The pending queue.get is kept across keepalive timeouts instead of
+        # being cancelled (asyncio.wait, not wait_for) — cancelling a get
+        # that just won the race would drop a log line.
+        get_task: asyncio.Task | None = None
+        try:
+            while True:
+                if get_task is None:
+                    get_task = asyncio.create_task(queue.get())
+                done, _pending = await asyncio.wait(
+                    {get_task}, timeout=LOG_STREAM_KEEPALIVE_SECONDS)
+                if not done:
+                    if await request.is_disconnected():
+                        break
+                    yield ": keepalive\n\n"
+                    continue
+                kind, payload = get_task.result()
+                get_task = None
+                if kind == "end":
+                    yield _sse_end(payload)
+                    break
+                lines = [payload]
+                end_reason = None
+                while len(lines) < LOG_STREAM_BATCH_MAX:
+                    try:
+                        kind, payload = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    if kind == "end":
+                        end_reason = payload
+                        break
+                    lines.append(payload)
+                yield _sse_data(lines)
+                if end_reason is not None:
+                    yield _sse_end(end_reason)
+                    break
+        finally:
+            pump_task.cancel()
+            if get_task is not None:
+                get_task.cancel()
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    })
 
 
 @router.get("/{runtime_id}/open-url")

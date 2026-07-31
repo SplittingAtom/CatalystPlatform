@@ -50,9 +50,20 @@ the changed files), or blue **N to push** — plus a commit-message box and
 page. Instance rows show the same sync badge at a glance; clicking one jumps
 into the embedded view.
 
-Other row actions: **Logs**, **Share** (copies a tokened link a teammate can
-open), **Hibernate/Resume**, **Delete**, and **Lake access** (your injected
-credentials + starter snippets + a lake table browser).
+The bar also carries **live telemetry**: rolling CPU and RAM sparklines with
+current values (as a share of the container's own limits), updating every few
+seconds while you work. Next to the git actions, the **Logs** button opens a
+resizable drawer with a **live log viewer** — output appears within a couple
+of seconds of the container writing it, with follow/auto-scroll (scroll up to
+pause; a "N new lines" pill jumps back to live), text filtering, log-level
+highlighting, ANSI colors, timestamp and wrap toggles, previous-container
+(pre-crash) logs, and copy/download. Container restarts show up as a divider
+in the stream rather than silently splicing output.
+
+Other row actions: **Logs** (the same live viewer in a modal), **Share**
+(copies a tokened link a teammate can open), **Hibernate/Resume**, **Delete**,
+and **Lake access** (your injected credentials + starter snippets + a lake
+table browser).
 
 ## Good to know
 

@@ -1,16 +1,21 @@
 "use client";
 
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, Check, ChevronDown, ExternalLink, FileDiff, GitBranch, GitCommit,
-  Loader2, RefreshCw, X,
+  Loader2, RefreshCw, ScrollText, X,
 } from "lucide-react";
 import { ThemeToggle, useToast } from "@catalyst/ui";
 import {
   commitWorkload, getAllWorkloads, wlConnect, wlGit,
   type GitFile, type GitStatus,
 } from "@/lib/api";
+import { LogViewer } from "@/components/log-viewer";
+import { RuntimeTelemetry } from "@/components/runtime-telemetry";
 import { toWorkload, type Workload } from "@/lib/workload";
+
+const LOG_DRAWER_DEFAULT_PX = 320;
+const LOG_DRAWER_MIN_PX = 140;
 
 /** Map porcelain status codes to a label + color. */
 function fileState(code: string): { label: string; cls: string } {
@@ -35,6 +40,31 @@ export default function WorkloadOpenPage({ params }: { params: Promise<{ id: str
   const [busy, setBusy] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [files, setFiles] = useState<GitFile[] | null>(null);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logHeight, setLogHeight] = useState(LOG_DRAWER_DEFAULT_PX);
+  const [dragging, setDragging] = useState(false);
+  const dragStart = useRef<{ y: number; height: number } | null>(null);
+
+  // Drag the drawer's top edge to resize; the iframe ignores pointer events
+  // while dragging so mousemove keeps reaching us.
+  const startDrag = (e: React.MouseEvent) => {
+    dragStart.current = { y: e.clientY, height: logHeight };
+    setDragging(true);
+    const onMove = (ev: MouseEvent) => {
+      const start = dragStart.current;
+      if (!start) return;
+      const max = window.innerHeight - 160;
+      setLogHeight(Math.min(max, Math.max(LOG_DRAWER_MIN_PX, start.height + (start.y - ev.clientY))));
+    };
+    const onUp = () => {
+      setDragging(false);
+      dragStart.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const toggleFiles = async () => {
     const next = !filesOpen;
@@ -114,7 +144,12 @@ export default function WorkloadOpenPage({ params }: { params: Promise<{ id: str
         )}
         {gitErr && <span className="text-xs text-muted-foreground">git: {gitErr}</span>}
 
-        <div className="ml-auto flex items-center gap-2">
+        {/* Live CPU/RAM meters (spec 18a40ef3) — Prometheus-backed, no execs. */}
+        <span className="ml-auto flex items-center border-r pr-3 mr-1">
+          <RuntimeTelemetry runtimeId={id} />
+        </span>
+
+        <div className="flex items-center gap-2">
           <input
             value={message}
             onChange={(e) => setMessage(e.target.value)}
@@ -129,6 +164,10 @@ export default function WorkloadOpenPage({ params }: { params: Promise<{ id: str
           </button>
           <button onClick={pollGit} title="Refresh git status"
             className="p-1 rounded hover:bg-secondary"><RefreshCw className="h-3.5 w-3.5" /></button>
+          <button onClick={() => setLogsOpen((v) => !v)} title="Live container logs"
+            className={`inline-flex items-center gap-1 p-1 rounded hover:bg-secondary text-xs ${logsOpen ? "text-primary" : ""}`}>
+            <ScrollText className="h-3.5 w-3.5" /> Logs
+          </button>
           {url && (
             <a href={url} target="_blank" rel="noreferrer" title="Open in its own tab"
               className="p-1 rounded hover:bg-secondary"><ExternalLink className="h-3.5 w-3.5" /></a>
@@ -172,10 +211,20 @@ export default function WorkloadOpenPage({ params }: { params: Promise<{ id: str
 
       {/* ── embedded runtime UI ── */}
       {url ? (
-        <iframe src={url} title={workload?.name ?? "workspace"} className="flex-1 w-full border-0" />
+        <iframe src={url} title={workload?.name ?? "workspace"}
+          className={`flex-1 w-full border-0 ${dragging ? "pointer-events-none" : ""}`} />
       ) : (
         <div className="flex-1 grid place-items-center text-sm text-muted-foreground">
           <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Connecting…</span>
+        </div>
+      )}
+
+      {/* ── live logs drawer (spec 18a40ef3) ── */}
+      {logsOpen && (
+        <div style={{ height: logHeight }} className="shrink-0 border-t flex flex-col bg-card">
+          <div onMouseDown={startDrag} title="Drag to resize"
+            className="h-1.5 shrink-0 cursor-row-resize bg-border/60 hover:bg-primary/50" />
+          <LogViewer runtimeId={id} className="flex-1" />
         </div>
       )}
     </div>

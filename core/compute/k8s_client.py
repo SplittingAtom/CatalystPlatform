@@ -37,6 +37,10 @@ EXEC_STDERR_CHANNEL = 2
 EXEC_ERROR_CHANNEL = 3
 EXEC_RESIZE_CHANNEL = 4
 
+# Largest slice of a single un-terminated log line the follow stream will hold
+# before flushing it to the caller as its own line (spec 18a40ef3).
+LOG_LINE_FLUSH_BYTES = 64 * 1024
+
 from core.compute import names
 from core.compute.config import ComputeSettings, get_compute_settings
 
@@ -1550,6 +1554,57 @@ class K8sClient:
             )
         except ApiException as e:
             return f"Failed to read logs: {e.reason}"
+
+    async def stream_workspace_logs(
+        self, namespace: str, slug: str, tail_lines: int = 200,
+        timestamps: bool = False,
+    ):
+        """Async generator of log lines from the workspace container, following
+        the stream until the container stops or the caller closes it (spec
+        18a40ef3). Raises ``LookupError`` if no pod is running.
+
+        Lines are decoded and newline-stripped. Chunks are split manually
+        rather than via aiohttp's line iterator so a pathological single line
+        longer than aiohttp's 64 KiB readline limit cannot kill the stream —
+        oversized lines are flushed in ``LOG_LINE_FLUSH_BYTES`` slices.
+        """
+        if self._settings.dry_run:
+            return
+        await self.load()
+        pods = await self.list_workspace_pods(namespace)
+        target = next(
+            (p for p in pods
+             if (p.metadata.labels or {}).get("catalyst.io/workspace-slug") == slug),
+            None,
+        )
+        if not target:
+            raise LookupError("No pod running.")
+        # _preload_content=False hands back the raw aiohttp response; no
+        # _request_timeout means no total timeout, so the follow can outlive
+        # aiohttp's 5-minute default for buffered calls.
+        resp = await self._core().read_namespaced_pod_log(
+            name=target.metadata.name,
+            namespace=namespace,
+            container="workspace",
+            tail_lines=tail_lines,
+            timestamps=timestamps,
+            follow=True,
+            _preload_content=False,
+        )
+        try:
+            buf = b""
+            async for chunk in resp.content.iter_any():
+                buf += chunk
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    yield raw.decode("utf-8", "ignore")
+                if len(buf) > LOG_LINE_FLUSH_BYTES:
+                    yield buf[:LOG_LINE_FLUSH_BYTES].decode("utf-8", "ignore")
+                    buf = buf[LOG_LINE_FLUSH_BYTES:]
+            if buf:
+                yield buf.decode("utf-8", "ignore")
+        finally:
+            resp.release()
 
     async def workspace_pod_metrics(self, namespace: str) -> dict[str, dict[str, float]]:
         """Pull CPU/memory usage for workspace pods from metrics-server.
