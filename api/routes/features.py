@@ -198,11 +198,52 @@ def create_entity(
     return Entity(**row)
 
 
+# Perf cycle 5: opening the Features tab (entity list fetch) proactively
+# warms the candidate-scan cache for every entity in the background, so the
+# user's first click finds candidates already cached. Cooldown-guarded;
+# _candidate_tables itself skips entries whose cache is still fresh.
+_CANDIDATE_WARM_COOLDOWN_SECONDS = float(
+    os.getenv("FEATURE_CANDIDATE_WARM_COOLDOWN_SECONDS", "60")
+)
+_warm_state = {"at": 0.0}
+_warm_lock = None  # created lazily to keep import side effects nil
+
+
+def _warm_candidate_caches() -> None:
+    try:
+        repo = get_repository()
+        for entity in repo.list_entities():
+            views = repo.list_views(entity=entity["name"])
+            registered = {
+                f"{v['table_namespace']}.{v['table_name']}" for v in views
+            }
+            _candidate_tables(entity["key_columns"], registered)
+    except Exception as e:  # warm-up must never surface to users
+        logger.warning("Candidate cache warm-up failed: %s", e)
+
+
+def _maybe_start_candidate_warmup() -> None:
+    import threading
+    import time as time_module
+
+    global _warm_lock
+    if _warm_lock is None:
+        _warm_lock = threading.Lock()
+    with _warm_lock:
+        if time_module.monotonic() - _warm_state["at"] < _CANDIDATE_WARM_COOLDOWN_SECONDS:
+            return
+        _warm_state["at"] = time_module.monotonic()
+    threading.Thread(
+        target=_warm_candidate_caches, daemon=True, name="fv_candidate_warm"
+    ).start()
+
+
 @router.get("/entities", response_model=EntityListResponse)
 def list_entities(
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> EntityListResponse:
     rows = get_repository().list_entities()
+    _maybe_start_candidate_warmup()
     return EntityListResponse(entities=[Entity(**r) for r in rows], total=len(rows))
 
 

@@ -88,11 +88,70 @@ function EntitiesSection() {
   const [candidatesLoading, setCandidatesLoading] = useState(false);
   // Guards stale async responses after a rapid entity switch.
   const selectionRef = useRef<string | null>(null);
+  // Client cache (stale-while-revalidate): cached details render instantly
+  // on reselect; a background refresh keeps them current. Entries carry
+  // candidates once their scan has completed at least once.
+  const detailCache = useRef<Map<string, EntityDetail>>(new Map());
+  const candidatesKnown = useRef<Set<string>>(new Set());
 
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  /** Fetch fast detail + candidates for one entity, updating cache and —
+   * when it is still the selection — the visible panel. */
+  const loadEntity = useCallback(async (name: string) => {
+    const fast = await getFeatureEntity(name);
+    if (fast.error) {
+      if (selectionRef.current === name && !detailCache.current.get(name)) {
+        setDetailError(parseFeatureApiError(fast.error).join("; "));
+        setDetailLoading(false);
+        setCandidatesLoading(false);
+      }
+      return;
+    }
+    if (fast.data) {
+      const known = candidatesKnown.current.has(name);
+      const previous = detailCache.current.get(name);
+      const merged: EntityDetail = known && previous
+        ? {
+            ...fast.data,
+            candidate_tables: previous.candidate_tables,
+            candidate_scan_truncated: previous.candidate_scan_truncated,
+          }
+        : fast.data;
+      detailCache.current.set(name, merged);
+      if (selectionRef.current === name) {
+        setDetail(merged);
+        setDetailLoading(false);
+      }
+    }
+
+    // Candidate scan streams in afterwards (server-side result cache makes
+    // repeats cheap; the first scan also warms it for everyone).
+    const full = await getFeatureEntity(name, true);
+    if (full.data) {
+      const { candidate_tables, candidate_scan_truncated } = full.data;
+      candidatesKnown.current.add(name);
+      const cached = detailCache.current.get(name);
+      if (cached) {
+        detailCache.current.set(name, {
+          ...cached, candidate_tables, candidate_scan_truncated,
+        });
+      }
+      if (selectionRef.current === name) {
+        setDetail((current) =>
+          current && current.name === name
+            ? { ...current, candidate_tables, candidate_scan_truncated }
+            : current
+        );
+      }
+    }
+    if (selectionRef.current === name) {
+      setCandidatesLoading(false);
+    }
+  }, []);
 
   const fetchEntities = useCallback(async () => {
     setListLoading(true);
@@ -102,9 +161,15 @@ function EntitiesSection() {
       setListError(parseFeatureApiError(result.error).join("; "));
     } else if (result.data) {
       setEntities(result.data.entities);
+      // Prefetch the first entity — the overwhelmingly likely first click —
+      // so its panel paints from cache instantly.
+      const first = result.data.entities[0];
+      if (first && !detailCache.current.has(first.name)) {
+        loadEntity(first.name);
+      }
     }
     setListLoading(false);
-  }, []);
+  }, [loadEntity]);
 
   useEffect(() => {
     fetchEntities();
@@ -113,41 +178,22 @@ function EntitiesSection() {
   const selectEntity = useCallback(async (name: string) => {
     selectionRef.current = name;
     setSelectedName(name);
-    setDetail(null);
     setDetailError(null);
     setDeleteError(null);
-    setDetailLoading(true);
-    setCandidatesLoading(true);
 
-    // Fast path: render the panel immediately without the candidate scan
-    // (the scan walks the catalog and takes seconds; it must never block
-    // views/datasets from appearing).
-    const result = await getFeatureEntity(name);
-    if (selectionRef.current !== name) return; // user moved on
-    if (result.error) {
-      setDetailError(parseFeatureApiError(result.error).join("; "));
+    const cached = detailCache.current.get(name);
+    if (cached) {
+      // stale-while-revalidate: paint instantly, refresh in background
+      setDetail(cached);
       setDetailLoading(false);
-      setCandidatesLoading(false);
-      return;
+      setCandidatesLoading(!candidatesKnown.current.has(name));
+    } else {
+      setDetail(null);
+      setDetailLoading(true);
+      setCandidatesLoading(true);
     }
-    if (result.data) {
-      setDetail(result.data);
-    }
-    setDetailLoading(false);
-
-    // Slow path: candidate tables stream in when the scan finishes.
-    const withCandidates = await getFeatureEntity(name, true);
-    if (selectionRef.current !== name) return;
-    if (withCandidates.data) {
-      const { candidate_tables, candidate_scan_truncated } = withCandidates.data;
-      setDetail((previous) =>
-        previous && previous.name === name
-          ? { ...previous, candidate_tables, candidate_scan_truncated }
-          : previous
-      );
-    }
-    setCandidatesLoading(false);
-  }, []);
+    loadEntity(name);
+  }, [loadEntity]);
 
   async function handleDelete() {
     if (!selectedName) return;
@@ -165,6 +211,8 @@ function EntitiesSection() {
     }
 
     toast.success(`Entity "${selectedName}" deleted`);
+    detailCache.current.delete(selectedName);
+    candidatesKnown.current.delete(selectedName);
     setSelectedName(null);
     setDetail(null);
     fetchEntities();
