@@ -76,6 +76,7 @@ SEED_MODULES: tuple[ModuleDef, ...] = (
     ModuleDef("workspaces", "Workspaces", "User workspaces and saved work", is_protected=True),
     ModuleDef("compute", "Compute", "Kubernetes workspace provisioning", is_protected=True),
     ModuleDef("agents", "Agents", "Agent coordination streams and event access", is_protected=True),
+    ModuleDef("features", "Features", "Feature store: entities, feature views, training datasets", is_protected=True),
 )
 
 

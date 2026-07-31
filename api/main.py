@@ -67,6 +67,7 @@ from api.routes import (
     databases,
     endpoint_security,
     event_hub,
+    features,
     health_monitor,
     fusion,
     gists,
@@ -172,6 +173,7 @@ def get_catalog() -> Catalog:
         arrow_export.set_catalog(_catalog)
         data.set_catalog(_catalog)
         fusion.set_catalog(_catalog)
+        features.set_catalog(_catalog)
     return _catalog
 
 
@@ -211,6 +213,9 @@ app.include_router(query_history.router)
 app.include_router(data_policies.router)
 app.include_router(fusion.router)
 app.include_router(event_hub.router)
+app.include_router(features.router)
+# Spec-literal mount (spec 3f95f4fa uses /api/v1/features/* paths)
+app.include_router(features.router, prefix="/api/v1", include_in_schema=False)
 app.include_router(health_monitor.router)
 app.include_router(iceberg_oauth.router)
 app.include_router(iceberg_rest.router)
