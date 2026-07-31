@@ -317,6 +317,54 @@ class TableMaintenanceService:
         # Calculate expiration cutoff
         expire_before = datetime.now(timezone.utc) - timedelta(days=options.max_age_days)
 
+        # Feature Store pin-respect (CAT-141 / spec D1): pins belonging to
+        # training datasets younger than the protection window must survive.
+        # Fail-closed — if the registry can't be consulted, refuse to expire
+        # rather than silently destroy reproducibility.
+        from core.feature_pin_protection import (
+            PinProtectionUnavailable,
+            collect_protected_pins,
+        )
+
+        try:
+            protected_pins = collect_protected_pins(table_identifier)
+        except PinProtectionUnavailable as e:
+            return MaintenanceOperationResult(
+                operation_type=MaintenanceOperationType.SNAPSHOT_EXPIRATION,
+                status=MaintenanceStatus.FAILED,
+                message=(
+                    "Snapshot expiry refused: feature-registry pin protection "
+                    f"could not be consulted ({e})"
+                ),
+                dry_run=dry_run,
+                error_message=str(e),
+                duration_ms=int((time.perf_counter() - start_time) * 1000),
+            )
+
+        pin_clamped = False
+        protected_present = [
+            s for s in snapshots
+            if s.snapshot_id in protected_pins
+            and datetime.fromtimestamp(s.timestamp_ms / 1000, tz=timezone.utc) < expire_before
+        ]
+        if protected_present:
+            # older_than() expires strictly-older snapshots, so clamping the
+            # cutoff to the oldest protected snapshot keeps every protected
+            # pin alive (and, conservatively, anything newer than it).
+            expire_before = min(
+                datetime.fromtimestamp(s.timestamp_ms / 1000, tz=timezone.utc)
+                for s in protected_present
+            )
+            pin_clamped = True
+            logger.info(
+                "Pin-respect clamped snapshot expiry on %s to %s (%d protected pin(s): %s)",
+                table_identifier, expire_before.isoformat(), len(protected_present),
+                ", ".join(
+                    f"{s.snapshot_id}←{'/'.join(protected_pins[s.snapshot_id])}"
+                    for s in protected_present
+                ),
+            )
+
         # Find snapshots that would be expired
         eligible_for_expiration = [
             s for s in snapshots
@@ -360,6 +408,13 @@ class TableMaintenanceService:
                     "min_to_keep": options.min_to_keep,
                     "expire_before": expire_before.isoformat(),
                     "oldest_snapshot_ids": [s.snapshot_id for s in eligible_for_expiration[:5]],
+                    "pin_protection": {
+                        "clamped": pin_clamped,
+                        "protected_snapshot_ids": sorted(protected_pins),
+                        "protected_by_datasets": sorted(
+                            {name for names in protected_pins.values() for name in names}
+                        ),
+                    },
                 },
             )
 

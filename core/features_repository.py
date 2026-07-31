@@ -340,6 +340,24 @@ class FeaturesRepository(BaseRepository):
                 return None
         return self.get_dataset(dataset_id)
 
+    def pins_for_table(
+        self, table_identifier: str, max_age_days: int
+    ) -> list[dict[str, Any]]:
+        """Datasets younger than the protection window holding a snapshot pin
+        on this table (CAT-141 / D1). Returns dataset name + pinned id."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, created_at,
+                       snapshot_pins ->> %s AS pinned_snapshot
+                FROM training_datasets
+                WHERE snapshot_pins ? %s
+                  AND created_at > now() - make_interval(days => %s)
+                """,
+                (table_identifier, table_identifier, max_age_days),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
     def transition_dataset_status(
         self, dataset_id: str, from_statuses: list[str], to_status: str
     ) -> bool:
