@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shlex
 from typing import Any, Optional
 from uuid import UUID
 
@@ -57,6 +58,35 @@ router = APIRouter(prefix="/workspaces", tags=["Workspaces"])
 MAX_CLIENT_MESSAGE_BYTES = 65_536        # one xterm.js binary frame
 AUTH_TIMEOUT_SECONDS = 5.0
 IDLE_RECV_TIMEOUT_SECONDS = 300          # drop dead clients after 5 min silence
+
+# Foundry terminal prompt — two lines:  ⬢ user@foundry ~/path  then  ❯ .
+# Orange hexagon (the forge), cyan user, purple host, blue cwd. The \[ \]
+# guards keep readline's column math right despite the ANSI colors.
+_FOUNDRY_PS1 = (
+    "\\[\\e[38;5;208m\\]⬢\\[\\e[0m\\] "
+    "\\[\\e[1;38;5;51m\\]\\u\\[\\e[0m\\]"
+    "\\[\\e[2m\\]@\\[\\e[0m\\]"
+    "\\[\\e[1;38;5;135m\\]foundry\\[\\e[0m\\] "
+    "\\[\\e[38;5;39m\\]\\w\\[\\e[0m\\]"
+    "\\n\\[\\e[38;5;208m\\]❯\\[\\e[0m\\] "
+)
+
+# Layered on top of the user's own ~/.bashrc (sourced first) so image PATH
+# and env setup survive and the Foundry prompt wins afterwards.
+_FOUNDRY_RC = (
+    "[ -f ~/.bashrc ] && . ~/.bashrc\n"
+    "export TERM=xterm-256color\n"
+    f"export PS1='{_FOUNDRY_PS1}'\n"
+)
+
+# Prefer bash with the Foundry rcfile; fall back to plain sh if the image
+# has no bash. The rcfile is written per-session to a fixed tmp path.
+FOUNDRY_SHELL_BOOTSTRAP = (
+    "if command -v bash > /dev/null 2>&1; then "
+    f"printf %s {shlex.quote(_FOUNDRY_RC)} > /tmp/.catalyst-foundry-rc; "
+    "exec bash --rcfile /tmp/.catalyst-foundry-rc; "
+    "else exec sh; fi"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -228,11 +258,7 @@ async def workspace_terminal_ws(websocket: WebSocket, workspace_id: UUID):
         await websocket.close(code=4503, reason="Dry-run mode")
         return
 
-    # Prefer bash; fall back to sh if the image doesn't have it.
-    shell_cmd = [
-        "/bin/sh", "-c",
-        "if command -v bash > /dev/null 2>&1; then exec bash; else exec sh; fi",
-    ]
+    shell_cmd = ["/bin/sh", "-c", FOUNDRY_SHELL_BOOTSTRAP]
 
     try:
         stream_cm = k8s_client.open_pod_exec_stream(
