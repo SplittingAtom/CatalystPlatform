@@ -57,7 +57,8 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
 }) {
   const toast = useToast();
   const [step, setStep] = useState<Step>(prefill?.type ? "container" : "type");
-  const [type, setType] = useState<WorkloadType>(prefill?.type ?? "development");
+  // No default: the user must pick one of the type cards (unless prefilled).
+  const [type, setType] = useState<WorkloadType | null>(prefill?.type ?? null);
   const [containers, setContainers] = useState<Container[] | null>(null);
   const [containerStatus, setContainerStatus] = useState<Record<string, string>>({});
   const [containerId, setContainerId] = useState(prefill?.containerId ?? "");
@@ -88,7 +89,7 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   }, []);
 
   const forType = useMemo(
-    () => (containers ?? []).filter((c) => supportsType(c, type)),
+    () => (type ? (containers ?? []).filter((c) => supportsType(c, type)) : []),
     [containers, type],
   );
 
@@ -101,11 +102,12 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   const isAgent = type === "agent";
   const container = forType.find((c) => c.id === containerId) ?? null;
 
-  const limit = quota?.limits[type] ?? 0;
-  const running = quota?.running[type] ?? 0;
+  const limit = (type && quota?.limits[type]) ?? 0;
+  const running = (type && quota?.running[type]) ?? 0;
   const atLimit = limit > 0 && running >= limit;
 
   const blockedReason = (): string | null => {
+    if (!type) return "Pick a Workload type.";
     if (atLimit) {
       return `${WORKLOAD_TYPE_LABEL[type]} limit reached (${running} of ${limit}). ` +
         "Hibernate or delete one first.";
@@ -118,7 +120,7 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   const blocked = blockedReason();
 
   const create = async () => {
-    if (blocked) return;
+    if (blocked || !type) return;
     setBusy(true); setError(null);
     try {
       const created = await provisionWorkload(owner, repo, {
@@ -178,13 +180,13 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
                 <TypeStep selected={type} onSelect={(t) => { setType(t); setStep("container"); }} />
               )}
 
-              {step === "container" && (
+              {step === "container" && type && (
                 <ContainerStep type={type} containers={forType} loading={containers === null}
                   status={containerStatus} selected={containerId}
                   onSelect={(id) => { setContainerId(id); setStep("configure"); }} />
               )}
 
-              {step === "configure" && (
+              {step === "configure" && type && (
                 <ConfigureStep
                   type={type} label={label} setLabel={setLabel}
                   cpus={cpus} setCpus={setCpus} memoryMb={memoryMb} setMemoryMb={setMemoryMb}
@@ -199,7 +201,9 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
 
             {/* Review strip — pinned, always visible, with the quota preflight. */}
             <div className="border-t p-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-              <span className="text-muted-foreground">{WORKLOAD_TYPE_LABEL[type]}</span>
+              <span className="text-muted-foreground">
+                {type ? WORKLOAD_TYPE_LABEL[type] : "Choose a type"}
+              </span>
               <span className="text-muted-foreground">·</span>
               <span>{container?.name ?? "no Container"}</span>
               <span className="text-muted-foreground">·</span>
@@ -221,7 +225,7 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
                   </button>
                 ) : (
                   <button onClick={() => setStep(step === "type" ? "container" : "configure")}
-                    disabled={step === "container" && !containerId}
+                    disabled={(step === "type" && !type) || (step === "container" && !containerId)}
                     className="rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
                     Next
                   </button>
@@ -237,7 +241,7 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
 
 /** Step 1 — the three type cards, copy unchanged. */
 function TypeStep({ selected, onSelect }:
-  { selected: WorkloadType; onSelect: (t: WorkloadType) => void }) {
+  { selected: WorkloadType | null; onSelect: (t: WorkloadType) => void }) {
   return (
     <div className="space-y-2">
       <p className="text-sm text-muted-foreground">What kind of Workload?</p>

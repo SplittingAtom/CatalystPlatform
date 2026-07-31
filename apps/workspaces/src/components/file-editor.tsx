@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Save, X, Eye, Pencil } from "lucide-react";
+import { CodeEditor } from "@catalyst/ui";
 import { writeFile } from "@/lib/api";
 
 import { renderMarkdown } from "@/lib/markdown";
@@ -30,7 +31,7 @@ export function FileEditor({ owner, repo, branch, initialPath, initialContent, o
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[90vh] flex flex-col">
+      <div className="bg-card border rounded-lg w-full max-w-5xl flex flex-col" style={{ height: "85vh" }}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Pencil className="h-4 w-4 text-primary" />
           <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="path/to/file.md"
@@ -45,14 +46,13 @@ export function FileEditor({ owner, repo, branch, initialPath, initialContent, o
           <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
         </div>
 
-        <div className="flex-1 overflow-auto p-3">
+        <div className="flex-1 min-h-0 overflow-auto p-3">
           {preview && isMd ? (
             <div className="prose prose-sm max-w-none text-sm [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_code]:bg-muted [&_code]:px-1 [&_ul]:list-disc [&_ul]:pl-5"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }} />
           ) : (
-            <textarea value={content} onChange={(e) => setContent(e.target.value)}
-              spellCheck={false}
-              className="w-full h-80 rounded-md border bg-background px-3 py-2 text-sm font-mono resize-y" />
+            <CodeEditor value={content} onChange={setContent} filename={path}
+              height="calc(85vh - 8.5rem)" aria-label="File contents" />
           )}
         </div>
 
