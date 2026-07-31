@@ -305,7 +305,7 @@ export function WorkloadsSection({ owner, repo, onError }:
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Cpu className="h-5 w-5 text-primary" /> Workloads
         </h2>
-        <button onClick={() => setDialog({ type: tab })}
+        <button onClick={() => setDialog({})}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
           <Plus className="h-4 w-4" /> New Workload
         </button>
@@ -320,7 +320,7 @@ export function WorkloadsSection({ owner, repo, onError }:
           <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
             description={typeCard.blurb}
             action={
-              <button onClick={() => setDialog({ type: tab })}
+              <button onClick={() => setDialog({})}
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
                 <Plus className="h-4 w-4" /> New Workload
               </button>
