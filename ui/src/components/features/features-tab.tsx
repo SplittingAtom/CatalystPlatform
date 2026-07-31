@@ -6,7 +6,7 @@
  * Entities are named join keys; feature views annotate tables you already own.
  */
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { AlertCircle, Boxes, KeyRound, Plus, Table2, Trash2 } from "lucide-react";
 import {
   Card,
@@ -85,6 +85,9 @@ function EntitiesSection() {
   const [detail, setDetail] = useState<EntityDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [candidatesLoading, setCandidatesLoading] = useState(false);
+  // Guards stale async responses after a rapid entity switch.
+  const selectionRef = useRef<string | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -108,18 +111,42 @@ function EntitiesSection() {
   }, [fetchEntities]);
 
   const selectEntity = useCallback(async (name: string) => {
+    selectionRef.current = name;
     setSelectedName(name);
     setDetail(null);
     setDetailError(null);
     setDeleteError(null);
     setDetailLoading(true);
-    const result = await getFeatureEntity(name, true);
+    setCandidatesLoading(true);
+
+    // Fast path: render the panel immediately without the candidate scan
+    // (the scan walks the catalog and takes seconds; it must never block
+    // views/datasets from appearing).
+    const result = await getFeatureEntity(name);
+    if (selectionRef.current !== name) return; // user moved on
     if (result.error) {
       setDetailError(parseFeatureApiError(result.error).join("; "));
-    } else if (result.data) {
+      setDetailLoading(false);
+      setCandidatesLoading(false);
+      return;
+    }
+    if (result.data) {
       setDetail(result.data);
     }
     setDetailLoading(false);
+
+    // Slow path: candidate tables stream in when the scan finishes.
+    const withCandidates = await getFeatureEntity(name, true);
+    if (selectionRef.current !== name) return;
+    if (withCandidates.data) {
+      const { candidate_tables, candidate_scan_truncated } = withCandidates.data;
+      setDetail((previous) =>
+        previous && previous.name === name
+          ? { ...previous, candidate_tables, candidate_scan_truncated }
+          : previous
+      );
+    }
+    setCandidatesLoading(false);
   }, []);
 
   async function handleDelete() {
@@ -278,7 +305,7 @@ function EntitiesSection() {
               <AlertDescription className="text-xs">{detailError}</AlertDescription>
             </Alert>
           ) : detail ? (
-            <EntityDetailPanel detail={detail} />
+            <EntityDetailPanel detail={detail} candidatesLoading={candidatesLoading} />
           ) : null}
         </CardContent>
       </Card>
@@ -314,7 +341,13 @@ function EntitiesSection() {
   );
 }
 
-function EntityDetailPanel({ detail }: { detail: EntityDetail }) {
+function EntityDetailPanel({
+  detail,
+  candidatesLoading = false,
+}: {
+  detail: EntityDetail;
+  candidatesLoading?: boolean;
+}) {
   return (
     <div className="space-y-6">
       {detail.description && (
@@ -435,7 +468,14 @@ function EntityDetailPanel({ detail }: { detail: EntityDetail }) {
         </div>
       )}
 
-      {detail.candidate_tables.length > 0 && (
+      {candidatesLoading && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="h-3 w-3 rounded-full border-2 border-muted-foreground/40 border-t-transparent animate-spin" />
+          Scanning the catalog for candidate tables…
+        </div>
+      )}
+
+      {!candidatesLoading && detail.candidate_tables.length > 0 && (
         <div>
           <h4 className="font-medium mb-2">
             Candidate Tables ({detail.candidate_tables.length}
