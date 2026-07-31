@@ -257,9 +257,26 @@ def create_training_dataset(
 @router.get("", response_model=TrainingDatasetListResponse)
 def list_training_datasets(
     status: Optional[str] = Query(default=None),
+    output_table: Optional[str] = Query(
+        default=None,
+        description="Full catalog.namespace.table of an output table — "
+        "returns the datasets that landed there (lineage panel)",
+    ),
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> TrainingDatasetListResponse:
-    rows = get_repository().list_datasets(status=status)
+    repo = get_repository()
+    if output_table:
+        namespace, _, table = output_table.rpartition(".")
+        if not namespace:
+            raise HTTPException(
+                status_code=400,
+                detail="output_table must be catalog.namespace.table",
+            )
+        rows = repo.list_datasets_for_output_table(namespace, table)
+        if status:
+            rows = [r for r in rows if r["status"] == status]
+    else:
+        rows = repo.list_datasets(status=status)
     return TrainingDatasetListResponse(
         datasets=[_row_to_dataset(r) for r in rows], total=len(rows)
     )

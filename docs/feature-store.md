@@ -2,9 +2,9 @@
 
 An offline feature store built as a **thin registry over Iceberg tables you
 already own** — no new storage, no data copies. Spec: "Feature Store — Offline
-Registry over Iceberg Tables" (Hadron 3f95f4fa, v0.2). P1 (registry) is live;
-P2 adds training datasets (point-in-time ASOF joins with snapshot pinning),
-P3 adds discovery/MCP surfaces.
+Registry over Iceberg Tables" (Hadron 3f95f4fa, v0.2). All three phases are
+live: P1 registry, P2 training datasets (point-in-time ASOF joins with
+snapshot pinning), P3 discovery + MCP agent surface.
 
 ## Concepts
 
@@ -14,9 +14,11 @@ P3 adds discovery/MCP surfaces.
 - **Feature View** — an annotation on an existing Iceberg table designating
   columns as features for one entity, with an event-time column and an
   optional TTL (max staleness at join time).
-- **Training Dataset** (P2) — a materialized, reproducible point-in-time join
-  executed by DuckDB `ASOF JOIN` with every source pinned to an Iceberg
-  snapshot.
+- **Training Dataset** — a materialized, reproducible point-in-time join
+  executed by DuckDB `ASOF JOIN` with every source table pinned to an Iceberg
+  snapshot. Regenerate re-runs the stored SQL against the stored pins —
+  identical content regardless of subsequent writes (row count + row multiset;
+  physical row order is not part of the contract).
 
 ## API
 
@@ -25,19 +27,72 @@ Registry endpoints live under `/features` (also mounted at
 
 ```
 POST   /features/entities              GET  /features/entities
-GET    /features/entities/{name}       DELETE /features/entities/{name}
+GET    /features/entities/{name}?include_candidates=true
+POST   /features/entities/{name}/context      # latest in-TTL values per key
+DELETE /features/entities/{name}
 POST   /features/views                 GET  /features/views?entity=&table=
 GET    /features/views/{name}?include_freshness=true
 PATCH  /features/views/{name}          DELETE /features/views/{name}
 GET    /features/badges                # table → (view, entity) map for listings
+GET    /features/search?q=             # substring search over views
+```
+
+Training datasets (P2):
+
+```
+POST   /features/training-datasets            # 202 — async build via scheduler
+POST   /features/training-datasets/preview    # same generated SQL, ≤500 rows
+GET    /features/training-datasets[?status=&output_table=]
+GET    /features/training-datasets/{id}       # detail incl. pin health
+POST   /features/training-datasets/{id}/regenerate
+POST   /features/training-datasets/{id}/cancel
+GET    /features/training-datasets/{id}/download?limit=&offset=
 ```
 
 Validation philosophy (spec D2/D3): **hard errors only for correctness
 breakers** — table missing, key/event-time/feature columns missing,
-non-timestamp event time. Everything else is a structured warning in the
-response (`static_event_time`, `ttl_on_static_table`, `feature_overlaps_key`),
-never a block. When the event time looks static (dimension table), no TTL
-default is applied — set a `valid_from`-style column instead.
+non-timestamp event time, NULL spine timestamps, missing spine entity keys.
+Everything else is a structured warning in the response
+(`static_event_time`, `ttl_on_static_table`, `feature_overlaps_key`,
+`future_spine_rows` with counts, `feature_name_collision`), never a block.
+
+## Training-dataset builds
+
+The build path (`core/feature_dataset_builder.py`) composes:
+
+1. **PIT SQL generation** (`core/feature_pit_sql.py`) — one `ASOF LEFT JOIN`
+   per feature view, TTL applied as a post-join validity mask (staler than
+   TTL → NULL, rows never dropped), multiple views composing left-to-right,
+   composite keys supported. Pure function: identical inputs → byte-identical
+   SQL.
+2. **Snapshot pinning** (`core/feature_snapshot_pins.py`) — every source
+   table (feature tables and spine tables) resolved to its current snapshot
+   before the build; scans execute against the pinned snapshots. Expired
+   pins fail loudly (`PinExpiredError`), never return a wrong result.
+3. **Deadline + cancel** (`core/feature_build_runner.py`, CAT-137) — the
+   DuckDB call runs under a real deadline: `con.interrupt()` on timeout or
+   cancel, worker thread verified freed. `POST .../cancel` sets
+   status=`cancelling`; a watchdog thread polls the row and interrupts the
+   query in whichever process runs the build. Default deadline
+   `FEATURE_BUILD_TIMEOUT_SECONDS` (1800s); preview is capped at
+   `FEATURE_PREVIEW_TIMEOUT_SECONDS` (120s) and 500 rows.
+4. **Output landing** — always an Iceberg table (D5); the download endpoint
+   reads the landed table. Builds run as `feature_dataset_build` scheduler
+   jobs owned by the requesting user (`FEATURE_BUILD_INLINE=1` runs them in
+   an API thread for local dev).
+
+Size caps and limits: preview ≤500 rows; download ≤10,000 rows per request;
+build memory is bounded by the DuckDB config (`DUCKDB_MEMORY_LIMIT`). Very
+wide spines × long histories can spill — the deadline is the backstop.
+
+## Pin protection (maintenance)
+
+Snapshot expiry consults the registry before expiring
+(`core/feature_pin_protection.py`, spec D1): pins held by datasets younger
+than `FEATURE_PIN_PROTECTION_DAYS` (default 90) are protected — the expiry
+cutoff clamps to the oldest protected snapshot. Registry unavailable →
+expiry refuses (fail-closed). Older pins may expire; the dataset page then
+shows dead pins and disables Regenerate honestly.
 
 ## Table-property projection
 
@@ -67,29 +122,64 @@ registration.
 
 ## Events
 
-Registry mutations emit `feature.entity.created` and
-`feature.view.created|updated|deleted` on the `events:features` stream
-(standard envelope, module `features`), which the event-log drain persists to
-`catalyst.system.events`.
+`feature.entity.created`, `feature.view.created|updated|deleted`,
+`feature.dataset.build_started|ready|build_failed` on the `events:features`
+stream (standard envelope, module `features`), persisted to
+`catalyst.system.events` by the event-log drain. A Reaction can trigger on
+`feature.dataset.ready`.
+
+## MCP agent surface
+
+Six tools on the platform MCP server (`/mcp`, proxying the REST API with the
+caller's credentials — API-equivalent RBAC):
+
+| Tool | Purpose |
+|---|---|
+| `list_entities` | Discovery — what does the lake know about? |
+| `search_features(text)` | Find views by name/description/entity/column/tag |
+| `get_feature_view(name)` | Contract read: entity, columns, TTL, freshness |
+| `build_training_set(...)` | Agent-driven PIT dataset build (async, pinned) |
+| `get_training_dataset(id)` | Poll build status, pins, generated SQL |
+| `get_entity_features(entity, keys)` | Latest in-TTL values with timestamps |
+
+`get_entity_features` applies the same TTL-mask semantics as the PIT join:
+staler-than-TTL values come back `null` with the timestamp still reported.
 
 ## UI
 
-- **Features** tab (main nav): entity list + detail, New Entity dialog with an
-  ordered multi-column key picker (composite keys).
-- **Table page → Features tab**: registration card (entity chip, ordered keys,
-  event time, TTL, feature columns, freshness badge), register/unregister.
+- **Features tab (main nav)** — two sections:
+  - *Entities*: entity list + detail ("features and agent context for
+    {entity}") with feature views, training datasets on the entity, and
+    candidate tables sharing the key columns ("register?" hints).
+  - *Training Datasets*: list + detail (status, snapshot pins with per-pin
+    liveness, generated SQL, loud build-report warnings, Cancel while
+    building, Regenerate disabled when any pin is dead) and the **New
+    Training Dataset wizard**: spine (table or SQL) → views + column
+    subsets → leakage-safe preview via the exact generated SQL → output
+    table → build.
+- **Table page → Features tab**: registration card + freshness; on dataset
+  output tables, a **Training Dataset Lineage** panel (spine, views, pins —
+  model-to-data lineage).
 - **Catalog listings**: `FV` badge + entity chip on registered tables.
 
 ## Implementation map
 
 | Concern | File |
 |---|---|
-| Migration (manual apply) | `docker/supabase/migrations/feature_store_registry.sql` |
+| Migrations (manual apply) | `docker/supabase/migrations/feature_store_registry.sql`, `feature_store_training_p2.sql` |
 | Models | `models/features.py` |
 | Repository | `core/features_repository.py` |
 | Validation | `core/feature_validation.py` |
 | Column bounds / freshness | `core/feature_column_bounds.py` |
 | Property projection | `core/feature_projection.py` |
-| Routes | `api/routes/features.py` |
+| PIT SQL generator | `core/feature_pit_sql.py` |
+| Snapshot pinning | `core/feature_snapshot_pins.py` |
+| Build runner (timeout/cancel) | `core/feature_build_runner.py` |
+| Build orchestration | `core/feature_dataset_builder.py` |
+| Pin protection | `core/feature_pin_protection.py`, `core/table_maintenance.py` |
+| Entity context | `core/feature_context.py` |
+| Routes | `api/routes/features.py`, `api/routes/feature_datasets.py` |
+| Scheduler executor | `core/scheduler/executors.py` (`feature_dataset_build`) |
+| MCP tools | `mcp_server/server.py` |
 | Events | `core/event_types.py`, `core/event_publishers.py` |
 | UI | `ui/src/components/features/`, `ui/src/components/catalog/features-tab.tsx` |

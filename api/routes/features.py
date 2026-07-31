@@ -208,6 +208,11 @@ def list_entities(
 @router.get("/entities/{name}", response_model=EntityDetail)
 def get_entity(
     name: str,
+    include_candidates: bool = Query(
+        default=False,
+        description="Scan the catalog for unregistered tables sharing every "
+        "key column (entity page 'register?' hints)",
+    ),
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> EntityDetail:
     repo = get_repository()
@@ -215,7 +220,50 @@ def get_entity(
     if row is None:
         raise HTTPException(status_code=404, detail=f"entity '{name}' not found")
     views = repo.list_views(entity=name)
-    return EntityDetail(**row, feature_views=[_row_to_summary(v) for v in views])
+    datasets = repo.list_datasets_for_entity(name)
+    candidates: list[str] = []
+    if include_candidates:
+        registered = {
+            f"{v['table_namespace']}.{v['table_name']}" for v in views
+        }
+        candidates = _candidate_tables(row["key_columns"], registered)
+    return EntityDetail(
+        **row,
+        feature_views=[_row_to_summary(v) for v in views],
+        training_datasets=datasets,
+        candidate_tables=candidates,
+    )
+
+
+def _candidate_tables(key_columns: list[str], registered: set[str]) -> list[str]:
+    """Tables whose schema contains every entity key column, minus the
+    already-registered ones. Uses cached table loads; per-table failures
+    are skipped so one broken table can't hide the rest."""
+    catalog = get_catalog()
+    keys = set(key_columns)
+    candidates: list[str] = []
+    try:
+        namespaces = catalog.list_namespaces()
+    except Exception as e:
+        logger.warning("Candidate scan could not list namespaces: %s", e)
+        return []
+    for namespace in namespaces:
+        try:
+            tables = catalog.list_tables(namespace)
+        except Exception:
+            continue
+        for table_name in tables:
+            identifier = f"{namespace}.{table_name}"
+            if identifier in registered:
+                continue
+            try:
+                table = catalog.get_table(identifier, use_cache=True)
+                field_names = {f.name for f in table.schema().fields}
+            except Exception:
+                continue
+            if keys <= field_names:
+                candidates.append(identifier)
+    return sorted(candidates)
 
 
 @router.delete("/entities/{name}", status_code=204)
@@ -252,6 +300,43 @@ def list_table_badges(
             for r in rows
         ]
     )
+
+
+@router.get("/search", response_model=FeatureViewListResponse)
+def search_features(
+    q: str = Query(min_length=1, max_length=200),
+    user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
+) -> FeatureViewListResponse:
+    """Substring search over feature views (name, description, entity,
+    columns, tags). MCP ``search_features`` proxies here; semantic search
+    joins with roadmap #7 (CAT-145)."""
+    rows = get_repository().search_views(q)
+    return FeatureViewListResponse(views=[_row_to_summary(r) for r in rows], total=len(rows))
+
+
+@router.post("/entities/{name}/context")
+def entity_context(
+    name: str,
+    body: dict[str, Any],
+    request: Request,
+    user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
+) -> dict[str, Any]:
+    """Latest in-TTL feature values for one entity key tuple (user story 5,
+    MCP ``get_entity_features``). Body: {"keys": {"customer_id": 123}}."""
+    from core.feature_context import EntityContextError, get_entity_context
+
+    keys = body.get("keys")
+    if not isinstance(keys, dict) or not keys:
+        raise HTTPException(status_code=400, detail='body must be {"keys": {column: value}}')
+    repo = get_repository()
+    for view in repo.list_views(entity=name):
+        _check_table_read_access(
+            f"{view['table_namespace']}.{view['table_name']}", request
+        )
+    try:
+        return get_entity_context(get_catalog(), repo, name, keys)
+    except EntityContextError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/views", response_model=FeatureViewMutationResponse, status_code=201)

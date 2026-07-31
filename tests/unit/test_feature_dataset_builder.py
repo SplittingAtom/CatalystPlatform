@@ -146,6 +146,15 @@ def env(tmp_path, monkeypatch):
 TS = lambda day: datetime(2026, 1, day)  # noqa: E731
 
 
+def _sorted_rows(sql_catalog):
+    arrow_result = sql_catalog.load_table("cat.out.ds1").scan().to_arrow()
+    columns = sorted(arrow_result.column_names)
+    rows = [
+        tuple(row[c] for c in columns) for row in arrow_result.to_pylist()
+    ]
+    return sorted(rows, key=repr)
+
+
 def _seed(sql_catalog, repo):
     behavior = sql_catalog.create_table(
         "cat.ns.behavior",
@@ -303,7 +312,7 @@ class TestExecuteBuild:
         dataset_id = repo.add_dataset(SPINE, REFS, OUTPUT)
         assert execute_build(dataset_id, catalog, repo)["success"]
         first = repo.get_dataset(dataset_id)
-        first_rows = sql_catalog.load_table("cat.out.ds1").scan().to_arrow().to_pydict()
+        first_rows = _sorted_rows(sql_catalog)
 
         # source moves on
         sql_catalog.load_table("cat.ns.behavior").append(pa.table({
@@ -317,8 +326,10 @@ class TestExecuteBuild:
         second = repo.get_dataset(dataset_id)
         assert second["snapshot_pins"] == first["snapshot_pins"]
         assert second["row_count"] == first["row_count"]
-        second_rows = sql_catalog.load_table("cat.out.ds1").scan().to_arrow().to_pydict()
-        assert second_rows == first_rows  # byte-identical content
+        # identical content — DuckDB's parallel execution does not promise
+        # physical row order, so the contract is the row multiset + count
+        second_rows = _sorted_rows(sql_catalog)
+        assert second_rows == first_rows
 
     def test_build_not_found_raises(self, env):
         catalog, _, repo, _ = env

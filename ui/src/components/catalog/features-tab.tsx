@@ -29,9 +29,10 @@ import {
   deleteFeatureView,
   getFeatureView,
   listFeatureViews,
+  listTrainingDatasets,
   parseFeatureApiError,
 } from "@/lib/api/features";
-import type { FeatureViewDetail } from "@/types/features";
+import type { FeatureViewDetail, TrainingDataset } from "@/types/features";
 import { RegisterFeatureViewDialog, formatAge, formatTtl } from "@/components/features";
 
 interface TableFeaturesTabProps {
@@ -50,6 +51,7 @@ export function TableFeaturesTab({
   onFeaturesChanged,
 }: TableFeaturesTabProps) {
   const [details, setDetails] = useState<FeatureViewDetail[]>([]);
+  const [lineage, setLineage] = useState<TrainingDataset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [registerOpen, setRegisterOpen] = useState(false);
@@ -60,6 +62,11 @@ export function TableFeaturesTab({
   const fetchViews = useCallback(async () => {
     setLoading(true);
     setError(null);
+
+    // Lineage: is this table the OUTPUT of one or more training datasets?
+    listTrainingDatasets({ outputTable: tablePath }).then((result) => {
+      setLineage(result.data?.datasets ?? []);
+    });
 
     const listResult = await listFeatureViews({ table: tablePath });
     if (listResult.error) {
@@ -97,6 +104,7 @@ export function TableFeaturesTab({
   useEffect(() => {
     hasFetched.current = false;
     setDetails([]);
+    setLineage([]);
     setError(null);
   }, [tablePath]);
 
@@ -127,6 +135,7 @@ export function TableFeaturesTab({
 
   return (
     <div className="space-y-4">
+      {lineage.length > 0 && <LineagePanel datasets={lineage} />}
       {error && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
@@ -214,6 +223,70 @@ export function TableFeaturesTab({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+function LineagePanel({ datasets }: { datasets: TrainingDataset[] }) {
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm flex items-center gap-2">
+          <KeyRound className="h-4 w-4" />
+          Training Dataset Lineage
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-xs text-muted-foreground">
+          This table was built by the Feature Store — spine, feature views, and
+          the exact Iceberg snapshots it was generated from (model-to-data
+          lineage).
+        </p>
+        {datasets.map((dataset) => (
+          <div key={dataset.id} className="border rounded-md p-3 space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono text-sm font-medium">{dataset.name}</span>
+              <Badge variant="secondary" className="text-[10px]">
+                {dataset.status}
+              </Badge>
+              {dataset.row_count !== null && dataset.row_count !== undefined && (
+                <span className="text-xs text-muted-foreground">
+                  {dataset.row_count.toLocaleString()} rows
+                </span>
+              )}
+            </div>
+            <div className="text-xs space-y-1">
+              <div className="flex gap-2">
+                <span className="text-muted-foreground w-24 shrink-0">Spine:</span>
+                <span className="font-mono">
+                  {dataset.spine.type === "table" ? dataset.spine.identifier : "SQL query"}
+                  {" "}(ts: {dataset.spine.timestamp_column})
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <span className="text-muted-foreground w-24 shrink-0">Views:</span>
+                <span className="flex flex-wrap gap-1">
+                  {dataset.feature_view_refs.map((ref) => (
+                    <Badge key={ref.view_id} variant="outline" className="text-[10px] font-mono">
+                      {ref.view_name}
+                    </Badge>
+                  ))}
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <span className="text-muted-foreground w-24 shrink-0">Pins:</span>
+                <span className="font-mono space-y-0.5">
+                  {Object.entries(dataset.snapshot_pins).map(([table, pin]) => (
+                    <span key={table} className="block">
+                      {table} @ {pin ?? "(empty)"}
+                    </span>
+                  ))}
+                </span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
   );
 }
 

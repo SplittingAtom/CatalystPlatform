@@ -77,8 +77,26 @@ class Entity(BaseModel):
     feature_view_count: int = 0
 
 
+class DatasetSummary(BaseModel):
+    """Compact training-dataset row for entity pages."""
+
+    id: UUID
+    name: str
+    output: dict[str, Any]
+    status: str
+    row_count: Optional[int] = None
+    created_by: str
+    created_at: datetime
+
+
 class EntityDetail(Entity):
     feature_views: list["FeatureViewSummary"] = Field(default_factory=list)
+    training_datasets: list[DatasetSummary] = Field(default_factory=list)
+    candidate_tables: list[str] = Field(
+        default_factory=list,
+        description="Unregistered tables whose schema contains every entity "
+        "key column — candidates to register (populated on request)",
+    )
 
 
 class EntityListResponse(BaseModel):

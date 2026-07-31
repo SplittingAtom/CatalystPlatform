@@ -1,4 +1,7 @@
-"""FastMCP server definition: nine proxy tools plus query_event_log.
+"""FastMCP server definition: proxy tools over the REST API, including the
+Feature Store agent surface (list_entities, search_features,
+get_feature_view, build_training_set, get_entity_features) and
+query_event_log.
 
 Every tool proxies an existing REST endpoint, forwarding the caller's
 ``X-API-Key`` / ``Authorization`` headers. No business logic and no
@@ -239,6 +242,94 @@ def build_mcp() -> FastMCP:
         """Get a table's schema. namespace is catalog.namespace (e.g. baseball.mlb)."""
         return await _proxy(
             ctx, "GET", f"/tables/{namespace}/{table_name}/schema"
+        )
+
+    # -- feature store (spec 3f95f4fa P3, CAT-144) ---------------------------
+
+    @mcp.tool()
+    async def list_entities(ctx: Context) -> dict[str, Any]:
+        """List feature-store entities (named join keys with key columns).
+
+        Entities anchor feature views and agent context — start here to
+        learn what the lake knows about (customers, players, locations…).
+        """
+        return await _proxy(ctx, "GET", "/features/entities")
+
+    @mcp.tool()
+    async def search_features(ctx: Context, text: str) -> dict[str, Any]:
+        """Search feature views by name, description, entity, column, or tag.
+
+        Answers "what do we know about churn signals?" — returns matching
+        views with their entity, table, event-time column, and TTL.
+        """
+        return await _proxy(ctx, "GET", "/features/search", params={"q": text})
+
+    @mcp.tool()
+    async def get_feature_view(ctx: Context, name: str) -> dict[str, Any]:
+        """Read one feature view's contract: entity, key columns, feature
+        columns, TTL, and freshness (max event time from column stats)."""
+        return await _proxy(
+            ctx,
+            "GET",
+            f"/features/views/{name}",
+            params={"include_freshness": "true"},
+        )
+
+    @mcp.tool()
+    async def build_training_set(
+        ctx: Context,
+        name: str,
+        spine_sql: str,
+        timestamp_column: str,
+        views: list[str],
+        output_namespace: str,
+        output_table: str,
+    ) -> dict[str, Any]:
+        """Build a point-in-time-correct training dataset (async).
+
+        ``spine_sql`` must produce the entity key columns plus
+        ``timestamp_column``; each feature view is ASOF-joined as of every
+        spine row's own timestamp, TTL-masked, and every source table is
+        pinned to its current Iceberg snapshot for exact reproducibility.
+        Output lands as the Iceberg table output_namespace.output_table
+        (namespace is catalog.namespace). Returns the dataset record —
+        poll get_training_dataset until status is 'ready' or 'failed'.
+        """
+        return await _proxy(ctx, "POST", "/features/training-datasets", json_body={
+            "name": name,
+            "spine": {
+                "type": "sql",
+                "sql": spine_sql,
+                "timestamp_column": timestamp_column,
+            },
+            "feature_views": [{"view": view} for view in views],
+            "output": {
+                "type": "iceberg",
+                "namespace": output_namespace,
+                "table": output_table,
+            },
+        })
+
+    @mcp.tool()
+    async def get_training_dataset(ctx: Context, dataset_id: str) -> dict[str, Any]:
+        """Poll a training-dataset build: status, row count, snapshot pins
+        with liveness, error message, and the generated SQL."""
+        return await _proxy(ctx, "GET", f"/features/training-datasets/{dataset_id}")
+
+    @mcp.tool()
+    async def get_entity_features(
+        ctx: Context, entity: str, keys: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Latest known feature values for one entity key tuple.
+
+        The agent-context read: for e.g. entity="customer",
+        keys={"customer_id": 123}, returns every view's latest values with
+        timestamps; values staler than a view's TTL come back null
+        (feature missing), never silently stale.
+        """
+        return await _proxy(
+            ctx, "POST", f"/features/entities/{entity}/context",
+            json_body={"keys": keys},
         )
 
     # -- query ----------------------------------------------------------------

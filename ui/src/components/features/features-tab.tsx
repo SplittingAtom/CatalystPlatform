@@ -40,8 +40,43 @@ import {
 import type { Entity, EntityDetail } from "@/types/features";
 import { EntityCreateDialog } from "./entity-create-dialog";
 import { formatTtl } from "./format";
+import { TrainingDatasetsPanel } from "./training-datasets-panel";
 
 export function FeaturesTab() {
+  const [section, setSection] = useState<"entities" | "datasets">("entities");
+
+  return (
+    <div className="flex flex-col gap-4 h-full">
+      <div className="flex items-center gap-1 rounded-lg bg-muted p-1 w-fit flex-shrink-0">
+        <button
+          onClick={() => setSection("entities")}
+          className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+            section === "entities"
+              ? "bg-background shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Entities
+        </button>
+        <button
+          onClick={() => setSection("datasets")}
+          className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+            section === "datasets"
+              ? "bg-background shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Training Datasets
+        </button>
+      </div>
+      <div className="flex-1 min-h-0">
+        {section === "entities" ? <EntitiesSection /> : <TrainingDatasetsPanel />}
+      </div>
+    </div>
+  );
+}
+
+function EntitiesSection() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -78,7 +113,7 @@ export function FeaturesTab() {
     setDetailError(null);
     setDeleteError(null);
     setDetailLoading(true);
-    const result = await getFeatureEntity(name);
+    const result = await getFeatureEntity(name, true);
     if (result.error) {
       setDetailError(parseFeatureApiError(result.error).join("; "));
     } else if (result.data) {
@@ -214,7 +249,7 @@ export function FeaturesTab() {
           </div>
           <CardDescription>
             {selectedName
-              ? "Entity join key and the feature views that use it"
+              ? `Features and agent context for ${selectedName}`
               : "Select an entity from the list to view its details"}
           </CardDescription>
         </CardHeader>
@@ -357,6 +392,69 @@ function EntityDetailPanel({ detail }: { detail: EntityDetail }) {
           </div>
         )}
       </div>
+
+      {detail.training_datasets.length > 0 && (
+        <div>
+          <h4 className="font-medium mb-3">
+            Training Datasets ({detail.training_datasets.length})
+          </h4>
+          <div className="border rounded-md overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-muted">
+                <tr>
+                  <th className="px-4 py-2 text-left font-medium">Name</th>
+                  <th className="px-4 py-2 text-left font-medium">Output Table</th>
+                  <th className="px-4 py-2 text-left font-medium">Status</th>
+                  <th className="px-4 py-2 text-left font-medium">Rows</th>
+                  <th className="px-4 py-2 text-left font-medium">Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.training_datasets.map((dataset) => (
+                  <tr key={dataset.id} className="border-t">
+                    <td className="px-4 py-2 font-mono text-xs">{dataset.name}</td>
+                    <td className="px-4 py-2 font-mono text-xs">
+                      {dataset.output.namespace}.{dataset.output.table}
+                    </td>
+                    <td className="px-4 py-2">
+                      <Badge variant="secondary" className="text-[10px]">
+                        {dataset.status}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-2 text-xs">
+                      {dataset.row_count?.toLocaleString() ?? "—"}
+                    </td>
+                    <td className="px-4 py-2 text-xs">
+                      {new Date(dataset.created_at).toLocaleDateString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {detail.candidate_tables.length > 0 && (
+        <div>
+          <h4 className="font-medium mb-2">
+            Candidate Tables ({detail.candidate_tables.length})
+          </h4>
+          <p className="text-xs text-muted-foreground mb-2">
+            These tables share every key column of this entity but aren&apos;t
+            registered as feature views yet — register them from their Features
+            tab in the catalog.
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {detail.candidate_tables.map((table) => (
+              <Badge key={table} variant="outline" className="text-xs font-mono">
+                <Table2 className="h-3 w-3 mr-1" />
+                {table}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

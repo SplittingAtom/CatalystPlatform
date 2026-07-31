@@ -42,8 +42,21 @@ export interface Entity {
   feature_view_count: number;
 }
 
+export interface DatasetSummary {
+  id: string;
+  name: string;
+  output: DatasetOutput;
+  status: DatasetStatus;
+  row_count?: number | null;
+  created_by: string;
+  created_at: string;
+}
+
 export interface EntityDetail extends Entity {
   feature_views: FeatureViewSummary[];
+  training_datasets: DatasetSummary[];
+  /** Unregistered tables sharing every key column ("register?" hints). */
+  candidate_tables: string[];
 }
 
 export interface EntityCreate {
@@ -155,4 +168,103 @@ export interface FeatureBadge {
 
 export interface FeatureBadgesResponse {
   badges: FeatureBadge[];
+}
+
+// ============================================================================
+// Training Datasets (P2)
+// ============================================================================
+
+export type SpineType = "table" | "sql";
+
+export interface Spine {
+  type: SpineType;
+  /** table spine: full "catalog.namespace.table" identifier. */
+  identifier?: string;
+  /** sql spine: query producing (entity keys…, spine_ts [, labels…]). */
+  sql?: string;
+  timestamp_column: string;
+}
+
+export interface DatasetViewRef {
+  view: string;
+  /** Column subset; omitted selects every view column. */
+  columns?: string[];
+}
+
+export interface DatasetOutput {
+  type: "iceberg";
+  /** Dotted "catalog.namespace". */
+  namespace: string;
+  table: string;
+}
+
+export type DatasetStatus =
+  | "pending"
+  | "building"
+  | "ready"
+  | "failed"
+  | "cancelling"
+  | "cancelled";
+
+export interface TrainingDataset {
+  id: string;
+  name: string;
+  spine: Spine;
+  feature_view_refs: { view_id: string; view_name: string; columns: string[] }[];
+  snapshot_pins: Record<string, number | null>;
+  output: DatasetOutput;
+  status: DatasetStatus;
+  row_count?: number | null;
+  error_message?: string | null;
+  build_job_id?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface PinHealth {
+  table: string;
+  snapshot_id?: number | null;
+  live: boolean;
+}
+
+export interface TrainingDatasetDetail extends TrainingDataset {
+  build_report: {
+    sql?: string;
+    generator_warnings?: ValidationWarning[];
+    spine_warnings?: ValidationWarning[];
+    regenerate?: boolean;
+  };
+  pin_health: PinHealth[];
+  pins_live?: number | null;
+  pins_total?: number | null;
+  regenerable?: boolean | null;
+}
+
+export interface TrainingDatasetListResponse {
+  datasets: TrainingDataset[];
+  total: number;
+}
+
+export interface TrainingDatasetCreate {
+  name: string;
+  spine: Spine;
+  feature_views: DatasetViewRef[];
+  output: DatasetOutput;
+  timeout_seconds?: number;
+}
+
+export interface TrainingDatasetPreviewRequest {
+  spine: Spine;
+  feature_views: DatasetViewRef[];
+  limit?: number;
+}
+
+export interface TrainingDatasetPreviewResponse {
+  schema: { name: string; type: string }[];
+  data: Record<string, unknown[]>;
+  row_count: number;
+  warnings: ValidationWarning[];
+  generated_sql: string;
 }

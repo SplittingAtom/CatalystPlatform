@@ -129,6 +129,13 @@ EXPECTED_TOOLS = {
     "query_sql",
     "query_event_log",
     "publish_message",
+    # Feature Store agent surface (spec 3f95f4fa P3, CAT-144)
+    "list_entities",
+    "search_features",
+    "get_feature_view",
+    "build_training_set",
+    "get_training_dataset",
+    "get_entity_features",
 }
 
 

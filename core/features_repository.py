@@ -209,6 +209,26 @@ class FeaturesRepository(BaseRepository):
             cursor.execute("DELETE FROM feature_views WHERE name = %s", (name,))
         return existing
 
+    def search_views(self, text: str) -> list[dict[str, Any]]:
+        """Substring search across view name/description/tags/columns and
+        entity name (MCP search_features; semantic search arrives with
+        roadmap #7)."""
+        pattern = f"%{text}%"
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                _VIEW_SELECT
+                + """
+                WHERE v.name ILIKE %s
+                   OR v.description ILIKE %s
+                   OR e.name ILIKE %s
+                   OR v.feature_columns::text ILIKE %s
+                   OR v.tags::text ILIKE %s
+                ORDER BY v.name
+                """,
+                (pattern, pattern, pattern, pattern, pattern),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
     def list_table_badges(self) -> list[dict[str, Any]]:
         with self._get_cursor() as cursor:
             cursor.execute(
@@ -339,6 +359,24 @@ class FeaturesRepository(BaseRepository):
             if cursor.fetchone() is None:
                 return None
         return self.get_dataset(dataset_id)
+
+    def list_datasets_for_entity(self, entity_name: str) -> list[dict[str, Any]]:
+        """Datasets built on any feature view of this entity (entity page)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT d.id, d.name, d.output, d.status, d.row_count,
+                       d.created_by, d.created_at
+                FROM training_datasets d
+                CROSS JOIN LATERAL jsonb_array_elements(d.feature_view_refs) AS ref
+                JOIN feature_views v ON v.id = (ref ->> 'view_id')::uuid
+                JOIN feature_entities e ON e.id = v.entity_id
+                WHERE e.name = %s
+                ORDER BY d.created_at DESC
+                """,
+                (entity_name,),
+            )
+            return [dict(r) for r in cursor.fetchall()]
 
     def pins_for_table(
         self, table_identifier: str, max_age_days: int

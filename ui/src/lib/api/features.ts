@@ -18,6 +18,12 @@ import type {
   FeatureViewListResponse,
   FeatureViewMutationResponse,
   FeatureViewUpdate,
+  TrainingDataset,
+  TrainingDatasetCreate,
+  TrainingDatasetDetail,
+  TrainingDatasetListResponse,
+  TrainingDatasetPreviewRequest,
+  TrainingDatasetPreviewResponse,
 } from "@/types/features";
 
 /**
@@ -76,8 +82,14 @@ export async function listFeatureEntities(): Promise<ApiResponse<EntityListRespo
   return fetchApi<EntityListResponse>("/features/entities");
 }
 
-export async function getFeatureEntity(name: string): Promise<ApiResponse<EntityDetail>> {
-  return fetchApi<EntityDetail>(`/features/entities/${encodeURIComponent(name)}`);
+export async function getFeatureEntity(
+  name: string,
+  includeCandidates = false
+): Promise<ApiResponse<EntityDetail>> {
+  const suffix = includeCandidates ? "?include_candidates=true" : "";
+  return fetchApi<EntityDetail>(
+    `/features/entities/${encodeURIComponent(name)}${suffix}`
+  );
 }
 
 export async function createFeatureEntity(body: EntityCreate): Promise<ApiResponse<Entity>> {
@@ -148,4 +160,62 @@ export async function deleteFeatureView(name: string): Promise<ApiResponse<null>
 
 export async function getFeatureBadges(): Promise<ApiResponse<FeatureBadgesResponse>> {
   return fetchApi<FeatureBadgesResponse>("/features/badges");
+}
+
+// ============================================================================
+// Training Datasets (P2)
+// ============================================================================
+
+export async function listTrainingDatasets(filters?: {
+  /** Full "catalog.namespace.table" of an output table (lineage). */
+  outputTable?: string;
+}): Promise<ApiResponse<TrainingDatasetListResponse>> {
+  const params = new URLSearchParams();
+  if (filters?.outputTable) {
+    params.set("output_table", filters.outputTable);
+  }
+  const query = params.toString();
+  return fetchApi<TrainingDatasetListResponse>(
+    `/features/training-datasets${query ? `?${query}` : ""}`
+  );
+}
+
+export async function getTrainingDataset(
+  id: string
+): Promise<ApiResponse<TrainingDatasetDetail>> {
+  return fetchApi<TrainingDatasetDetail>(`/features/training-datasets/${id}`);
+}
+
+export async function createTrainingDataset(
+  body: TrainingDatasetCreate
+): Promise<ApiResponse<TrainingDataset>> {
+  return fetchApi<TrainingDataset>("/features/training-datasets", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function previewTrainingDataset(
+  body: TrainingDatasetPreviewRequest
+): Promise<ApiResponse<TrainingDatasetPreviewResponse>> {
+  return fetchApi<TrainingDatasetPreviewResponse>(
+    "/features/training-datasets/preview",
+    { method: "POST", body: JSON.stringify(body) }
+  );
+}
+
+export async function regenerateTrainingDataset(
+  id: string
+): Promise<ApiResponse<TrainingDataset>> {
+  return fetchApi<TrainingDataset>(`/features/training-datasets/${id}/regenerate`, {
+    method: "POST",
+  });
+}
+
+export async function cancelTrainingDataset(
+  id: string
+): Promise<ApiResponse<TrainingDataset>> {
+  return fetchApi<TrainingDataset>(`/features/training-datasets/${id}/cancel`, {
+    method: "POST",
+  });
 }
