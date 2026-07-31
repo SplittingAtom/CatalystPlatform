@@ -40,7 +40,8 @@ class StubCatalog:
         return self._catalog.load_table(identifier)
 
     def list_namespaces(self):
-        return [".".join(n) for n in self._catalog.list_namespaces()] or ["cat.ns"]
+        # dotted leaf namespaces, as core.catalog.Catalog returns them
+        return ["cat.ns", "cat.out"]
 
     def list_tables(self, namespace: str):
         return [t[-1] for t in self._catalog.list_tables(namespace)]
@@ -335,6 +336,45 @@ class TestExecuteBuild:
         catalog, _, repo, _ = env
         with pytest.raises(DatasetBuildError):
             execute_build(str(uuid.uuid4()), catalog, repo)
+
+
+class TestSqlSpineOverViewTable:
+    def test_sql_spine_referencing_view_table_sees_all_columns(self, env):
+        """CAT-148 regression: a SQL spine deriving labels from the SAME
+        table that backs a feature view must see the table's non-feature
+        columns (pruning previously starved the spine → Binder Error)."""
+        catalog, sql_catalog, repo, _ = env
+        behavior = sql_catalog.create_table(
+            "cat.ns.behavior",
+            schema=pa.schema([
+                ("customer_id", pa.int32()),
+                ("event_ts", pa.timestamp("us")),
+                ("spend", pa.int64()),
+                ("segment", pa.string()),  # NOT a feature column
+            ]),
+        )
+        behavior.append(pa.table({
+            "customer_id": pa.array([1, 1], pa.int32()),
+            "event_ts": pa.array([TS(1), TS(10)], pa.timestamp("us")),
+            "spend": pa.array([10, 20], pa.int64()),
+            "segment": pa.array(["gold", "gold"], pa.string()),
+        }))
+        repo.add_view("behavior", "cat.ns.behavior", ["customer_id"], "event_ts", ["spend"])
+
+        spine = {
+            "type": "sql",
+            # references 'segment', which is not among the view's columns
+            "sql": "SELECT customer_id, event_ts AS obs_ts, segment FROM cat.ns.behavior",
+            "timestamp_column": "obs_ts",
+        }
+        result = preview_dataset(catalog, repo, spine, REFS, limit=10)
+        assert result["row_count"] == 2
+        assert "segment" in result["data"]
+        assert "spend" in result["data"]
+
+        dataset_id = repo.add_dataset(spine, REFS, OUTPUT)
+        summary = execute_build(dataset_id, catalog, repo)
+        assert summary["success"] is True, repo.get_dataset(dataset_id)["error_message"]
 
 
 class TestPreview:

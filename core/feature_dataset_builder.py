@@ -140,11 +140,15 @@ def referenced_tables(catalog: Any, spine: dict[str, Any], gen: GeneratedPIT) ->
 
 
 def selected_columns_map(
-    spine: dict[str, Any], specs: list[ViewJoinSpec]
+    spine: dict[str, Any],
+    specs: list[ViewJoinSpec],
+    spine_tables: Optional[list[str]] = None,
 ) -> dict[str, list[str]]:
     """Column pruning per source table: a feature table only needs its keys,
-    event time, and selected features. Spine tables load all columns (label
-    columns are unknown until DESCRIBE)."""
+    event time, and selected features. Spine tables load ALL columns —
+    whether the spine is a table ref or SQL referencing arbitrary columns of
+    a table that also backs a view (CAT-148: pruning such a table starved
+    the spine of its non-feature columns and broke the build)."""
     selected: dict[str, list[str]] = {}
     for spec in specs:
         columns = selected.setdefault(spec.table_identifier, [])
@@ -152,8 +156,9 @@ def selected_columns_map(
             if name not in columns:
                 columns.append(name)
     if spine.get("type") == "table":
-        # spine needs every column — drop any pruning another view spec set
         selected.pop(spine["identifier"], None)
+    for identifier in spine_tables or []:
+        selected.pop(identifier, None)
     return selected
 
 
@@ -277,8 +282,14 @@ def execute_build(
         else:
             gen = generate_pit_sql(spine, specs)
             sql = gen.sql
-            pins = resolve_pins(catalog, referenced_tables(catalog, spine, gen))
-            selected = selected_columns_map(spine, specs)
+            spine_tables = (
+                _sql_spine_tables(catalog, spine["sql"])
+                if spine.get("type") == "sql" else []
+            )
+            pins = resolve_pins(
+                catalog, [*gen.referenced_tables, *spine_tables]
+            )
+            selected = selected_columns_map(spine, specs, spine_tables)
             gen_warnings = [w.model_dump() for w in gen.warnings]
 
         con = _configured_connection()
@@ -415,12 +426,16 @@ def preview_dataset(
     limit = max(1, min(int(limit), PREVIEW_MAX_ROWS))
     specs, _ = build_view_specs(repo, refs)
     gen = generate_pit_sql(spine, specs)
-    pins = resolve_pins(catalog, referenced_tables(catalog, spine, gen))
+    spine_tables = (
+        _sql_spine_tables(catalog, spine["sql"]) if spine.get("type") == "sql" else []
+    )
+    pins = resolve_pins(catalog, [*gen.referenced_tables, *spine_tables])
 
     con = _configured_connection()
     try:
         register_pinned_tables(
-            con, catalog, pins, selected_columns=selected_columns_map(spine, specs)
+            con, catalog, pins,
+            selected_columns=selected_columns_map(spine, specs, spine_tables),
         )
         validation = validate_spine(
             con,
