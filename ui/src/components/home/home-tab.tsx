@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  Boxes,
   Calendar,
   Code,
   Database,
@@ -103,6 +104,13 @@ export function HomeTab({ onNavigate }: HomeTabProps) {
       description: "Write SQL queries to explore and analyze your data",
       icon: <Search className="h-5 w-5" />,
       module: "query",
+    },
+    {
+      id: "features",
+      title: "Features",
+      description: "Define entities and feature views over your Iceberg tables — a thin ML feature registry",
+      icon: <Boxes className="h-5 w-5" />,
+      module: "features",
     },
   ];
 

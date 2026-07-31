@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
   Anvil,
+  Boxes,
   Calendar,
   Code,
   Cpu,
@@ -73,10 +74,15 @@ const SchedulerTab = dynamic(
   { loading: () => <TabSkeleton type="cards" /> }
 );
 
+const FeaturesTab = dynamic(
+  () => import("@/components/features/features-tab").then(m => ({ default: m.FeaturesTab })),
+  { loading: () => <TabSkeleton type="tree" /> }
+);
+
 import { STORAGE_KEYS, INTERVALS, LIMITS } from "@/lib/constants";
 
 const STORAGE_KEY = STORAGE_KEYS.ACTIVE_TAB;
-const VALID_TABS = ["home", "catalog", "ingestion", "query", "logs", "scheduler"];
+const VALID_TABS = ["home", "catalog", "ingestion", "query", "features", "logs", "scheduler"];
 
 // Map of tab names to required modules (home is always accessible)
 const TAB_MODULES: Record<string, Module | null> = {
@@ -84,6 +90,7 @@ const TAB_MODULES: Record<string, Module | null> = {
   catalog: "catalog",
   ingestion: "ingestion",
   query: "query",
+  features: "features",
   logs: "logs",
   scheduler: "scheduler",
 };
@@ -223,7 +230,7 @@ export default function Home() {
   }, []);
 
   // Count workload tabs that are accessible
-  const workloadTabCount = ["ingestion", "query"].filter(
+  const workloadTabCount = ["ingestion", "query", "features"].filter(
     (tab) => accessibleTabs.includes(tab)
   ).length;
 
@@ -280,6 +287,12 @@ export default function Home() {
                   <TabsTrigger value="query" className="flex items-center gap-2">
                     <Search className="h-4 w-4" />
                     <span className="hidden lg:inline">Query</span>
+                  </TabsTrigger>
+                )}
+                {canRead("features") && (
+                  <TabsTrigger value="features" className="flex items-center gap-2">
+                    <Boxes className="h-4 w-4" />
+                    <span className="hidden lg:inline">Features</span>
                   </TabsTrigger>
                 )}
               </TabsList>
@@ -475,6 +488,14 @@ export default function Home() {
           <TabsContent value="query" className="h-full overflow-hidden mt-0">
             <ErrorBoundary name="Query">
               <QueryTab initialSql={queryInitSql} onInitialSqlConsumed={() => setQueryInitSql(null)} />
+            </ErrorBoundary>
+          </TabsContent>
+        )}
+
+        {canRead("features") && (
+          <TabsContent value="features" className="h-full overflow-hidden mt-0">
+            <ErrorBoundary name="Features">
+              <FeaturesTab />
             </ErrorBoundary>
           </TabsContent>
         )}
