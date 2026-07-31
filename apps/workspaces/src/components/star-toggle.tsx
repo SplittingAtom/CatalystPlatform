@@ -1,7 +1,7 @@
 "use client";
 
 import { Star } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { Tooltip, useToast } from "@catalyst/ui";
 import type { FavoriteEntity } from "@/lib/api";
 import { isStarred, toggleFavorite, useFavoriteKeys } from "@/lib/favorites-store";
 
@@ -35,11 +35,13 @@ export function StarToggle({ type, id, name, size = "md" }: {
   };
 
   return (
-    <button type="button" onClick={onClick} aria-pressed={starred}
-      title={starred ? `Remove ${name} from Starred` : `Star ${name} — it shows on the Foundry home page`}
-      aria-label={starred ? `Unstar ${name}` : `Star ${name}`}
-      className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-status-warning">
-      <Star className={`${icon} ${starred ? "fill-status-warning text-status-warning" : ""}`} />
-    </button>
+    <Tooltip align="right" side="bottom"
+      label={starred ? `Remove ${name} from Starred` : `Star ${name} — it shows on the Foundry home page`}>
+      <button type="button" onClick={onClick} aria-pressed={starred}
+        aria-label={starred ? `Unstar ${name}` : `Star ${name}`}
+        className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-status-warning">
+        <Star className={`${icon} ${starred ? "fill-status-warning text-status-warning" : ""}`} />
+      </button>
+    </Tooltip>
   );
 }
