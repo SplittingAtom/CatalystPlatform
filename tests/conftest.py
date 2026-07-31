@@ -21,12 +21,15 @@ def _reset_hot_path_caches():
     """
     import core.query as _query
     from api.middleware import auth as _auth
+    from api.routes import features as _features
 
     _query.invalidate_metadata_caches()
     _auth.reset_auth_enabled_cache()
+    _features._candidate_cache.clear()
     yield
     _query.invalidate_metadata_caches()
     _auth.reset_auth_enabled_cache()
+    _features._candidate_cache.clear()
 
 
 @pytest.fixture(scope="session")

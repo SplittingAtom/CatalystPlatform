@@ -143,16 +143,20 @@ class TestEntities:
         assert resp.status_code == 409
 
     def test_get_entity_detail_includes_views(self, client, repo):
-        repo.get_entity.return_value = _entity_row(feature_view_count=1)
-        repo.list_views.return_value = [_view_row()]
+        repo.get_entity_detail.return_value = {
+            "entity": _entity_row(feature_view_count=1),
+            "views": [_view_row()],
+            "datasets": [],
+        }
         resp = client.get("/features/entities/trip_location")
         assert resp.status_code == 200
         body = resp.json()
         assert body["feature_views"][0]["name"] == "trip_stats"
         assert body["feature_views"][0]["feature_column_names"] == ["fare_amount"]
+        assert body["training_datasets"] == []
 
     def test_get_missing_entity_404(self, client, repo):
-        repo.get_entity.return_value = None
+        repo.get_entity_detail.return_value = None
         assert client.get("/features/entities/nope").status_code == 404
 
     def test_delete_entity_with_views_409(self, client, repo):

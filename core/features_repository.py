@@ -77,6 +77,45 @@ class FeaturesRepository(BaseRepository):
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_entity_detail(self, name: str) -> Optional[dict[str, Any]]:
+        """Entity + its views + its datasets in ONE pool checkout (perf:
+        the entity panel's critical path — three sequential checkouts cost
+        more than the ~1ms queries themselves)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT e.id, e.name, e.description, e.key_columns, e.created_by,
+                       e.created_at, COUNT(v.id) AS feature_view_count
+                FROM feature_entities e
+                LEFT JOIN feature_views v ON v.entity_id = e.id
+                WHERE e.name = %s
+                GROUP BY e.id
+                """,
+                (name,),
+            )
+            entity = cursor.fetchone()
+            if not entity:
+                return None
+            cursor.execute(
+                _VIEW_SELECT + " WHERE e.name = %s ORDER BY v.name", (name,)
+            )
+            views = [dict(r) for r in cursor.fetchall()]
+            cursor.execute(
+                """
+                SELECT DISTINCT d.id, d.name, d.output, d.status, d.row_count,
+                       d.created_by, d.created_at
+                FROM training_datasets d
+                CROSS JOIN LATERAL jsonb_array_elements(d.feature_view_refs) AS ref
+                JOIN feature_views v ON v.id = (ref ->> 'view_id')::uuid
+                JOIN feature_entities e ON e.id = v.entity_id
+                WHERE e.name = %s
+                ORDER BY d.created_at DESC
+                """,
+                (name,),
+            )
+            datasets = [dict(r) for r in cursor.fetchall()]
+        return {"entity": dict(entity), "views": views, "datasets": datasets}
+
     def delete_entity(self, name: str) -> bool:
         """Delete an entity with no feature views. Returns False when the
         entity is absent; raises ValueError when views still reference it."""

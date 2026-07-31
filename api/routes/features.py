@@ -217,11 +217,10 @@ def get_entity(
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> EntityDetail:
     repo = get_repository()
-    row = repo.get_entity(name)
-    if row is None:
+    bundle = repo.get_entity_detail(name)
+    if bundle is None:
         raise HTTPException(status_code=404, detail=f"entity '{name}' not found")
-    views = repo.list_views(entity=name)
-    datasets = repo.list_datasets_for_entity(name)
+    row, views, datasets = bundle["entity"], bundle["views"], bundle["datasets"]
     candidates: list[str] = []
     truncated = False
     if include_candidates:
@@ -243,6 +242,14 @@ def get_entity(
 _CANDIDATE_SCAN_BUDGET_SECONDS = float(os.getenv("FEATURE_CANDIDATE_SCAN_SECONDS", "10"))
 _CANDIDATE_SCAN_WORKERS = 8
 
+# Result cache for the scan (perf cycle 3): keyed by (key columns,
+# registered tables), so registering/unregistering a view naturally misses.
+# Complete scans live for the full TTL; truncated ones only briefly, so a
+# cold-cache partial result is retried soon instead of pinned for minutes.
+_CANDIDATE_CACHE_TTL_SECONDS = float(os.getenv("FEATURE_CANDIDATE_CACHE_SECONDS", "300"))
+_CANDIDATE_CACHE_TRUNCATED_TTL_SECONDS = 30.0
+_candidate_cache: dict[Any, tuple[list[str], bool, float]] = {}
+
 
 def _candidate_tables(
     key_columns: list[str], registered: set[str]
@@ -250,9 +257,21 @@ def _candidate_tables(
     """Tables whose schema contains every entity key column, minus the
     already-registered ones. Parallel cached loads under a hard time budget;
     returns (candidates, truncated) — partial results with truncated=True
-    when the budget ran out. Per-table failures are skipped."""
+    when the budget ran out. Per-table failures are skipped. Results are
+    served from a TTL cache when the inputs are unchanged."""
     import time as time_module
     from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    cache_key = (tuple(sorted(key_columns)), frozenset(registered))
+    cached = _candidate_cache.get(cache_key)
+    if cached is not None:
+        candidates, truncated, stored_at = cached
+        ttl = (
+            _CANDIDATE_CACHE_TRUNCATED_TTL_SECONDS
+            if truncated else _CANDIDATE_CACHE_TTL_SECONDS
+        )
+        if time_module.monotonic() - stored_at < ttl:
+            return list(candidates), truncated
 
     catalog = get_catalog()
     keys = set(key_columns)
@@ -295,7 +314,9 @@ def _candidate_tables(
                 continue
             if match:
                 candidates.append(match)
-    return sorted(candidates), truncated
+    result = sorted(candidates)
+    _candidate_cache[cache_key] = (result, truncated, time_module.monotonic())
+    return result, truncated
 
 
 @router.delete("/entities/{name}", status_code=204)
