@@ -178,9 +178,9 @@ serving:
     url: http://forgejo-http:3000
     existingSecret: workspaces-bff-secrets  # key FORGEJO_ADMIN_TOKEN
 
-  # Data plane (phase-1 serving-router ticket): serve.foundry.<domain>.
+  # Data plane: serve.foundry.<domain> external + catalyst-serving in-cluster.
   router:
-    enabled: false
+    enabled: true
     serviceName: catalyst-serving
     port: 8000
     replicas: 2
