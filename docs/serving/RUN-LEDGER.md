@@ -7,11 +7,13 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 
 - **Branch:** `ModelServing` (off `main` @ 15e41c1)
 - **Phase:** 1 (Deploy & serve)
-- **Ticket in flight:** ticket 3 (`10e43c8e` catalyst-mlserver + model type) — code committed (9d4a6e3), platform deployed (api digest `sha256:b3d188b5…` on api/scheduler-worker/compute; serving restarted), DB migration applied (enum + catalyst-mlserver Container `a3a198d7-3681-409a-b6b6-6653a563b6f7`). REMAINING: mlserver image build/push to Forgejo (xgboost pin bumped 2.1.4→3.3.0 AFTER first build started — must rsync + REBUILD), then E2E: provision model runtime with real toy artifact.
-- **Last commit:** 9d4a6e3
-- **E2E test coordinates:** model `showcase/getting-started/toy-survival` (id 478f7974), version 1 id `785978d3-42a8-458b-a760-ad25de014d32` (real xgb 3.3 booster, bare-booster path). Expected preds: 3rd-male ≈0.458, 1st-female ≈0.884. Local toy artifacts in scratchpad.
-- **Live state:** `serving` Deployment Running; BFF digest-pinned `sha256:f4c57e3e…` with /serving proxy; `serving` bucket in MinIO; `serving` schema live.
-- **Pull-token contract:** HMAC-SHA256(internal_token, "artifact:{version_id}") hex — compute inside serving pod via services.serving.pull_tokens.pull_token_for.
+- **Tickets DONE:** 1 (registry), 3 (mlserver + model type), 6 (orchestration) — all in_review with live E2E evidence. Next: **ticket 4 (serving router `33da7ffe`)**, then 2 (validation), 5 (keys), 7 (wizard/tab), 8 (model page).
+- **Last commit:** 597c089 (pushed). api image digest `sha256:a0308f35…` (serving on :latest restart; api/scheduler-worker/compute pinned to older `sha256:b3d188b5…` — fine, no compute changes since).
+- **mlserver image:** Forgejo `catalyst-containers/catalyst-mlserver:latest` = `sha256:ccc68649…` (xgboost 3.2.0 — 3.3.0 needs py3.12; notebook must pin xgboost==3.2.0 for artifact compat). Boot fixes: FQDN artifact URL (SERVING_OWN_URL), metrics/envs dirs under /opt/mlserver + chdir, parallel_workers=0 (uvloop worker crash).
+- **E2E proven live:** deploy Healthy 16s · V2 infer correct (0.5019/0.8707) · NetworkPolicy refuses non-router callers · surge promote flip-on-healthy 13s · corrupt-version promote auto-aborts (old keeps serving) · one-click rollback 12s · full history retained · 34 serving.* events on **Valkey DB 1** stream `events:serving` · mid-promote delete leaves zero orphans (runtime stamped on history at provision; namespace tombstones purged via DELETE /volumes/{ns}).
+- **E2E model:** `showcase/getting-started/toy-survival` (deployment tombstoned at end of testing — re-deploy from version 2 id `9dfe3131` when the router needs a target).
+- **Pull-token contract:** HMAC-SHA256(internal_token, "artifact:{version_id}") hex — services.serving.pull_tokens.
+- **Router notes for ticket 4:** model pod netpol admits pods labeled `app.kubernetes.io/name: catalyst-serving-router` (and prometheus) from the catalyst ns — the Helm router Deployment MUST use that label. runtime_url on the deployment row is the pod service FQDN. serve.foundry cert gap = issue 57922e2a (needs cert-manager Certificate). values.serving.router block exists (enabled: false).
 
 ## Planned tickets (filed 2026-08-02, all with spec_id fb278c86…)
 
@@ -19,10 +21,10 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 |---|--------|-----------|--------|
 | 1 | P1: serving schema + registry API | de830bb9-74ca-4dd8-8214-3074909c93b4 | ✅ in_review (51b3e7a) |
 | 2 | P1: upload validation | b047ef1b-c74d-4e3f-a88b-387219e1d44f | backlog |
-| 3 | P1: catalyst-mlserver Container + `model` Runtime type | 10e43c8e-4c8b-41ca-a6a0-6a901f038419 | backlog |
+| 3 | P1: catalyst-mlserver Container + `model` Runtime type | 10e43c8e-4c8b-41ca-a6a0-6a901f038419 | ✅ in_review (767c4c6) |
 | 4 | P1: serving router | 33da7ffe-fac6-45bd-9bdd-f382ec6d0eca | backlog |
 | 5 | P1: keys | 640f814a-780a-4a44-a566-f30bb88d5357 | backlog |
-| 6 | P1: deploy orchestration | 3281c63f-3fe3-450b-8055-d9f5a6395465 | backlog |
+| 6 | P1: deploy orchestration | 3281c63f-3fe3-450b-8055-d9f5a6395465 | ✅ in_review (597c089) |
 | 7 | P1: Deploy wizard + Models tab | 2b74f1f7-0c5b-4765-a855-b04932f4db3f | backlog |
 | 8 | P1: model page | 342bbc50-a199-4827-bee5-2d9bbcb2fb2b | backlog |
 | 9 | P2: metrics | 561e25dc-70bd-4a13-92ad-ae1815f07d93 | backlog |
