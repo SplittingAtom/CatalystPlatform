@@ -25,8 +25,8 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 | 4 | P1: serving router | 33da7ffe-fac6-45bd-9bdd-f382ec6d0eca | ✅ in_review (d6fa845) |
 | 5 | P1: keys | 640f814a-780a-4a44-a566-f30bb88d5357 | ✅ in_review (88fb8d4) |
 | 6 | P1: deploy orchestration | 3281c63f-3fe3-450b-8055-d9f5a6395465 | ✅ in_review (597c089) |
-| 7 | P1: Deploy wizard + Models tab | 2b74f1f7-0c5b-4765-a855-b04932f4db3f | backlog |
-| 8 | P1: model page | 342bbc50-a199-4827-bee5-2d9bbcb2fb2b | backlog |
+| 7 | P1: Deploy wizard + Models tab | 2b74f1f7-0c5b-4765-a855-b04932f4db3f | ✅ in_review (fbf002f) |
+| 8 | P1: model page | 342bbc50-a199-4827-bee5-2d9bbcb2fb2b | ✅ in_review (fbf002f) |
 | 9 | P2: metrics | 561e25dc-70bd-4a13-92ad-ae1815f07d93 | backlog |
 | 10 | P2: inference logging | 2e7ce014-d379-47b0-beec-7a4305d6c868 | backlog |
 | 11 | P2: events wiring | 9566720e-1cac-461d-8efd-17a10eb468c3 | backlog |
@@ -38,7 +38,7 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 
 | Gate | Status | Evidence |
 |------|--------|----------|
-| Gate 1 (tickets 1–8) | ⬜ not started | |
+| Gate 1 (tickets 1–8) | ✅ **PASS** 2026-08-02 | unsigned→400+fix · pyfunc→400 listing pkgs · deploy Healthy 16s · keyed 200/no-key 401/wrong-col 400-naming · /v2 passthrough · netpol pod-refused/router-200 · corrupt-promote auto-abort (old kept serving) · public double-gate round-trip · PV picker owner-only(403 non-owner)+from-runtime v10+audit event · test console interactive (Playwright, 0.8707/186ms) · snippets=verified call shapes · suite 2296 green · UI built+deployed |
 | Gate 2 (tickets 9–11) | ⬜ not started | |
 | Gate 3 (tickets 12–14) | ⬜ not started | |
 | Titanic Gate | ⬜ not started | |
@@ -78,3 +78,9 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 - ⚠️ LESSON: rsync to compute1 MUST use the absolute source path — a cd'd shell once synced services/workspaces over catalyst-src root with --delete (remote tree was rebuilt clean; a broken api:latest was pushed briefly but never rolled out).
 - Validation sandbox: k8s Job (catalyst-serving SA), verdicts from pod log; platform image has kubernetes_asyncio ONLY (no sync kubernetes).
 - mlserver image now also the validation sandbox (--validate-remote + pyfunc fence). Digest `sha256:e052e2b6…`.
+
+## Phase-1 COMPLETE (2026-08-02)
+- workspaces-app digest `sha256:7d579a76…` (digest-pinned! rollout restart is NOT enough for this deployment).
+- titanic-lab runtime `8533fe92-559a-4b7c-867d-962376236139` (admin-owned JupyterLab, showcase/getting-started) left RUNNING for the Titanic Gate; toy artifact at models/toy-model.ubj on its PV.
+- toy-survival deployment healthy on v2; versions up to v10 (v10 = from-runtime source).
+- Next: Phase 2 — ticket 9 (metrics), 10 (inference logging), 11 (events verification).
