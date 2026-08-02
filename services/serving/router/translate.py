@@ -114,7 +114,10 @@ def records_to_v2(
             for col in cols
         ],
     }
-    if proba and flavor in ("sklearn", "lightgbm"):
+    # Every flavor-native runtime exposes predict_proba for classifiers, and
+    # all three need it: even xgboost, whose MLServer runtime serves the
+    # sklearn-wrapper classifier (predict = LABELS, not probabilities).
+    if proba and flavor in ("xgboost", "sklearn", "lightgbm"):
         payload["outputs"] = [{"name": "predict_proba"}]
     return payload
 

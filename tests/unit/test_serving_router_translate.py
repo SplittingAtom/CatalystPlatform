@@ -75,9 +75,11 @@ class TestRecordsToV2:
         v2 = records_to_v2(GOOD, SIG, proba=True, flavor="sklearn")
         assert v2["outputs"] == [{"name": "predict_proba"}]
 
-    def test_proba_no_output_for_xgboost(self):
+    def test_proba_requests_predict_proba_for_xgboost(self):
+        # MLServer serves the sklearn-wrapper XGBClassifier, whose predict
+        # returns LABELS — probabilities need the explicit output.
         v2 = records_to_v2(GOOD, SIG, proba=True, flavor="xgboost")
-        assert "outputs" not in v2  # booster predict already emits probabilities
+        assert v2["outputs"] == [{"name": "predict_proba"}]
 
     def test_proba_rejected_for_pyfunc(self):
         with pytest.raises(TranslationError) as e:
