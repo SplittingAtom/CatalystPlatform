@@ -26,7 +26,9 @@ def _fake_ws(i: int, owner_id: str):
         runtime_id=f"rid-{i}", runtime_name="jupyterlab", cpus=1.0, memory_mb=1024,
         storage_gb=10, namespace=f"catalyst-ws-{i}", created_at=None,
         owner_id=owner_id, owner_name="tester", package_name=None,
-        status_message=None,
+        status_message=None, paused_at=None,
+        app_command=None, app_port=None, app_health_path=None,
+        config_source=None,
     )
 
 

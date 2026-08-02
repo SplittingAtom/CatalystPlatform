@@ -238,6 +238,10 @@ PUBLIC_PREFIXES = [
     # Models adapter internal callback surface (LiteLLM -> adapter). Same
     # internal-token guard; the main API mounts no /internal routes.
     "/internal/litellm",
+    # Serving control-plane internal surface (services/serving): router
+    # config snapshots and MLServer artifact pulls. Guarded by
+    # SERVING_INTERNAL_TOKEN inside the router; inert on the main API.
+    "/internal/serving",
 ]
 
 

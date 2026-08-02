@@ -1,0 +1,85 @@
+"""catalyst-serving — the Model Serving control plane (spec fb278c86).
+
+Monorepo peer to services/compute and services/models, running from the same
+image as the API with this entrypoint:
+
+    uvicorn services.serving.main:app
+
+Owns the ``serving`` schema, the MinIO artifact store (sole writer), every
+authorization decision for the feature, deploy orchestration via compute,
+and key management. The data plane (catalyst-serving-router) consumes the
+/internal/serving surface.
+"""
+
+import logging
+
+from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
+
+from api.middleware.auth import AuthMiddleware
+from api.middleware.timeout import TimeoutMiddleware
+from services.serving.authz import ServingAuthz
+from services.serving.config import ServingConfig, config_from_env
+from services.serving.deployments_repository import DeploymentsRepository
+from services.serving.internal_api import router as internal_router
+from services.serving.keys_repository import ServingKeysRepository
+from services.serving.registry_api import router as registry_router
+from services.serving.repository import ServingRepository
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+
+def create_app(config: "ServingConfig | None" = None) -> FastAPI:
+    cfg = config or config_from_env()
+    app = FastAPI(
+        title="Catalyst Serving Service",
+        description="Model registry, versions, deployments, and keys for Model Serving",
+        version="0.1.0",
+    )
+    app.state.config = cfg
+
+    from config.settings import get_app_db_uri
+    dsn = get_app_db_uri()
+    if dsn:
+        registry = ServingRepository(dsn)
+        try:
+            registry.ensure_schema()
+        except Exception as e:
+            logger.error("serving: could not ensure schema: %s", e)
+        app.state.registry = registry
+        app.state.deployments = DeploymentsRepository(dsn)
+        app.state.keys = ServingKeysRepository(dsn)
+    else:
+        logger.error("serving: no app DB configured; registry disabled")
+        app.state.registry = None
+        app.state.deployments = None
+        app.state.keys = None
+
+    try:
+        from services.serving.artifacts import ArtifactStore
+        app.state.artifacts = ArtifactStore(
+            endpoint=cfg.s3_endpoint, access_key=cfg.s3_access_key,
+            secret_key=cfg.s3_secret_key, region=cfg.s3_region,
+            bucket=cfg.artifact_bucket,
+        )
+    except Exception as e:
+        logger.error("serving: artifact store unavailable: %s", e)
+        app.state.artifacts = None
+
+    app.state.authz = ServingAuthz(cfg.forgejo_url, cfg.forgejo_admin_token)
+
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    app.add_middleware(TimeoutMiddleware)
+    app.add_middleware(AuthMiddleware)
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"status": "ok", "service": "serving"}
+
+    app.include_router(registry_router)
+    app.include_router(internal_router)
+    return app
+
+
+app = create_app()

@@ -37,6 +37,9 @@ COPY mcp_server/ ./mcp_server/
 COPY services/compute/ ./services/compute/
 # models adapter entrypoint (same image, services.models.main:app)
 COPY services/models/ ./services/models/
+# serving control plane + router entrypoints (same image,
+# services.serving.main:app / services.serving.router.main:app)
+COPY services/serving/ ./services/serving/
 COPY services/__init__.py ./services/__init__.py
 # Builtin Container Dockerfile sources — the compute service seeds these into
 # compute_runtimes.dockerfile at startup so builtins are editable in the UI.

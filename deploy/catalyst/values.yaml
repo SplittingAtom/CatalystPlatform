@@ -128,6 +128,65 @@ models:
       existingSecret: ""
 
 # ---------------------------------------------------------------------------
+# Model Serving (spec fb278c86) — control plane (services/serving) + data
+# plane (catalyst-serving-router). Runs from the shared api image
+# (models-adapter precedent). UI noun: "Deployed Models / Model Serving".
+# ---------------------------------------------------------------------------
+serving:
+  enabled: true
+  image:
+    repository: localhost:30500/catalyst/api
+    tag: latest
+  serviceName: serving
+  port: 8000
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  platformSecret: catalyst-secrets
+
+  # Public (unauthenticated) endpoints are double-gated: this Helm flag AND
+  # a workspace-admin per-deployment confirmation (D11). Default: locked.
+  allow_public: false
+
+  # MinIO artifact store — the control plane is the sole writer (D5).
+  artifactBucket: serving
+  s3:
+    endpoint: http://192.168.1.5:9000
+    existingSecret: catalyst-secrets   # keys S3_ACCESS_KEY / S3_SECRET_KEY
+
+  # Workspace quota: counts deployments, not pods (surge never trips it).
+  maxModelDeployments: 5
+
+  # Shared internal token (router config fetch, MLServer artifact pulls).
+  # Empty = reuse the in-cluster value or generate once (models precedent).
+  internalToken: ""
+
+  database:
+    host: supabase-db
+    port: 5432
+    name: supabase
+    user: supabase
+    existingSecret: catalyst-secrets
+    passwordKey: SUPABASE_DB_PASSWORD
+
+  # Forgejo authz (org Owners / repo permissions) — compute precedent.
+  forgejo:
+    url: http://forgejo-http:3000
+    existingSecret: workspaces-bff-secrets  # key FORGEJO_ADMIN_TOKEN
+
+  # Data plane (phase-1 serving-router ticket): serve.foundry.<domain>.
+  router:
+    enabled: false
+    serviceName: catalyst-serving
+    port: 8000
+    replicas: 2
+    hostPrefix: serve.foundry
+
+# ---------------------------------------------------------------------------
 # Opt-in hardening flags (key custody is the default enforcement).
 # ---------------------------------------------------------------------------
 cache:

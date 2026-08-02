@@ -1,0 +1,255 @@
+"""Persistence for the Model Serving registry (the ``serving`` schema).
+
+The serving control plane owns this schema (models-adapter precedent:
+in-code idempotent DDL applied at startup). All SQL is schema-qualified so
+resolution never depends on the connection's search_path.
+
+Nouns (spec fb278c86): a *Model* is the registry entry; *Model Versions* are
+immutable artifacts; a *Model Deployment* (one per model) is the live Runtime
+of type ``model``. Deploy history is append-only and retained forever.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+from uuid import uuid4
+
+from core.base_repository import BaseRepository
+
+logger = logging.getLogger(__name__)
+
+_DDL = """
+CREATE SCHEMA IF NOT EXISTS serving;
+
+CREATE TABLE IF NOT EXISTS serving.models (
+    id               UUID PRIMARY KEY,
+    workspace        TEXT NOT NULL,
+    project          TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    slug             TEXT NOT NULL,
+    description      TEXT NOT NULL DEFAULT '',
+    created_by       TEXT NOT NULL,
+    created_by_email TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (workspace, project, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_serving_models_project
+    ON serving.models (workspace, project);
+
+CREATE TABLE IF NOT EXISTS serving.model_versions (
+    id                 UUID PRIMARY KEY,
+    model_id           UUID NOT NULL REFERENCES serving.models(id) ON DELETE CASCADE,
+    version            INT  NOT NULL,
+    flavor             TEXT NOT NULL DEFAULT '',
+    artifact_key       TEXT NOT NULL,
+    artifact_size      BIGINT NOT NULL DEFAULT 0,
+    content_sha256     TEXT NOT NULL DEFAULT '',
+    signature          JSONB,
+    source             TEXT NOT NULL,
+    source_detail      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    validation_status  TEXT NOT NULL DEFAULT 'pending',
+    validation_message TEXT NOT NULL DEFAULT '',
+    created_by         TEXT NOT NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (model_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS serving.deployments (
+    id                  UUID PRIMARY KEY,
+    model_id            UUID NOT NULL UNIQUE REFERENCES serving.models(id) ON DELETE CASCADE,
+    active_version_id   UUID REFERENCES serving.model_versions(id),
+    runtime_id          TEXT,
+    runtime_url         TEXT,
+    status              TEXT NOT NULL DEFAULT 'deploying',
+    status_message      TEXT NOT NULL DEFAULT '',
+    auth_mode           TEXT NOT NULL DEFAULT 'api_key',
+    public_confirmed_by TEXT,
+    public_confirmed_at TIMESTAMPTZ,
+    resource_profile    TEXT NOT NULL DEFAULT 'small',
+    logging_enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    sampling_pct        INT NOT NULL DEFAULT 100,
+    hibernate_enabled   BOOLEAN NOT NULL DEFAULT FALSE,
+    mcp_enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_by          TEXT NOT NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS serving.keys (
+    id            UUID PRIMARY KEY,
+    deployment_id UUID NOT NULL REFERENCES serving.deployments(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    prefix        TEXT NOT NULL,
+    key_hash      TEXT NOT NULL,
+    rps_limit     INT NOT NULL DEFAULT 50,
+    created_by    TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at  TIMESTAMPTZ,
+    revoked_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_serving_keys_deployment
+    ON serving.keys (deployment_id);
+CREATE INDEX IF NOT EXISTS idx_serving_keys_hash
+    ON serving.keys (key_hash);
+
+CREATE TABLE IF NOT EXISTS serving.deploy_history (
+    id            UUID PRIMARY KEY,
+    deployment_id UUID NOT NULL REFERENCES serving.deployments(id) ON DELETE CASCADE,
+    version_id    UUID REFERENCES serving.model_versions(id),
+    version       INT,
+    action        TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    message       TEXT NOT NULL DEFAULT '',
+    actor         TEXT NOT NULL DEFAULT '',
+    runtime_id    TEXT,
+    started_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_serving_history_deployment
+    ON serving.deploy_history (deployment_id, started_at DESC);
+"""
+
+VALIDATION_STATUSES = {"pending", "validating", "valid", "rejected"}
+DEPLOYMENT_STATUSES = {"deploying", "healthy", "failed", "promoting", "idle", "stopped"}
+AUTH_MODES = {"api_key", "public"}
+VERSION_SOURCES = {"upload", "repo", "runtime_pv", "forgejo_package"}
+
+
+class ServingRepository(BaseRepository):
+    """Models + versions. Deployments/keys/history have their own repos."""
+
+    def ensure_schema(self) -> None:
+        with self._get_cursor() as cursor:
+            cursor.execute(_DDL)
+
+    # -- models ------------------------------------------------------------
+
+    def create_model(
+        self, *, workspace: str, project: str, name: str, slug: str,
+        description: str, created_by: str, created_by_email: str,
+    ) -> dict[str, Any]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO serving.models
+                   (id, workspace, project, name, slug, description,
+                    created_by, created_by_email)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING *""",
+                (str(uuid4()), workspace, project, name, slug, description,
+                 created_by, created_by_email),
+            )
+            return dict(cursor.fetchone())
+
+    def list_models(self, workspace: str, project: str) -> list[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT * FROM serving.models
+                   WHERE workspace = %s AND project = %s
+                   ORDER BY created_at""",
+                (workspace, project),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def get_model(self, workspace: str, project: str, slug: str) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT * FROM serving.models
+                   WHERE workspace = %s AND project = %s AND slug = %s""",
+                (workspace, project, slug),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_model_by_id(self, model_id: str) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute("SELECT * FROM serving.models WHERE id = %s", (model_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def delete_model(self, model_id: str) -> None:
+        with self._get_cursor() as cursor:
+            cursor.execute("DELETE FROM serving.models WHERE id = %s", (model_id,))
+
+    # -- versions ----------------------------------------------------------
+
+    def next_version_number(self, model_id: str) -> int:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT COALESCE(MAX(version), 0) + 1 AS next"
+                " FROM serving.model_versions WHERE model_id = %s",
+                (model_id,),
+            )
+            return int(cursor.fetchone()["next"])
+
+    def create_version(
+        self, *, model_id: str, version: int, flavor: str, artifact_key: str,
+        artifact_size: int, content_sha256: str, signature: Optional[str],
+        source: str, source_detail: str, validation_status: str,
+        validation_message: str, created_by: str,
+    ) -> dict[str, Any]:
+        if source not in VERSION_SOURCES:
+            raise ValueError(f"invalid version source: {source}")
+        if validation_status not in VALIDATION_STATUSES:
+            raise ValueError(f"invalid validation status: {validation_status}")
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO serving.model_versions
+                   (id, model_id, version, flavor, artifact_key, artifact_size,
+                    content_sha256, signature, source, source_detail,
+                    validation_status, validation_message, created_by)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING *""",
+                (str(uuid4()), model_id, version, flavor, artifact_key,
+                 artifact_size, content_sha256, signature, source, source_detail,
+                 validation_status, validation_message, created_by),
+            )
+            return dict(cursor.fetchone())
+
+    def list_versions(self, model_id: str) -> list[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT * FROM serving.model_versions
+                   WHERE model_id = %s ORDER BY version DESC""",
+                (model_id,),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def get_version(self, model_id: str, version: int) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT * FROM serving.model_versions
+                   WHERE model_id = %s AND version = %s""",
+                (model_id, version),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_version_by_id(self, version_id: str) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM serving.model_versions WHERE id = %s", (version_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def set_validation(
+        self, version_id: str, *, status: str, message: str = "",
+        flavor: Optional[str] = None, signature: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Record a validation outcome (and any metadata the validator
+        extracted — flavor/signature stay untouched when None)."""
+        if status not in VALIDATION_STATUSES:
+            raise ValueError(f"invalid validation status: {status}")
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE serving.model_versions
+                   SET validation_status = %s,
+                       validation_message = %s,
+                       flavor = COALESCE(%s, flavor),
+                       signature = COALESCE(%s, signature)
+                   WHERE id = %s
+                   RETURNING *""",
+                (status, message, flavor, signature, version_id),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None

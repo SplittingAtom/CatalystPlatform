@@ -1,0 +1,292 @@
+"""Registry API: Models and Model Versions (spec fb278c86, D4-D7).
+
+All authorization decisions live here (compute/models precedent — the BFF
+proxies without branching): read requires repo visibility, write requires
+repo push/admin, resolved against Forgejo fail-closed.
+
+Version registration funnels every source through the same gate: stage ->
+static inspection (signature hard-reject) -> store to MinIO -> version row.
+The sandboxed load-check (upload-validation ticket) slots in after the
+static inspection.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Optional
+
+from fastapi import (APIRouter, Depends, File, Form, HTTPException, Request,
+                     UploadFile)
+from pydantic import BaseModel, Field
+
+from api.middleware.auth import get_current_user
+from models.auth import CurrentUser
+from services.serving.artifacts import (ArtifactTooLargeError, artifact_key,
+                                        stage_upload)
+from services.serving.authz import check_project_access
+from services.serving.events import publish_serving_event
+from services.serving.mlmodel import (BARE_BOOSTER_EXTENSIONS,
+                                      INFER_SIGNATURE_FIX, ArtifactInspection,
+                                      inspect_mlflow_tar,
+                                      parse_sidecar_signature,
+                                      wrap_bare_booster)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/workspaces/{workspace}/projects/{project}/models",
+                   tags=["serving-registry"])
+
+_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+
+
+class ModelCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    slug: str = Field(min_length=1, max_length=63)
+    description: str = Field(default="", max_length=2000)
+
+
+def _state(request: Request):
+    return request.app.state
+
+
+async def _require_access(request: Request, user: CurrentUser,
+                          workspace: str, project: str, *, write: bool) -> None:
+    allowed = await check_project_access(
+        _state(request).authz, user, workspace, project, write=write)
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=("You need write access to this project to manage its models"
+                    if write else "You do not have access to this project"),
+        )
+
+
+def _model_or_404(request: Request, workspace: str, project: str, slug: str) -> dict:
+    model = _state(request).registry.get_model(workspace, project, slug)
+    if model is None:
+        raise HTTPException(status_code=404, detail=f"model '{slug}' not found")
+    return model
+
+
+def _public_model(model: dict, deployment: Optional[dict] = None) -> dict:
+    out = {k: v for k, v in model.items()}
+    if deployment is not None:
+        out["deployment"] = deployment
+    return out
+
+
+# -- models ----------------------------------------------------------------
+
+@router.get("")
+async def list_models(
+    request: Request, workspace: str, project: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _require_access(request, user, workspace, project, write=False)
+    state = _state(request)
+    deployments = {d["model_id"]: d
+                   for d in state.deployments.list_for_project(workspace, project)}
+    return {
+        "models": [
+            _public_model(m, deployments.get(m["id"]))
+            for m in state.registry.list_models(workspace, project)
+        ]
+    }
+
+
+@router.post("", status_code=201)
+async def register_model(
+    request: Request, workspace: str, project: str, body: ModelCreate,
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _require_access(request, user, workspace, project, write=True)
+    if not _SLUG_RE.match(body.slug):
+        raise HTTPException(
+            status_code=400,
+            detail="Model slug must be lowercase letters, numbers, and hyphens, "
+                   "starting with a letter (max 63 chars)",
+        )
+    state = _state(request)
+    if state.registry.get_model(workspace, project, body.slug) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"a model named '{body.slug}' already exists in this project")
+    model = state.registry.create_model(
+        workspace=workspace, project=project, name=body.name, slug=body.slug,
+        description=body.description, created_by=str(user.id),
+        created_by_email=user.email,
+    )
+    publish_serving_event(
+        "serving.model.registered", model["id"],
+        {"workspace": workspace, "project": project, "slug": body.slug,
+         "name": body.name},
+        actor_id=str(user.id), actor_name=user.email,
+    )
+    return _public_model(model)
+
+
+@router.get("/{slug}")
+async def get_model(
+    request: Request, workspace: str, project: str, slug: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _require_access(request, user, workspace, project, write=False)
+    model = _model_or_404(request, workspace, project, slug)
+    state = _state(request)
+    deployment = state.deployments.get_by_model(model["id"])
+    versions = state.registry.list_versions(model["id"])
+    return {**_public_model(model, deployment), "versions": versions}
+
+
+@router.delete("/{slug}", status_code=204)
+async def delete_model(
+    request: Request, workspace: str, project: str, slug: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Delete a model, its versions, and its artifacts. Refused while a
+    deployment exists (tear the deployment down first)."""
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    state = _state(request)
+    if state.deployments.get_by_model(model["id"]) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="this model has a live deployment; delete the deployment first")
+    state.registry.delete_model(model["id"])
+    try:
+        state.artifacts.delete_prefix(f"{workspace}/{project}/{slug}/")
+    except Exception as e:
+        logger.error("artifact cleanup failed for %s/%s/%s: %s",
+                     workspace, project, slug, e)
+    publish_serving_event(
+        "serving.model.deleted", model["id"],
+        {"workspace": workspace, "project": project, "slug": slug},
+        actor_id=str(user.id), actor_name=user.email,
+    )
+
+
+# -- versions --------------------------------------------------------------
+
+@router.get("/{slug}/versions")
+async def list_versions(
+    request: Request, workspace: str, project: str, slug: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _require_access(request, user, workspace, project, write=False)
+    model = _model_or_404(request, workspace, project, slug)
+    return {"versions": _state(request).registry.list_versions(model["id"])}
+
+
+@router.post("/{slug}/versions", status_code=201)
+async def upload_version(
+    request: Request, workspace: str, project: str, slug: str,
+    file: UploadFile = File(...),
+    signature: Optional[str] = Form(default=None),
+    source: str = Form(default="upload"),
+    source_detail: Optional[str] = Form(default=None),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Register a new immutable version from an uploaded artifact.
+
+    Accepts a tarred MLflow model directory, or a bare XGBoost booster
+    (.ubj/.json/.bst) with a ``signature`` sidecar. Unsigned models are
+    rejected with the infer_signature fix (D6).
+    """
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    state = _state(request)
+    cfg = state.config
+
+    detail = _parse_source_detail(source_detail)
+    filename = (file.filename or "artifact").rsplit("/", 1)[-1]
+
+    try:
+        staged = stage_upload(file.file, max_bytes=cfg.artifact_max_bytes)
+    except ArtifactTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+
+    wrapped_path: Optional[str] = None
+    try:
+        staged, inspection, wrapped_path = _inspect_or_wrap(
+            staged, filename, signature, cfg.artifact_max_bytes)
+        if not inspection.ok:
+            raise HTTPException(status_code=400, detail=inspection.message)
+
+        version_number = state.registry.next_version_number(model["id"])
+        key = artifact_key(workspace, project, slug, version_number)
+        try:
+            state.artifacts.put(staged, key)
+        except Exception as e:
+            logger.error("artifact store write failed (%s): %s", key, e)
+            raise HTTPException(
+                status_code=502, detail="failed to store the artifact")
+
+        version = state.registry.create_version(
+            model_id=model["id"], version=version_number,
+            flavor=inspection.flavor, artifact_key=key,
+            artifact_size=staged.size, content_sha256=staged.sha256,
+            signature=json.dumps(inspection.signature),
+            source=source if source in {"upload", "repo", "runtime_pv",
+                                        "forgejo_package"} else "upload",
+            source_detail=json.dumps({**detail, "filename": filename,
+                                      "kind": inspection.kind}),
+            validation_status="valid",
+            validation_message="static checks passed",
+            created_by=str(user.id),
+        )
+        publish_serving_event(
+            "serving.version.registered", model["id"],
+            {"workspace": workspace, "project": project, "slug": slug,
+             "version": version_number, "flavor": inspection.flavor},
+            actor_id=str(user.id), actor_name=user.email,
+        )
+        return version
+    finally:
+        staged.cleanup()
+        if wrapped_path and wrapped_path != staged.path:
+            import os
+            try:
+                os.unlink(wrapped_path)
+            except OSError:
+                pass
+
+
+def _parse_source_detail(raw: Optional[str]) -> dict:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="source_detail must be JSON")
+
+
+def _inspect_or_wrap(staged, filename: str, sidecar_signature: Optional[str],
+                     max_bytes: int):
+    """Route the upload through the right inspection path. Returns
+    (staged_to_store, inspection, wrapped_path_or_None)."""
+    is_bare = (filename.lower().endswith(BARE_BOOSTER_EXTENSIONS)
+               and not filename.lower().endswith(".tar.gz"))
+    if not is_bare:
+        return staged, inspect_mlflow_tar(staged.path), None
+
+    # Bare booster: a sidecar signature is mandatory (D6).
+    if not sidecar_signature:
+        return staged, ArtifactInspection(ok=False, message=INFER_SIGNATURE_FIX), None
+    parsed = parse_sidecar_signature(sidecar_signature)
+    if parsed is None:
+        return staged, ArtifactInspection(
+            ok=False,
+            message=('signature must be JSON like {"inputs": [{"name": "age", '
+                     '"type": "double"}], "outputs": [{"type": "double"}]}'),
+        ), None
+
+    tar_path = wrap_bare_booster(staged.path, filename, parsed)
+    with open(tar_path, "rb") as f:
+        wrapped = stage_upload(f, max_bytes=max_bytes)
+    staged.cleanup()
+    inspection = ArtifactInspection(
+        ok=True, kind="bare_booster", flavor="xgboost", signature=parsed)
+    return wrapped, inspection, tar_path

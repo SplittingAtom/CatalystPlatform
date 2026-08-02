@@ -1,0 +1,141 @@
+{{- if .Values.serving.enabled }}
+{{- $s := .Values.serving }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $s.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $s.serviceName }}
+    app.kubernetes.io/component: serving
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  replicas: {{ $s.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $s.serviceName }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $s.serviceName }}
+        app.kubernetes.io/component: serving
+        app.kubernetes.io/part-of: catalyst
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+    spec:
+      # Service links inject *_PORT=tcp://... vars that config.settings
+      # parses as ints (models-adapter precedent).
+      enableServiceLinks: false
+      containers:
+        - name: serving
+          image: {{ $s.image.repository }}:{{ $s.image.tag }}
+          imagePullPolicy: Always
+          command:
+            - python3
+            - -m
+            - uvicorn
+            - services.serving.main:app
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ $s.port | quote }}
+          ports:
+            - containerPort: {{ $s.port }}
+              name: http
+          env:
+            # Platform auth: JWT validation + auth repository (app DB).
+            - name: APP_DB_HOST
+              value: {{ $s.database.host }}
+            - name: APP_DB_PORT
+              value: {{ $s.database.port | quote }}
+            - name: APP_DB_DATABASE
+              value: {{ $s.database.name }}
+            - name: APP_DB_USER
+              value: {{ $s.database.user }}
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.database.existingSecret }}
+                  key: {{ $s.database.passwordKey }}
+            - name: SUPABASE_URL
+              value: http://supabase-auth:9999
+            - name: SUPABASE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.platformSecret }}
+                  key: SUPABASE_JWT_SECRET
+            - name: SUPABASE_ANON_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.platformSecret }}
+                  key: SUPABASE_ANON_KEY
+            - name: SUPABASE_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.platformSecret }}
+                  key: SUPABASE_SERVICE_KEY
+            # Artifact store (MinIO; sole writer — D5).
+            - name: S3_ENDPOINT
+              value: {{ $s.s3.endpoint }}
+            - name: S3_REGION
+              value: us-east-1
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.s3.existingSecret }}
+                  key: S3_ACCESS_KEY
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.s3.existingSecret }}
+                  key: S3_SECRET_KEY
+            - name: SERVING_ARTIFACT_BUCKET
+              value: {{ $s.artifactBucket }}
+            # Internal service-to-service token.
+            - name: SERVING_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-serving-secrets
+                  key: SERVING_INTERNAL_TOKEN
+            # Forgejo authz (fail-closed; compute precedent).
+            - name: FORGEJO_URL
+              value: {{ $s.forgejo.url }}
+            - name: FORGEJO_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.forgejo.existingSecret }}
+                  key: FORGEJO_ADMIN_TOKEN
+                  optional: true
+            # Deploy orchestration + quota.
+            - name: COMPUTE_SERVICE_URL
+              value: http://compute:8000
+            - name: SERVING_MAX_MODEL_DEPLOYMENTS
+              value: {{ $s.maxModelDeployments | quote }}
+            - name: SERVING_ALLOW_PUBLIC
+              value: {{ $s.allow_public | quote }}
+            - name: SERVING_EXTERNAL_BASE
+              value: https://{{ $s.router.hostPrefix }}.{{ .Values.global.domain }}
+            - name: SERVING_INTERNAL_BASE
+              value: http://{{ $s.router.serviceName }}
+            # Event Hub (serving.* events on Valkey streams).
+            - name: VALKEY_HOST
+              value: valkey
+            - name: VALKEY_PORT
+              value: "6379"
+            - name: VALKEY_ENABLED
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $s.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $s.port }}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+{{- end }}
