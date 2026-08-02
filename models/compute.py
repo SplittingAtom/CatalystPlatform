@@ -72,16 +72,19 @@ class RuntimeType(str, Enum):
     """The first-class type of a provisioned Foundry Runtime.
 
     Containers (definitions) declare which of these they ``supported_types``;
-    each Runtime (instance) carries an immutable ``type``. All three types are
-    live: ``development`` (v1), ``application`` (v1.3), and ``agent`` (v1.4 as a
+    each Runtime (instance) carries an immutable ``type``. Four types are
+    live: ``development`` (v1), ``application`` (v1.3), ``agent`` (v1.4 as a
     persistent protocol server; spec 0caa3c5e P1 additionally makes ``agent``
     provisionable as a headless opencode run-to-completion substrate — spawned
-    with a prompt). Provisioning an unsupported type is a clean 4xx, never a 500.
+    with a prompt), and ``model`` (spec fb278c86 — one MLServer pod per Model
+    Deployment, headless, sealed to router-only ingress). Provisioning an
+    unsupported type is a clean 4xx, never a 500.
     """
 
     DEVELOPMENT = "development"
     APPLICATION = "application"
     AGENT = "agent"
+    MODEL = "model"
 
 
 # ============================================================================
@@ -353,6 +356,23 @@ class WorkspaceCreate(BaseModel):
     hibernate_on_completion: Optional[bool] = Field(
         default=None,
         description="Policy: hibernate (retain PV) instead of terminating on completion. Default off (terminate).",
+    )
+
+    # Model-type inputs (spec fb278c86). The serving control plane provisions
+    # ``type: model`` Runtimes and passes the artifact pull coordinates; the
+    # pod entrypoint fetches the pinned version from the serving service at
+    # startup (pods never hold S3 credentials). Ignored for other types.
+    model_artifact_url: Optional[str] = Field(
+        default=None, max_length=1024,
+        description="Internal serving artifact URL the MLServer entrypoint pulls at startup.",
+    )
+    model_pull_token: Optional[str] = Field(
+        default=None, max_length=256,
+        description="Version-scoped artifact pull token (HMAC; grants only this artifact).",
+    )
+    model_version_label: Optional[str] = Field(
+        default=None, max_length=32,
+        description="Display version served (e.g. 'v3'); surfaced in inference responses.",
     )
 
     template_id: Optional[UUID] = Field(

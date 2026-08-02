@@ -25,6 +25,7 @@ SLUG_TO_DIR: dict[str, str] = {
     "opencode-agent": "opencode",
     "opencode-tui": "opencode",
     "opencode-web": "opencode",
+    "catalyst-mlserver": "mlserver",
 }
 
 DEFAULT_RUNTIMES_DIR = Path(__file__).resolve().parents[2] / "docker" / "compute-runtimes"

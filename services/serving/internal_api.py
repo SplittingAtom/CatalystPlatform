@@ -89,9 +89,19 @@ async def stamp_last_used(
 async def pull_artifact(
     request: Request, version_id: str,
     x_internal_token: str = Header(default=None),
+    x_serving_pull_token: str = Header(default=None),
 ):
-    """Stream a version's artifact tarball (MLServer pod startup pull)."""
-    _require_internal(request, x_internal_token)
+    """Stream a version's artifact tarball (MLServer pod startup pull).
+
+    Accepts the internal token OR a version-scoped pull token — pods only
+    ever hold the latter, which grants exactly this artifact.
+    """
+    from services.serving.pull_tokens import verify_pull_token
+
+    expected = request.app.state.config.internal_token
+    if x_internal_token != expected and not verify_pull_token(
+            expected, version_id, x_serving_pull_token or ""):
+        _require_internal(request, x_internal_token)
     state = request.app.state
     version = state.registry.get_version_by_id(version_id)
     if version is None:

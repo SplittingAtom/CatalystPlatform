@@ -46,7 +46,7 @@ EXCEPTION WHEN duplicate_object THEN null; END $$;
 -- supported_types; each Runtime (instance) carries an immutable type. Only
 -- 'development' is provisionable in v1; 'application'/'agent' are reserved.
 DO $$ BEGIN
-    CREATE TYPE runtime_type AS ENUM ('development', 'application', 'agent');
+    CREATE TYPE runtime_type AS ENUM ('development', 'application', 'agent', 'model');
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- ============================================================================
