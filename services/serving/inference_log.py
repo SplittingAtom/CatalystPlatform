@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import random
+import time
 from typing import Any
 
 import pyarrow as pa
@@ -84,6 +86,13 @@ class InferenceLogStore:
             logger.debug("inference_log table ensure: %s", e)
         self._ready = True
 
+    # Router replicas flush independently, so two appends can race for the
+    # same Iceberg snapshot. Iceberg's optimistic concurrency rejects the
+    # loser ("Table has been updated by another process") — retry rather
+    # than drop, since appends are commutative.
+    _COMMIT_ATTEMPTS = 6
+    _COMMIT_BACKOFF_BASE = 0.35
+
     def append(self, records: list[dict[str, Any]]) -> int:
         if not records:
             return 0
@@ -101,7 +110,21 @@ class InferenceLogStore:
                 rows[name].append(value)
         table = pa.Table.from_pydict(rows, schema=SCHEMA)
         from core.ingestion import ingest_dataframe
-        return ingest_dataframe(self._manager(), IDENTIFIER, table)
+
+        last_error: Exception | None = None
+        for attempt in range(self._COMMIT_ATTEMPTS):
+            try:
+                return ingest_dataframe(self._manager(), IDENTIFIER, table)
+            except Exception as e:
+                if "updated by another process" not in str(e) and \
+                        "CommitFailed" not in type(e).__name__:
+                    raise
+                last_error = e
+                # Jitter so racing writers don't re-collide in lockstep.
+                time.sleep(self._COMMIT_BACKOFF_BASE * (2 ** attempt)
+                           * (0.5 + random.random()))
+        raise RuntimeError(
+            f"inference-log append lost {self._COMMIT_ATTEMPTS} commit races: {last_error}")
 
     def purge_older_than(self, days: int) -> None:
         """Retention (Helm-tunable, default 90d). Best-effort pyiceberg
