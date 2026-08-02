@@ -74,6 +74,12 @@ export interface RuntimeDTO {
   status_message?: string | null;
   /** When the current pause started; null unless paused. */
   paused_at?: string | null;
+  /** Application process config (Run-from-repo / foundry.yaml / container). */
+  app_command?: string | null;
+  app_port?: number | null;
+  app_health_path?: string | null;
+  /** Where the process config came from: foundry_yaml | panel | container. */
+  config_source?: string | null;
 }
 
 const P = (owner: string, repo: string) =>
@@ -111,6 +117,8 @@ export const provisionWorkload = (
     cpus?: number; memory_mb?: number; package_id?: string;
     subdomain?: string; access_tier?: AccessTier;
     always_on?: boolean; token_quota_monthly?: number;
+    /** Run-from-repo apps: panel process config (foundry.yaml still wins). */
+    app_command?: string; app_port?: number; app_health_path?: string;
   },
 ) => bff<RuntimeDTO>(`${P(owner, repo)}/runtimes`, { method: "POST", body: JSON.stringify(body) });
 export const hibernateWorkload = (owner: string, repo: string, id: string) =>

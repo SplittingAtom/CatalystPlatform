@@ -748,7 +748,10 @@ class K8sClient:
             startup_probe=k8s.V1Probe(
                 tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),
                 period_seconds=3,
-                failure_threshold=60,  # up to ~3 min for the app to bind
+                # Run-from-repo apps (app_command set) bootstrap dependencies
+                # in-process on first boot (foundry-app-run: venv + pip /
+                # npm install), so they get ~5 min vs the usual ~3.
+                failure_threshold=(100 if spec.app_command else 60),
             ),
             readiness_probe=k8s.V1Probe(
                 tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),

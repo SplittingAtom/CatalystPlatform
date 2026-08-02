@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle } from "lucide-react";
+import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle, TerminalSquare } from "lucide-react";
 import { StatusDot, useToast } from "@catalyst/ui";
 import {
   createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
@@ -13,6 +13,12 @@ import { toWorkloads, type Workload } from "@/lib/workload";
 const HEALTH_DOT: Record<string, "success" | "warning" | "error" | "neutral"> = {
   ok: "success", starting: "warning", degraded: "warning",
   crashed: "error", stopped: "neutral",
+};
+
+const CONFIG_SOURCE_LABEL: Record<string, string> = {
+  foundry_yaml: "from the repo's foundry.yaml",
+  panel: "configured at provision time",
+  container: "Container default",
 };
 
 /** Application management (v1.3 D2/D6/D10): health + crash reason + pre-crash
@@ -99,6 +105,24 @@ export function AppManageModal({ workload, onClose, onError }:
               </div>
             )}
           </div>
+
+          {/* Process (Run-from-repo / foundry.yaml apps) */}
+          {workload.appCommand && (
+            <div className="rounded-md border p-3">
+              <div className="flex items-center gap-2">
+                <TerminalSquare className="h-4 w-4 text-primary" />
+                <span className="font-medium">Process</span>
+                {workload.appPort != null && (
+                  <span className="ml-auto text-xs text-muted-foreground">port {workload.appPort}</span>
+                )}
+              </div>
+              <pre className="mt-2 rounded border bg-background/60 p-2 overflow-auto max-h-24 whitespace-pre-wrap text-[11px] font-mono">{workload.appCommand}</pre>
+              <p className="text-xs text-muted-foreground mt-1">
+                {CONFIG_SOURCE_LABEL[workload.configSource ?? ""] ?? "process config"}
+                {workload.appHealthPath ? ` · health ${workload.appHealthPath}` : ""}
+              </p>
+            </div>
+          )}
 
           {/* Deploy */}
           <div className="rounded-md border p-3">

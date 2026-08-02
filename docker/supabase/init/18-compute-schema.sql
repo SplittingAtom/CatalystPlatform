@@ -536,6 +536,20 @@ VALUES
         4096, 'builtin', 'ready')
 ON CONFLICT (slug) DO NOTHING;
 
+-- Run-from-repo Application runners (supported_types: application only) —
+-- mirror of docker/supabase/migrations/run_from_repo_apps.sql for fresh installs.
+INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types)
+VALUES
+    ('python-app', 'Python App',
+        'Generic Python application runner — runs a repo script (Streamlit / Flask / Django / plain Python) with automatic dependency install',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-python-app:latest',
+        8501, 'builtin', 'ready', ARRAY['application']::runtime_type[]),
+    ('node-app', 'Node.js App',
+        'Generic Node.js application runner — npm install, then run a repo script',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-node-app:latest',
+        3000, 'builtin', 'ready', ARRAY['application']::runtime_type[])
+ON CONFLICT (slug) DO NOTHING;
+
 -- ============================================================================
 -- COMMENTS
 -- ============================================================================
