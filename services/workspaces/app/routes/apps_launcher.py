@@ -30,6 +30,9 @@ APPS_BASE_DOMAIN = os.getenv("APPS_BASE_DOMAIN", "app.foundry.atom.splittingatom
 ICON_TIMEOUT_SECONDS = 2.0
 ICON_MAX_BYTES = 96 * 1024
 ICON_CACHE_TTL = 600.0
+# Misses expire far sooner than hits: an app that was still warming (or had
+# just been redeployed) should get another chance in a minute, not ten.
+ICON_MISS_TTL = 60.0
 ICON_CACHE_MAX = 256
 
 # id -> (expires_at, data_uri | None). None is cached too: a repeat miss
@@ -53,7 +56,8 @@ def _cache_put(runtime_id: str, data_uri: "str | None") -> None:
         # Cheap eviction: drop whatever expires soonest.
         oldest = min(_icon_cache, key=lambda k: _icon_cache[k][0])
         _icon_cache.pop(oldest, None)
-    _icon_cache[runtime_id] = (time.monotonic() + ICON_CACHE_TTL, data_uri)
+    ttl = ICON_CACHE_TTL if data_uri else ICON_MISS_TTL
+    _icon_cache[runtime_id] = (time.monotonic() + ttl, data_uri)
 
 
 def _as_data_uri(content: bytes, content_type: str) -> "str | None":
