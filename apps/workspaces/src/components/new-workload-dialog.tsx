@@ -346,7 +346,11 @@ function SourceStep({ source, onImage, onRepo }:
   { source: "image" | "repo"; onImage: () => void; onRepo: () => void }) {
   return (
     <div className="space-y-2 mb-4">
-      <p className="text-sm text-muted-foreground">Where does the app come from?</p>
+      <p className="text-sm text-muted-foreground">
+        Where does the app come from?{" "}
+        <a href="/docs/create-an-application" target="_blank" rel="noreferrer"
+          className="text-primary hover:underline">How-to</a>
+      </p>
       <button type="button" onClick={onImage} aria-pressed={source === "image"}
         className={"w-full rounded-md border px-3 py-2 text-left transition " +
           (source === "image" ? "border-primary bg-primary/10" : "bg-background hover:bg-secondary")}>
