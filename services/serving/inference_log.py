@@ -17,7 +17,10 @@ import pyarrow as pa
 
 logger = logging.getLogger(__name__)
 
-NAMESPACE = "catalyst_serving"
+# Lake identifiers are catalog.namespace.table (3-part) — the spec's
+# "catalyst_serving.inference_log" lives as catalog=catalyst_serving,
+# namespace=logs: query it as catalyst_serving.logs.inference_log.
+NAMESPACE = "catalyst_serving.logs"
 TABLE = "inference_log"
 IDENTIFIER = f"{NAMESPACE}.{TABLE}"
 
