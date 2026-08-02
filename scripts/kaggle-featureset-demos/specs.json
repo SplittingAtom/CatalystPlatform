@@ -1,0 +1,601 @@
+[
+  {
+    "slug": "uciml/pima-indians-diabetes-database",
+    "table": "pima_diabetes",
+    "entity": "diabetes_patient",
+    "entity_desc": "A patient screening record from the Pima Indians diabetes study",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Clinical measurements (glucose, BMI, insulin, age) per screening for diabetes-risk models",
+    "tags": [
+      "health",
+      "diabetes"
+    ]
+  },
+  {
+    "slug": "uciml/red-wine-quality-cortez-et-al-2009",
+    "table": "red_wine_quality",
+    "entity": "wine_sample",
+    "entity_desc": "A physicochemical test sample of Portuguese Vinho Verde red wine",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Acidity, sugar, sulphates, alcohol and quality score per wine sample",
+    "tags": [
+      "beverage",
+      "chemistry"
+    ]
+  },
+  {
+    "slug": "yasserh/titanic-dataset",
+    "table": "titanic_passengers",
+    "entity": "titanic_passenger",
+    "entity_desc": "A passenger aboard the RMS Titanic (1912), keyed by passenger id",
+    "keys": [
+      "passenger_id"
+    ],
+    "event": null,
+    "desc": "Demographics, ticket class, fare and survival outcome per Titanic passenger",
+    "tags": [
+      "history",
+      "classification"
+    ]
+  },
+  {
+    "slug": "abcsds/pokemon",
+    "table": "pokemon_stats",
+    "entity": "pokemon",
+    "entity_desc": "A Pokemon species/form, keyed by name",
+    "keys": [
+      "name"
+    ],
+    "event": null,
+    "features": [
+      "hp",
+      "attack",
+      "defense",
+      "sp_atk",
+      "sp_def",
+      "speed",
+      "total",
+      "generation"
+    ],
+    "desc": "Battle stats (HP, attack, defense, speed) per Pokemon",
+    "tags": [
+      "games"
+    ]
+  },
+  {
+    "slug": "uciml/breast-cancer-wisconsin-data",
+    "table": "breast_cancer_wisconsin",
+    "entity": "tumor_sample",
+    "entity_desc": "A fine-needle-aspirate tumor cell sample (Wisconsin breast cancer study)",
+    "keys": [
+      "id"
+    ],
+    "event": null,
+    "desc": "Cell-nucleus morphology measurements (radius, texture, concavity) per tumor sample",
+    "tags": [
+      "health",
+      "oncology"
+    ]
+  },
+  {
+    "slug": "camnugent/california-housing-prices",
+    "table": "california_housing",
+    "entity": "housing_block",
+    "entity_desc": "A California census block group (1990 census housing data)",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Median income, house value, rooms and occupancy per California census block",
+    "tags": [
+      "real-estate"
+    ]
+  },
+  {
+    "slug": "uciml/adult-census-income",
+    "table": "adult_census_income",
+    "entity": "census_respondent",
+    "entity_desc": "An individual respondent from the 1994 US Census adult extract",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Age, education, occupation, hours-per-week and income bracket per census respondent",
+    "tags": [
+      "demographics"
+    ]
+  },
+  {
+    "slug": "stefanoleone992/fifa-21-complete-player-dataset",
+    "table": "fifa21_players",
+    "entity": "fifa_player",
+    "entity_desc": "A professional soccer player from the FIFA 21 game database, keyed by sofifa id",
+    "keys": [
+      "sofifa_id"
+    ],
+    "event": null,
+    "features": [
+      "age",
+      "overall",
+      "potential",
+      "value_eur",
+      "wage_eur",
+      "height_cm",
+      "weight_kg",
+      "pace",
+      "shooting",
+      "passing",
+      "dribbling",
+      "defending"
+    ],
+    "desc": "In-game ratings and market value per FIFA 21 player",
+    "tags": [
+      "soccer",
+      "sports"
+    ],
+    "file": "players_21.csv"
+  },
+  {
+    "slug": "spscientist/students-performance-in-exams",
+    "table": "student_performance",
+    "entity": "student",
+    "entity_desc": "A student who sat standardized math/reading/writing exams",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Exam scores plus parental education and test-prep status per student",
+    "tags": [
+      "education"
+    ]
+  },
+  {
+    "slug": "uciml/mushroom-classification",
+    "table": "mushrooms",
+    "entity": "mushroom",
+    "entity_desc": "A mushroom specimen described by categorical morphology attributes",
+    "keys": "row_id",
+    "event": null,
+    "features": [
+      "class",
+      "cap_shape",
+      "cap_color",
+      "odor",
+      "gill_color",
+      "stalk_shape",
+      "population",
+      "habitat"
+    ],
+    "desc": "Morphology attributes (cap, gills, odor, habitat) and edibility class per mushroom",
+    "tags": [
+      "mycology",
+      "classification"
+    ]
+  },
+  {
+    "slug": "jsphyg/weather-dataset-rattle-package",
+    "table": "weather_aus",
+    "entity": "weather_station",
+    "entity_desc": "An Australian weather observation location, keyed by location name",
+    "keys": [
+      "location"
+    ],
+    "event": {
+      "col": "date"
+    },
+    "desc": "Daily rainfall, temperature, humidity, wind and next-day-rain flag per Australian station",
+    "tags": [
+      "weather"
+    ]
+  },
+  {
+    "slug": "shivamb/netflix-shows",
+    "table": "netflix_titles",
+    "entity": "netflix_title",
+    "entity_desc": "A movie or TV show in the Netflix catalog, keyed by show id",
+    "keys": [
+      "show_id"
+    ],
+    "event": {
+      "col": "date_added",
+      "fmt": "%B %d, %Y"
+    },
+    "features": [
+      "type",
+      "rating",
+      "duration",
+      "release_year",
+      "listed_in",
+      "country"
+    ],
+    "desc": "Catalog metadata (type, rating, duration, genres) per Netflix title as of its add date",
+    "tags": [
+      "streaming",
+      "media"
+    ]
+  },
+  {
+    "slug": "tmdb/tmdb-movie-metadata",
+    "file": "tmdb_5000_movies.csv",
+    "table": "tmdb_movies",
+    "entity": "movie",
+    "entity_desc": "A feature film from the TMDB 5000 movie dataset, keyed by TMDB id",
+    "keys": [
+      "id"
+    ],
+    "event": {
+      "col": "release_date"
+    },
+    "features": [
+      "budget",
+      "popularity",
+      "revenue",
+      "runtime",
+      "vote_average",
+      "vote_count"
+    ],
+    "desc": "Budget, revenue, popularity and vote metrics per movie at release",
+    "tags": [
+      "film",
+      "media"
+    ]
+  },
+  {
+    "slug": "lava18/google-play-store-apps",
+    "file": "googleplaystore.csv",
+    "table": "google_play_apps",
+    "entity": "mobile_app",
+    "entity_desc": "An Android app listed on the Google Play store, keyed by app name",
+    "keys": [
+      "app"
+    ],
+    "event": {
+      "col": "last_updated",
+      "fmt": "%B %d, %Y"
+    },
+    "features": [
+      "rating",
+      "reviews",
+      "size",
+      "installs",
+      "type",
+      "price",
+      "content_rating",
+      "category"
+    ],
+    "desc": "Store metrics (rating, reviews, installs, price) per Play Store app at last update",
+    "tags": [
+      "mobile",
+      "apps"
+    ]
+  },
+  {
+    "slug": "russellyates88/suicide-rates-overview-1985-to-2016",
+    "table": "suicide_rates",
+    "entity": "country",
+    "entity_desc": "A country (shared entity for country-level socioeconomic feature views)",
+    "keys": [
+      "country"
+    ],
+    "event": {
+      "year_col": "year"
+    },
+    "features": [
+      "suicides_no",
+      "population",
+      "suicides_100k_pop",
+      "gdp_per_capita"
+    ],
+    "desc": "Suicide counts and rates per country-year-demographic slice (WHO 1985-2016)",
+    "tags": [
+      "public-health"
+    ]
+  },
+  {
+    "slug": "unsdsn/world-happiness",
+    "file": "2019.csv",
+    "table": "world_happiness_2019",
+    "entity": "country",
+    "entity_desc": "A country (shared entity for country-level socioeconomic feature views)",
+    "keys": [
+      "country"
+    ],
+    "rename": {
+      "country_or_region": "country"
+    },
+    "event": null,
+    "features": [
+      "score",
+      "gdp_per_capita",
+      "social_support",
+      "healthy_life_expectancy",
+      "freedom_to_make_life_choices",
+      "generosity",
+      "perceptions_of_corruption"
+    ],
+    "desc": "World Happiness Report 2019 wellbeing indicators per country",
+    "tags": [
+      "wellbeing",
+      "economics"
+    ]
+  },
+  {
+    "slug": "gregorut/videogamesales",
+    "table": "video_game_sales",
+    "entity": "video_game",
+    "entity_desc": "A retail video game release, keyed by sales rank",
+    "keys": [
+      "rank"
+    ],
+    "event": {
+      "year_col": "year"
+    },
+    "features": [
+      "na_sales",
+      "eu_sales",
+      "jp_sales",
+      "other_sales",
+      "global_sales"
+    ],
+    "desc": "Regional and global unit sales per video game release",
+    "tags": [
+      "gaming",
+      "retail"
+    ]
+  },
+  {
+    "slug": "dgomonov/new-york-city-airbnb-open-data",
+    "table": "airbnb_nyc",
+    "entity": "airbnb_listing",
+    "entity_desc": "An Airbnb listing in New York City (2019 open data), keyed by listing id",
+    "keys": [
+      "id"
+    ],
+    "event": {
+      "col": "last_review"
+    },
+    "features": [
+      "price",
+      "minimum_nights",
+      "number_of_reviews",
+      "reviews_per_month",
+      "calculated_host_listings_count",
+      "availability_365"
+    ],
+    "desc": "Price, review velocity and availability per NYC Airbnb listing as of last review",
+    "tags": [
+      "lodging",
+      "marketplace"
+    ]
+  },
+  {
+    "slug": "mirichoi0218/insurance",
+    "table": "insurance_charges",
+    "entity": "insurance_policyholder",
+    "entity_desc": "A medical-insurance policyholder from the US charges dataset",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Age, BMI, dependents, smoker status and billed charges per policyholder",
+    "tags": [
+      "insurance"
+    ]
+  },
+  {
+    "slug": "johnsmith88/heart-disease-dataset",
+    "table": "heart_disease",
+    "entity": "cardiac_patient",
+    "entity_desc": "A patient from the UCI Cleveland heart-disease study",
+    "keys": "row_id",
+    "event": null,
+    "desc": "Cardiac indicators (cholesterol, resting BP, max heart rate) per patient (UCI-derived)",
+    "tags": [
+      "health",
+      "cardiology"
+    ]
+  },
+  {
+    "slug": "blastchar/telco-customer-churn",
+    "table": "telco_churn",
+    "entity": "telco_customer",
+    "entity_desc": "A telecom subscriber, keyed by customer id",
+    "keys": [
+      "customer_id"
+    ],
+    "rename": {
+      "customer_i_d": "customer_id"
+    },
+    "event": null,
+    "features": [
+      "tenure",
+      "monthly_charges",
+      "total_charges",
+      "contract",
+      "internet_service",
+      "payment_method",
+      "churn"
+    ],
+    "desc": "Tenure, plan, charges and churn flag per telecom subscriber",
+    "tags": [
+      "telecom",
+      "churn"
+    ]
+  },
+  {
+    "slug": "vjchoudhary7/customer-segmentation-tutorial-in-python",
+    "table": "mall_customers",
+    "entity": "mall_customer",
+    "entity_desc": "A shopping-mall customer, keyed by customer id",
+    "keys": [
+      "customer_id"
+    ],
+    "rename": {
+      "customer_i_d": "customer_id"
+    },
+    "event": null,
+    "desc": "Age, annual income and spending score per mall customer (segmentation demo)",
+    "tags": [
+      "retail",
+      "segmentation"
+    ]
+  },
+  {
+    "slug": "fedesoriano/stroke-prediction-dataset",
+    "table": "stroke_prediction",
+    "entity": "stroke_patient",
+    "entity_desc": "A patient screened for stroke risk, keyed by patient id",
+    "keys": [
+      "id"
+    ],
+    "event": null,
+    "features": [
+      "age",
+      "hypertension",
+      "heart_disease",
+      "avg_glucose_level",
+      "bmi",
+      "smoking_status",
+      "stroke"
+    ],
+    "desc": "Vascular risk factors (glucose, BMI, hypertension) and stroke outcome per patient",
+    "tags": [
+      "health",
+      "neurology"
+    ]
+  },
+  {
+    "slug": "nasa/meteorite-landings",
+    "table": "meteorite_landings",
+    "entity": "meteorite",
+    "entity_desc": "A recorded meteorite fall/find (NASA), keyed by meteorite id",
+    "keys": [
+      "id"
+    ],
+    "event": {
+      "year_col": "year"
+    },
+    "features": [
+      "mass",
+      "reclat",
+      "reclong",
+      "fall",
+      "recclass"
+    ],
+    "desc": "Mass, class and landing coordinates per recorded meteorite",
+    "tags": [
+      "space",
+      "geoscience"
+    ]
+  },
+  {
+    "slug": "mchirico/montcoalert",
+    "table": "emergency_911_calls",
+    "entity": "emergency_call",
+    "entity_desc": "A 911 emergency call in Montgomery County PA, keyed by synthetic row id",
+    "keys": "row_id",
+    "event": {
+      "col": "time_stamp"
+    },
+    "features": [
+      "lat",
+      "lng",
+      "zip",
+      "title",
+      "twp"
+    ],
+    "desc": "Location, type and township per 911 call, timestamped at call time",
+    "tags": [
+      "emergency",
+      "geospatial"
+    ]
+  },
+  {
+    "slug": "crawford/80-cereals",
+    "table": "cereal_nutrition",
+    "entity": "cereal",
+    "entity_desc": "A breakfast cereal product, keyed by product name",
+    "keys": [
+      "name"
+    ],
+    "event": null,
+    "desc": "Nutrition facts (calories, protein, fiber, sugars) and consumer rating per cereal",
+    "tags": [
+      "food",
+      "nutrition"
+    ]
+  },
+  {
+    "slug": "zygmunt/goodbooks-10k",
+    "table": "goodbooks",
+    "entity": "book",
+    "entity_desc": "A book edition from the Goodreads catalog, keyed by book id",
+    "keys": [
+      "book_id"
+    ],
+    "event": {
+      "year_col": "original_publication_year"
+    },
+    "features": [
+      "average_rating",
+      "ratings_count",
+      "books_count",
+      "work_ratings_count",
+      "work_text_reviews_count"
+    ],
+    "desc": "Ratings volume and averages per book (goodbooks-10k), timestamped at original publication",
+    "tags": [
+      "books",
+      "media"
+    ],
+    "file": "books.csv"
+  },
+  {
+    "slug": "anikannal/solar-power-generation-data",
+    "file": "Plant_1_Generation_Data.csv",
+    "table": "solar_generation",
+    "entity": "solar_inverter",
+    "entity_desc": "A solar-plant inverter (Plant 1), keyed by source key",
+    "keys": [
+      "source_key"
+    ],
+    "event": {
+      "col": "date_time",
+      "fmt": "%d-%m-%Y %H:%M"
+    },
+    "features": [
+      "dc_power",
+      "ac_power",
+      "daily_yield",
+      "total_yield"
+    ],
+    "desc": "15-minute DC/AC power and yield readings per solar inverter",
+    "tags": [
+      "energy",
+      "iot"
+    ]
+  },
+  {
+    "slug": "kemical/kickstarter-projects",
+    "file": "ks-projects-201801.csv",
+    "table": "kickstarter_projects",
+    "entity": "kickstarter_project",
+    "entity_desc": "A Kickstarter crowdfunding campaign, keyed by project id",
+    "keys": [
+      "id"
+    ],
+    "rename": {
+      "i_d": "id"
+    },
+    "event": {
+      "col": "launched"
+    },
+    "features": [
+      "goal",
+      "pledged",
+      "backers",
+      "usd_pledged_real",
+      "usd_goal_real",
+      "state",
+      "main_category"
+    ],
+    "desc": "Goal, pledges, backers and outcome per Kickstarter campaign at launch",
+    "tags": [
+      "crowdfunding"
+    ]
+  }
+]

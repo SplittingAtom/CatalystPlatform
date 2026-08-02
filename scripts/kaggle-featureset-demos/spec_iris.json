@@ -1,0 +1,10 @@
+{
+  "slug": "uciml/iris",
+  "table": "iris_flowers",
+  "entity": "iris_flower",
+  "entity_desc": "An individual iris flower sample (UCI Iris dataset, keyed by sample id)",
+  "keys": ["id"],
+  "event": null,
+  "desc": "Sepal/petal morphology measurements per iris flower sample, for species-classification demos",
+  "tags": ["botany", "classification"]
+}
