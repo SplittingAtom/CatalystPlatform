@@ -149,18 +149,80 @@ def load_check(implementation: str, uri: str) -> None:
         mlflow.pyfunc.load_model(uri)
 
 
+def check_requirements(model_dir: str) -> list[str]:
+    """The pyfunc dependency fence (D6): every requirement must be satisfied
+    by THIS image (no startup pip installs). Returns the offending specs."""
+    req_path = os.path.join(model_dir, "requirements.txt")
+    if not os.path.isfile(req_path):
+        return []
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as installed_version
+
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    offending: list[str] = []
+    with open(req_path, encoding="utf-8") as f:
+        for line in f:
+            spec = line.strip()
+            if not spec or spec.startswith("#") or spec.startswith("-"):
+                continue
+            try:
+                requirement = Requirement(spec)
+            except InvalidRequirement:
+                offending.append(f"{spec} (unparseable)")
+                continue
+            try:
+                have = installed_version(requirement.name)
+            except PackageNotFoundError:
+                offending.append(f"{spec} (not in the serving image)")
+                continue
+            if requirement.specifier and not requirement.specifier.contains(
+                    have, prereleases=True):
+                offending.append(f"{spec} (image has {requirement.name}=={have})")
+    return offending
+
+
 def validate(tar_path: str) -> int:
-    """Sandbox validation: extract + resolve + load. JSON verdict on stdout."""
+    """Sandbox validation: extract + resolve + dependency fence + load.
+    JSON verdict on stdout (the control plane reads it from the job log)."""
     try:
         safe_extract(tar_path, MODEL_SRC)
         model_dir = find_model_dir(MODEL_SRC)
         implementation, uri = resolve_runtime(model_dir)
+        if implementation == "mlserver_mlflow.MLflowRuntime":
+            offending = check_requirements(model_dir)
+            if offending:
+                print(json.dumps({
+                    "ok": False,
+                    "error": ("unsatisfiable requirements — the serving image "
+                              "cannot install packages at startup. Offending: "
+                              + "; ".join(offending)),
+                    "offending_packages": offending,
+                }))
+                return 1
         load_check(implementation, uri)
         print(json.dumps({"ok": True, "implementation": implementation}))
         return 0
     except Exception as e:
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
         return 1
+
+
+def validate_remote() -> int:
+    """Pull the artifact via the internal endpoint (version-scoped token),
+    then validate. Used by the control plane's sandbox Job."""
+    url = os.environ.get("SERVING_ARTIFACT_URL", "")
+    token = os.environ.get("SERVING_PULL_TOKEN", "")
+    if not (url and token):
+        print(json.dumps({"ok": False, "error": "missing artifact coordinates"}))
+        return 1
+    os.makedirs(os.path.dirname(MODEL_TAR), exist_ok=True)
+    try:
+        pull_artifact(url, token, MODEL_TAR)
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": f"artifact pull failed: {e}"}))
+        return 1
+    return validate(MODEL_TAR)
 
 
 def serve() -> None:
@@ -188,4 +250,6 @@ def serve() -> None:
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--validate":
         sys.exit(validate(sys.argv[2]))
+    if len(sys.argv) >= 2 and sys.argv[1] == "--validate-remote":
+        sys.exit(validate_remote())
     serve()

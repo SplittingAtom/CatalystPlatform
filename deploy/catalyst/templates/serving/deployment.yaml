@@ -26,6 +26,7 @@ spec:
       # Service links inject *_PORT=tcp://... vars that config.settings
       # parses as ints (models-adapter precedent).
       enableServiceLinks: false
+      serviceAccountName: catalyst-serving
       containers:
         - name: serving
           image: {{ $s.image.repository }}:{{ $s.image.tag }}

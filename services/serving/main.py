@@ -76,6 +76,18 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
 
     app.state.authz = ServingAuthz(cfg.forgejo_url, cfg.forgejo_admin_token)
 
+    if cfg.validation_enabled:
+        from services.serving.validation import SandboxValidator
+        app.state.validator = SandboxValidator(
+            namespace=cfg.validation_namespace, image=cfg.validation_image,
+            own_url=cfg.own_url, internal_token=cfg.internal_token,
+            deadline_seconds=cfg.validation_deadline_seconds,
+            pull_secret=cfg.registry_pull_secret)
+    else:
+        logger.warning("serving: sandbox validation DISABLED "
+                       "(SERVING_VALIDATION_ENABLED=false)")
+        app.state.validator = None
+
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(TimeoutMiddleware)
     app.add_middleware(AuthMiddleware)

@@ -232,10 +232,11 @@ async def upload_version(
                                         "forgejo_package"} else "upload",
             source_detail=json.dumps({**detail, "filename": filename,
                                       "kind": inspection.kind}),
-            validation_status="valid",
-            validation_message="static checks passed",
+            validation_status="validating",
+            validation_message="static checks passed; sandbox load-check running",
             created_by=str(user.id),
         )
+        version = await _sandbox_validate(state, version)
         publish_serving_event(
             "serving.version.registered", model["id"],
             {"workspace": workspace, "project": project, "slug": slug,
@@ -251,6 +252,41 @@ async def upload_version(
                 os.unlink(wrapped_path)
             except OSError:
                 pass
+
+
+async def _sandbox_validate(state, version: dict) -> dict:
+    """Run the sandboxed load-check (D6) and land the outcome on the version
+    row. Rejection -> 400 (row kept as evidence); sandbox infra failure ->
+    502 with the row left 'validating' (fail-closed: never silently valid)."""
+    import asyncio
+
+    from services.serving.validation import SandboxError
+
+    validator = getattr(state, "validator", None)
+    if validator is None:
+        # Explicitly disabled (dev/test): static checks are the whole gate.
+        return state.registry.set_validation(
+            str(version["id"]), status="valid",
+            message="static checks passed (sandbox disabled)") or version
+    try:
+        verdict = await asyncio.to_thread(validator.run, str(version["id"]))
+    except SandboxError as e:
+        logger.error("sandbox validation infra failure for %s: %s",
+                     version["id"], e)
+        state.registry.set_validation(
+            str(version["id"]), status="validating",
+            message=f"sandbox could not run: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"validation could not run ({e}); the version was stored "
+                   "but is not deployable — retry the upload")
+    if not verdict.ok:
+        state.registry.set_validation(
+            str(version["id"]), status="rejected", message=verdict.message)
+        raise HTTPException(status_code=400, detail=verdict.message)
+    return state.registry.set_validation(
+        str(version["id"]), status="valid",
+        message=f"sandbox load-check passed ({verdict.implementation})") or version
 
 
 def _parse_source_detail(raw: Optional[str]) -> dict:

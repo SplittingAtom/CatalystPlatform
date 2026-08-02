@@ -46,6 +46,14 @@ class ServingConfig:
     # This service's own in-cluster URL (MLServer pods pull artifacts here)
     own_url: str
 
+    # Sandbox validation (D6): every upload load-checks inside the
+    # catalyst-mlserver image via a k8s Job before it can be deployed.
+    validation_enabled: bool
+    validation_image: str
+    validation_namespace: str
+    validation_deadline_seconds: int
+    registry_pull_secret: str
+
 
 def config_from_env() -> ServingConfig:
     return ServingConfig(
@@ -71,4 +79,15 @@ def config_from_env() -> ServingConfig:
         ),
         internal_base=os.getenv("SERVING_INTERNAL_BASE", "http://catalyst-serving"),
         own_url=os.getenv("SERVING_OWN_URL", "http://serving:8000"),
+        validation_enabled=os.getenv(
+            "SERVING_VALIDATION_ENABLED", "true").lower() == "true",
+        validation_image=os.getenv(
+            "SERVING_VALIDATION_IMAGE",
+            "git.atom.splittingatom.io/catalyst-containers/catalyst-mlserver:latest",
+        ),
+        validation_namespace=os.getenv("SERVING_NAMESPACE", "catalyst"),
+        validation_deadline_seconds=int(
+            os.getenv("SERVING_VALIDATION_DEADLINE_SECONDS", "180")),
+        registry_pull_secret=os.getenv(
+            "SERVING_REGISTRY_PULL_SECRET", "forgejo-registry"),
     )

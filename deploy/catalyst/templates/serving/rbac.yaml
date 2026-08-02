@@ -1,0 +1,52 @@
+{{- if .Values.serving.enabled }}
+# Sandbox validation (spec fb278c86 D6): the serving control plane runs a
+# load-check k8s Job (catalyst-mlserver image) per uploaded version. Scoped
+# to its own namespace: Jobs lifecycle + reading the verdict from pod logs.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalyst-serving
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: serving
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: catalyst-serving-validate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: serving
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: catalyst-serving-validate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: serving
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: catalyst-serving-validate
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-serving
+    namespace: {{ .Release.Namespace }}
+{{- end }}
