@@ -23,6 +23,7 @@ from services.serving.config import ServingConfig, config_from_env
 from services.serving.deployments_api import router as deployments_router
 from services.serving.deployments_repository import DeploymentsRepository
 from services.serving.internal_api import router as internal_router
+from services.serving.keys_api import router as keys_router
 from services.serving.keys_repository import ServingKeysRepository
 from services.serving.orchestrator import DeployOrchestrator
 from services.serving.registry_api import router as registry_router
@@ -85,6 +86,7 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
 
     app.include_router(registry_router)
     app.include_router(deployments_router)
+    app.include_router(keys_router)
     app.include_router(internal_router)
     return app
 
