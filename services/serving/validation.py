@@ -10,10 +10,13 @@ the pod log.
 
 Fail-closed: if the sandbox cannot run, the upload errors — an unvalidated
 model never reaches 'valid'.
+
+Uses kubernetes_asyncio (the platform image ships the async client only).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -48,23 +51,21 @@ class SandboxValidator:
         self._internal_token = internal_token
         self._deadline = deadline_seconds
         self._pull_secret = pull_secret
+        self._loaded = False
 
-    def _clients(self):
-        from kubernetes import client, config
+    async def _load(self) -> None:
+        if self._loaded:
+            return
+        from kubernetes_asyncio import config as k8s_config
         try:
-            config.load_incluster_config()
-        except Exception:
-            config.load_kube_config()
-        return client.BatchV1Api(), client.CoreV1Api()
+            k8s_config.load_incluster_config()
+        except k8s_config.ConfigException:
+            await k8s_config.load_kube_config()
+        self._loaded = True
 
-    def run(self, version_id: str) -> Verdict:
-        """Blocking (call via asyncio.to_thread). Creates the Job, awaits the
-        verdict line, always cleans the Job up."""
-        from kubernetes import client as k8s
-
-        batch, core = self._clients()
-        name = f"serving-validate-{uuid.uuid4().hex[:8]}"
-        job = k8s.V1Job(
+    def _job_manifest(self, name: str, version_id: str):
+        from kubernetes_asyncio import client as k8s
+        return k8s.V1Job(
             metadata=k8s.V1ObjectMeta(
                 name=name,
                 labels={"app.kubernetes.io/name": "serving-validate",
@@ -101,41 +102,51 @@ class SandboxValidator:
                 ),
             ),
         )
-        try:
-            batch.create_namespaced_job(self._namespace, job)
-        except Exception as e:
-            raise SandboxError(f"could not start the validation sandbox: {e}")
 
-        try:
-            return self._await_verdict(batch, core, name)
-        finally:
+    async def run(self, version_id: str) -> Verdict:
+        """Create the Job, await the verdict line, always clean the Job up."""
+        from kubernetes_asyncio import client as k8s
+
+        await self._load()
+        name = f"serving-validate-{uuid.uuid4().hex[:8]}"
+        async with k8s.ApiClient() as api:
+            batch = k8s.BatchV1Api(api)
+            core = k8s.CoreV1Api(api)
             try:
-                batch.delete_namespaced_job(
-                    name, self._namespace, propagation_policy="Background")
-            except Exception:
-                pass
+                await batch.create_namespaced_job(
+                    self._namespace, self._job_manifest(name, version_id))
+            except Exception as e:
+                raise SandboxError(f"could not start the validation sandbox: {e}")
+            try:
+                return await self._await_verdict(batch, core, name)
+            finally:
+                try:
+                    await batch.delete_namespaced_job(
+                        name, self._namespace, propagation_policy="Background")
+                except Exception:
+                    pass
 
-    def _await_verdict(self, batch, core, name: str) -> Verdict:
+    async def _await_verdict(self, batch, core, name: str) -> Verdict:
         deadline = time.monotonic() + self._deadline + 30
         while time.monotonic() < deadline:
             try:
-                job = batch.read_namespaced_job(name, self._namespace)
+                job = await batch.read_namespaced_job(name, self._namespace)
             except Exception as e:
                 raise SandboxError(f"validation sandbox unreadable: {e}")
             status = job.status
             if (status.succeeded or 0) >= 1 or (status.failed or 0) >= 1:
-                return self._read_verdict(core, name)
-            time.sleep(_POLL_SECONDS)
+                return await self._read_verdict(core, name)
+            await asyncio.sleep(_POLL_SECONDS)
         raise SandboxError(
             f"validation sandbox did not finish within {self._deadline}s")
 
-    def _read_verdict(self, core, name: str) -> Verdict:
+    async def _read_verdict(self, core, name: str) -> Verdict:
         try:
-            pods = core.list_namespaced_pod(
+            pods = await core.list_namespaced_pod(
                 self._namespace, label_selector=f"job-name={name}")
             if not pods.items:
                 raise SandboxError("validation pod vanished before logs")
-            log = core.read_namespaced_pod_log(
+            log = await core.read_namespaced_pod_log(
                 pods.items[0].metadata.name, self._namespace, tail_lines=20)
         except SandboxError:
             raise

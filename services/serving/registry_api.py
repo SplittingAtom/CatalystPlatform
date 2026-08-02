@@ -258,8 +258,6 @@ async def _sandbox_validate(state, version: dict) -> dict:
     """Run the sandboxed load-check (D6) and land the outcome on the version
     row. Rejection -> 400 (row kept as evidence); sandbox infra failure ->
     502 with the row left 'validating' (fail-closed: never silently valid)."""
-    import asyncio
-
     from services.serving.validation import SandboxError
 
     validator = getattr(state, "validator", None)
@@ -269,7 +267,7 @@ async def _sandbox_validate(state, version: dict) -> dict:
             str(version["id"]), status="valid",
             message="static checks passed (sandbox disabled)") or version
     try:
-        verdict = await asyncio.to_thread(validator.run, str(version["id"]))
+        verdict = await validator.run(str(version["id"]))
     except SandboxError as e:
         logger.error("sandbox validation infra failure for %s: %s",
                      version["id"], e)
