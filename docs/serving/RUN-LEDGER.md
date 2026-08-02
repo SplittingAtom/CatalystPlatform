@@ -27,9 +27,9 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 | 6 | P1: deploy orchestration | 3281c63f-3fe3-450b-8055-d9f5a6395465 | ✅ in_review (597c089) |
 | 7 | P1: Deploy wizard + Models tab | 2b74f1f7-0c5b-4765-a855-b04932f4db3f | ✅ in_review (fbf002f) |
 | 8 | P1: model page | 342bbc50-a199-4827-bee5-2d9bbcb2fb2b | ✅ in_review (fbf002f) |
-| 9 | P2: metrics | 561e25dc-70bd-4a13-92ad-ae1815f07d93 | backlog |
-| 10 | P2: inference logging | 2e7ce014-d379-47b0-beec-7a4305d6c868 | backlog |
-| 11 | P2: events wiring | 9566720e-1cac-461d-8efd-17a10eb468c3 | backlog |
+| 9 | P2: metrics | 561e25dc-70bd-4a13-92ad-ae1815f07d93 | ✅ in_review (277782d) |
+| 10 | P2: inference logging | 2e7ce014-d379-47b0-beec-7a4305d6c868 | ✅ in_review (de4d758) |
+| 11 | P2: events wiring | 9566720e-1cac-461d-8efd-17a10eb468c3 | ✅ in_review (277782d) |
 | 12 | P3: instance-bound serving tokens | 970bc6c6-d6a0-4bb1-94b9-d9c0ba6d7733 | backlog |
 | 13 | P3: hibernate toggle | 37c2de23-1c1f-4f4d-8871-a8df9970235f | backlog |
 | 14 | P3: MCP tool exposure | d03431c4-2c8e-47d8-995d-7024751129c2 | backlog |
@@ -39,7 +39,7 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 | Gate | Status | Evidence |
 |------|--------|----------|
 | Gate 1 (tickets 1–8) | ✅ **PASS** 2026-08-02 | unsigned→400+fix · pyfunc→400 listing pkgs · deploy Healthy 16s · keyed 200/no-key 401/wrong-col 400-naming · /v2 passthrough · netpol pod-refused/router-200 · corrupt-promote auto-abort (old kept serving) · public double-gate round-trip · PV picker owner-only(403 non-owner)+from-runtime v10+audit event · test console interactive (Playwright, 0.8707/186ms) · snippets=verified call shapes · suite 2296 green · UI built+deployed |
-| Gate 2 (tickets 9–11) | ⬜ not started | |
+| Gate 2 (tickets 9–11) | ✅ **PASS** 2026-08-02 | 3 named queries via proxy (member 200 / non-member 403, sparklines in-browser via ONE SSE) · inference_log rows in ~5s w/ payloads/latency/version/key_id/source (test flagged w/ principal) · >32KB truncated at 32768 flag=true · sink scaled to 0 → 5/5 inferences 200 + drop counter +5 · 5th Grafana dashboard provisioned · full event vocabulary on Hub · armed Reaction fired on deploy (agent completed) · BONUS: 200/200 OK hammering during surge promote |
 | Gate 3 (tickets 12–14) | ⬜ not started | |
 | Titanic Gate | ⬜ not started | |
 
@@ -84,3 +84,9 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 - titanic-lab runtime `8533fe92-559a-4b7c-867d-962376236139` (admin-owned JupyterLab, showcase/getting-started) left RUNNING for the Titanic Gate; toy artifact at models/toy-model.ubj on its PV.
 - toy-survival deployment healthy on v2; versions up to v10 (v10 = from-runtime source).
 - Next: Phase 2 — ticket 9 (metrics), 10 (inference logging), 11 (events verification).
+
+## Phase-2 COMPLETE (2026-08-02)
+- inference_log at **catalyst_serving.logs.inference_log** (lake needs 3-part ids; Titanic step 6 queries THIS name).
+- Latest api digest `sha256:dcc9d1a0…` pinned api/scheduler-worker/compute; bff `sha256:c028cf02…`; app `sha256:da3e7956…` (both digest-pinned).
+- Deployment now serving v10 (same booster as v2, registered from the runtime PV).
+- Next: Phase 3 — ticket 12 (instance serving tokens), 13 (hibernate — check v1.4 wake machinery), 14 (MCP — check v1.2 module exists first).
