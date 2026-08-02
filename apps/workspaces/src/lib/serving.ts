@@ -44,7 +44,7 @@ export function servingExternalBase(ws: string, proj: string, slug: string): str
 }
 
 export const servingClusterBase = (ws: string, proj: string, slug: string): string =>
-  `http://catalyst-serving/${ws}/${proj}/${slug}`;
+  `http://catalyst-serving.catalyst.svc.cluster.local/${ws}/${proj}/${slug}`;
 
 // ── artifacts ───────────────────────────────────────────────────────────────
 

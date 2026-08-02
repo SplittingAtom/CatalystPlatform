@@ -273,7 +273,8 @@ def get_compute_settings() -> ComputeSettings:
         serving_url=os.environ.get("SERVING_SERVICE_URL", "http://serving:8000"),
         serving_internal_token=os.environ.get("SERVING_INTERNAL_TOKEN", ""),
         serving_gateway_url=os.environ.get(
-            "COMPUTE_SERVING_GATEWAY_URL", "http://catalyst-serving"),
+            "COMPUTE_SERVING_GATEWAY_URL",
+            "http://catalyst-serving.catalyst.svc.cluster.local"),
         models_gateway_url=os.environ.get(
             "COMPUTE_MODELS_GATEWAY_URL",
             "http://catalyst-models.catalyst.svc.cluster.local",

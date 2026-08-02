@@ -224,7 +224,8 @@ spec:
         - name: SERVING_SERVICE_URL
           value: http://serving:8000
         - name: COMPUTE_SERVING_GATEWAY_URL
-          value: http://catalyst-serving
+          # FQDN: workspace pods resolve it cross-namespace
+          value: http://catalyst-serving.catalyst.svc.cluster.local
         - name: SERVING_INTERNAL_TOKEN
           valueFrom:
             secretKeyRef:
