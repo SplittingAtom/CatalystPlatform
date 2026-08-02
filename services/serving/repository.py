@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS serving.model_versions (
 
 CREATE TABLE IF NOT EXISTS serving.deployments (
     id                  UUID PRIMARY KEY,
-    model_id            UUID NOT NULL UNIQUE REFERENCES serving.models(id) ON DELETE CASCADE,
+    model_id            UUID NOT NULL REFERENCES serving.models(id) ON DELETE CASCADE,
     active_version_id   UUID REFERENCES serving.model_versions(id),
     runtime_id          TEXT,
     runtime_url         TEXT,
@@ -108,6 +108,14 @@ CREATE TABLE IF NOT EXISTS serving.deploy_history (
 );
 CREATE INDEX IF NOT EXISTS idx_serving_history_deployment
     ON serving.deploy_history (deployment_id, started_at DESC);
+
+-- Deployments soft-delete (deploy history is retained forever — D15): one
+-- LIVE deployment per model, tombstones keep their history rows. The ALTERs
+-- migrate the pre-soft-delete shape; fresh installs no-op through them.
+ALTER TABLE serving.deployments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE serving.deployments DROP CONSTRAINT IF EXISTS deployments_model_id_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_serving_deployments_live_model
+    ON serving.deployments (model_id) WHERE deleted_at IS NULL;
 """
 
 VALIDATION_STATUSES = {"pending", "validating", "valid", "rejected"}

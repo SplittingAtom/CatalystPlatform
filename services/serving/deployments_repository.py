@@ -40,7 +40,8 @@ class DeploymentsRepository(BaseRepository):
     def get_by_model(self, model_id: str) -> Optional[dict[str, Any]]:
         with self._get_cursor() as cursor:
             cursor.execute(
-                "SELECT * FROM serving.deployments WHERE model_id = %s", (model_id,))
+                """SELECT * FROM serving.deployments
+                   WHERE model_id = %s AND deleted_at IS NULL""", (model_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -61,6 +62,7 @@ class DeploymentsRepository(BaseRepository):
                    JOIN serving.models m ON m.id = d.model_id
                    LEFT JOIN serving.model_versions v ON v.id = d.active_version_id
                    WHERE m.workspace = %s AND m.project = %s
+                     AND d.deleted_at IS NULL
                    ORDER BY d.created_at""",
                 (workspace, project),
             )
@@ -77,7 +79,8 @@ class DeploymentsRepository(BaseRepository):
                           v.version AS active_version, v.flavor, v.signature
                    FROM serving.deployments d
                    JOIN serving.models m ON m.id = d.model_id
-                   LEFT JOIN serving.model_versions v ON v.id = d.active_version_id"""
+                   LEFT JOIN serving.model_versions v ON v.id = d.active_version_id
+                   WHERE d.deleted_at IS NULL"""
             )
             return [dict(r) for r in cursor.fetchall()]
 
@@ -88,7 +91,7 @@ class DeploymentsRepository(BaseRepository):
                 """SELECT COUNT(*) AS n
                    FROM serving.deployments d
                    JOIN serving.models m ON m.id = d.model_id
-                   WHERE m.workspace = %s""",
+                   WHERE m.workspace = %s AND d.deleted_at IS NULL""",
                 (workspace,),
             )
             return int(cursor.fetchone()["n"])
@@ -160,10 +163,13 @@ class DeploymentsRepository(BaseRepository):
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def delete(self, deployment_id: str) -> None:
+    def soft_delete(self, deployment_id: str) -> None:
+        """Tombstone (deploy history is retained forever — D15)."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "DELETE FROM serving.deployments WHERE id = %s", (deployment_id,))
+                """UPDATE serving.deployments
+                   SET deleted_at = now(), status = 'stopped', updated_at = now()
+                   WHERE id = %s""", (deployment_id,))
 
     # -- deploy history (append-only, retained forever — D15) --------------
 

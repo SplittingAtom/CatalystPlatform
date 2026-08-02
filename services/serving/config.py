@@ -43,6 +43,9 @@ class ServingConfig:
     external_base: str
     internal_base: str
 
+    # This service's own in-cluster URL (MLServer pods pull artifacts here)
+    own_url: str
+
 
 def config_from_env() -> ServingConfig:
     return ServingConfig(
@@ -67,4 +70,5 @@ def config_from_env() -> ServingConfig:
             "SERVING_EXTERNAL_BASE", "https://serve.foundry.atom.splittingatom.io"
         ),
         internal_base=os.getenv("SERVING_INTERNAL_BASE", "http://catalyst-serving"),
+        own_url=os.getenv("SERVING_OWN_URL", "http://serving:8000"),
     )

@@ -20,9 +20,11 @@ from api.middleware.auth import AuthMiddleware
 from api.middleware.timeout import TimeoutMiddleware
 from services.serving.authz import ServingAuthz
 from services.serving.config import ServingConfig, config_from_env
+from services.serving.deployments_api import router as deployments_router
 from services.serving.deployments_repository import DeploymentsRepository
 from services.serving.internal_api import router as internal_router
 from services.serving.keys_repository import ServingKeysRepository
+from services.serving.orchestrator import DeployOrchestrator
 from services.serving.registry_api import router as registry_router
 from services.serving.repository import ServingRepository
 
@@ -50,11 +52,15 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
         app.state.registry = registry
         app.state.deployments = DeploymentsRepository(dsn)
         app.state.keys = ServingKeysRepository(dsn)
+        app.state.orchestrator = DeployOrchestrator(
+            config=cfg, registry=registry,
+            deployments=app.state.deployments, dsn=dsn)
     else:
         logger.error("serving: no app DB configured; registry disabled")
         app.state.registry = None
         app.state.deployments = None
         app.state.keys = None
+        app.state.orchestrator = None
 
     try:
         from services.serving.artifacts import ArtifactStore
@@ -78,6 +84,7 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
         return {"status": "ok", "service": "serving"}
 
     app.include_router(registry_router)
+    app.include_router(deployments_router)
     app.include_router(internal_router)
     return app
 
