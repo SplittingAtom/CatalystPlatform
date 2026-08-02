@@ -189,6 +189,27 @@ class DeploymentsRepository(BaseRepository):
             )
             return dict(cursor.fetchone())
 
+    def history_set_runtime(self, history_id: str, runtime_id: str) -> None:
+        """Stamp the provisioned runtime as soon as it exists, so an
+        interrupted deploy (or a deployment deleted mid-flight) can always
+        find and tear down its pod."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE serving.deploy_history SET runtime_id = %s WHERE id = %s",
+                (runtime_id, history_id),
+            )
+
+    def inflight_runtime_ids(self, deployment_id: str) -> list[str]:
+        """Runtimes provisioned by history rows still in 'started'."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT runtime_id FROM serving.deploy_history
+                   WHERE deployment_id = %s AND status = 'started'
+                     AND runtime_id IS NOT NULL""",
+                (deployment_id,),
+            )
+            return [r["runtime_id"] for r in cursor.fetchall()]
+
     def history_finish(
         self, history_id: str, *, status: str, message: str = "",
         runtime_id: Optional[str] = None,

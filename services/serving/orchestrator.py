@@ -149,11 +149,25 @@ class DeployOrchestrator:
                 await asyncio.sleep(_POLL_SECONDS)
 
     async def _delete_runtime(self, runtime_id: str, jwt: str) -> None:
+        """Tear down a model pod AND its namespace tombstone. Model pods have
+        no PVC, so the 48h volume-tombstone grace that DELETE /runtimes leaves
+        behind protects nothing — purge the namespace right away."""
         try:
             async with httpx.AsyncClient(timeout=60) as client:
+                headers = {"Authorization": jwt}
+                namespace = None
+                got = await client.get(
+                    f"{self._config.compute_url}/runtimes/{runtime_id}",
+                    headers=headers)
+                if got.status_code == 200:
+                    namespace = got.json().get("namespace")
                 await client.delete(
                     f"{self._config.compute_url}/runtimes/{runtime_id}",
-                    headers={"Authorization": jwt})
+                    headers=headers)
+                if namespace:
+                    await client.delete(
+                        f"{self._config.compute_url}/volumes/{namespace}",
+                        headers=headers)
         except Exception as e:
             logger.error("model pod teardown failed (%s): %s — orphaned pod "
                          "needs manual cleanup", runtime_id, e)
@@ -184,6 +198,9 @@ class DeployOrchestrator:
                 resource_profile=deployment.get("resource_profile") or "small",
                 jwt=jwt)
             runtime_id = str(runtime["id"])
+            # Stamp the pod on the history row immediately — a deployment
+            # deleted mid-flight must be able to find this pod.
+            self._deployments.history_set_runtime(str(history["id"]), runtime_id)
             runtime = await self._await_ready(runtime_id, jwt)
 
             # Traffic flip: atomic pointer update; the deployed event
