@@ -40,13 +40,25 @@ export async function bff<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* keep default */
     }
-    throw new Error(detail);
+    throw new ApiError(detail, resp.status);
   }
   if (resp.status === 204) return undefined as T;
   return resp.json();
 }
 
 export class SessionError extends Error {}
+
+/**
+ * A non-2xx BFF response, carrying the HTTP status so callers can branch on
+ * semantics the serving API leans on (409 slug taken, 429 quota, 400 artifact
+ * rejection vs 502 validation-infra failure). Still an Error, so every
+ * existing `(e as Error).message` call keeps working.
+ */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 export function catalystLoginUrl(): string {
   const host = typeof window !== "undefined" ? window.location.hostname : "";

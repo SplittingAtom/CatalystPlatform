@@ -430,13 +430,15 @@ async def _sandbox_validate(state, version: dict) -> dict:
 
 
 def _parse_source_detail(raw: Optional[str]) -> dict:
+    """Tolerant: a JSON object passes through; anything else (clients often
+    send a bare filename) becomes {"note": ...} rather than a 400."""
     if not raw:
         return {}
     try:
         parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
+        return parsed if isinstance(parsed, dict) else {"note": str(parsed)[:200]}
     except json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="source_detail must be JSON")
+        return {"note": raw[:200]}
 
 
 def _inspect_or_wrap(staged, filename: str, sidecar_signature: Optional[str],

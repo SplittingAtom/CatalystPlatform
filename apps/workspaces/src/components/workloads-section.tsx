@@ -7,11 +7,14 @@ import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { EmptyState, useToast } from "@catalyst/ui";
 import {
-  connectUrl, deleteWorkload, getContainers, getInjectedEnv,
+  connectUrl, deleteWorkload, getContainers, getInjectedEnv, getServedModels,
   getWorkloadQuota, getWorkloads, getLakeSchema, getLakeTables,
   hibernateWorkload, pauseWorkload, resumeWorkload, unpauseWorkload, wlGit,
-  type InjectedEnvEntry, type LakeColumn, type WorkloadQuota,
+  type InjectedEnvEntry, type LakeColumn, type ServedModel, type WorkloadQuota,
 } from "@/lib/api";
+import { isTransitioning } from "@/lib/serving";
+import { ModelsGrid } from "@/components/serving/models-grid";
+import { DeployModelDialog } from "@/components/deploy-model-dialog";
 import { LogViewerModal } from "@/components/log-viewer-modal";
 import {
   isRunning, toWorkloads, WORKLOAD_TYPES, type Workload, type WorkloadType,
@@ -204,6 +207,10 @@ export function WorkloadsSection({ owner, repo, onError }:
   const [workloads, setWorkloads] = useState<Workload[] | null>(null);
   // Non-null while the New Workload dialog is open; the value is its prefill.
   const [dialog, setDialog] = useState<NewWorkloadPrefill | null>(null);
+  // Deployed Models (serving registry) — NOT runtimes, fetched separately so
+  // the Models tab badge is truthful whichever tab is active.
+  const [models, setModels] = useState<ServedModel[] | null>(null);
+  const [deployOpen, setDeployOpen] = useState(false);
   // Pause policy (platform flag + deadline) and which Containers survive
   // SIGSTOP — both needed before a Pause button may light up (D12).
   const [quota, setQuota] = useState<WorkloadQuota | null>(null);
@@ -246,6 +253,17 @@ export function WorkloadsSection({ owner, repo, onError }:
   const transitioning = workloads?.some((w) => isRunning(w) && w.state !== "running") ?? false;
   usePolling(load, 15000, transitioning);
 
+  // Deployed Models: one list fetch, then a 10s poll only while a deployment
+  // is mid-transition (deploying/promoting).
+  const loadModels = useCallback(() => {
+    getServedModels(owner, repo)
+      .then((r) => setModels(r.models))
+      .catch(() => setModels((prev) => prev ?? []));
+  }, [owner, repo]);
+  useEffect(() => { loadModels(); }, [loadModels]);
+  const modelsTransitioning = (models ?? []).some((m) => isTransitioning(m.deployment));
+  usePolling(loadModels, 10000, modelsTransitioning);
+
   const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
   const remove = async (w: Workload) => {
@@ -272,6 +290,11 @@ export function WorkloadsSection({ owner, repo, onError }:
   const counts = countByType(workloads ?? []);
   const shown = (workloads ?? []).filter((w) => w.type === tab);
   const typeCard = WORKLOAD_TYPES.find((t) => t.id === tab)!;
+
+  // PV-source candidates for the Deploy Model wizard: the caller's own
+  // running Development Workloads in this project.
+  const devRuntimes = (workloads ?? [])
+    .filter((w) => w.type === "development" && w.state === "running" && w.mine);
 
   // ONE stream for the whole project — every Workload, not just the visible
   // tab, so switching tabs does not restart the history.
@@ -308,16 +331,27 @@ export function WorkloadsSection({ owner, repo, onError }:
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Cpu className="h-5 w-5 text-primary" /> Workloads
         </h2>
-        <button onClick={() => setDialog({})}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-          <Plus className="h-4 w-4" /> New Workload
-        </button>
+        {tab === "model" ? (
+          <button onClick={() => setDeployOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+            <Plus className="h-4 w-4" /> Deploy Model
+          </button>
+        ) : (
+          <button onClick={() => setDialog({})}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+            <Plus className="h-4 w-4" /> New Workload
+          </button>
+        )}
       </div>
 
-      <WorkloadTabs counts={counts} active={tab} onChange={setTab} />
+      <WorkloadTabs counts={counts} active={tab} onChange={setTab}
+        modelCount={models === null ? null : models.length} />
 
       <div className="pt-3">
-        {workloads === null ? (
+        {tab === "model" ? (
+          <ModelsGrid owner={owner} repo={repo} models={models}
+            onRefresh={loadModels} onDeploy={() => setDeployOpen(true)} onError={onError} />
+        ) : workloads === null ? (
           <p className="text-sm text-muted-foreground">Loading Workloads…</p>
         ) : shown.length === 0 ? (
           <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
@@ -354,7 +388,12 @@ export function WorkloadsSection({ owner, repo, onError }:
       {dialog && (
         <NewWorkloadDialog owner={owner} repo={repo} prefill={dialog}
           existingNames={(workloads ?? []).map((w) => w.name)}
-          onClose={() => setDialog(null)} onProvisioned={load} />
+          onClose={() => setDialog(null)} onProvisioned={load}
+          onModelType={() => { setDialog(null); setTab("model"); setDeployOpen(true); }} />
+      )}
+      {deployOpen && (
+        <DeployModelDialog owner={owner} repo={repo} runtimes={devRuntimes}
+          onClose={() => setDeployOpen(false)} onDeployed={loadModels} />
       )}
     </div>
   );
