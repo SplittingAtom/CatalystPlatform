@@ -151,14 +151,27 @@ class TestTrackOperationDecorator:
             raising_operation()
 
 
+def _allow_collection_now(collector) -> None:
+    """Put the collector's last-collection stamp far enough in the past.
+
+    ``collect_metrics`` compares against ``time.monotonic()``, which on Linux
+    counts from BOOT — so the old ``= 0.0`` sentinel only looked "long ago" on
+    a machine with more uptime than COLLECTION_INTERVAL_SECONDS (300s). On a
+    fresh CI runner it read as "just collected" and the rate limiter
+    suppressed the very call these tests assert on.
+    """
+    collector._last_collection_time = (
+        time.monotonic() - collector.COLLECTION_INTERVAL_SECONDS - 1)
+
+
 class TestCatalogMetricsCollector:
     """Tests for CatalogMetricsCollector class."""
 
     def test_rate_limiting(self):
         """Collector respects rate limiting interval."""
         collector = CatalogMetricsCollector()
-        # Reset collection time to ensure first call works
-        collector._last_collection_time = 0.0
+        # Make the first call eligible regardless of machine uptime.
+        _allow_collection_now(collector)
 
         # First collection should always work
         with patch.object(collector, "_collect_namespace_metrics") as mock_ns:
@@ -188,7 +201,7 @@ class TestCatalogMetricsCollector:
         """Collector allows collection after rate limit interval."""
         collector = CatalogMetricsCollector()
         collector.COLLECTION_INTERVAL_SECONDS = 0.1  # Set short interval for test
-        collector._last_collection_time = 0.0  # Reset to ensure first call works
+        _allow_collection_now(collector)
 
         # First collection
         with patch.object(collector, "_collect_namespace_metrics"):
@@ -210,7 +223,7 @@ class TestCatalogMetricsCollector:
     def test_handles_collection_errors(self):
         """Collector handles errors gracefully during collection."""
         collector = CatalogMetricsCollector()
-        collector._last_collection_time = 0.0  # Reset to ensure call works
+        _allow_collection_now(collector)
 
         with patch.object(
             collector, "_collect_namespace_metrics", side_effect=Exception("Test error")
@@ -223,7 +236,7 @@ class TestCatalogMetricsCollector:
     def test_collect_namespace_metrics(self):
         """Collector gathers namespace counts by domain."""
         collector = CatalogMetricsCollector()
-        collector._last_collection_time = 0.0
+        _allow_collection_now(collector)
 
         mock_catalog = MagicMock()
         mock_catalog.list_namespaces.return_value = [
@@ -244,7 +257,7 @@ class TestCatalogMetricsCollector:
     def test_collect_table_metrics(self):
         """Collector gathers table counts by domain and tier."""
         collector = CatalogMetricsCollector()
-        collector._last_collection_time = 0.0
+        _allow_collection_now(collector)
 
         mock_catalog = MagicMock()
         mock_catalog.list_namespaces.return_value = [
