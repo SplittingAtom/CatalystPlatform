@@ -69,13 +69,19 @@ app.state.cache = ConfigCache(
 app.state.limiter = RateLimiter(
     valkey_host=VALKEY_HOST, valkey_port=VALKEY_PORT)
 app.state.used_keys = set()
-app.state.inference_log = None  # phase-2 Iceberg writer hooks here
+
+from services.serving.router.inference_log_client import InferenceLogClient  # noqa: E402
+
+app.state.inference_log = InferenceLogClient(
+    control_plane_url=CONTROL_PLANE_URL, internal_token=INTERNAL_TOKEN,
+    on_drop=lambda n: LOG_DROPS.inc(n) if _METRICS else None)
 
 
 @app.on_event("startup")
 async def _startup() -> None:
     app.state.cache.start_event_listener(
         valkey_host=VALKEY_HOST, valkey_port=VALKEY_PORT, valkey_db=EVENTS_DB)
+    app.state.inference_log.start()
 
     import asyncio
 
@@ -229,9 +235,11 @@ async def infer(request: Request, workspace: str, project: str, model: str,
         REQUESTS.labels(workspace, project, model, "200").inc()
         LATENCY.labels(workspace, project, model).observe(latency_ms / 1000)
     _log_inference(request.app, deployment, request_id=request_id,
-                   key_id=(key or {}).get("id"), request_body=body,
-                   predictions=predictions, latency_ms=latency_ms,
-                   status=200, source=_source_of(request))
+                   key_id=(key or {}).get("id"),
+                   principal=request.headers.get("x-serving-user", ""),
+                   request_body=body, predictions=predictions,
+                   latency_ms=latency_ms, status=200,
+                   source=_source_of(request))
     return JSONResponse(
         content={
             "predictions": predictions,
@@ -317,7 +325,7 @@ def _source_of(request: Request) -> str:
 
 
 def _log_inference(app_: FastAPI, deployment: dict, **fields) -> None:
-    """Inference-log hook: drop-never-block (phase-2 writer attaches here)."""
+    """Inference-log hook (D20): drop-never-block."""
     writer = app_.state.inference_log
     if writer is None:
         return

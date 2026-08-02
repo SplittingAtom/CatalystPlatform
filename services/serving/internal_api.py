@@ -66,6 +66,33 @@ async def router_config(
     }
 
 
+class InferenceLogBatch(BaseModel):
+    records: list[dict]
+
+
+@router.post("/inference-log")
+async def write_inference_log(
+    request: Request, body: InferenceLogBatch,
+    x_internal_token: str = Header(default=None),
+):
+    """Append a router batch to catalyst_serving.inference_log (D20).
+    Failures surface as non-200 so the router counts the drop — logging
+    must never block inference, so the router never retries."""
+    _require_internal(request, x_internal_token)
+    import asyncio
+
+    store = getattr(request.app.state, "inference_log_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="inference log disabled")
+    try:
+        written = await asyncio.to_thread(store.append, body.records)
+    except Exception as e:
+        logger.error("inference-log append failed (%d records): %s",
+                     len(body.records), e)
+        raise HTTPException(status_code=502, detail="append failed")
+    return {"written": written}
+
+
 class LastUsedBatch(BaseModel):
     key_ids: list[str]
 

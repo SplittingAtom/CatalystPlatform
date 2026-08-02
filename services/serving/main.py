@@ -92,9 +92,37 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
     app.add_middleware(TimeoutMiddleware)
     app.add_middleware(AuthMiddleware)
 
+    try:
+        from services.serving.inference_log import InferenceLogStore
+        app.state.inference_log_store = InferenceLogStore()
+    except Exception as e:
+        logger.error("serving: inference log store unavailable: %s", e)
+        app.state.inference_log_store = None
+
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok", "service": "serving"}
+
+    @app.on_event("startup")
+    async def _retention_loop():
+        """Daily inference-log retention sweep (D20, Helm-tunable)."""
+        import asyncio
+        import os
+
+        days = int(os.getenv("SERVING_LOG_RETENTION_DAYS", "90"))
+        store = app.state.inference_log_store
+
+        async def loop():
+            while True:
+                await asyncio.sleep(24 * 3600)
+                try:
+                    await asyncio.to_thread(store.purge_older_than, days)
+                    logger.info("inference-log retention sweep done (<%sd kept)", days)
+                except Exception as e:
+                    logger.warning("inference-log retention sweep failed: %s", e)
+
+        if store is not None:
+            app.state._retention_task = asyncio.create_task(loop())
 
     app.include_router(registry_router)
     app.include_router(deployments_router)

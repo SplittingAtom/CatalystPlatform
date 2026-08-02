@@ -75,6 +75,26 @@ spec:
                 secretKeyRef:
                   name: {{ $s.platformSecret }}
                   key: SUPABASE_SERVICE_KEY
+            # Iceberg catalog (inference log writer — D20).
+            - name: CATALOG_NAME
+              value: catalyst
+            - name: CATALOG_DB_BACKEND
+              value: postgresql
+            - name: CATALOG_PG_HOST
+              value: postgres
+            - name: CATALOG_PG_PORT
+              value: "5432"
+            - name: CATALOG_PG_DATABASE
+              value: iceberg_catalog
+            - name: CATALOG_PG_USER
+              value: catalyst
+            - name: CATALOG_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.platformSecret }}
+                  key: POSTGRES_PASSWORD
+            - name: SERVING_LOG_RETENTION_DAYS
+              value: {{ $s.logRetentionDays | default 90 | quote }}
             # Artifact store (MinIO; sole writer — D5).
             - name: S3_ENDPOINT
               value: {{ $s.s3.endpoint }}
