@@ -199,9 +199,14 @@ async def _range_series(promql: str, window_s: int, step_s: int) -> list[list[fl
     out: list[list[float]] = []
     for t, v in result[0].get("values", []):
         try:
-            out.append([float(t), float(v)])
+            value = float(v)
         except (TypeError, ValueError):
             continue
+        # histogram_quantile emits "NaN" before enough samples exist;
+        # float("NaN") parses fine and then poisons the JSON encoding.
+        if value != value or value in (float("inf"), float("-inf")):
+            continue
+        out.append([float(t), value])
     return out
 
 
