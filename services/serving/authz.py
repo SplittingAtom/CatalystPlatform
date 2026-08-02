@@ -35,6 +35,29 @@ class ServingAuthz(ForgejoAuthz):
                            owner, repo, username, e)
             return {}
 
+    async def fetch_raw(self, path: str, *, max_bytes: int) -> bytes:
+        """Raw-bytes GET against Forgejo with the admin token (repo raw files
+        auto-resolve LFS pointers; also serves generic packages). Size-capped."""
+        import httpx
+
+        headers = {"Authorization": f"token {self._admin_token}"}
+        async with httpx.AsyncClient(
+                base_url=self._base_url, timeout=120,
+                follow_redirects=True) as client:
+            async with client.stream("GET", path, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raise FileNotFoundError(
+                        f"Forgejo returned {resp.status_code} for {path}")
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError(
+                            f"artifact exceeds the {max_bytes // (1024*1024)} MB limit")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+
     async def can_read(self, owner: str, repo: str, username: str) -> bool:
         perms = await self._repo_permissions(owner, repo, username)
         return bool(perms.get("pull") or perms.get("push") or perms.get("admin"))

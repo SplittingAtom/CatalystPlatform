@@ -330,6 +330,72 @@ async def version_from_runtime(
     return version
 
 
+class VersionFromForge(BaseModel):
+    kind: str = Field(pattern=r"^(repo|package)$")
+    # repo source: path within the project repo (+ optional ref)
+    path: Optional[str] = Field(default=None, max_length=1024)
+    ref: Optional[str] = Field(default=None, max_length=128)
+    # package source: generic-package coordinates
+    package: Optional[str] = Field(default=None, max_length=200)
+    package_version: Optional[str] = Field(default=None, max_length=100)
+    package_file: Optional[str] = Field(default=None, max_length=200)
+    signature: Optional[str] = None
+
+
+@router.post("/{slug}/versions/from-forge", status_code=201)
+async def version_from_forge(
+    request: Request, workspace: str, project: str, slug: str,
+    body: VersionFromForge,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Register a version from the project repo (raw path, LFS-resolved by
+    Forgejo) or a Forgejo generic package — both through the same validation
+    funnel (D6)."""
+    import io
+    from urllib.parse import quote
+
+    await _require_access(request, user, workspace, project, write=True)
+    state = _state(request)
+    model = _model_or_404(request, workspace, project, slug)
+    cfg = state.config
+
+    if body.kind == "repo":
+        if not body.path:
+            raise HTTPException(status_code=400, detail="repo source requires path")
+        url = (f"/api/v1/repos/{workspace}/{project}/raw/{quote(body.path)}"
+               + (f"?ref={quote(body.ref)}" if body.ref else ""))
+        filename = body.path.rsplit("/", 1)[-1]
+        detail = {"path": body.path, "ref": body.ref or ""}
+        source = "repo"
+    else:
+        if not (body.package and body.package_version and body.package_file):
+            raise HTTPException(
+                status_code=400,
+                detail="package source requires package, package_version, package_file")
+        url = (f"/api/packages/{workspace}/generic/{quote(body.package)}/"
+               f"{quote(body.package_version)}/{quote(body.package_file)}")
+        filename = body.package_file
+        detail = {"package": body.package, "package_version": body.package_version,
+                  "package_file": body.package_file}
+        source = "forgejo_package"
+
+    try:
+        payload = await state.authz.fetch_raw(url, max_bytes=cfg.artifact_max_bytes)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+    except Exception as e:
+        logger.error("forge fetch failed (%s): %s", url, e)
+        raise HTTPException(status_code=502, detail="could not fetch from Forgejo")
+
+    staged = stage_upload(io.BytesIO(payload), max_bytes=cfg.artifact_max_bytes)
+    return await _register_staged_version(
+        state, model, workspace=workspace, project=project, slug=slug,
+        staged=staged, filename=filename, sidecar_signature=body.signature,
+        source=source, source_detail=detail, user=user)
+
+
 async def _sandbox_validate(state, version: dict) -> dict:
     """Run the sandboxed load-check (D6) and land the outcome on the version
     row. Rejection -> 400 (row kept as evidence); sandbox infra failure ->
