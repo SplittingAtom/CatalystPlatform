@@ -107,6 +107,10 @@ spec:
                   key: FORGEJO_ADMIN_TOKEN
                   optional: true
             # Deploy orchestration + quota.
+            # OWN_URL must be the FQDN — MLServer pods pull artifacts from
+            # OTHER namespaces, where bare service names don't resolve.
+            - name: SERVING_OWN_URL
+              value: http://{{ $s.serviceName }}.{{ .Release.Namespace }}.svc.cluster.local:{{ $s.port }}
             - name: COMPUTE_SERVICE_URL
               value: http://compute:8000
             - name: SERVING_MAX_MODEL_DEPLOYMENTS

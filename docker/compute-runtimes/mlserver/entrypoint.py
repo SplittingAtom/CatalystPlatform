@@ -103,11 +103,23 @@ def resolve_runtime(model_dir: str) -> tuple[str, str]:
 
 def write_settings(implementation: str, uri: str, http_port: int, version: str) -> None:
     os.makedirs(MLSERVER_DIR, exist_ok=True)
+    metrics_dir = os.path.join(MLSERVER_DIR, "metrics")
+    envs_dir = os.path.join(MLSERVER_DIR, "envs")
+    os.makedirs(metrics_dir, exist_ok=True)
+    os.makedirs(envs_dir, exist_ok=True)
     with open(os.path.join(MLSERVER_DIR, "settings.json"), "w", encoding="utf-8") as f:
         json.dump({
             "http_port": http_port,
             "grpc_port": 8081,
             "metrics_port": 8082,
+            # In-process serving: one small model per pod. The parallel
+            # worker pool also crashes under uvloop on py3.11 (worker
+            # _ignore_signals RuntimeError), so 0 is correctness + fit.
+            "parallel_workers": 0,
+            # several MLServer dirs default to {cwd}/... which is / (read-
+            # only) in the pod — pin them all under the writable settings dir
+            "metrics_dir": metrics_dir,
+            "environments_dir": envs_dir,
         }, f, indent=2)
     model_settings: dict = {
         "name": "model",
@@ -167,6 +179,9 @@ def serve() -> None:
     implementation, uri = resolve_runtime(model_dir)
     write_settings(implementation, uri, http_port, version)
     log(f"serving {version or 'model'} via {implementation} on :{http_port}")
+    # cwd must be writable — any remaining cwd-derived MLServer default
+    # (metrics/envs/cache dirs) lands here instead of the read-only /.
+    os.chdir(MLSERVER_DIR)
     os.execvp("mlserver", ["mlserver", "start", MLSERVER_DIR])
 
 
