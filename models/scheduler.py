@@ -20,6 +20,7 @@ class JobType(str, Enum):
     QUERY = "query"
     SCRIPT = "script"
     FUSION_COMPACTION = "fusion_compaction"
+    FEATURE_DATASET_BUILD = "feature_dataset_build"
 
 
 class ExecutionMode(str, Enum):

@@ -9,6 +9,11 @@ import {
 } from "@/lib/api";
 import { WORKLOAD_TYPES, WORKLOAD_TYPE_LABEL, type WorkloadType } from "@/lib/workload";
 import { ProvisionProgress } from "@/components/provision-progress";
+import { RepoAppConfig } from "@/components/repo-app-config";
+import {
+  buildAppCommand, findPreset,
+  type AppContainerSlug, type AppPresetId,
+} from "@/lib/app-presets";
 
 /** Pre-filled values when the dialog is opened from Publish or a type tab. */
 export interface NewWorkloadPrefill {
@@ -75,6 +80,16 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   const [alwaysOn, setAlwaysOn] = useState(false);
   const [tokenQuota, setTokenQuota] = useState("");
 
+  // Run-from-repo application source (vs deploying a Container image).
+  const [appSource, setAppSource] = useState<"image" | "repo">("image");
+  const [preset, setPreset] = useState<AppPresetId>("streamlit");
+  const [customRuntime, setCustomRuntime] = useState<AppContainerSlug>("python-app");
+  const [entryFile, setEntryFile] = useState("");
+  const [appPort, setAppPort] = useState(findPreset("streamlit").defaultPort);
+  const [appCommand, setAppCommand] = useState("");
+  const [appCommandDirty, setAppCommandDirty] = useState(false);
+  const [appHealthPath, setAppHealthPath] = useState(findPreset("streamlit").healthPath ?? "");
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
@@ -93,13 +108,24 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
     [containers, type],
   );
 
-  // Keep the container selection valid when the type (or the catalog) changes.
-  useEffect(() => {
-    if (!forType.some((c) => c.id === containerId)) setContainerId(forType[0]?.id ?? "");
-  }, [forType, containerId]);
-
   const isApp = type === "application";
   const isAgent = type === "agent";
+  const isRepoApp = isApp && appSource === "repo";
+
+  // Run-from-repo picks its Container by preset, not from the list.
+  const repoSlug: AppContainerSlug =
+    preset === "custom" ? customRuntime : findPreset(preset).containerSlug;
+
+  // Keep the container selection valid when the type (or the catalog) changes.
+  useEffect(() => {
+    if (isRepoApp) {
+      const match = forType.find((c) => c.slug === repoSlug);
+      setContainerId(match?.id ?? "");
+      return;
+    }
+    if (!forType.some((c) => c.id === containerId)) setContainerId(forType[0]?.id ?? "");
+  }, [forType, containerId, isRepoApp, repoSlug]);
+
   const container = forType.find((c) => c.id === containerId) ?? null;
 
   const limit = (type && quota?.limits[type]) ?? 0;
@@ -112,8 +138,18 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
       return `${WORKLOAD_TYPE_LABEL[type]} limit reached (${running} of ${limit}). ` +
         "Hibernate or delete one first.";
     }
+    if (isRepoApp && !containerId) {
+      return `The ${repoSlug} Container is not installed on this platform.`;
+    }
     if (!containerId) return "Pick a Container.";
     if (isApp && !subdomain.trim()) return "Applications need a subdomain.";
+    if (isRepoApp) {
+      if (preset !== "custom" && !entryFile.trim()) return "Pick the file to run.";
+      if (!appCommand.trim()) return "Set the run command.";
+      if (!Number.isInteger(appPort) || appPort < 1 || appPort > 65535) {
+        return "App port must be between 1 and 65535.";
+      }
+    }
     if (!label.trim()) return "Name the Workload.";
     return null;
   };
@@ -128,6 +164,10 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
         storage_gb: storageGb, cpus, memory_mb: memoryMb,
         ...(packageId ? { package_id: packageId } : {}),
         ...(isApp ? { subdomain: slugify(subdomain), access_tier: accessTier } : {}),
+        ...(isRepoApp ? {
+          app_command: appCommand.trim(), app_port: appPort,
+          ...(appHealthPath.trim() ? { app_health_path: appHealthPath.trim() } : {}),
+        } : {}),
         ...(isAgent ? {
           always_on: alwaysOn,
           ...(tokenQuota.trim() ? { token_quota_monthly: Number(tokenQuota) } : {}),
@@ -141,6 +181,17 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Enter run-from-repo mode with the current preset's defaults applied. */
+  const chooseRepoSource = () => {
+    const ap = findPreset(preset);
+    setAppSource("repo");
+    setAppPort(ap.defaultPort);
+    setAppHealthPath(ap.healthPath ?? "");
+    setAppCommandDirty(false);
+    setAppCommand(buildAppCommand(ap, entryFile, ap.defaultPort));
+    setStep("configure");
   };
 
   const title = createdId ? `Provisioning ${label}` : "New Workload";
@@ -181,21 +232,42 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
               )}
 
               {step === "container" && type && (
-                <ContainerStep type={type} containers={forType} loading={containers === null}
-                  status={containerStatus} selected={containerId}
-                  onSelect={(id) => { setContainerId(id); setStep("configure"); }} />
+                <>
+                  {isApp && (
+                    <SourceStep source={appSource}
+                      onImage={() => setAppSource("image")}
+                      onRepo={chooseRepoSource} />
+                  )}
+                  {(!isApp || appSource === "image") && (
+                    <ContainerStep type={type} containers={forType} loading={containers === null}
+                      status={containerStatus} selected={containerId}
+                      onSelect={(id) => { setContainerId(id); setStep("configure"); }} />
+                  )}
+                </>
               )}
 
               {step === "configure" && type && (
-                <ConfigureStep
-                  type={type} label={label} setLabel={setLabel}
-                  cpus={cpus} setCpus={setCpus} memoryMb={memoryMb} setMemoryMb={setMemoryMb}
-                  packages={packages} packageId={packageId} setPackageId={setPackageId}
-                  storageGb={storageGb} setStorageGb={setStorageGb}
-                  subdomain={subdomain} setSubdomain={setSubdomain}
-                  accessTier={accessTier} setAccessTier={setAccessTier}
-                  alwaysOn={alwaysOn} setAlwaysOn={setAlwaysOn}
-                  tokenQuota={tokenQuota} setTokenQuota={setTokenQuota} />
+                <div className="space-y-4">
+                  {isRepoApp && (
+                    <RepoAppConfig owner={owner} repo={repo}
+                      preset={preset} setPreset={setPreset}
+                      customRuntime={customRuntime} setCustomRuntime={setCustomRuntime}
+                      entryFile={entryFile} setEntryFile={setEntryFile}
+                      appPort={appPort} setAppPort={setAppPort}
+                      command={appCommand} setCommand={setAppCommand}
+                      commandDirty={appCommandDirty} setCommandDirty={setAppCommandDirty}
+                      healthPath={appHealthPath} setHealthPath={setAppHealthPath} />
+                  )}
+                  <ConfigureStep
+                    type={type} label={label} setLabel={setLabel}
+                    cpus={cpus} setCpus={setCpus} memoryMb={memoryMb} setMemoryMb={setMemoryMb}
+                    packages={packages} packageId={packageId} setPackageId={setPackageId}
+                    storageGb={storageGb} setStorageGb={setStorageGb}
+                    subdomain={subdomain} setSubdomain={setSubdomain}
+                    accessTier={accessTier} setAccessTier={setAccessTier}
+                    alwaysOn={alwaysOn} setAlwaysOn={setAlwaysOn}
+                    tokenQuota={tokenQuota} setTokenQuota={setTokenQuota} />
+                </div>
               )}
             </div>
 
@@ -205,7 +277,11 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
                 {type ? WORKLOAD_TYPE_LABEL[type] : "Choose a type"}
               </span>
               <span className="text-muted-foreground">·</span>
-              <span>{container?.name ?? "no Container"}</span>
+              <span>
+                {isRepoApp
+                  ? `${findPreset(preset).label}${entryFile ? ` · ${entryFile}` : ""}`
+                  : container?.name ?? "no Container"}
+              </span>
               <span className="text-muted-foreground">·</span>
               <span className="text-muted-foreground">{cpus} vCPU · {Math.round(memoryMb / 1024)} GiB · {storageGb} GiB volume</span>
               {quota && limit > 0 && (
@@ -265,6 +341,37 @@ function TypeStep({ selected, onSelect }:
           )}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** Step 2 (Applications) — where the app comes from: an image or the repo. */
+function SourceStep({ source, onImage, onRepo }:
+  { source: "image" | "repo"; onImage: () => void; onRepo: () => void }) {
+  return (
+    <div className="space-y-2 mb-4">
+      <p className="text-sm text-muted-foreground">
+        Where does the app come from?{" "}
+        <a href="/docs/create-an-application" target="_blank" rel="noreferrer"
+          className="text-primary hover:underline">How-to</a>
+      </p>
+      <button type="button" onClick={onImage} aria-pressed={source === "image"}
+        className={"w-full rounded-md border px-3 py-2 text-left transition " +
+          (source === "image" ? "border-primary bg-primary/10" : "bg-background hover:bg-secondary")}>
+        <span className="font-medium">Container image</span>
+        <span className="block text-xs text-muted-foreground">
+          Deploy a Container that already serves the app.
+        </span>
+      </button>
+      <button type="button" onClick={onRepo} aria-pressed={source === "repo"}
+        className={"w-full rounded-md border px-3 py-2 text-left transition " +
+          (source === "repo" ? "border-primary bg-primary/10" : "bg-background hover:bg-secondary")}>
+        <span className="font-medium">Run from repo</span>
+        <span className="block text-xs text-muted-foreground">
+          Run a script from this project&apos;s repo — Streamlit, Flask, Django, plain
+          Python, Node.js, or a custom command. Dependencies install automatically.
+        </span>
+      </button>
     </div>
   );
 }

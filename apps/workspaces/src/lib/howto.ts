@@ -112,6 +112,71 @@ Click a container row (or its pencil icon) to open the detail view:
   pickers without deleting it.`,
   },
   {
+    slug: "create-an-application",
+    title: "Create an Application",
+    body: `# Create an Application
+
+Application Workloads serve an app at its own subdomain —
+\`https://<subdomain>.app.foundry.atom.splittingatom.io\` — with TLS and
+access control handled by the platform. Open your Project page → **New
+Workload** → **Application**. The next step asks where the app comes from:
+
+## Run from repo
+
+Run a script straight from this Project's repo — no image to build.
+
+1. Pick a **framework**: Streamlit, Flask, Django, Plain Python, Node.js,
+   or Custom command.
+2. Pick the **entry file** from the repo file browser (Django is pinned to
+   \`manage.py\`; a conventional file like \`app.py\` or \`index.js\` is
+   pre-selected when it exists).
+3. The **app port** and **run command** fill in from the preset — edit them
+   if your app differs. The command must bind \`0.0.0.0\` on the app port.
+4. Set the **subdomain** and **access** tier, then **Create**.
+
+Dependencies install automatically on first boot: \`requirements.txt\` is
+pip-installed into a virtualenv on the Workload's volume (Node runs
+\`npm install\` when \`package.json\` exists), and the chosen framework is
+installed even if the repo forgot to list it. The first boot can take a few
+minutes; later boots reuse the installed packages.
+
+**Custom command** runs anything the runtime image can execute — pick the
+Python or Node runtime, keep the \`foundry-app-run -- \` prefix to get the
+dependency install, and remember the port field must match the port your
+command serves on.
+
+A \`foundry.yaml\` in the repo root (\`app: {command, port, health_path}\`)
+**overrides** what you enter in the dialog — the Manage modal's Process
+section shows which source is in effect.
+
+## Container image
+
+Deploy a Container that already serves the app (a third-party image like
+n8n, or one you built — see
+[Create a Foundry Container](/docs/create-a-container)). The Container must
+be marked as supporting the Application type; its app port is used unless
+overridden by \`foundry.yaml\`.
+
+## Access tiers
+
+- **Private** — only you (signed in) can open the URL.
+- **Workspace** — members of the Project's workspace.
+- **Authenticated** — anyone with a Foundry account.
+- **Public** — no sign-in; the URL is open.
+
+## After it's running
+
+The tile's **Manage** action shows health (with pre-crash logs after a
+crash), the running **Process** (command, port, config source), git-ref
+**deploys with rollback** over the last 5 SHAs, and volume snapshots.
+Notes:
+
+- Subdomains are unique across the platform — pick a fresh one if Create
+  reports a conflict.
+- Applications stay up: they don't hibernate like Development Workloads.
+- App state on the volume survives restarts and Container upgrades.`,
+  },
+  {
     slug: "query-the-lake",
     title: "Query Catalyst data",
     body: `# Query Catalyst data from a container

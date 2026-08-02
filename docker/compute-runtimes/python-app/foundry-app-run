@@ -1,0 +1,49 @@
+#!/bin/sh
+# foundry-app-run — dependency bootstrap for Run-from-repo Python apps.
+#
+# Usage: foundry-app-run [--ensure pkg]... -- <command...>
+#
+# The venv lives on the PVC (/home/workspace) so installs persist across
+# restarts and hibernate/resume — the cold install happens once.
+set -eu
+
+cd /home/workspace
+
+VENV=/home/workspace/.foundry-venv
+if [ ! -x "$VENV/bin/python" ]; then
+    echo "foundry-app-run: creating venv at $VENV"
+    python -m venv "$VENV"
+fi
+export VIRTUAL_ENV="$VENV"
+export PATH="$VENV/bin:$PATH"
+
+ENSURE=""
+while [ "${1:-}" = "--ensure" ]; do
+    ENSURE="$ENSURE $2"
+    shift 2
+done
+[ "${1:-}" = "--" ] && shift
+if [ $# -eq 0 ]; then
+    echo "foundry-app-run: no command given (usage: foundry-app-run [--ensure pkg]... -- <command...>)" >&2
+    exit 2
+fi
+
+if [ -f requirements.txt ]; then
+    echo "foundry-app-run: installing requirements.txt"
+    pip install -r requirements.txt || {
+        echo "foundry-app-run: requirements.txt install failed" >&2
+        exit 1
+    }
+fi
+
+if [ -n "$ENSURE" ]; then
+    echo "foundry-app-run: ensuring packages:$ENSURE"
+    # shellcheck disable=SC2086 — word splitting is intended
+    pip install $ENSURE || {
+        echo "foundry-app-run: failed to install:$ENSURE" >&2
+        exit 1
+    }
+fi
+
+echo "foundry-app-run: exec: $*"
+exec "$@"

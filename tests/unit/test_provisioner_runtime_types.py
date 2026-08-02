@@ -87,6 +87,16 @@ def test_undeclared_type_names_the_mismatch():
     assert "does not support" in msg and "application" in msg
 
 
+def test_application_only_container_rejects_development():
+    # Run-from-repo runners (python-app/node-app) declare application ONLY —
+    # they must not be provisionable as development Workloads.
+    p = _provisioner([RuntimeType.APPLICATION])
+    with pytest.raises(ValueError) as exc:
+        _resolve(p, "development")
+    msg = str(exc.value).lower()
+    assert "does not support" in msg and "development" in msg
+
+
 def test_application_on_app_container_ok():
     # v1.3: application is now live; a Container declaring it provisions (with a
     # valid subdomain). Third-party app -> config_source=container.

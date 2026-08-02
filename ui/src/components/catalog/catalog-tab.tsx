@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw, Search, X, Rows3 } from "lucide-react";
+import { Boxes, ChevronRight, ChevronDown, Database, Table2, Folder, Clock, FileText, KeyRound, Layers, Copy, Check, Eye, HardDrive, Plus, Edit, Trash2, History, RotateCcw, Search, X, Rows3 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +27,8 @@ import {
   FullTableInfo,
 } from "@/lib/api";
 import { listPolicies } from "@/lib/data-policies-api";
+import { getFeatureBadges } from "@/lib/api/features";
+import type { FeatureBadge } from "@/types/features";
 import type { DataPolicy } from "@/types/data-policies";
 import type { ViewSummary } from "@/types/views";
 import { useCatalogData, type CatalogTree, type ViewCache } from "@/hooks/use-catalog-data";
@@ -46,6 +48,7 @@ import {
 } from "@/components/tables";
 import { TreeSkeleton, DetailPanelSkeleton } from "@/components/ui/loading-skeletons";
 import { DataPreviewTab } from "./data-preview-tab";
+import { TableFeaturesTab } from "./features-tab";
 import { useArrowExportFlag } from "./hooks/use-arrow-export-flag";
 import { ArrowExportButton } from "./arrow-export-button";
 
@@ -116,6 +119,22 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
         // Non-critical: policies section will show empty state
       });
   }, [authLoading, canReadPolicies]);
+  // Feature-view badges keyed by full "catalog.namespace.table" identifier
+  const [featureBadges, setFeatureBadges] = useState<Map<string, FeatureBadge>>(new Map());
+
+  const refreshFeatureBadges = useCallback(async () => {
+    const result = await getFeatureBadges();
+    if (result.data) {
+      setFeatureBadges(new Map(result.data.badges.map((b) => [b.table, b])));
+    }
+    // Errors are non-critical: badges simply don't render
+  }, []);
+
+  // Fetch badges on mount and whenever the catalog tree refreshes
+  useEffect(() => {
+    refreshFeatureBadges();
+  }, [refreshFeatureBadges, tree]);
+
   const [expandedCatalogs, setExpandedCatalogs] = useState<Set<string>>(new Set());
   const [expandedNamespaces, setExpandedNamespaces] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
@@ -432,8 +451,17 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
                                           : "hover:bg-accent"
                                       }`}
                                     >
-                                      <Table2 className="h-3.5 w-3.5" />
-                                      <span>{table}</span>
+                                      <Table2 className="h-3.5 w-3.5 shrink-0" />
+                                      <span className="truncate">{table}</span>
+                                      {featureBadges.has(`${nsKey}.${table}`) && (
+                                        <Badge
+                                          variant="secondary"
+                                          className="ml-auto text-[9px] px-1 py-0 shrink-0"
+                                          title={`Feature view: ${featureBadges.get(`${nsKey}.${table}`)!.view_name} (entity: ${featureBadges.get(`${nsKey}.${table}`)!.entity_name})`}
+                                        >
+                                          FV
+                                        </Badge>
+                                      )}
                                     </button>
                                   ))}
                                   {nsData.views?.map((view) => (
@@ -522,6 +550,7 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
               info={namespaceInfo}
               views={getNamespaceViews(selection.catalog!, selection.namespace!)}
               catalogName={selection.catalog!}
+              featureBadges={featureBadges}
               policies={policies}
               canReadPolicies={canReadPolicies}
               canWritePolicies={canWritePolicies}
@@ -535,6 +564,7 @@ export function CatalogTab({ onNavigateToQuery }: { onNavigateToQuery?: (sql: st
               onQueryTable={onNavigateToQuery ? (tablePath: string) => {
                 onNavigateToQuery(`SELECT *\nFROM ${tablePath}\nLIMIT 1000`);
               } : undefined}
+              onFeaturesChanged={refreshFeatureBadges}
               policies={policies}
               canReadPolicies={canReadPolicies}
               canWritePolicies={canWritePolicies}
@@ -668,6 +698,7 @@ function NamespacePanel({
   info,
   views,
   catalogName,
+  featureBadges,
   policies,
   canReadPolicies,
   canWritePolicies,
@@ -675,6 +706,7 @@ function NamespacePanel({
   info: NamespaceInfo;
   views: ViewSummary[];
   catalogName: string;
+  featureBadges: Map<string, FeatureBadge>;
   policies: DataPolicy[];
   canReadPolicies: boolean;
   canWritePolicies: boolean;
@@ -735,27 +767,48 @@ function NamespacePanel({
                 <th className="px-4 py-2 text-left font-medium">Name</th>
                 <th className="px-4 py-2 text-left font-medium">Last Updated</th>
                 <th className="px-4 py-2 text-left font-medium">Snapshot</th>
+                <th className="px-4 py-2 text-left font-medium">Features</th>
               </tr>
             </thead>
             <tbody>
-              {info.tables.map((table) => (
-                <tr key={table.name} className="border-t">
-                  <td className="px-4 py-2 font-mono">{table.name}</td>
-                  <td className="px-4 py-2 text-xs">
-                    {table.error ? (
-                      <Badge variant="destructive">Error</Badge>
-                    ) : (
-                      formatTimestamp(table.last_updated_ms)
-                    )}
-                  </td>
-                  <td className="px-4 py-2 font-mono text-xs">
-                    {table.current_snapshot_id ? `#${table.current_snapshot_id}` : "N/A"}
-                  </td>
-                </tr>
-              ))}
+              {info.tables.map((table) => {
+                const badge = featureBadges.get(
+                  `${catalogName}.${info.namespace_name}.${table.name}`
+                );
+                return (
+                  <tr key={table.name} className="border-t">
+                    <td className="px-4 py-2 font-mono">{table.name}</td>
+                    <td className="px-4 py-2 text-xs">
+                      {table.error ? (
+                        <Badge variant="destructive">Error</Badge>
+                      ) : (
+                        formatTimestamp(table.last_updated_ms)
+                      )}
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs">
+                      {table.current_snapshot_id ? `#${table.current_snapshot_id}` : "N/A"}
+                    </td>
+                    <td className="px-4 py-2">
+                      {badge ? (
+                        <span className="flex items-center gap-1.5">
+                          <Badge variant="secondary" className="text-[10px] px-1 py-0" title={`Feature view: ${badge.view_name}`}>
+                            FV
+                          </Badge>
+                          <Badge variant="outline" className="text-[10px] gap-1">
+                            <KeyRound className="h-3 w-3" />
+                            {badge.entity_name}
+                          </Badge>
+                        </span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {info.tables.length === 0 && (
                 <tr>
-                  <td colSpan={3} className="px-4 py-4 text-center text-muted-foreground">
+                  <td colSpan={4} className="px-4 py-4 text-center text-muted-foreground">
                     No tables in this namespace
                   </td>
                 </tr>
@@ -831,12 +884,13 @@ interface TablePanelProps {
   partitionSpec: PartitionSpec | null;
   onRefresh?: () => void;
   onQueryTable?: (tablePath: string) => void;
+  onFeaturesChanged?: () => void;
   policies: DataPolicy[];
   canReadPolicies: boolean;
   canWritePolicies: boolean;
 }
 
-function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable, policies, canReadPolicies, canWritePolicies }: TablePanelProps) {
+function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable, onFeaturesChanged, policies, canReadPolicies, canWritePolicies }: TablePanelProps) {
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState("schema");
 
@@ -940,6 +994,10 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable, p
           <TabsTrigger value="snapshots" className="flex items-center gap-2">
             <Clock className="h-4 w-4" />
             Snapshots ({info.snapshot_count})
+          </TabsTrigger>
+          <TabsTrigger value="features" className="flex items-center gap-2">
+            <Boxes className="h-4 w-4" />
+            Features
           </TabsTrigger>
         </TabsList>
 
@@ -1109,6 +1167,15 @@ function TablePanel({ info, tablePath, partitionSpec, onRefresh, onQueryTable, p
           snapshotStats={snapshotStats}
           isActive={activeTab === "preview"}
           onQueryTable={onQueryTable}
+        />
+      </TabsContent>
+
+      <TabsContent value="features">
+        <TableFeaturesTab
+          tablePath={tablePath}
+          columns={schema.map((s) => ({ name: s.name, type: s.type }))}
+          isActive={activeTab === "features"}
+          onFeaturesChanged={onFeaturesChanged}
         />
       </TabsContent>
 

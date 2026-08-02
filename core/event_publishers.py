@@ -430,3 +430,34 @@ def publish_envvar_event(
         },
     )
     _safe_publish("events:compute", envelope)
+
+
+def publish_feature_event(
+    event_type: str,
+    subject_type: str,
+    subject_identifier: str,
+    user_id: str = "system",
+    user_email: str = "system",
+    subject_catalog: str = "",
+    subject_namespace: str = "",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish a Feature Store registry event to events:features.
+
+    Emits ``feature.entity.created`` / ``feature.view.created|updated|deleted``
+    (core.event_types) in the standard envelope, so registry mutations land in
+    the durable ``catalyst.system.events`` log. Fail-safe like all publishers.
+    """
+    envelope = _build_envelope(
+        event_type=event_type,
+        source="feature-registry",
+        subject_type=subject_type,
+        subject_identifier=subject_identifier,
+        user_id=user_id,
+        user_email=user_email,
+        module="features",
+        subject_catalog=subject_catalog,
+        subject_namespace=subject_namespace,
+        data=data or {},
+    )
+    _safe_publish("events:features", envelope)

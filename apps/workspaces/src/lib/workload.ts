@@ -122,6 +122,12 @@ export interface Workload {
   pausedAt: string | null;
   /** False when another member provisioned it — mutations are disabled. */
   mine: boolean;
+  /** Application process config (Run-from-repo / foundry.yaml / container). */
+  appCommand: string | null;
+  appPort: number | null;
+  appHealthPath: string | null;
+  /** Where the process config came from: foundry_yaml | panel | container. */
+  configSource: string | null;
 }
 
 export function toWorkload(dto: RuntimeDTO): Workload {
@@ -145,6 +151,10 @@ export function toWorkload(dto: RuntimeDTO): Workload {
     ownerName: dto.owner_name ?? null,
     pausedAt: dto.paused_at ?? null,
     mine: dto.mine !== false,
+    appCommand: dto.app_command ?? null,
+    appPort: dto.app_port ?? null,
+    appHealthPath: dto.app_health_path ?? null,
+    configSource: dto.config_source ?? null,
   };
 }
 

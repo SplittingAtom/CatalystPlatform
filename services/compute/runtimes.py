@@ -117,6 +117,10 @@ async def _list_runtimes(all: bool, user: CurrentUser):
             "package": w.package_name,
             "status_message": w.status_message,
             "paused_at": w.paused_at.isoformat() if getattr(w, "paused_at", None) else None,
+            "app_command": w.app_command,
+            "app_port": w.app_port,
+            "app_health_path": w.app_health_path,
+            "config_source": w.config_source,
         }
         for w in workspaces
     ]

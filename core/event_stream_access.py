@@ -33,6 +33,7 @@ STREAM_READ_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     # spend attributed to OTHER users — reading it is an admin concern, not a
     # side effect of holding catalog or query access.
     "events:models": ("configurations", AccessLevel.READER),
+    "events:features": ("features", AccessLevel.READER),
     "agents:tasks": ("agents", AccessLevel.READER),
     "agents:results": ("agents", AccessLevel.READER),
     "agents:messages": ("agents", AccessLevel.READER),
@@ -54,6 +55,7 @@ STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "events:storage": ("catalog", AccessLevel.CONTRIBUTOR),
     "events:system": ("configurations", AccessLevel.CONTRIBUTOR),
     "events:models": ("configurations", AccessLevel.CONTRIBUTOR),
+    "events:features": ("features", AccessLevel.CONTRIBUTOR),
     "agents:tasks": ("agents", AccessLevel.CONTRIBUTOR),
     "agents:results": ("agents", AccessLevel.CONTRIBUTOR),
     "agents:messages": ("agents", AccessLevel.CONTRIBUTOR),

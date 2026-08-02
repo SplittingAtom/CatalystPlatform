@@ -150,6 +150,43 @@ def _sse_proxy(request: Request, path: str, params: dict[str, str]) -> Streaming
     })
 
 
+def _clean_command(v) -> str | None:
+    """Run-from-repo panel command — bounded free text."""
+    if not v:
+        return None
+    cmd = str(v).strip()
+    if not cmd:
+        return None
+    if len(cmd) > 4000:
+        raise HTTPException(status_code=400, detail="app_command must be at most 4000 characters")
+    return cmd
+
+
+def _clean_port(v) -> int | None:
+    if v is None or v == "":
+        return None
+    try:
+        # str() round-trip so floats like 1.5 are rejected, not truncated.
+        port = int(str(v))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="app_port must be an integer")
+    if not 1 <= port <= 65535:
+        raise HTTPException(status_code=400, detail="app_port must be between 1 and 65535")
+    return port
+
+
+def _clean_health(v) -> str | None:
+    if not v:
+        return None
+    path = str(v).strip()
+    if not path:
+        return None
+    if not path.startswith("/") or len(path) > 512:
+        raise HTTPException(status_code=400,
+                            detail="app_health_path must start with / and be at most 512 characters")
+    return path
+
+
 @router.post("/runtimes", status_code=201)
 async def provision_runtime(owner: str, repo: str, request: Request,
                             user: CatalystUser = Depends(require_user)):
@@ -185,6 +222,11 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         # Application-type inputs (v1.3): passed through for apps, ignored for dev.
         "subdomain": body.get("subdomain"),
         "access_tier": body.get("access_tier"),
+        # Run-from-repo panel process config: compute's resolve_config records
+        # these as config_source='panel'; a repo-root foundry.yaml still wins.
+        "app_command": _clean_command(body.get("app_command")),
+        "app_port": _clean_port(body.get("app_port")),
+        "app_health_path": _clean_health(body.get("app_health_path")),
         # Agent-type inputs (v1.4). These were collected by the portal but never
         # forwarded, so always_on / token quota silently defaulted server-side.
         "always_on": body.get("always_on"),

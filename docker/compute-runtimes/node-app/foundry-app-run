@@ -1,0 +1,32 @@
+#!/bin/sh
+# foundry-app-run — dependency bootstrap for Run-from-repo Node.js apps.
+#
+# Usage: foundry-app-run [--ensure pkg]... -- <command...>
+# --ensure is accepted for CLI symmetry with the python-app variant but
+# ignored: Node deps come exclusively from package.json.
+#
+# node_modules and the npm cache land under /home/workspace (the PVC), so
+# the install persists across restarts and hibernate/resume.
+set -eu
+
+cd /home/workspace
+
+while [ "${1:-}" = "--ensure" ]; do
+    shift 2
+done
+[ "${1:-}" = "--" ] && shift
+if [ $# -eq 0 ]; then
+    echo "foundry-app-run: no command given (usage: foundry-app-run [--ensure pkg]... -- <command...>)" >&2
+    exit 2
+fi
+
+if [ -f package.json ]; then
+    echo "foundry-app-run: npm install"
+    npm install --no-audit --no-fund || {
+        echo "foundry-app-run: npm install failed" >&2
+        exit 1
+    }
+fi
+
+echo "foundry-app-run: exec: $*"
+exec "$@"

@@ -27,6 +27,7 @@ export * from "./databases";
 export * from "./infrastructure";
 export * from "./endpoint-security";
 export * from "./event-hub";
+export * from "./features";
 export * from "./catalog-backup";
 export * from "./terminal-config";
 export * from "./query-history";

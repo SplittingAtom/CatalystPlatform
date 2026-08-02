@@ -212,6 +212,8 @@ def execute_job_by_type(job: Job) -> JobExecutionResult:
             result = execute_script_job(job)
         elif job.job_type == JobType.FUSION_COMPACTION:
             result = execute_fusion_compaction_job(job)
+        elif job.job_type == JobType.FEATURE_DATASET_BUILD:
+            result = execute_feature_dataset_build_job(job)
         else:
             raise JobExecutionError(f"Unknown job type: {job.job_type}")
 
@@ -411,6 +413,44 @@ def execute_fusion_compaction_job(job: Job) -> JobExecutionResult:
         success=len(results["errors"]) == 0,
         output=results,
         error=f"{len(results['errors'])} table(s) failed" if results["errors"] else None,
+    )
+
+
+def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
+    """Execute a Feature Store training-dataset build (CAT-140).
+
+    Config fields:
+        - dataset_id: training_datasets row to build (required)
+        - regenerate: re-run the stored SQL against the stored snapshot pins
+        - build_timeout_seconds: inner DuckDB deadline (CAT-137); defaults
+          to FEATURE_BUILD_TIMEOUT_SECONDS
+
+    The builder owns status transitions, events, and error persistence on
+    the dataset row; the JobExecutionResult mirrors its summary for the
+    scheduler execution history.
+    """
+    from config.settings import get_app_db_uri
+    from core.catalog import Catalog
+    from core.feature_dataset_builder import execute_build
+    from core.features_repository import FeaturesRepository
+
+    dataset_id = job.config.get("dataset_id")
+    if not dataset_id:
+        raise JobExecutionError("feature_dataset_build job requires 'dataset_id' in config")
+
+    catalog = Catalog()
+    repository = FeaturesRepository(get_app_db_uri())
+    summary = execute_build(
+        dataset_id=str(dataset_id),
+        catalog=catalog,
+        repo=repository,
+        timeout_seconds=job.config.get("build_timeout_seconds"),
+        regenerate=bool(job.config.get("regenerate")),
+    )
+    return JobExecutionResult(
+        success=bool(summary.get("success")),
+        output=summary,
+        error=None if summary.get("success") else str(summary.get("error")),
     )
 
 

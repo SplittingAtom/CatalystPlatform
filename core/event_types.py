@@ -94,6 +94,18 @@ SYSTEM_STARTED = "system.started"
 SYSTEM_STOPPED = "system.stopped"
 
 # ---------------------------------------------------------------------------
+# events:features  (Feature Store registry + training-dataset builds,
+# spec 3f95f4fa)
+# ---------------------------------------------------------------------------
+FEATURE_ENTITY_CREATED = "feature.entity.created"
+FEATURE_VIEW_CREATED = "feature.view.created"
+FEATURE_VIEW_UPDATED = "feature.view.updated"
+FEATURE_VIEW_DELETED = "feature.view.deleted"
+FEATURE_DATASET_BUILD_STARTED = "feature.dataset.build_started"
+FEATURE_DATASET_BUILD_READY = "feature.dataset.ready"
+FEATURE_DATASET_BUILD_FAILED = "feature.dataset.build_failed"
+
+# ---------------------------------------------------------------------------
 # agents:*  (documented conventions for agent coordination; the set is
 # open — agents may publish additional types)
 # ---------------------------------------------------------------------------
@@ -128,6 +140,12 @@ EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
         WORKLOAD_COMPLETED, WORKLOAD_FAILED, WORKLOAD_TIMED_OUT,
     }),
     "events:system": frozenset({SYSTEM_STARTED, SYSTEM_STOPPED}),
+    "events:features": frozenset({
+        FEATURE_ENTITY_CREATED, FEATURE_VIEW_CREATED,
+        FEATURE_VIEW_UPDATED, FEATURE_VIEW_DELETED,
+        FEATURE_DATASET_BUILD_STARTED, FEATURE_DATASET_BUILD_READY,
+        FEATURE_DATASET_BUILD_FAILED,
+    }),
     "agents:tasks": frozenset({AGENT_TASK_CREATED, AGENT_TASK_COMPLETED}),
     "agents:results": frozenset({AGENT_RESULT_POSTED}),
     "agents:messages": frozenset({AGENT_MESSAGE_POSTED}),
