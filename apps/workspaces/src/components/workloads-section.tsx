@@ -23,6 +23,7 @@ import { useProjectMetrics } from "@/lib/project-metrics";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import { NewWorkloadDialog, type NewWorkloadPrefill } from "@/components/new-workload-dialog";
 import { AppManageModal } from "@/components/app-manage-modal";
+import { WorkloadTerminalModal } from "@/components/workload-terminal-modal";
 
 /** Publish suggests a subdomain from the Workload name. */
 const slugify = (s: string) =>
@@ -218,6 +219,7 @@ export function WorkloadsSection({ owner, repo, onError }:
       .catch(() => { /* pause simply stays unavailable */ });
   }, []);
   const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
+  const [terminalFor, setTerminalFor] = useState<Workload | null>(null);
   const [logsFor, setLogsFor] = useState<Workload | null>(null);
   const [lakeFor, setLakeFor] = useState<Workload | null>(null);
   const [envFor, setEnvFor] = useState<Workload | null>(null);
@@ -288,6 +290,7 @@ export function WorkloadsSection({ owner, repo, onError }:
     stop: (w) => act(hibernateWorkload(owner, repo, w.id)),
     pause: (w) => act(pauseWorkload(w.id)),
     unpause: (w) => act(unpauseWorkload(w.id)),
+    terminal: setTerminalFor,
     logs: setLogsFor,
     metrics: setMetricsFor,
     env: setEnvFor,
@@ -305,7 +308,7 @@ export function WorkloadsSection({ owner, repo, onError }:
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Cpu className="h-5 w-5 text-primary" /> Workloads
         </h2>
-        <button onClick={() => setDialog({ type: tab })}
+        <button onClick={() => setDialog({})}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
           <Plus className="h-4 w-4" /> New Workload
         </button>
@@ -320,7 +323,7 @@ export function WorkloadsSection({ owner, repo, onError }:
           <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
             description={typeCard.blurb}
             action={
-              <button onClick={() => setDialog({ type: tab })}
+              <button onClick={() => setDialog({})}
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
                 <Plus className="h-4 w-4" /> New Workload
               </button>
@@ -341,6 +344,7 @@ export function WorkloadsSection({ owner, repo, onError }:
           </div>
         )}
       </div>
+      {terminalFor && <WorkloadTerminalModal workload={terminalFor} onClose={() => setTerminalFor(null)} />}
       {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
       {lakeFor && <LakeAccessModal workload={lakeFor} onClose={() => setLakeFor(null)} />}
       {envFor && <EnvInjectedModal owner={owner} repo={repo} workload={envFor} onClose={() => setEnvFor(null)} />}

@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
-import { StreamLanguage } from "@codemirror/language";
+import { LanguageDescription, StreamLanguage } from "@codemirror/language";
+import { languages as languageRegistry } from "@codemirror/language-data";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
+import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cn } from "./lib/cn";
 
@@ -15,6 +17,10 @@ export interface CodeEditorProps {
   onChange?: (value: string) => void;
   /** Language for syntax highlighting. Defaults to plain text. */
   language?: CodeEditorLanguage;
+  /** File name or path — auto-detects the highlight language from the
+   * extension (lazy-loaded via @codemirror/language-data). When a match is
+   * found it takes precedence over `language`. */
+  filename?: string;
   readOnly?: boolean;
   placeholder?: string;
   /** CSS height for the editor viewport (e.g. "16rem"). Default 16rem. */
@@ -47,6 +53,24 @@ export function resolveEditorTheme(classList: Iterable<string>): "light" | "dark
   return "dark";
 }
 
+/** Resolve a filename to a lazily-loaded CodeMirror language extension.
+ * Returns null while loading and for unknown extensions. */
+function useFilenameLanguage(filename?: string): Extension | null {
+  const [extension, setExtension] = useState<Extension | null>(null);
+  useEffect(() => {
+    if (!filename) { setExtension(null); return; }
+    const base = filename.split("/").pop() || filename;
+    const description = LanguageDescription.matchFilename(languageRegistry, base);
+    if (!description) { setExtension(null); return; }
+    let cancelled = false;
+    description.load()
+      .then((support) => { if (!cancelled) setExtension(support); })
+      .catch(() => { if (!cancelled) setExtension(null); });
+    return () => { cancelled = true; };
+  }, [filename]);
+  return extension;
+}
+
 /** Track the <html> theme class so the editor follows the ThemeToggle live. */
 function useCatalystEditorTheme(): "light" | "dark" {
   const [theme, setTheme] = useState<"light" | "dark">("dark");
@@ -71,6 +95,7 @@ export function CodeEditor({
   value,
   onChange,
   language = "text",
+  filename,
   readOnly = false,
   placeholder,
   height = "16rem",
@@ -78,10 +103,14 @@ export function CodeEditor({
   "aria-label": ariaLabel,
 }: CodeEditorProps) {
   const theme = useCatalystEditorTheme();
+  const filenameLanguage = useFilenameLanguage(filename);
 
   const extensions = useMemo(
-    () => [EditorView.lineWrapping, ...languageExtension(language)],
-    [language],
+    () => [
+      EditorView.lineWrapping,
+      ...(filenameLanguage ? [filenameLanguage] : languageExtension(language)),
+    ],
+    [language, filenameLanguage],
   );
 
   return (
