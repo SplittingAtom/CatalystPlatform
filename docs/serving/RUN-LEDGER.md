@@ -31,7 +31,7 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 | 10 | P2: inference logging | 2e7ce014-d379-47b0-beec-7a4305d6c868 | ✅ in_review (de4d758) |
 | 11 | P2: events wiring | 9566720e-1cac-461d-8efd-17a10eb468c3 | ✅ in_review (277782d) |
 | 12 | P3: instance-bound serving tokens | 970bc6c6-d6a0-4bb1-94b9-d9c0ba6d7733 | ✅ in_review (c80a425) |
-| 13 | P3: hibernate toggle | 37c2de23-1c1f-4f4d-8871-a8df9970235f | 🚫 BLOCKED (no generic wake-on-request machinery; notes on ticket) |
+| 13 | P3: hibernate toggle | 37c2de23-1c1f-4f4d-8871-a8df9970235f | 🚫 BLOCKED by design (no generic wake-on-request machinery; notes on ticket) |
 | 14 | P3: MCP tool exposure | d03431c4-2c8e-47d8-995d-7024751129c2 | 🚫 BLOCKED (v1.2 workspace MCP module absent; notes on ticket) |
 
 ## Gate status
@@ -41,7 +41,7 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 | Gate 1 (tickets 1–8) | ✅ **PASS** 2026-08-02 | unsigned→400+fix · pyfunc→400 listing pkgs · deploy Healthy 16s · keyed 200/no-key 401/wrong-col 400-naming · /v2 passthrough · netpol pod-refused/router-200 · corrupt-promote auto-abort (old kept serving) · public double-gate round-trip · PV picker owner-only(403 non-owner)+from-runtime v10+audit event · test console interactive (Playwright, 0.8707/186ms) · snippets=verified call shapes · suite 2296 green · UI built+deployed |
 | Gate 2 (tickets 9–11) | ✅ **PASS** 2026-08-02 | 3 named queries via proxy (member 200 / non-member 403, sparklines in-browser via ONE SSE) · inference_log rows in ~5s w/ payloads/latency/version/key_id/source (test flagged w/ principal) · >32KB truncated at 32768 flag=true · sink scaled to 0 → 5/5 inferences 200 + drop counter +5 · 5th Grafana dashboard provisioned · full event vocabulary on Hub · armed Reaction fired on deploy (agent completed) · BONUS: 200/200 OK hammering during surge promote |
 | Gate 3 (tickets 12–14) | ✅ **PASS** 2026-08-02 | resumed runtime holds CATALYST_SERVING_URL(FQDN)/TOKEN · in-cluster keyless call 200 → log source=internal principal=instance:43682c6f32 · reserved write → 422 · rotation proven in DB (old revoked, one active) · tickets 13/14 BLOCKED by design (no generic wake machinery / no v1.2 workspace MCP module — notes on tickets) |
-| Titanic Gate | ⬜ not started | |
+| **Titanic Gate** | ✅ **PASS** 2026-08-02 | see the section below |
 
 ## Open issue tickets
 
@@ -96,3 +96,24 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 - ONLY REMAINING: **Titanic Gate** (final acceptance) + close-out (memories, spec note).
 - titanic-lab runtime 8533fe92 running (admin-owned, showcase/getting-started; has serving token env). NOTE: created WITHOUT project clone? verify /home/workspace has the repo before the notebook step.
 - Deviation notes for the gate: inference log = catalyst_serving.logs.inference_log; in-cluster base = FQDN.
+
+## 🏁 TITANIC GATE — PASS (2026-08-02)
+
+Every step run through the product on the live deployment.
+
+| # | Step | Result |
+|---|------|--------|
+| 1 | Analyze & train | JupyterLab Runtime `showcase-getting-started--dev` (8533fe92). `data/titanic.csv` vendored to the Project repo (seaborn-data, commit 43228abc). Notebook `notebooks/titanic-survival.ipynb`: missing-value handling (age→median, embarked→mode), categorical encoding (sex/embarked), stratified split, XGBoost. **accuracy 0.7989 · AUC 0.8116**. Saved MLflow `xgboost` flavor **with `infer_signature`**. Notebook committed via the product (8913e4c). |
+| 2 | Deploy from the notebook | Workloads → Models tab → **Deploy Model** → PV source → picked `models/titanic_model.tar.gz` off the running Runtime → validated → api-key mode, key revealed once. **Wizard-open → Healthy: 30 s** (limit 300 s). |
+| 3 | Test in the product | Model-page console, signature-generated form (7 typed fields), `proba` on: `[0.9208, 0.0792]` for a 3rd-class male 22 — survival ≈ no. latency 139 ms, request_id + model_version shown. Keyless via the portal proxy. |
+| 4 | Integrate | Generated Python sample run from OUTSIDE the cluster with the real key → `[0, 1, 1]` for a 3-record batch (3rd-class male → no; 1st-class female → yes; 2nd-class girl → yes). Wrong column → **400 naming `sexcode`** and listing expected columns. No key → **401**. |
+| 5 | Version & roll back | v2 retrained (depth 6 / 500 trees / lr 0.05 → acc 0.7933, AUC 0.8195), registered from the PV, promoted while hammering: **240/240 requests 200 during the flip**. One-click rollback → v1 in ~20 s. History: deploy v1 · promote v2 · rollback v1. |
+| 6 | Lakehouse loop | From the notebook Runtime (DuckDB 1.5.5 + instance lake credential) querying `catalyst_serving.logs.inference_log`: **external 85 (v1) + 101 (v2), internal 2 (`instance:43682c6f32`), test 1** — payloads, latency, versions and attribution all correct. |
+| 7 | Close-out | 12 buildable planned tickets + **all 5 issue tickets** complete with evidence; 2 phase-3 tickets blocked by design (notes on each). |
+
+### Issues found and fixed during the gate
+- `?proba=true` returned class labels for MLflow-xgboost models (MLServer serves the sklearn-wrapper classifier) — fixed, now returns probabilities matching the notebook exactly.
+- Inference-log batches lost to Iceberg commit conflicts between the two router replicas — fixed with jittered commit retry; zero drops under sustained load afterwards.
+
+### Demo coordinates
+`showcase/getting-started/titanic-survival` · https://serve.foundry.atom.splittingatom.io/showcase/getting-started/titanic-survival · serving v1 (v2 retained) · api-key auth.
