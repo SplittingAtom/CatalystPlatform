@@ -7,14 +7,15 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 
 - **Branch:** `ModelServing` (off `main` @ 15e41c1)
 - **Phase:** 1 (Deploy & serve)
-- **Ticket in flight:** none yet — next up: P1 schema+registry (`de830bb9`)
-- **Last commit:** (this one — ledger bootstrap)
+- **Ticket in flight:** none — ticket 1 DONE (in_review). Next: ticket 3 (`10e43c8e` catalyst-mlserver + model type), then 2 (validation needs the image).
+- **Last commit:** 51b3e7a (ticket 1: serving control plane, deployed live)
+- **Live state:** `serving` Deployment Running in catalyst ns (api image `sha256:8e23a6f3…`); BFF digest-pinned `sha256:f4c57e3e…` with /serving proxy; `serving` bucket exists in MinIO; `serving` schema (5 tables) in supabase-db.
 
 ## Planned tickets (filed 2026-08-02, all with spec_id fb278c86…)
 
 | # | Ticket | Hadron ID | Status |
 |---|--------|-----------|--------|
-| 1 | P1: serving schema + registry API | de830bb9-74ca-4dd8-8214-3074909c93b4 | backlog |
+| 1 | P1: serving schema + registry API | de830bb9-74ca-4dd8-8214-3074909c93b4 | ✅ in_review (51b3e7a) |
 | 2 | P1: upload validation | b047ef1b-c74d-4e3f-a88b-387219e1d44f | backlog |
 | 3 | P1: catalyst-mlserver Container + `model` Runtime type | 10e43c8e-4c8b-41ca-a6a0-6a901f038419 | backlog |
 | 4 | P1: serving router | 33da7ffe-fac6-45bd-9bdd-f382ec6d0eca | backlog |
@@ -40,7 +41,19 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 
 ## Open issue tickets
 
-(none)
+| Ticket | Status | Note |
+|--------|--------|------|
+| 57922e2a serve.foundry cert gap | OPEN (backlog) | wildcard cert does NOT cover two-label host; add cert-manager Certificate in ticket 4 |
+| 0212e24a perf-offload test broken on main | ✅ done (51b3e7a) | stale fixture from PR #126 |
+| a7726afc stale S3 env creds | ✅ done | catalyst-secrets S3 keys rotated to working MinIO credential; `serving` bucket created |
+
+## Key implementation decisions (tickets 2-8 must honor)
+
+- Artifacts: bucket `serving`, key `{ws}/{proj}/{slug}/v{N}/model.tar.gz`. Pods pull via `GET /internal/serving/artifacts/{version_id}` with `X-Internal-Token` (secret `catalyst-serving-secrets`/`SERVING_INTERNAL_TOKEN`) — NO S3 creds in pods.
+- Bare boosters are wrapped into a synthetic MLflow tar (MLmodel + booster) at upload; downstream sees one shape.
+- Deployment row carries `runtime_url` (in-cluster service URL) so the router never asks compute.
+- serving service routes: `/workspaces/{ws}/projects/{proj}/models[...]`; BFF exposes them at `/bff/serving/...` (streaming proxy, internal paths 404).
+- Workspace=Forgejo org, project=repo; authz read=repo pull, write=repo push/admin, ws-admin=org Owners (fail-closed, super-admin bypasses).
 
 ## Resume protocol
 
