@@ -86,7 +86,7 @@ def _resolve(p, **kwargs):
 
 
 def test_panel_command_and_port_win_without_foundry_yaml(monkeypatch):
-    monkeypatch.setattr(provisioner_mod, "_fetch_foundry_yaml", lambda *_: {})
+    monkeypatch.setattr(provisioner_mod, "_fetch_foundry_yaml", lambda *_a, **_k: {})
     cfg = _resolve(
         _provisioner(app_port=8501),
         app_command=PANEL_COMMAND,
@@ -103,7 +103,7 @@ def test_foundry_yaml_overrides_panel(monkeypatch):
     monkeypatch.setattr(
         provisioner_mod,
         "_fetch_foundry_yaml",
-        lambda *_: {"command": "python serve.py", "port": 9000},
+        lambda *_a, **_k: {"command": "python serve.py", "port": 9000},
     )
     cfg = _resolve(_provisioner(), app_command=PANEL_COMMAND, app_port=8600)
     assert cfg.config_source == "foundry_yaml"
@@ -112,7 +112,7 @@ def test_foundry_yaml_overrides_panel(monkeypatch):
 
 
 def test_no_panel_no_yaml_falls_back_to_container(monkeypatch):
-    monkeypatch.setattr(provisioner_mod, "_fetch_foundry_yaml", lambda *_: {})
+    monkeypatch.setattr(provisioner_mod, "_fetch_foundry_yaml", lambda *_a, **_k: {})
     cfg = _resolve(_provisioner(app_port=8501))
     assert cfg.config_source == "container"
     assert cfg.app_command is None
@@ -120,7 +120,7 @@ def test_no_panel_no_yaml_falls_back_to_container(monkeypatch):
 
 
 def test_panel_port_only_still_counts_as_panel(monkeypatch):
-    monkeypatch.setattr(provisioner_mod, "_fetch_foundry_yaml", lambda *_: {})
+    monkeypatch.setattr(provisioner_mod, "_fetch_foundry_yaml", lambda *_a, **_k: {})
     cfg = _resolve(_provisioner(), app_port=8600)
     assert cfg.config_source == "panel"
     assert cfg.runtime_app_port == 8600

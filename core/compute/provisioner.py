@@ -231,15 +231,25 @@ def _validate_subdomain(subdomain: "str | None") -> str:
     return sub
 
 
-def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None") -> dict:
+def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None",
+                        internal_base: "str | None" = None) -> dict:
     """Best-effort fetch + parse of repo-root foundry.yaml (D5). Returns the
     ``app`` mapping ({command, port, health_path}) or {} on any failure — a repo
-    without foundry.yaml simply falls back to the panel / Container default."""
+    without foundry.yaml simply falls back to the panel / Container default.
+
+    Fetches through the IN-CLUSTER Forgejo service: the external git host
+    exposes only the machine surface (/v2, /api/packages, *.git), so the raw
+    web path 404s from inside the cluster and every lookup silently failed.
+    """
     if not clone_url:
         return {}
     import httpx
     import yaml
     base = clone_url[:-4] if clone_url.endswith(".git") else clone_url
+    if internal_base:
+        # Keep only {owner}/{repo} from the clone URL and re-root it in-cluster.
+        path = "/".join(base.rstrip("/").split("/")[-2:])
+        base = f"{internal_base.rstrip('/')}/{path}"
     headers = {"Authorization": f"token {token}"} if token else {}
     for ref in ("main", "master"):
         for name in ("foundry.yaml", "foundry.yml"):
@@ -706,7 +716,9 @@ class WorkspaceProvisioner:
         eff_serving_port = int(runtime.app_port)
         if req_type == "application":
             eff_subdomain = _validate_subdomain(subdomain)
-            foundry = _fetch_foundry_yaml(project_clone_url, project_git_token)
+            foundry = _fetch_foundry_yaml(
+                project_clone_url, project_git_token,
+                internal_base=self._settings.forgejo_url)
             f_cmd = foundry.get("command")
             f_port = foundry.get("port")
             f_health = foundry.get("health_path") or foundry.get("health")
