@@ -23,7 +23,9 @@ IDENTIFIER = f"{NAMESPACE}.{TABLE}"
 
 SCHEMA = pa.schema([
     ("request_id", pa.string()),
-    ("ts", pa.timestamp("us", tz="UTC")),
+    # Naive UTC: the catalog's arrow->Iceberg conversion lands `timestamp`
+    # (no tz), so the writer must match to append.
+    ("ts", pa.timestamp("us")),
     ("workspace", pa.string()),
     ("project", pa.string()),
     ("model", pa.string()),
@@ -91,6 +93,8 @@ class InferenceLogStore:
                 if name == "ts":
                     value = (dt.datetime.fromisoformat(value)
                              if isinstance(value, str) else (value or now))
+                    if value.tzinfo is not None:
+                        value = value.astimezone(dt.timezone.utc).replace(tzinfo=None)
                 rows[name].append(value)
         table = pa.Table.from_pydict(rows, schema=SCHEMA)
         from core.ingestion import ingest_dataframe
