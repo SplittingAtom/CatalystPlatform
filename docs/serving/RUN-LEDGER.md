@@ -140,3 +140,27 @@ the in-cluster Forgejo service; re-provision records `config_source=foundry_yaml
 
 Known gotcha hit: a terminated Application keeps its subdomain, so re-using
 `titanic` needed the tombstone row's subdomain cleared first.
+
+## Follow-on: App Launcher at apps.foundry.<domain> (2026-08-02)
+
+An Okta-style wall of every deployed Application, live at
+**https://apps.foundry.atom.splittingatom.io** (same portal deployment, `/`
+rewritten to the `/apps` route; also reachable as Apps in the top nav).
+
+- `GET /bff/apps` returns the grid in ONE request, with each app's favicon
+  already inlined as a data URI. Icons are fetched **in-cluster** through the
+  workspace Service — the public app hosts sit behind forward-auth, so the
+  browser could never load them. `/favicon.ico` first, then whatever
+  `<link rel=icon>` the page declares; 2s timeout, 96 KB cap, TTL cache.
+- Tiles: favicon or a deterministic monogram, app name, workspace/project
+  subtitle; hibernated/error apps are dimmed and unclickable with the status
+  as a tooltip. Search filters by name, project or subdomain.
+- Dedicated cert `apps-foundry-tls` (two-label host, outside the wildcard) —
+  ACME issuance takes a couple of minutes, and Traefik serves the default
+  wildcard until the secret exists.
+- Gave the Titanic Flask app an SVG favicon so a first-party tile shows a real
+  icon; icon MISSES now expire after 60s (not the 10-min hit TTL), or a
+  just-deployed app stays a monogram for ten minutes after it starts serving.
+
+Verified in-browser: 4 apps listed, 2 real favicons, search filters, and
+clicking the Titanic tile opens the running app.
