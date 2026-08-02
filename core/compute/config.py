@@ -123,6 +123,14 @@ class ComputeSettings:
     models_internal_token: str
     models_gateway_url: str
 
+    # Model Serving integration (spec fb278c86 phase 3): instance-bound
+    # serving tokens minted via the serving control plane's internal API,
+    # injected as CATALYST_SERVING_URL/CATALYST_SERVING_TOKEN. Empty token =
+    # lifecycle skipped (fail-soft), matching the gateway-key behaviour.
+    serving_url: str
+    serving_internal_token: str
+    serving_gateway_url: str
+
     # Environment Variables — Hierarchical Injection (WS spec 2e20b90c).
     # Wrapping key for AES-256-GCM envelope encryption of env-var secrets,
     # sourced from a Helm-provisioned k8s Secret (base64/hex/raw 32 bytes).
@@ -262,6 +270,10 @@ def get_compute_settings() -> ComputeSettings:
             "MODELS_ADAPTER_URL", "http://models:8000"
         ),
         models_internal_token=os.environ.get("MODELS_INTERNAL_TOKEN", ""),
+        serving_url=os.environ.get("SERVING_SERVICE_URL", "http://serving:8000"),
+        serving_internal_token=os.environ.get("SERVING_INTERNAL_TOKEN", ""),
+        serving_gateway_url=os.environ.get(
+            "COMPUTE_SERVING_GATEWAY_URL", "http://catalyst-serving"),
         models_gateway_url=os.environ.get(
             "COMPUTE_MODELS_GATEWAY_URL",
             "http://catalyst-models.catalyst.svc.cluster.local",

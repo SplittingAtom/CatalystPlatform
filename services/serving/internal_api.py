@@ -46,7 +46,14 @@ async def router_config(
             "id": str(k["id"]), "prefix": k["prefix"],
             "key_hash": k["key_hash"], "rps_limit": k["rps_limit"],
         })
+    instance_tokens = state.keys.active_instance_tokens()
     return {
+        "instance_tokens": [
+            {"id": str(t["id"]), "token_hash": t["token_hash"],
+             "workspace": t["workspace"], "instance_slug": t["instance_slug"],
+             "owner_name": t["owner_name"] or ""}
+            for t in instance_tokens
+        ],
         "deployments": [
             {
                 "id": str(d["id"]),
@@ -64,6 +71,55 @@ async def router_config(
             for d in deployments
         ]
     }
+
+
+class InstanceTokenMint(BaseModel):
+    workspace: str
+    instance_slug: str
+    instance_id: "str | None" = None
+    owner_id: "str | None" = None
+    owner_name: "str | None" = None
+
+
+@router.post("/instance-tokens", status_code=201)
+async def mint_instance_token(
+    request: Request, body: InstanceTokenMint,
+    x_internal_token: str = Header(default=None),
+):
+    """Instance-bound serving token (phase 3, D13) — minted by compute at
+    instance spin-up (Gateway-D7 lifecycle). Raw value appears ONLY here."""
+    _require_internal(request, x_internal_token)
+    from services.serving.events import publish_serving_event
+    from services.serving.keys_repository import (INSTANCE_TOKEN_PREFIX,
+                                                  hash_key, mint_raw_key)
+    raw, prefix = mint_raw_key(INSTANCE_TOKEN_PREFIX)
+    row = request.app.state.keys.create_instance_token(
+        token_hash=hash_key(raw), prefix=prefix, workspace=body.workspace,
+        instance_slug=body.instance_slug, instance_id=body.instance_id,
+        owner_id=body.owner_id, owner_name=body.owner_name)
+    publish_serving_event(
+        "serving.key.created", str(row["id"]),
+        {"workspace": body.workspace, "instance_slug": body.instance_slug,
+         "kind": "instance_token"},
+        actor_id=body.owner_id or "system")
+    return {"id": str(row["id"]), "prefix": prefix, "token": raw}
+
+
+@router.delete("/instance-tokens/{token_id}")
+async def revoke_instance_token(
+    request: Request, token_id: str,
+    x_internal_token: str = Header(default=None),
+):
+    _require_internal(request, x_internal_token)
+    from services.serving.events import publish_serving_event
+    row = request.app.state.keys.revoke_instance_token(token_id)
+    if row is not None:
+        publish_serving_event(
+            "serving.key.revoked", token_id,
+            {"workspace": row.get("workspace") or "",
+             "instance_slug": row.get("instance_slug") or "",
+             "kind": "instance_token"})
+    return {"revoked": row is not None}
 
 
 class InferenceLogBatch(BaseModel):

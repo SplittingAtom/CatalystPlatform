@@ -26,6 +26,10 @@ class RouterConfig:
     def __init__(self, snapshot: dict):
         self.deployments_by_path: dict[str, dict] = {}
         self.keys_by_hash: dict[str, dict] = {}
+        # Second credential class (phase 3, D13): instance-bound serving
+        # tokens, workspace-scoped, indexed by hash like deployment keys.
+        self.instance_tokens_by_hash: dict[str, dict] = {
+            t["token_hash"]: t for t in snapshot.get("instance_tokens", [])}
         for d in snapshot.get("deployments", []):
             sig = d.get("signature")
             if isinstance(sig, str):

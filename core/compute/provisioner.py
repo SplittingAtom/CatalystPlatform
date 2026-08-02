@@ -498,6 +498,66 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.error("model key revoke FAILED for key_id=%s: %s", key_id, e)
 
+    # -- Model Serving instance tokens (spec fb278c86 phase 3, D13) --------
+    # Same lifecycle as the gateway key: mint at spin-up, rotate on resume,
+    # revoke on delete. Fail-soft mint, LOUD revoke. Tokens are workspace-
+    # scoped (the instance's Forgejo org), so an instance with no project
+    # association gets none.
+
+    def _serving_enabled(self) -> bool:
+        return bool(self._settings.serving_url
+                    and self._settings.serving_internal_token)
+
+    async def _mint_serving_token(
+        self, *, owner_id: UUID, slug: str, workspace_id: UUID,
+        workspace_org: "str | None",
+    ) -> tuple[str, "str | None"]:
+        if not (self._serving_enabled() and workspace_org):
+            return "", None
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(
+                    f"{self._settings.serving_url.rstrip('/')}/internal/serving/instance-tokens",
+                    headers={"X-Internal-Token": self._settings.serving_internal_token},
+                    json={
+                        "workspace": workspace_org,
+                        "instance_slug": slug,
+                        "instance_id": str(workspace_id),
+                        "owner_id": str(owner_id),
+                    },
+                )
+            resp.raise_for_status()
+            data = resp.json()
+            return data["token"], data["id"]
+        except Exception as e:
+            logger.warning("serving token mint failed for %s: %s", slug, e)
+            return "", None
+
+    async def _revoke_serving_token(self, token_id: "str | None") -> None:
+        if not token_id or not self._serving_enabled():
+            return
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.delete(
+                    f"{self._settings.serving_url.rstrip('/')}/internal/serving/instance-tokens/{token_id}",
+                    headers={"X-Internal-Token": self._settings.serving_internal_token},
+                )
+            if resp.status_code not in (200, 204, 404):
+                logger.error("serving token revoke for %s returned %s: %s",
+                             token_id, resp.status_code, resp.text[:200])
+        except Exception as e:
+            logger.error("serving token revoke FAILED for %s: %s", token_id, e)
+
+    def _serving_env(self, serving_token: str) -> dict[str, str]:
+        """In-cluster model inference without a deployment key: sample code's
+        In-cluster toggle reads exactly these two (reserved) vars."""
+        if not serving_token:
+            return {}
+        return {
+            "CATALYST_SERVING_URL": self._settings.serving_gateway_url,
+            "CATALYST_SERVING_TOKEN": serving_token,
+        }
+
     def _model_env(self, model_key: str) -> dict[str, str]:
         """The five env vars that give a container zero-setup model access.
         OpenAI + Anthropic SDKs and Claude Code all read these directly."""
@@ -806,6 +866,7 @@ class WorkspaceProvisioner:
         token: str,
         lake_key: str = "",
         model_key: str = "",
+        serving_token: str = "",
         env_from_configmaps: "list[str] | None" = None,
         env_from_secrets: "list[str] | None" = None,
     ) -> WorkspacePodSpec:
@@ -821,6 +882,7 @@ class WorkspaceProvisioner:
         env_vars["CATALYST_EDITOR_PORT"] = str(cfg.runtime_app_port)
         env_vars.update(self._lake_env(lake_key))
         env_vars.update(self._model_env(model_key))
+        env_vars.update(self._serving_env(serving_token))
         env_vars.update(self._agent_env())
         # Headless batch Agent Runtime spawn contract (spec 0caa3c5e P1): the
         # prompt (mounted as a file), the wall-clock budget, and the Reaction
@@ -1156,8 +1218,20 @@ class WorkspaceProvisioner:
             ws_scope, project_ref = _project_scope(cfg.project_clone_url)
             if project_ref:
                 self._repo.update_workspace_project_ref(workspace.id, project_ref)
+
+            # Instance-bound serving token (spec fb278c86 phase 3). Model
+            # pods never get one — a served model calling models would be
+            # recursion, and its env is the artifact pull contract.
+            serving_token, serving_token_id = ("", None) if is_model else \
+                await self._mint_serving_token(
+                    owner_id=owner_id, slug=slug, workspace_id=workspace.id,
+                    workspace_org=ws_scope)
+            if serving_token_id is not None:
+                self._repo.update_workspace_serving_token(workspace.id, serving_token_id)
+
             pod_spec = self._build_pod_spec(
-                cfg, slug=slug, token=token, lake_key=lake_key, model_key=model_key)
+                cfg, slug=slug, token=token, lake_key=lake_key,
+                model_key=model_key, serving_token=serving_token)
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
@@ -1423,8 +1497,19 @@ class WorkspaceProvisioner:
             # edit made while hibernated takes effect now (WS 2e20b90c).
             project_ref = self._repo.get_workspace_project_ref(workspace_id)
             ws_scope = project_ref.split("/")[0] if project_ref else None
+
+            # Rotate the serving token on resume (spec fb278c86 phase 3).
+            await self._revoke_serving_token(
+                str(getattr(workspace, "serving_token_id", None) or "") or None)
+            serving_token, serving_token_id = ("", None) if _wtype == "model" else \
+                await self._mint_serving_token(
+                    owner_id=workspace.owner_id, slug=workspace.slug,
+                    workspace_id=workspace.id, workspace_org=ws_scope)
+            self._repo.update_workspace_serving_token(workspace.id, serving_token_id)
+
             pod_spec = self._build_pod_spec(
-                cfg, slug=workspace.slug, token=token, lake_key=lake_key, model_key=model_key)
+                cfg, slug=workspace.slug, token=token, lake_key=lake_key,
+                model_key=model_key, serving_token=serving_token)
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
@@ -1601,6 +1686,9 @@ class WorkspaceProvisioner:
         self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
         # Revoke the Model Gateway key (WS 29c90b93).
         await self._revoke_model_key(getattr(workspace, "model_key_id", None))
+        # Revoke the instance-bound serving token (spec fb278c86 phase 3).
+        await self._revoke_serving_token(
+            str(getattr(workspace, "serving_token_id", None) or "") or None)
         # Drop every user's star for this Workload (spec e9523fa8 D15). Done
         # here rather than in an event consumer because this is the single
         # choke point EVERY delete path goes through — the route, the

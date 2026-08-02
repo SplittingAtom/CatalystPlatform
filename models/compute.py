@@ -502,6 +502,7 @@ class Workspace(BaseModel):
     project_ref: Optional[str] = None
     lake_key_id: Optional[UUID] = None
     model_key_id: Optional[UUID] = None
+    serving_token_id: Optional[UUID] = None
     locked: bool
 
     owner_id: UUID

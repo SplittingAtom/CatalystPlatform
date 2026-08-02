@@ -52,6 +52,10 @@ _SYSTEM_TIER_NAMES: tuple[str, ...] = (
     # Headless Agent Runtime spawn contract (spec 0caa3c5e P1). Injected as
     # explicit env for batch agents; CATALYST_*-reserved so an admin var can
     # never shadow the prompt, timeout, or passthrough ids.
+    # Model Serving instance tokens (spec fb278c86 phase 3) — kept in
+    # lockstep with provisioner._serving_env.
+    "CATALYST_SERVING_URL",
+    "CATALYST_SERVING_TOKEN",
     "CATALYST_AGENT_PROMPT",
     "CATALYST_AGENT_PROMPT_FILE",
     "CATALYST_AGENT_TIMEOUT",

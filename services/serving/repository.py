@@ -109,6 +109,23 @@ CREATE TABLE IF NOT EXISTS serving.deploy_history (
 CREATE INDEX IF NOT EXISTS idx_serving_history_deployment
     ON serving.deploy_history (deployment_id, started_at DESC);
 
+-- Instance-bound serving tokens (phase 3, D13): minted by compute at
+-- instance spin-up (Gateway-D7 lifecycle), workspace-scoped, hashed at rest.
+CREATE TABLE IF NOT EXISTS serving.instance_tokens (
+    id            UUID PRIMARY KEY,
+    token_hash    TEXT NOT NULL,
+    prefix        TEXT NOT NULL,
+    workspace     TEXT NOT NULL,
+    instance_slug TEXT NOT NULL,
+    instance_id   TEXT,
+    owner_id      TEXT,
+    owner_name    TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_serving_instance_tokens_hash
+    ON serving.instance_tokens (token_hash);
+
 -- Deployments soft-delete (deploy history is retained forever — D15): one
 -- LIVE deployment per model, tombstones keep their history rows. The ALTERs
 -- migrate the pre-soft-delete shape; fresh installs no-op through them.

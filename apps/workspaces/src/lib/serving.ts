@@ -110,7 +110,8 @@ export function activeSignatureVersion(
 
 const recordJson = (record: Record<string, unknown>): string => JSON.stringify([record]);
 
-export function curlSnippet(base: string, record: Record<string, unknown>, apiKey = "<API_KEY>"): string {
+export function curlSnippet(base: string, record: Record<string, unknown>, apiKey = "<API_KEY>", inCluster = false): string {
+  if (inCluster) apiKey = "$CATALYST_SERVING_TOKEN"; // injected into every Runtime (phase 3)
   return `curl -s -X POST "${base}/infer" \\
   -H "X-API-Key: ${apiKey}" \\
   -H "Content-Type: application/json" \\
@@ -118,15 +119,19 @@ export function curlSnippet(base: string, record: Record<string, unknown>, apiKe
 # add ?proba=true for class probabilities · ${base}/health · ${base}/docs`;
 }
 
-export function pythonSnippet(base: string, record: Record<string, unknown>): string {
-  return `import requests
+export function pythonSnippet(base: string, record: Record<string, unknown>, inCluster = false): string {
+  const keyExpr = inCluster
+    ? 'os.environ["CATALYST_SERVING_TOKEN"]  # injected into every Runtime'
+    : '"<API_KEY>"';
+  const importLine = inCluster ? "import os\nimport requests" : "import requests";
+  return `${importLine}
 
 BASE = "${base}"
 records = ${recordJson(record)}
 
 resp = requests.post(
     f"{BASE}/infer",  # add params={"proba": "true"} for class probabilities
-    headers={"X-API-Key": "<API_KEY>"},
+    headers={"X-API-Key": ${keyExpr}},
     json=records,
     timeout=30,
 )
@@ -135,13 +140,16 @@ body = resp.json()
 print(body["predictions"], "· model_version", body["model_version"])`;
 }
 
-export function jsSnippet(base: string, record: Record<string, unknown>): string {
+export function jsSnippet(base: string, record: Record<string, unknown>, inCluster = false): string {
+  const keyExpr = inCluster
+    ? "process.env.CATALYST_SERVING_TOKEN!  // injected into every Runtime"
+    : '"<API_KEY>"';
   return `const BASE = "${base}";
 const records = ${recordJson(record)};
 
 const resp = await fetch(\`\${BASE}/infer\`, {  // append ?proba=true for probabilities
   method: "POST",
-  headers: { "X-API-Key": "<API_KEY>", "Content-Type": "application/json" },
+  headers: { "X-API-Key": ${keyExpr}, "Content-Type": "application/json" },
   body: JSON.stringify(records),
 });
 if (!resp.ok) throw new Error(\`inference failed (\${resp.status})\`);

@@ -28,11 +28,12 @@ export function SampleCode({ owner, repo, slug, version }: {
 
   const record = useMemo(() => exampleRecord(version?.signature), [version]);
 
+  const inCluster = target !== "external";
   const snippets = useMemo(() => ([
-    { key: "curl", label: "curl", code: curlSnippet(base, record) },
-    { key: "python", label: "Python (requests)", code: pythonSnippet(base, record) },
-    { key: "js", label: "JS (fetch)", code: jsSnippet(base, record) },
-  ]), [base, record]);
+    { key: "curl", label: "curl", code: curlSnippet(base, record, undefined, inCluster) },
+    { key: "python", label: "Python (requests)", code: pythonSnippet(base, record, inCluster) },
+    { key: "js", label: "JS (fetch)", code: jsSnippet(base, record, inCluster) },
+  ]), [base, record, inCluster]);
 
   const [tab, setTab] = useState("curl");
   const active = snippets.find((s) => s.key === tab) ?? snippets[0];

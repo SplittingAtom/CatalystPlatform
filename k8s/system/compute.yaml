@@ -220,6 +220,17 @@ spec:
         # Env-var subsystem (WS 2e20b90c). Compute owns ALL authz, so it needs
         # its own Forgejo admin token to check workspace-admin (org Owners) and
         # project-admin (repo admin). Reuses the BFF's token + Forgejo service.
+        # Model Serving instance tokens (spec fb278c86 phase 3).
+        - name: SERVING_SERVICE_URL
+          value: http://serving:8000
+        - name: COMPUTE_SERVING_GATEWAY_URL
+          value: http://catalyst-serving
+        - name: SERVING_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-serving-secrets
+              key: SERVING_INTERNAL_TOKEN
+              optional: true
         - name: FORGEJO_URL
           value: http://forgejo-http:3000
         - name: FORGEJO_ADMIN_TOKEN

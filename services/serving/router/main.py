@@ -151,7 +151,20 @@ async def _authenticate(request: Request, deployment: dict, request_id: str,
             AUTH_FAILURES.labels(reason="missing_key").inc()
         return None, _error(
             401, "missing API key — pass it in the X-API-Key header", request_id)
-    key = config.keys_by_hash.get(hashlib.sha256(presented.encode()).hexdigest())
+    digest = hashlib.sha256(presented.encode()).hexdigest()
+    # Instance-bound serving tokens (phase 3, D13): workspace-scoped — valid
+    # for any deployment in the instance's workspace, attributed as internal.
+    token = config.instance_tokens_by_hash.get(digest)
+    if token is not None:
+        if token["workspace"] != deployment["workspace"]:
+            if _METRICS:
+                AUTH_FAILURES.labels(reason="token_wrong_workspace").inc()
+            return None, _error(
+                401, "this serving token is scoped to another workspace", request_id)
+        return {"id": token["id"], "rps_limit": 50,
+                "kind": "instance_token",
+                "principal": f"instance:{token['instance_slug']}"}, None
+    key = config.keys_by_hash.get(digest)
     if key is None or key["deployment_id"] != deployment["id"]:
         if _METRICS:
             AUTH_FAILURES.labels(reason="invalid_key").inc()
@@ -182,7 +195,8 @@ async def _resolve(request: Request, workspace: str, project: str, model: str,
                 RATE_LIMITED.labels(cause="per_key_rps").inc()
             return None, None, _error(
                 429, "per-key rate limit exceeded", request_id, **{"Retry-After": "1"})
-        request.app.state.used_keys.add(key["id"])
+        if key.get("kind") != "instance_token":
+            request.app.state.used_keys.add(key["id"])
     return deployment, key, None
 
 
@@ -236,7 +250,8 @@ async def infer(request: Request, workspace: str, project: str, model: str,
         LATENCY.labels(workspace, project, model).observe(latency_ms / 1000)
     _log_inference(request.app, deployment, request_id=request_id,
                    key_id=(key or {}).get("id"),
-                   principal=request.headers.get("x-serving-user", ""),
+                   principal=((key or {}).get("principal")
+                              or request.headers.get("x-serving-user", "")),
                    request_body=body, predictions=predictions,
                    latency_ms=latency_ms, status=200,
                    source=_source_of(request))
