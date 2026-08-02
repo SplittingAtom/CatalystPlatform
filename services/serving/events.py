@@ -27,6 +27,7 @@ EVENT_TYPES = {
     "serving.deployment.failed",
     "serving.deployment.deleted",
     "serving.deployment.auth_mode_changed",
+    "serving.deployment.settings_changed",
     "serving.key.created",
     "serving.key.revoked",
     "serving.artifact.fetched_from_runtime",

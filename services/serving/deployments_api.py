@@ -213,6 +213,37 @@ async def _promote_impl(request, workspace, project, slug, version_number,
     return updated
 
 
+class DeploymentSettings(BaseModel):
+    logging_enabled: Optional[bool] = None
+    sampling_pct: Optional[int] = None
+
+
+@router.patch("/settings")
+async def update_settings(
+    request: Request, workspace: str, project: str, slug: str,
+    body: DeploymentSettings,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Inference-log knobs (D20): per-deployment sampling percentage and the
+    off switch. The router picks changes up via its event-invalidated cache."""
+    state = _state(request)
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    deployment = _deployment_or_404(state, model)
+    if body.sampling_pct is not None and not (0 <= body.sampling_pct <= 100):
+        raise HTTPException(status_code=400, detail="sampling_pct must be 0-100")
+    updated = state.deployments.update_settings(
+        str(deployment["id"]), logging_enabled=body.logging_enabled,
+        sampling_pct=body.sampling_pct)
+    publish_serving_event(
+        "serving.deployment.settings_changed", str(deployment["id"]),
+        {"workspace": workspace, "project": project, "model": slug,
+         "logging_enabled": updated["logging_enabled"],
+         "sampling_pct": updated["sampling_pct"]},
+        actor_id=str(user.id), actor_name=user.email)
+    return updated
+
+
 @router.delete("", status_code=202)
 async def delete_deployment(
     request: Request, workspace: str, project: str, slug: str,
