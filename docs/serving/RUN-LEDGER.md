@@ -1,0 +1,57 @@
+# Model Serving — Run Ledger
+
+Single source of truth for the Model Serving build (spec `fb278c86-c283-4f04-b19c-421c82676116`).
+Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/projects/WS`, X-API-Key auth — key in memory `workspaces-hadron-project`).
+
+## Current state
+
+- **Branch:** `ModelServing` (off `main` @ 15e41c1)
+- **Phase:** 1 (Deploy & serve)
+- **Ticket in flight:** none yet — next up: P1 schema+registry (`de830bb9`)
+- **Last commit:** (this one — ledger bootstrap)
+
+## Planned tickets (filed 2026-08-02, all with spec_id fb278c86…)
+
+| # | Ticket | Hadron ID | Status |
+|---|--------|-----------|--------|
+| 1 | P1: serving schema + registry API | de830bb9-74ca-4dd8-8214-3074909c93b4 | backlog |
+| 2 | P1: upload validation | b047ef1b-c74d-4e3f-a88b-387219e1d44f | backlog |
+| 3 | P1: catalyst-mlserver Container + `model` Runtime type | 10e43c8e-4c8b-41ca-a6a0-6a901f038419 | backlog |
+| 4 | P1: serving router | 33da7ffe-fac6-45bd-9bdd-f382ec6d0eca | backlog |
+| 5 | P1: keys | 640f814a-780a-4a44-a566-f30bb88d5357 | backlog |
+| 6 | P1: deploy orchestration | 3281c63f-3fe3-450b-8055-d9f5a6395465 | backlog |
+| 7 | P1: Deploy wizard + Models tab | 2b74f1f7-0c5b-4765-a855-b04932f4db3f | backlog |
+| 8 | P1: model page | 342bbc50-a199-4827-bee5-2d9bbcb2fb2b | backlog |
+| 9 | P2: metrics | 561e25dc-70bd-4a13-92ad-ae1815f07d93 | backlog |
+| 10 | P2: inference logging | 2e7ce014-d379-47b0-beec-7a4305d6c868 | backlog |
+| 11 | P2: events wiring | 9566720e-1cac-461d-8efd-17a10eb468c3 | backlog |
+| 12 | P3: instance-bound serving tokens | 970bc6c6-d6a0-4bb1-94b9-d9c0ba6d7733 | backlog |
+| 13 | P3: hibernate toggle | 37c2de23-1c1f-4f4d-8871-a8df9970235f | backlog |
+| 14 | P3: MCP tool exposure | d03431c4-2c8e-47d8-995d-7024751129c2 | backlog |
+
+## Gate status
+
+| Gate | Status | Evidence |
+|------|--------|----------|
+| Gate 1 (tickets 1–8) | ⬜ not started | |
+| Gate 2 (tickets 9–11) | ⬜ not started | |
+| Gate 3 (tickets 12–14) | ⬜ not started | |
+| Titanic Gate | ⬜ not started | |
+
+## Open issue tickets
+
+(none)
+
+## Resume protocol
+
+1. Read this file.
+2. `curl -s -H "X-API-Key: $HADRON_API_KEY" "$BASE/ignite?agent=serving-builder"` (curl only; python urllib gets "No route to host").
+3. Continue the ticket in flight (claim state is in Hadron); verify the current gate row before advancing.
+
+## Environment notes
+
+- Ticket lifecycle: backlog → `POST /tickets/{id}/transition {"status":"ready"}` → claim → complete (needs `summary`; lands in_review).
+- Runtime images (catalyst-mlserver) → Forgejo `catalyst-containers`; platform images → in-cluster `localhost:30500`.
+- Helm: `helm upgrade --install catalyst deploy/catalyst -n catalyst -f secrets.values.yaml` on compute1.
+- PVC mounts over `/home/workspace` — bake under `/opt`.
+- `serve.foundry.<domain>` rides the existing wildcard cert — Traefik route + DNS only.
