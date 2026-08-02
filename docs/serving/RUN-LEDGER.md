@@ -7,7 +7,7 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 
 - **Branch:** `ModelServing` (off `main` @ 15e41c1)
 - **Phase:** 1 (Deploy & serve)
-- **Tickets DONE:** 1 (registry), 3 (mlserver+type), 4 (router), 5 (keys), 6 (orchestration) — all in_review with live E2E. Next: **ticket 2 (validation `b047ef1b`)**, then 7 (wizard/Models tab), 8 (model page) = UI work.
+- **Tickets DONE:** 1,2,3,4,5,6 (all in_review, live E2E). IN FLIGHT: 7+8 — backend DONE+deployed (pv-files owner-only argv browse via BFF /runtimes/{id}/pv-files; serving from-runtime + from-forge sources; router accepts internal token as platform test credential; BFF /serving-test relay verified keyless). UI (Models tab, wizard, model page) delegated to a subagent in apps/workspaces.
 - **Last commit:** 597c089 (pushed). api image digest `sha256:a0308f35…` (serving on :latest restart; api/scheduler-worker/compute pinned to older `sha256:b3d188b5…` — fine, no compute changes since).
 - **mlserver image:** Forgejo `catalyst-containers/catalyst-mlserver:latest` = `sha256:ccc68649…` (xgboost 3.2.0 — 3.3.0 needs py3.12; notebook must pin xgboost==3.2.0 for artifact compat). Boot fixes: FQDN artifact URL (SERVING_OWN_URL), metrics/envs dirs under /opt/mlserver + chdir, parallel_workers=0 (uvloop worker crash).
 - **E2E proven live:** deploy Healthy 16s · V2 infer correct (0.5019/0.8707) · NetworkPolicy refuses non-router callers · surge promote flip-on-healthy 13s · corrupt-version promote auto-aborts (old keeps serving) · one-click rollback 12s · full history retained · 34 serving.* events on **Valkey DB 1** stream `events:serving` · mid-promote delete leaves zero orphans (runtime stamped on history at provision; namespace tombstones purged via DELETE /volumes/{ns}).
@@ -20,7 +20,7 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 | # | Ticket | Hadron ID | Status |
 |---|--------|-----------|--------|
 | 1 | P1: serving schema + registry API | de830bb9-74ca-4dd8-8214-3074909c93b4 | ✅ in_review (51b3e7a) |
-| 2 | P1: upload validation | b047ef1b-c74d-4e3f-a88b-387219e1d44f | backlog |
+| 2 | P1: upload validation | b047ef1b-c74d-4e3f-a88b-387219e1d44f | ✅ in_review (519557c) |
 | 3 | P1: catalyst-mlserver Container + `model` Runtime type | 10e43c8e-4c8b-41ca-a6a0-6a901f038419 | ✅ in_review (767c4c6) |
 | 4 | P1: serving router | 33da7ffe-fac6-45bd-9bdd-f382ec6d0eca | ✅ in_review (d6fa845) |
 | 5 | P1: keys | 640f814a-780a-4a44-a566-f30bb88d5357 | ✅ in_review (88fb8d4) |
@@ -72,3 +72,9 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 - Helm: `helm upgrade --install catalyst deploy/catalyst -n catalyst -f secrets.values.yaml` on compute1.
 - PVC mounts over `/home/workspace` — bake under `/opt`.
 - `serve.foundry.<domain>` has its OWN cert (serving-router-tls via cert-manager DNS-01) — the wildcard covers single-label hosts only. DNS wildcard *.atom covers multi-label, so no DNS change was needed.
+
+## Session-2 deploy state (2026-08-02)
+- api image `sha256:e7ab9645…` pinned on api/scheduler-worker/compute; serving+router on :latest (same content); workspaces-bff APPLIED from k8s manifest (now :latest, env has SERVING_SERVICE_URL/SERVING_ROUTER_URL/SERVING_INTERNAL_TOKEN).
+- ⚠️ LESSON: rsync to compute1 MUST use the absolute source path — a cd'd shell once synced services/workspaces over catalyst-src root with --delete (remote tree was rebuilt clean; a broken api:latest was pushed briefly but never rolled out).
+- Validation sandbox: k8s Job (catalyst-serving SA), verdicts from pod log; platform image has kubernetes_asyncio ONLY (no sync kubernetes).
+- mlserver image now also the validation sandbox (--validate-remote + pyfunc fence). Digest `sha256:e052e2b6…`.
