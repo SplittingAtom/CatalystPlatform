@@ -117,3 +117,26 @@ Every step run through the product on the live deployment.
 
 ### Demo coordinates
 `showcase/getting-started/titanic-survival` · https://serve.foundry.atom.splittingatom.io/showcase/getting-started/titanic-survival · serving v1 (v2 retained) · api-key auth.
+
+## Follow-on: Titanic Flask app deployed as a Workload (2026-08-02)
+
+`apps/titanic-web/` committed to the **showcase/getting-started** repo (Flask +
+gunicorn, form → model → survival probability). Deployed as an **Application
+Workload** from that repo: runtime `cf72335a-23f7-4f05-a51c-7c3dcbb96e2b`,
+subdomain `titanic` → https://titanic.app.foundry.atom.splittingatom.io
+(workspace access tier — unauthenticated requests get 401).
+
+It holds **no API key**: it reads `CATALYST_SERVING_URL` / `CATALYST_SERVING_TOKEN`
+(the phase-3 instance-bound credentials) and its calls land in the inference log
+as `source=internal, principal=instance:b210b1a05d`. Verified in a browser:
+7.9% for a 3rd-class 22-year-old man, 99.5% for a 1st-class 30-year-old woman.
+
+**Platform bug found and fixed en route (ticket 58953b66):** repo-root
+`foundry.yaml` had NEVER been read on this deployment — `_fetch_foundry_yaml`
+fetched over the external git host, whose ingress only routes `/v2`,
+`/api/packages` and `*.git`, so every lookup 404'd and silently fell back to
+container defaults (the app crashed with `exit 0`, no command). Now fetched via
+the in-cluster Forgejo service; re-provision records `config_source=foundry_yaml`.
+
+Known gotcha hit: a terminated Application keeps its subdomain, so re-using
+`titanic` needed the tombstone row's subdomain cleared first.
