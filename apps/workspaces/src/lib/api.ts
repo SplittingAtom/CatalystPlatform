@@ -834,3 +834,23 @@ export interface PvEntry { name: string; type: "dir" | "file"; size?: number | n
 export const getPvFiles = (runtimeId: string, path = "") =>
   bff<{ path: string; entries: PvEntry[] }>(
     `/runtimes/${encodeURIComponent(runtimeId)}/pv-files${path ? `?path=${encodeURIComponent(path)}` : ""}`);
+
+// ── App launcher (apps.foundry.<domain>) ────────────────────────────────────
+
+export interface LauncherApp {
+  id: string;
+  name: string;
+  project: string;
+  subdomain: string;
+  url: string | null;
+  status: string | null;
+  status_message: string;
+  access_tier: string | null;
+  owner: string;
+  mine: boolean;
+  /** Favicon inlined by the BFF as a data URI, or null for a monogram tile. */
+  icon: string | null;
+}
+
+export const listApps = () =>
+  bff<{ apps: LauncherApp[]; base_domain: string }>("/apps");
