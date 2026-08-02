@@ -127,6 +127,12 @@ async def _authenticate(request: Request, deployment: dict, request_id: str,
                         config) -> "tuple[Optional[dict], Optional[JSONResponse]]":
     """Returns (key_info, error). Public deployments pass with no key;
     everything else needs a live csk_ key belonging to THIS deployment."""
+    # Platform test credential (D19): the BFF's test-console route calls with
+    # the internal token — keyless in BOTH auth modes, attributed via
+    # X-Serving-User, logged source:test. Never reachable from the edge
+    # (Traefik strips nothing, but external callers don't hold the token).
+    if INTERNAL_TOKEN and request.headers.get("x-internal-token") == INTERNAL_TOKEN:
+        return None, None
     if deployment["auth_mode"] == "public":
         return None, None
     presented = request.headers.get("x-api-key", "")

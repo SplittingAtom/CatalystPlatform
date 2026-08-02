@@ -207,10 +207,24 @@ async def upload_version(
     except ArtifactTooLargeError as e:
         raise HTTPException(status_code=413, detail=str(e))
 
+    return await _register_staged_version(
+        state, model, workspace=workspace, project=project, slug=slug,
+        staged=staged, filename=filename, sidecar_signature=signature,
+        source=source, source_detail=detail, user=user)
+
+
+async def _register_staged_version(
+    state, model: dict, *, workspace: str, project: str, slug: str,
+    staged, filename: str, sidecar_signature: Optional[str],
+    source: str, source_detail: dict, user: CurrentUser,
+) -> dict:
+    """The single validation funnel every source goes through (D6):
+    inspect/wrap -> store -> version row -> sandbox load-check."""
+    cfg = state.config
     wrapped_path: Optional[str] = None
     try:
         staged, inspection, wrapped_path = _inspect_or_wrap(
-            staged, filename, signature, cfg.artifact_max_bytes)
+            staged, filename, sidecar_signature, cfg.artifact_max_bytes)
         if not inspection.ok:
             raise HTTPException(status_code=400, detail=inspection.message)
 
@@ -230,7 +244,7 @@ async def upload_version(
             signature=json.dumps(inspection.signature),
             source=source if source in {"upload", "repo", "runtime_pv",
                                         "forgejo_package"} else "upload",
-            source_detail=json.dumps({**detail, "filename": filename,
+            source_detail=json.dumps({**source_detail, "filename": filename,
                                       "kind": inspection.kind}),
             validation_status="validating",
             validation_message="static checks passed; sandbox load-check running",
@@ -252,6 +266,68 @@ async def upload_version(
                 os.unlink(wrapped_path)
             except OSError:
                 pass
+
+
+class VersionFromRuntime(BaseModel):
+    runtime_id: str = Field(min_length=8, max_length=64)
+    path: str = Field(min_length=1, max_length=1024)
+    signature: Optional[str] = None
+
+
+@router.post("/{slug}/versions/from-runtime", status_code=201)
+async def version_from_runtime(
+    request: Request, workspace: str, project: str, slug: str,
+    body: VersionFromRuntime,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Register a version straight from a running Development Runtime's PV
+    (D7): no git push. Compute enforces owner-only/running-only/1 GB and
+    argv-only exec; the fetch is audited via
+    ``serving.artifact.fetched_from_runtime``."""
+    import io
+
+    import httpx
+
+    await _require_access(request, user, workspace, project, write=True)
+    state = _state(request)
+    model = _model_or_404(request, workspace, project, slug)
+    cfg = state.config
+
+    jwt = request.headers.get("Authorization", "")
+    try:
+        async with httpx.AsyncClient(timeout=300) as client:
+            resp = await client.get(
+                f"{cfg.compute_url}/runtimes/{body.runtime_id}/pv-files/archive",
+                params={"path": body.path}, headers={"Authorization": jwt})
+    except httpx.HTTPError as e:
+        raise HTTPException(
+            status_code=502, detail=f"could not reach the runtime: {type(e).__name__}")
+    if resp.status_code != 200:
+        try:
+            detail = resp.json().get("detail", resp.text[:200])
+        except Exception:
+            detail = resp.text[:200]
+        raise HTTPException(status_code=resp.status_code, detail=str(detail))
+
+    try:
+        staged = stage_upload(io.BytesIO(resp.content), max_bytes=cfg.artifact_max_bytes)
+    except ArtifactTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+
+    filename = body.path.rsplit("/", 1)[-1]
+    version = await _register_staged_version(
+        state, model, workspace=workspace, project=project, slug=slug,
+        staged=staged, filename=filename, sidecar_signature=body.signature,
+        source="runtime_pv",
+        source_detail={"runtime_id": body.runtime_id, "path": body.path},
+        user=user)
+    publish_serving_event(
+        "serving.artifact.fetched_from_runtime", model["id"],
+        {"workspace": workspace, "project": project, "model": slug,
+         "runtime_id": body.runtime_id, "path": body.path,
+         "version": version["version"], "bytes": version["artifact_size"]},
+        actor_id=str(user.id), actor_name=user.email)
+    return version
 
 
 async def _sandbox_validate(state, version: dict) -> dict:
