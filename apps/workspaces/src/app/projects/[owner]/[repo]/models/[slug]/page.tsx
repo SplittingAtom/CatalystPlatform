@@ -20,6 +20,7 @@ import {
 import { usePolling } from "@/lib/use-polling";
 import { CopyButton } from "@/components/serving/copy-button";
 import { TestConsole } from "@/components/serving/test-console";
+import { ModelMetrics } from "@/components/serving/model-metrics";
 import { SampleCode } from "@/components/serving/sample-code";
 import { ApiDocs } from "@/components/serving/api-docs";
 import { KeysSection } from "@/components/serving/keys-section";
@@ -140,6 +141,7 @@ export default function ModelPage({ params }:
                     version, auth_mode: authMode, resource_profile: profile,
                   }))} />
 
+            <ModelMetrics owner={owner} repo={repo} slug={slug} />
             <HistoryCard history={history} />
             <TestConsole owner={owner} repo={repo} slug={slug} version={sigVersion} />
             <SampleCode owner={owner} repo={repo} slug={slug} version={sigVersion} />

@@ -145,3 +145,53 @@ scrape_configs:
       - source_labels: [__meta_kubernetes_pod_container_port_name]
         regex: metrics
         action: keep
+
+  # Model Serving router (spec fb278c86 D21): per-pod discovery (2 stateless
+  # replicas — a Service target would load-balance scrapes and lose counters).
+  - job_name: 'catalyst-serving-router'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: ['catalyst']
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: catalyst-serving-router
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_ip]
+        target_label: __address__
+        replacement: '${1}:8000'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+
+  # MLServer pods (Model Deployments) across workspace namespaces, carrying
+  # the standard runtime identity labels. Engine metrics on :8082.
+  - job_name: 'catalyst-mlserver'
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_catalyst_io_runtime_type]
+        regex: model
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_ip]
+        target_label: __address__
+        replacement: '${1}:8082'
+      - source_labels: [__meta_kubernetes_pod_label_catalyst_io_runtime_id]
+        target_label: runtime_id
+      - source_labels: [__meta_kubernetes_pod_label_catalyst_io_runtime_type]
+        target_label: runtime_type
+      - source_labels: [__meta_kubernetes_pod_label_catalyst_io_workspace]
+        target_label: workspace
+      - source_labels: [__meta_kubernetes_pod_label_catalyst_io_project]
+        target_label: project
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    metrics_path: '/metrics'
+    scrape_interval: 15s

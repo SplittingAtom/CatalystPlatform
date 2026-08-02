@@ -88,3 +88,17 @@ async def scope_query(request: Request, user: CatalystUser = Depends(require_use
 @router.get("/metrics/stream")
 async def scope_stream(request: Request, user: CatalystUser = Depends(require_user)):
     return _sse_proxy(request, "/metrics/stream")
+
+
+# ── Model Serving (spec fb278c86 D21) ───────────────────────────────────────
+
+@router.get("/metrics/models/{workspace}/{project}/{model}/series")
+async def model_series(workspace: str, project: str, model: str, request: Request,
+                       user: CatalystUser = Depends(require_user)):
+    return await _get(request, f"/metrics/models/{workspace}/{project}/{model}/series")
+
+
+@router.get("/metrics/models/{workspace}/{project}/{model}/stream")
+async def model_stream(workspace: str, project: str, model: str, request: Request,
+                       user: CatalystUser = Depends(require_user)):
+    return _sse_proxy(request, f"/metrics/models/{workspace}/{project}/{model}/stream")
