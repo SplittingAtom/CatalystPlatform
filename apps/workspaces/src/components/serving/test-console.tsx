@@ -165,7 +165,7 @@ export function TestConsole({ owner, repo, slug, version }: {
           {result && (
             <div className="rounded-md border bg-background/60 p-3 space-y-2 text-sm">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span>model_version <span className="text-foreground font-mono">v{result.model_version}</span></span>
+                <span>model_version <span className="text-foreground font-mono">{result.model_version}</span></span>
                 <span>request_id <span className="text-foreground font-mono">{result.request_id}</span></span>
                 <span>latency <span className="text-foreground font-mono">{result.latencyMs} ms</span></span>
               </div>
