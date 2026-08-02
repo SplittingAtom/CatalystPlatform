@@ -50,7 +50,7 @@ type Step = "type" | "container" | "configure";
  * fields and their semantics are unchanged — what moves is WHERE they live,
  * which is what frees the page for the tile grid.
  */
-export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose, onProvisioned }: {
+export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose, onProvisioned, onModelType }: {
   owner: string;
   repo: string;
   prefill?: NewWorkloadPrefill;
@@ -59,6 +59,10 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   onClose: () => void;
   /** A Workload was created (fires as soon as the POST lands, not on ready). */
   onProvisioned: () => void;
+  /** Picking the Model type card hands off to the Deploy Model wizard —
+   * Deployed Models are not runtimes, so this dialog never provisions them.
+   * The caller closes this dialog and opens DeployModelDialog. */
+  onModelType?: () => void;
 }) {
   const toast = useToast();
   const [step, setStep] = useState<Step>(prefill?.type ? "container" : "type");
@@ -228,7 +232,10 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
               )}
 
               {step === "type" && (
-                <TypeStep selected={type} onSelect={(t) => { setType(t); setStep("container"); }} />
+                <TypeStep selected={type} onSelect={(t) => {
+                  if (t === "model") { onModelType?.(); return; }
+                  setType(t); setStep("container");
+                }} />
               )}
 
               {step === "container" && type && (

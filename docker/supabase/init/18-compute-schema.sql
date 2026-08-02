@@ -46,7 +46,7 @@ EXCEPTION WHEN duplicate_object THEN null; END $$;
 -- supported_types; each Runtime (instance) carries an immutable type. Only
 -- 'development' is provisionable in v1; 'application'/'agent' are reserved.
 DO $$ BEGIN
-    CREATE TYPE runtime_type AS ENUM ('development', 'application', 'agent');
+    CREATE TYPE runtime_type AS ENUM ('development', 'application', 'agent', 'model');
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- ============================================================================
@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     access_token_enc TEXT,
     lake_key_id UUID,  -- per-instance user-bound lake credential (WS 69a85b02)
     model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
+    serving_token_id UUID,  -- instance-bound serving token (spec fb278c86 phase 3)
     project_ref VARCHAR(512),  -- '{workspace}/{project}' scope for env-var injection (WS 2e20b90c)
     -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
     annotations JSONB NOT NULL DEFAULT '{}'::jsonb,

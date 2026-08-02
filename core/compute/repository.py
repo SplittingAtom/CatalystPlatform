@@ -52,7 +52,7 @@ _WORKSPACE_COLUMNS = """
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
-    w.model_key_id, w.project_ref,
+    w.model_key_id, w.serving_token_id, w.project_ref,
     w.annotations, w.locked,
     w.owner_id,
     w.created_at, w.updated_at, w.ready_at,
@@ -407,6 +407,17 @@ class ComputeRepository(BaseRepository):
             cursor.execute(
                 "UPDATE compute_workspaces SET model_key_id = %s WHERE id = %s",
                 (str(key_id) if key_id is not None else None, str(workspace_id)),
+            )
+
+    def update_workspace_serving_token(
+        self, workspace_id: UUID, token_id: "str | UUID | None"
+    ) -> None:
+        """Record (or clear) the active instance-bound serving token id
+        (spec fb278c86 phase 3)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET serving_token_id = %s WHERE id = %s",
+                (str(token_id) if token_id is not None else None, str(workspace_id)),
             )
 
     def update_agent_run_state(
@@ -986,6 +997,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         project_ref=row.get("project_ref"),
         lake_key_id=row.get("lake_key_id"),
         model_key_id=row.get("model_key_id"),
+        serving_token_id=row.get("serving_token_id"),
         locked=bool(row["locked"]),
         owner_id=row["owner_id"],
         owner_name=row.get("owner_name"),

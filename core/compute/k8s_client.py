@@ -121,6 +121,11 @@ class WorkspacePodSpec:
     # Headless Agents (v1.4 D12) skip the Ingress entirely — reachable only via
     # the internal ClusterIP Service by the invocation choke point.
     create_ingress: bool = True
+    # When set, the READINESS probe becomes an HTTP GET on this path instead
+    # of the TCP default. Model pods (spec fb278c86) gate on /v2/health/ready
+    # so 'pod Ready' means 'model loaded and serving', which lets the surge
+    # promote trust compute's ready status with no direct health poll.
+    readiness_http_path: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +377,56 @@ class K8sClient:
                             namespace_selector=k8s.V1LabelSelector(
                                 match_labels={"kubernetes.io/metadata.name":
                                               self._settings.system_namespace}),
+                        ),
+                    ],
+                )],
+            ),
+        )
+        try:
+            await self._net().create_namespaced_network_policy(namespace, body)
+        except ApiException as e:
+            if e.status == 409:
+                await self._net().replace_namespaced_network_policy(
+                    "workspace-isolation", namespace, body)
+            else:
+                raise
+
+    async def apply_model_network_policy(
+        self,
+        namespace: str,
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        """Seal a Model Deployment namespace (spec fb278c86 D10): ingress is
+        admitted ONLY from the serving router (which owns all auth) plus
+        Prometheus (metrics scrape). Replaces the standard workspace-isolation
+        policy — same object name so exactly one policy governs the namespace.
+        kubelet probes originate from the node, not a pod, so they are
+        unaffected on kube-router."""
+        if self._settings.dry_run:
+            logger.info("[dry-run] apply_model_network_policy(%s)", namespace)
+            return
+        await self.load()
+        system_ns_peer = k8s.V1LabelSelector(
+            match_labels={"kubernetes.io/metadata.name": self._settings.system_namespace})
+        body = k8s.V1NetworkPolicy(
+            metadata=k8s.V1ObjectMeta(name="workspace-isolation", labels=labels or {}),
+            spec=k8s.V1NetworkPolicySpec(
+                pod_selector=k8s.V1LabelSelector(),
+                policy_types=["Ingress"],
+                ingress=[k8s.V1NetworkPolicyIngressRule(
+                    _from=[
+                        # the serving router (data plane, owns ALL auth)
+                        k8s.V1NetworkPolicyPeer(
+                            namespace_selector=system_ns_peer,
+                            pod_selector=k8s.V1LabelSelector(
+                                match_labels={"app.kubernetes.io/name":
+                                              "catalyst-serving-router"}),
+                        ),
+                        # Prometheus scrapes MLServer metrics (phase 2)
+                        k8s.V1NetworkPolicyPeer(
+                            namespace_selector=system_ns_peer,
+                            pod_selector=k8s.V1LabelSelector(
+                                match_labels={"app.kubernetes.io/name": "prometheus"}),
                         ),
                     ],
                 )],
@@ -689,9 +744,13 @@ class K8sClient:
         *,
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
-        pvc_name: str,
+        pvc_name: "str | None",
     ) -> None:
         """Create the Deployment + ClusterIP + SSH NodePort Service + Ingress.
+
+        ``pvc_name=None`` mounts an ephemeral emptyDir as workspace-data
+        instead of a PVC (model pods — the artifact is pulled at startup, so
+        nothing needs to survive a restart).
 
         Mirrors CribPOC's ``create_workspace`` but without the inline PVC/CM
         steps (those are handled separately by the provisioner so we can
@@ -753,10 +812,17 @@ class K8sClient:
                 # npm install), so they get ~5 min vs the usual ~3.
                 failure_threshold=(100 if spec.app_command else 60),
             ),
-            readiness_probe=k8s.V1Probe(
-                tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),
-                period_seconds=5,
-                failure_threshold=3,
+            readiness_probe=(
+                k8s.V1Probe(
+                    http_get=k8s.V1HTTPGetAction(
+                        path=spec.readiness_http_path, port=spec.runtime_app_port),
+                    period_seconds=5,
+                    failure_threshold=3,
+                ) if spec.readiness_http_path else k8s.V1Probe(
+                    tcp_socket=k8s.V1TCPSocketAction(port=spec.runtime_app_port),
+                    period_seconds=5,
+                    failure_threshold=3,
+                )
             ),
             # App liveness (D10): HTTP GET on the declared health_path restarts
             # a hung app. TCP-only for third-party apps without a health path.
@@ -776,6 +842,9 @@ class K8sClient:
                 persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(
                     claim_name=pvc_name,
                 ),
+            ) if pvc_name else k8s.V1Volume(
+                name="workspace-data",
+                empty_dir=k8s.V1EmptyDirVolumeSource(),
             )
         ]
         for vol_name, vol_spec in spec.extra_volumes:

@@ -65,6 +65,11 @@ class ComputeSettings:
     max_application_runtimes: int
     max_agent_runtimes: int
 
+    # Model pod backstop (spec fb278c86). The real quota
+    # (max_model_deployments, counting deployments) is enforced by the serving
+    # control plane; this per-user pod cap includes surge headroom.
+    max_model_runtimes: int
+
     # Headless Agent Runtime wall-clock budget (spec 0caa3c5e P1). A batch
     # agent is killed at ``CATALYST_AGENT_TIMEOUT`` (defaults to
     # ``agent_default_timeout_seconds``); the request value is clamped to
@@ -117,6 +122,14 @@ class ComputeSettings:
     models_adapter_url: str
     models_internal_token: str
     models_gateway_url: str
+
+    # Model Serving integration (spec fb278c86 phase 3): instance-bound
+    # serving tokens minted via the serving control plane's internal API,
+    # injected as CATALYST_SERVING_URL/CATALYST_SERVING_TOKEN. Empty token =
+    # lifecycle skipped (fail-soft), matching the gateway-key behaviour.
+    serving_url: str
+    serving_internal_token: str
+    serving_gateway_url: str
 
     # Environment Variables — Hierarchical Injection (WS spec 2e20b90c).
     # Wrapping key for AES-256-GCM envelope encryption of env-var secrets,
@@ -232,6 +245,7 @@ def get_compute_settings() -> ComputeSettings:
         max_workspaces_per_user=_env_int("COMPUTE_MAX_WORKSPACES_PER_USER", 0),
         max_application_runtimes=_env_int("COMPUTE_MAX_APPLICATION_RUNTIMES", 5),
         max_agent_runtimes=_env_int("COMPUTE_MAX_AGENT_RUNTIMES", 5),
+        max_model_runtimes=_env_int("COMPUTE_MAX_MODEL_RUNTIMES", 12),
         agent_default_timeout_seconds=_env_int("COMPUTE_AGENT_DEFAULT_TIMEOUT_SECONDS", 900),
         agent_max_timeout_seconds=_env_int("COMPUTE_AGENT_MAX_TIMEOUT_SECONDS", 86_400),
         idle_hibernate_seconds=_env_int("COMPUTE_IDLE_HIBERNATE_SECONDS", 7200),
@@ -256,6 +270,11 @@ def get_compute_settings() -> ComputeSettings:
             "MODELS_ADAPTER_URL", "http://models:8000"
         ),
         models_internal_token=os.environ.get("MODELS_INTERNAL_TOKEN", ""),
+        serving_url=os.environ.get("SERVING_SERVICE_URL", "http://serving:8000"),
+        serving_internal_token=os.environ.get("SERVING_INTERNAL_TOKEN", ""),
+        serving_gateway_url=os.environ.get(
+            "COMPUTE_SERVING_GATEWAY_URL",
+            "http://catalyst-serving.catalyst.svc.cluster.local"),
         models_gateway_url=os.environ.get(
             "COMPUTE_MODELS_GATEWAY_URL",
             "http://catalyst-models.catalyst.svc.cluster.local",

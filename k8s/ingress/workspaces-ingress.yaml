@@ -34,3 +34,59 @@ spec:
           port: 3000
   tls:
     secretName: wildcard-atom-tls
+---
+# apps.foundry.atom.splittingatom.io — the App Launcher: an Okta-style wall of
+# every deployed Application. Served by the SAME portal deployment (session
+# cookie is domain-wide), with "/" rewritten to the /apps route.
+#
+# This host is TWO labels deep under the domain, so wildcard-atom-tls (which
+# covers *.atom only) does NOT cover it — hence its own Certificate. DNS is
+# fine: DNS wildcards span labels, TLS wildcards do not.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: apps-foundry-tls
+  namespace: catalyst
+spec:
+  secretName: apps-foundry-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - apps.foundry.atom.splittingatom.io
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: apps-launcher-root
+  namespace: catalyst
+spec:
+  replacePathRegex:
+    regex: ^/$
+    replacement: /apps
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: foundry-apps-launcher
+  namespace: catalyst
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`apps.foundry.atom.splittingatom.io`) && PathPrefix(`/bff`)
+      middlewares:
+        - name: strip-bff-prefix
+      services:
+        - name: workspaces-bff
+          port: 8000
+    - kind: Rule
+      match: Host(`apps.foundry.atom.splittingatom.io`)
+      middlewares:
+        - name: apps-launcher-root
+      services:
+        - name: workspaces-app
+          port: 3000
+  tls:
+    secretName: apps-foundry-tls

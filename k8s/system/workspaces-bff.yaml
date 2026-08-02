@@ -27,6 +27,18 @@ spec:
           env:
             - name: FORGEJO_URL
               value: http://forgejo-http:3000
+            # Model Serving (spec fb278c86): control-plane proxy target + the
+            # platform test credential for the model test console (D19).
+            - name: SERVING_SERVICE_URL
+              value: http://serving:8000
+            - name: SERVING_ROUTER_URL
+              value: http://catalyst-serving
+            - name: SERVING_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-serving-secrets
+                  key: SERVING_INTERNAL_TOKEN
+                  optional: true
             - name: VALKEY_URL
               value: redis://valkey:6379/0
             - name: SUPABASE_JWT_SECRET

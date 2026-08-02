@@ -1,0 +1,20 @@
+{{- if .Values.serving.enabled }}
+{{- $s := .Values.serving }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $s.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $s.serviceName }}
+    app.kubernetes.io/component: serving
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $s.serviceName }}
+  ports:
+    - port: {{ $s.port }}
+      targetPort: {{ $s.port }}
+      name: http
+{{- end }}

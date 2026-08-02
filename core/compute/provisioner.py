@@ -192,10 +192,19 @@ class ResolvedWorkspaceConfig:
     reaction_id: Optional[str] = None
     correlation_id: Optional[str] = None
     hibernate_on_completion: bool = False
+    # Model-type fields (spec fb278c86): artifact pull coordinates injected as
+    # env for the MLServer entrypoint. The pull token is version-scoped.
+    model_artifact_url: Optional[str] = None
+    model_pull_token: Optional[str] = None
+    model_version_label: Optional[str] = None
 
     @property
     def is_batch_agent(self) -> bool:
         return self.runtime_type == "agent" and self.agent_prompt is not None
+
+    @property
+    def is_model(self) -> bool:
+        return self.runtime_type == "model"
 
 
 # Subdomains reserved for platform hosts / obvious confusables (D7).
@@ -203,6 +212,7 @@ _RESERVED_SUBDOMAINS = frozenset({
     "app", "apps", "www", "api", "admin", "auth", "login", "grafana",
     "prometheus", "models", "git", "catalyst", "foundry", "workspaces",
     "compute", "internal", "system", "static", "assets", "cdn", "mail",
+    "serve",  # Model Serving external host (spec fb278c86 D8)
 })
 
 
@@ -221,15 +231,25 @@ def _validate_subdomain(subdomain: "str | None") -> str:
     return sub
 
 
-def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None") -> dict:
+def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None",
+                        internal_base: "str | None" = None) -> dict:
     """Best-effort fetch + parse of repo-root foundry.yaml (D5). Returns the
     ``app`` mapping ({command, port, health_path}) or {} on any failure — a repo
-    without foundry.yaml simply falls back to the panel / Container default."""
+    without foundry.yaml simply falls back to the panel / Container default.
+
+    Fetches through the IN-CLUSTER Forgejo service: the external git host
+    exposes only the machine surface (/v2, /api/packages, *.git), so the raw
+    web path 404s from inside the cluster and every lookup silently failed.
+    """
     if not clone_url:
         return {}
     import httpx
     import yaml
     base = clone_url[:-4] if clone_url.endswith(".git") else clone_url
+    if internal_base:
+        # Keep only {owner}/{repo} from the clone URL and re-root it in-cluster.
+        path = "/".join(base.rstrip("/").split("/")[-2:])
+        base = f"{internal_base.rstrip('/')}/{path}"
     headers = {"Authorization": f"token {token}"} if token else {}
     for ref in ("main", "master"):
         for name in ("foundry.yaml", "foundry.yml"):
@@ -488,6 +508,66 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.error("model key revoke FAILED for key_id=%s: %s", key_id, e)
 
+    # -- Model Serving instance tokens (spec fb278c86 phase 3, D13) --------
+    # Same lifecycle as the gateway key: mint at spin-up, rotate on resume,
+    # revoke on delete. Fail-soft mint, LOUD revoke. Tokens are workspace-
+    # scoped (the instance's Forgejo org), so an instance with no project
+    # association gets none.
+
+    def _serving_enabled(self) -> bool:
+        return bool(self._settings.serving_url
+                    and self._settings.serving_internal_token)
+
+    async def _mint_serving_token(
+        self, *, owner_id: UUID, slug: str, workspace_id: UUID,
+        workspace_org: "str | None",
+    ) -> tuple[str, "str | None"]:
+        if not (self._serving_enabled() and workspace_org):
+            return "", None
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(
+                    f"{self._settings.serving_url.rstrip('/')}/internal/serving/instance-tokens",
+                    headers={"X-Internal-Token": self._settings.serving_internal_token},
+                    json={
+                        "workspace": workspace_org,
+                        "instance_slug": slug,
+                        "instance_id": str(workspace_id),
+                        "owner_id": str(owner_id),
+                    },
+                )
+            resp.raise_for_status()
+            data = resp.json()
+            return data["token"], data["id"]
+        except Exception as e:
+            logger.warning("serving token mint failed for %s: %s", slug, e)
+            return "", None
+
+    async def _revoke_serving_token(self, token_id: "str | None") -> None:
+        if not token_id or not self._serving_enabled():
+            return
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.delete(
+                    f"{self._settings.serving_url.rstrip('/')}/internal/serving/instance-tokens/{token_id}",
+                    headers={"X-Internal-Token": self._settings.serving_internal_token},
+                )
+            if resp.status_code not in (200, 204, 404):
+                logger.error("serving token revoke for %s returned %s: %s",
+                             token_id, resp.status_code, resp.text[:200])
+        except Exception as e:
+            logger.error("serving token revoke FAILED for %s: %s", token_id, e)
+
+    def _serving_env(self, serving_token: str) -> dict[str, str]:
+        """In-cluster model inference without a deployment key: sample code's
+        In-cluster toggle reads exactly these two (reserved) vars."""
+        if not serving_token:
+            return {}
+        return {
+            "CATALYST_SERVING_URL": self._settings.serving_gateway_url,
+            "CATALYST_SERVING_TOKEN": serving_token,
+        }
+
     def _model_env(self, model_key: str) -> dict[str, str]:
         """The five env vars that give a container zero-setup model access.
         OpenAI + Anthropic SDKs and Claude Code all read these directly."""
@@ -584,6 +664,9 @@ class WorkspaceProvisioner:
         reaction_id: Optional[str] = None,
         correlation_id: Optional[str] = None,
         hibernate_on_completion: Optional[bool] = None,
+        model_artifact_url: Optional[str] = None,
+        model_pull_token: Optional[str] = None,
+        model_version_label: Optional[str] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -633,7 +716,9 @@ class WorkspaceProvisioner:
         eff_serving_port = int(runtime.app_port)
         if req_type == "application":
             eff_subdomain = _validate_subdomain(subdomain)
-            foundry = _fetch_foundry_yaml(project_clone_url, project_git_token)
+            foundry = _fetch_foundry_yaml(
+                project_clone_url, project_git_token,
+                internal_base=self._settings.forgejo_url)
             f_cmd = foundry.get("command")
             f_port = foundry.get("port")
             f_health = foundry.get("health_path") or foundry.get("health")
@@ -657,6 +742,19 @@ class WorkspaceProvisioner:
             eff_config_source = "container"
             eff_app_port = int(app_port or runtime.app_port)
             eff_serving_port = eff_app_port
+        elif req_type == "model":
+            # Model Deployments (spec fb278c86) are HEADLESS MLServer pods:
+            # no Ingress (the serving router reaches the ClusterIP Service),
+            # V2 health endpoint gates readiness, artifact pull coordinates
+            # are mandatory (the entrypoint has nothing to serve without them).
+            if not (model_artifact_url and model_pull_token):
+                raise ValueError(
+                    "Model Runtimes require model_artifact_url and "
+                    "model_pull_token (provisioned via the serving service).")
+            eff_config_source = "container"
+            eff_app_port = int(app_port or runtime.app_port)
+            eff_serving_port = eff_app_port
+            eff_app_health = "/v2/health/ready"
 
         # Headless batch-agent knobs (spec 0caa3c5e P1). Clamp the wall-clock
         # budget to the configured ceiling; default from settings.
@@ -757,7 +855,9 @@ class WorkspaceProvisioner:
             access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
             config_source=eff_config_source,
             protocol_port=(eff_serving_port if (req_type == "agent" and not is_batch_agent) else None),
-            always_on=bool(always_on) if always_on is not None else False,
+            # Model Deployments are always-on by default (D14); everything
+            # else defaults off.
+            always_on=bool(always_on) if always_on is not None else (req_type == "model"),
             idle_timeout_minutes=int(idle_timeout_minutes) if idle_timeout_minutes else 30,
             token_quota_monthly=token_quota_monthly,
             agent_prompt=agent_prompt if is_batch_agent else None,
@@ -765,6 +865,9 @@ class WorkspaceProvisioner:
             reaction_id=reaction_id,
             correlation_id=correlation_id,
             hibernate_on_completion=bool(hibernate_on_completion) if hibernate_on_completion is not None else False,
+            model_artifact_url=model_artifact_url if req_type == "model" else None,
+            model_pull_token=model_pull_token if req_type == "model" else None,
+            model_version_label=model_version_label if req_type == "model" else None,
         )
 
     def _build_pod_spec(
@@ -775,6 +878,7 @@ class WorkspaceProvisioner:
         token: str,
         lake_key: str = "",
         model_key: str = "",
+        serving_token: str = "",
         env_from_configmaps: "list[str] | None" = None,
         env_from_secrets: "list[str] | None" = None,
     ) -> WorkspacePodSpec:
@@ -790,6 +894,7 @@ class WorkspaceProvisioner:
         env_vars["CATALYST_EDITOR_PORT"] = str(cfg.runtime_app_port)
         env_vars.update(self._lake_env(lake_key))
         env_vars.update(self._model_env(model_key))
+        env_vars.update(self._serving_env(serving_token))
         env_vars.update(self._agent_env())
         # Headless batch Agent Runtime spawn contract (spec 0caa3c5e P1): the
         # prompt (mounted as a file), the wall-clock budget, and the Reaction
@@ -797,6 +902,13 @@ class WorkspaceProvisioner:
         # development/tui/web runtimes.
         if cfg.is_batch_agent:
             env_vars.update(self._agent_spawn_env(cfg))
+        # Model Deployment pull contract (spec fb278c86): the MLServer
+        # entrypoint fetches the pinned artifact from the serving service at
+        # startup with a version-scoped token — no S3 credentials in the pod.
+        if cfg.is_model:
+            env_vars["SERVING_ARTIFACT_URL"] = cfg.model_artifact_url or ""
+            env_vars["SERVING_PULL_TOKEN"] = cfg.model_pull_token or ""
+            env_vars["SERVING_MODEL_VERSION"] = cfg.model_version_label or ""
         # Only inject the token for runtimes that support URL-based auth.
         # code-server has no `?token=` equivalent — its entrypoint falls
         # through to `--auth=none` when the env is absent. For
@@ -838,7 +950,9 @@ class WorkspaceProvisioner:
         # (Codespaces model — working copy on the PV). Auth via a
         # short-lived token embedded in the clone URL; the init container
         # runs before the runtime so notebooks open on the cloned repo.
-        if cfg.project_clone_url:
+        if cfg.project_clone_url and not cfg.is_model:
+            # Model pods carry the project association for attribution only —
+            # they serve a pulled artifact and never need the working copy.
             url = cfg.project_clone_url
             if cfg.project_git_token and url.startswith("https://"):
                 url = url.replace(
@@ -903,8 +1017,15 @@ class WorkspaceProvisioner:
         # Agents (D12) are HEADLESS — no Ingress at all, reachable only by the
         # invocation choke point via the internal ClusterIP Service.
         is_agent = cfg.runtime_type == "agent"
+        is_model = cfg.is_model
         is_app = cfg.runtime_type == "application" and bool(cfg.subdomain)
-        if is_app:
+        if is_model:
+            # Model Deployments (spec fb278c86) are headless like agents: no
+            # Ingress; only the serving router reaches the ClusterIP Service.
+            ingress_host = None
+            app_tls_secret = None
+            app_middleware = None
+        elif is_app:
             ingress_host = f"{cfg.subdomain}.{self._settings.apps_base_domain}"
             app_tls_secret: Optional[str] = self._settings.apps_tls_secret_name
             app_middleware: Optional[str] = self._app_middleware(cfg.access_tier)
@@ -999,7 +1120,13 @@ class WorkspaceProvisioner:
                     default_memory=f"{self._settings.default_memory_mb}Mi",
                     labels=labels,
                 )
-                await self._k8s.apply_network_policy(namespace, labels=labels)
+                if is_model:
+                    # MLServer pods are SEALED: ingress only from the serving
+                    # router (+ kubelet probes). Without this, in-cluster
+                    # callers could bypass the router's auth (fb278c86 D10).
+                    await self._k8s.apply_model_network_policy(namespace, labels=labels)
+                else:
+                    await self._k8s.apply_network_policy(namespace, labels=labels)
             except Exception as e:
                 logger.warning("namespace guardrails for %s: %s", slug, e)
 
@@ -1045,7 +1172,9 @@ class WorkspaceProvisioner:
             # (nothing is exposed) and NO PVC (an ephemeral emptyDir holds the
             # working copy) so a spawned agent never leaves a Longhorn volume
             # behind. Everything else (namespace, guardrails, keys) is shared.
-            if not cfg.is_batch_agent:
+            # Model pods are also disposable-storage: the artifact is pulled
+            # at startup, so no PVC (and nothing exposed needs a token).
+            if not cfg.is_batch_agent and not is_model:
                 await self._k8s.apply_secret(
                     namespace=namespace,
                     name=names.workspace_token_secret_name(slug),
@@ -1075,7 +1204,9 @@ class WorkspaceProvisioner:
             # Per-instance user-bound lake credential (decision 8): injected
             # as env so notebook queries run AS the owner and Shield applies
             # per-user policies. Revoked on delete, rotated on resume.
-            lake_key, lake_key_id = self._mint_lake_credential(owner_id, slug)
+            # Model pods serve a frozen artifact — no lake or gateway access.
+            lake_key, lake_key_id = ("", None) if is_model else \
+                self._mint_lake_credential(owner_id, slug)
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
@@ -1084,10 +1215,11 @@ class WorkspaceProvisioner:
             # zero-setup inside the container.
             # Headless agents get an AGENT-TIER key (tighter TPM/RPM — Model
             # Gateway Decision 9) so a runaway unattended loop is contained.
-            model_key, model_key_id = await self._mint_model_key(
-                owner_id=owner_id, owner_name="", slug=slug,
-                workspace_id=workspace.id,
-                key_type=("agent" if cfg.is_batch_agent else "instance"))
+            model_key, model_key_id = ("", None) if is_model else \
+                await self._mint_model_key(
+                    owner_id=owner_id, owner_name="", slug=slug,
+                    workspace_id=workspace.id,
+                    key_type=("agent" if cfg.is_batch_agent else "instance"))
             if model_key_id is not None:
                 self._repo.update_workspace_model_key(workspace.id, model_key_id)
 
@@ -1098,8 +1230,20 @@ class WorkspaceProvisioner:
             ws_scope, project_ref = _project_scope(cfg.project_clone_url)
             if project_ref:
                 self._repo.update_workspace_project_ref(workspace.id, project_ref)
+
+            # Instance-bound serving token (spec fb278c86 phase 3). Model
+            # pods never get one — a served model calling models would be
+            # recursion, and its env is the artifact pull contract.
+            serving_token, serving_token_id = ("", None) if is_model else \
+                await self._mint_serving_token(
+                    owner_id=owner_id, slug=slug, workspace_id=workspace.id,
+                    workspace_org=ws_scope)
+            if serving_token_id is not None:
+                self._repo.update_workspace_serving_token(workspace.id, serving_token_id)
+
             pod_spec = self._build_pod_spec(
-                cfg, slug=slug, token=token, lake_key=lake_key, model_key=model_key)
+                cfg, slug=slug, token=token, lake_key=lake_key,
+                model_key=model_key, serving_token=serving_token)
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
@@ -1110,7 +1254,8 @@ class WorkspaceProvisioner:
                 ingress_host=(ingress_host if is_app else None),
                 tls_secret_name=app_tls_secret,
                 ingress_middlewares=app_middleware,
-                create_ingress=(not is_agent))
+                create_ingress=(not is_agent and not is_model),
+                readiness_http_path=("/v2/health/ready" if is_model else None))
 
             if cfg.is_batch_agent:
                 # Run-to-completion: mount the prompt as a file, then create a
@@ -1151,7 +1296,8 @@ class WorkspaceProvisioner:
                     namespace=namespace,
                     spec=pod_spec,
                     labels=labels,
-                    pvc_name=names.workspace_app_name(slug),
+                    # Model pods have no PVC — workspace-data becomes emptyDir.
+                    pvc_name=(None if is_model else names.workspace_app_name(slug)),
                 )
                 # Update DB with resolved ingress host (may differ if defaults changed).
                 self._repo.update_workspace_status(
@@ -1363,8 +1509,19 @@ class WorkspaceProvisioner:
             # edit made while hibernated takes effect now (WS 2e20b90c).
             project_ref = self._repo.get_workspace_project_ref(workspace_id)
             ws_scope = project_ref.split("/")[0] if project_ref else None
+
+            # Rotate the serving token on resume (spec fb278c86 phase 3).
+            await self._revoke_serving_token(
+                str(getattr(workspace, "serving_token_id", None) or "") or None)
+            serving_token, serving_token_id = ("", None) if _wtype == "model" else \
+                await self._mint_serving_token(
+                    owner_id=workspace.owner_id, slug=workspace.slug,
+                    workspace_id=workspace.id, workspace_org=ws_scope)
+            self._repo.update_workspace_serving_token(workspace.id, serving_token_id)
+
             pod_spec = self._build_pod_spec(
-                cfg, slug=workspace.slug, token=token, lake_key=lake_key, model_key=model_key)
+                cfg, slug=workspace.slug, token=token, lake_key=lake_key,
+                model_key=model_key, serving_token=serving_token)
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
@@ -1541,6 +1698,9 @@ class WorkspaceProvisioner:
         self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
         # Revoke the Model Gateway key (WS 29c90b93).
         await self._revoke_model_key(getattr(workspace, "model_key_id", None))
+        # Revoke the instance-bound serving token (spec fb278c86 phase 3).
+        await self._revoke_serving_token(
+            str(getattr(workspace, "serving_token_id", None) or "") or None)
         # Drop every user's star for this Workload (spec e9523fa8 D15). Done
         # here rather than in an event consumer because this is the single
         # choke point EVERY delete path goes through — the route, the

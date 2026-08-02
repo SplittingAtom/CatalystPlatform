@@ -1,4 +1,4 @@
-import { bff } from "./session";
+import { ApiError, BFF_BASE, bff, getSessionToken, SessionError } from "./session";
 
 export interface Capacity {
   nodes: { ready: number; total: number };
@@ -38,9 +38,11 @@ export const createProject = (org: string, name: string) =>
 
 export interface TreeEntry { path: string; type: string; }
 
-// Foundry Runtime types (spec 1f94d8b3). Only "development" is provisionable
-// in v1; application (v1.3) and agent (v1.4) are reserved.
-export type RuntimeType = "development" | "application" | "agent";
+// Foundry Runtime types (spec 1f94d8b3). "development" (v1), "application"
+// (v1.3), "agent" (v1.4). "model" is Model Serving: it is a TYPE TAB, not a
+// provisionable runtime — Deployed Models live in the serving registry and
+// never appear in `/runtimes` responses.
+export type RuntimeType = "development" | "application" | "agent" | "model";
 
 export interface Container {
   id: string; slug: string; name: string; image: string;
@@ -101,8 +103,10 @@ export const getContainers = () => bff<Container[]>("/containers");
  */
 export interface WorkloadQuota {
   unlimited: boolean;
-  limits: Record<RuntimeType, number>;
-  running: Record<RuntimeType, number>;
+  /** Partial: quota covers provisionable runtime types only — no "model" key
+   * (Deployed Models are quota'd by the serving API, 429 on POST deployment). */
+  limits: Partial<Record<RuntimeType, number>>;
+  running: Partial<Record<RuntimeType, number>>;
   /** Platform pause policy — same question as quota: what may I do, at what cost. */
   pause: { enabled: boolean; max_minutes: number };
 }
@@ -620,3 +624,233 @@ export const getModelsObserveLogs = (filters: {
   for (const [k, v] of Object.entries(filters)) if (v) qs.set(k, String(v));
   return bff<ModelsLogs>(`/models/observe/logs${qs.toString() ? `?${qs}` : ""}`);
 };
+
+// ── Model Serving: Deployed Models registry + deployment + keys ─────────────
+// (distinct product from the Model Gateway above — "Models" in the top nav is
+// the LLM catalog; this section is trained-model REST endpoints.)
+
+/**
+ * Multipart upload through the BFF. `bff()` forces a JSON Content-Type, which
+ * breaks FormData (the browser must set the multipart boundary itself), so
+ * artifact uploads go through this sibling instead. Same auth, same error
+ * envelope: 400 detail is a human-readable validation rejection (can be
+ * multi-line), 502 means the validation sandbox itself failed (retryable).
+ */
+export async function bffUpload<T>(path: string, form: FormData): Promise<T> {
+  const token = getSessionToken();
+  if (!token) throw new SessionError("no catalyst session");
+  const resp = await fetch(`${BFF_BASE}${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  if (resp.status === 401) throw new SessionError("session expired");
+  if (!resp.ok) {
+    let detail = `upload failed (${resp.status})`;
+    try {
+      detail = (await resp.json()).detail || detail;
+    } catch {
+      /* keep default */
+    }
+    throw new ApiError(detail, resp.status);
+  }
+  return resp.json();
+}
+
+export type ServingFlavor = "xgboost" | "sklearn" | "lightgbm" | "pyfunc";
+export type ServingValidationStatus = "pending" | "validating" | "valid" | "rejected";
+export type DeploymentStatus =
+  | "deploying" | "healthy" | "failed" | "promoting" | "idle" | "stopped";
+export type ServingAuthMode = "api_key" | "public";
+export type ResourceProfile = "small" | "medium" | "large";
+
+export interface SignatureField { name?: string; type: string; }
+export interface ModelSignature { inputs: SignatureField[]; outputs: SignatureField[]; }
+
+export interface ServingVersion {
+  id: string;
+  version: number;
+  flavor: ServingFlavor;
+  artifact_size: number;
+  signature: ModelSignature;
+  source: string;
+  validation_status: ServingValidationStatus;
+  validation_message?: string | null;
+  created_at: string;
+}
+
+export interface Deployment {
+  id: string;
+  model_id: string;
+  active_version_id: string | null;
+  runtime_id: string | null;
+  runtime_url: string | null;
+  status: DeploymentStatus;
+  status_message?: string | null;
+  auth_mode: ServingAuthMode;
+  public_confirmed_by?: string | null;
+  public_confirmed_at?: string | null;
+  resource_profile: ResourceProfile;
+  logging_enabled: boolean;
+  sampling_pct: number;
+  created_at: string;
+  updated_at: string;
+  /** Version NUMBER of the active version (not its id). */
+  active_version?: number;
+}
+
+export interface ServedModel {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  created_at: string;
+  deployment?: Deployment | null;
+}
+export interface ServedModelDetail extends ServedModel {
+  deployment: Deployment | null;
+  versions: ServingVersion[];
+}
+
+export interface ServingKey {
+  id: string;
+  name: string;
+  prefix: string;
+  rps_limit?: number | null;
+  created_at: string;
+  last_used_at?: string | null;
+  revoked_at?: string | null;
+}
+/** POST /keys and /rotate return the raw key EXACTLY once — never again. */
+export interface MintedServingKey extends ServingKey {
+  key: string;
+  rotated_from?: string;
+}
+
+export interface DeployHistoryEntry {
+  action: string;
+  version?: number | null;
+  status: "started" | "succeeded" | "failed" | "aborted";
+  message?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+  actor?: string | null;
+}
+
+const SV = (ws: string, proj: string) =>
+  `/serving/workspaces/${encodeURIComponent(ws)}/projects/${encodeURIComponent(proj)}`;
+const SVM = (ws: string, proj: string, slug: string) =>
+  `${SV(ws, proj)}/models/${encodeURIComponent(slug)}`;
+
+export const getServedModels = (ws: string, proj: string) =>
+  bff<{ models: ServedModel[] }>(`${SV(ws, proj)}/models`);
+export const createServedModel = (
+  ws: string, proj: string,
+  body: { name: string; slug: string; description?: string },
+) => bff<ServedModel>(`${SV(ws, proj)}/models`, { method: "POST", body: JSON.stringify(body) });
+export const getServedModel = (ws: string, proj: string, slug: string) =>
+  bff<ServedModelDetail>(SVM(ws, proj, slug));
+export const deleteServedModel = (ws: string, proj: string, slug: string) =>
+  bff<void>(SVM(ws, proj, slug), { method: "DELETE" });
+
+/** Multipart artifact upload; success can take 10-40s (sandbox load-check). */
+export const uploadServingVersion = (
+  ws: string, proj: string, slug: string,
+  args: { file: File; signature?: string; source?: string; sourceDetail?: string },
+) => {
+  const form = new FormData();
+  form.append("file", args.file);
+  if (args.signature) form.append("signature", args.signature);
+  if (args.source) form.append("source", args.source);
+  if (args.sourceDetail) form.append("source_detail", args.sourceDetail);
+  return bffUpload<ServingVersion>(`${SVM(ws, proj, slug)}/versions`, form);
+};
+export const createVersionFromRuntime = (
+  ws: string, proj: string, slug: string,
+  body: { runtime_id: string; path: string; signature?: string },
+) => bff<ServingVersion>(`${SVM(ws, proj, slug)}/versions/from-runtime`,
+  { method: "POST", body: JSON.stringify(body) });
+export const createVersionFromForge = (
+  ws: string, proj: string, slug: string,
+  body: {
+    kind: "repo" | "package"; path?: string; ref?: string;
+    package?: string; package_version?: string; package_file?: string; signature?: string;
+  },
+) => bff<ServingVersion>(`${SVM(ws, proj, slug)}/versions/from-forge`,
+  { method: "POST", body: JSON.stringify(body) });
+
+export const createDeployment = (
+  ws: string, proj: string, slug: string,
+  body: { version?: number; auth_mode: ServingAuthMode; resource_profile: ResourceProfile },
+) => bff<Deployment>(`${SVM(ws, proj, slug)}/deployment`,
+  { method: "POST", body: JSON.stringify(body) });
+export const getDeployment = (ws: string, proj: string, slug: string) =>
+  bff<Deployment>(`${SVM(ws, proj, slug)}/deployment`);
+export const promoteDeployment = (ws: string, proj: string, slug: string, version: number) =>
+  bff<Deployment>(`${SVM(ws, proj, slug)}/deployment/promote`,
+    { method: "POST", body: JSON.stringify({ version }) });
+/** Omit `version` to roll back to the previous one. */
+export const rollbackDeployment = (ws: string, proj: string, slug: string, version?: number) =>
+  bff<Deployment>(`${SVM(ws, proj, slug)}/deployment/rollback`,
+    { method: "POST", body: JSON.stringify(version != null ? { version } : {}) });
+export const deleteDeployment = (ws: string, proj: string, slug: string) =>
+  bff<void>(`${SVM(ws, proj, slug)}/deployment`, { method: "DELETE" });
+export const getDeploymentHistory = (ws: string, proj: string, slug: string) =>
+  bff<{ history: DeployHistoryEntry[] }>(`${SVM(ws, proj, slug)}/deployment/history`);
+
+export const getServingKeys = (ws: string, proj: string, slug: string) =>
+  bff<{ keys: ServingKey[] }>(`${SVM(ws, proj, slug)}/deployment/keys`);
+export const createServingKey = (
+  ws: string, proj: string, slug: string, body: { name: string; rps_limit?: number },
+) => bff<MintedServingKey>(`${SVM(ws, proj, slug)}/deployment/keys`,
+  { method: "POST", body: JSON.stringify(body) });
+export const rotateServingKey = (ws: string, proj: string, slug: string, keyId: string) =>
+  bff<MintedServingKey>(`${SVM(ws, proj, slug)}/deployment/keys/${encodeURIComponent(keyId)}/rotate`,
+    { method: "POST", body: "{}" });
+export const revokeServingKey = (ws: string, proj: string, slug: string, keyId: string) =>
+  bff<void>(`${SVM(ws, proj, slug)}/deployment/keys/${encodeURIComponent(keyId)}`,
+    { method: "DELETE" });
+/** 403 = platform gate off; 400 = needs confirm_public. Workspace-admin only. */
+export const setServingAuthMode = (
+  ws: string, proj: string, slug: string,
+  body: { auth_mode: ServingAuthMode; confirm_public?: boolean },
+) => bff<Deployment>(`${SVM(ws, proj, slug)}/deployment/auth-mode`,
+  { method: "POST", body: JSON.stringify(body) });
+
+/** Keyless test console — works in both auth modes. Body is a raw JSON array. */
+export interface ServingInferResult {
+  predictions: unknown[];
+  model_version: number;
+  request_id: string;
+}
+export const servingTestInfer = (
+  ws: string, proj: string, model: string, records: unknown[], proba: boolean,
+) => bff<ServingInferResult>(
+  `/serving-test/${encodeURIComponent(ws)}/${encodeURIComponent(proj)}/${encodeURIComponent(model)}/infer?proba=${proba}`,
+  { method: "POST", body: JSON.stringify(records) });
+
+/** Browse a running dev Runtime's PV (403 = not yours, 409 = not running). */
+export interface PvEntry { name: string; type: "dir" | "file"; size?: number | null; }
+export const getPvFiles = (runtimeId: string, path = "") =>
+  bff<{ path: string; entries: PvEntry[] }>(
+    `/runtimes/${encodeURIComponent(runtimeId)}/pv-files${path ? `?path=${encodeURIComponent(path)}` : ""}`);
+
+// ── App launcher (apps.foundry.<domain>) ────────────────────────────────────
+
+export interface LauncherApp {
+  id: string;
+  name: string;
+  project: string;
+  subdomain: string;
+  url: string | null;
+  status: string | null;
+  status_message: string;
+  access_tier: string | null;
+  owner: string;
+  mine: boolean;
+  /** Favicon inlined by the BFF as a data URI, or null for a monogram tile. */
+  icon: string | null;
+}
+
+export const listApps = () =>
+  bff<{ apps: LauncherApp[]; base_domain: string }>("/apps");

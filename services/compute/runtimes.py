@@ -284,6 +284,7 @@ async def runtime_quota(user: CurrentUser = Depends(get_current_user),
         "development": settings.max_running_per_user,
         "application": settings.max_application_runtimes,
         "agent": settings.max_agent_runtimes,
+        "model": settings.max_model_runtimes,
     }
     running = {
         rtype: await run_in_threadpool(

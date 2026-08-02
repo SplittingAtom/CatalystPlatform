@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from uuid import UUID
 
@@ -198,9 +199,14 @@ async def _range_series(promql: str, window_s: int, step_s: int) -> list[list[fl
     out: list[list[float]] = []
     for t, v in result[0].get("values", []):
         try:
-            out.append([float(t), float(v)])
+            value = float(v)
         except (TypeError, ValueError):
             continue
+        # histogram_quantile emits "NaN" before enough samples exist;
+        # float("NaN") parses fine and then poisons the JSON encoding.
+        if value != value or value in (float("inf"), float("-inf")):
+            continue
+        out.append([float(t), value])
     return out
 
 
@@ -541,4 +547,92 @@ async def scope_metric_stream(request: Request, query: str, workspace: str | Non
     async def tick():
         return await (cluster_capacity() if query == "cluster_capacity"
                       else workspace_rollup(namespaces))
+    return await _sse(request, tick)
+
+
+# ── Routes: Model Serving (spec fb278c86 D21) ───────────────────────────────
+
+# The D18 named-query vocabulary gains EXACTLY three model queries (D21):
+# request rate, p95 latency, error rate — sourced from the serving router's
+# counters, which carry workspace/project/model labels. Per-key and status
+# breakdowns are NOT here by design: the inference log answers those via SQL
+# (no per-key cardinality in Prometheus — Runtimes D19 split).
+MODEL_QUERIES: dict[str, str] = {
+    "model_request_rate": (
+        'sum(rate(serving_router_requests_total{{'
+        'workspace="{ws}",project="{proj}",model="{model}"}}[5m]))'),
+    "model_error_rate": (
+        'sum(rate(serving_router_requests_total{{'
+        'workspace="{ws}",project="{proj}",model="{model}",status!~"2.."}}[5m]))'),
+    "model_latency": (
+        'histogram_quantile(0.95, sum by (le) '
+        '(rate(serving_router_latency_seconds_bucket{{'
+        'workspace="{ws}",project="{proj}",model="{model}"}}[5m])))'),
+}
+MODEL_UNITS = {"model_request_rate": "req/s", "model_error_rate": "req/s",
+               "model_latency": "s"}
+
+ALL_KNOWN |= set(MODEL_QUERIES)
+
+_LABEL_SAFE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
+
+
+def _model_scope_or_403(workspace: str, project: str, user: CurrentUser) -> None:
+    """Project membership for model metrics: the caller must have at least one
+    visible Runtime in this workspace/project (the Model Deployment itself
+    counts). Same derivation as the workspace rollup; non-members get 403,
+    and the browser never reaches Prometheus."""
+    for part in (workspace, project):
+        if not _LABEL_SAFE.match(part or ""):
+            raise HTTPException(status_code=400, detail="invalid scope")
+    repo = get_repository()
+    rows = repo.list_workspaces_for_user(
+        user.id, is_super_admin=getattr(user, "is_super_admin", False),
+        include_terminated=False)
+    ref = f"{workspace}/{project}"
+    if not any((getattr(w, "project_ref", "") or "") == ref for w in rows):
+        raise HTTPException(status_code=403,
+                            detail="no visible runtimes in this project")
+
+
+def _model_promql(workspace: str, project: str, model: str, name: str) -> str:
+    if not _LABEL_SAFE.match(model or ""):
+        raise HTTPException(status_code=400, detail="invalid model name")
+    return MODEL_QUERIES[name].format(ws=workspace, proj=project, model=model)
+
+
+@router.get("/metrics/models/{workspace}/{project}/{model}/series")
+async def model_metric_series(workspace: str, project: str, model: str,
+                              query: str, window: str = "1h",
+                              user: CurrentUser = Depends(get_current_user),
+                              _: None = Depends(require_workspaces_enabled)):
+    _validate_query_name(query, set(MODEL_QUERIES))
+    window_s, step_s = _validate_window(window)
+    await run_in_threadpool(_model_scope_or_403, workspace, project, user)
+    series = await _range_series(
+        _model_promql(workspace, project, model, query), window_s, step_s)
+    return {"query": query, "unit": MODEL_UNITS[query], "series": series}
+
+
+@router.get("/metrics/models/{workspace}/{project}/{model}/stream")
+async def model_metric_stream(request: Request, workspace: str, project: str,
+                              model: str, query: str,
+                              user: CurrentUser = Depends(get_current_user),
+                              _: None = Depends(require_workspaces_enabled)):
+    """SSE frames for the model page sparklines (D21) — comma-separated names
+    from the three-entry vocabulary."""
+    names = [part.strip() for part in query.split(",") if part.strip()]
+    if not names:
+        raise HTTPException(status_code=400, detail="query is required")
+    for name in names:
+        _validate_query_name(name, set(MODEL_QUERIES))
+    await run_in_threadpool(_model_scope_or_403, workspace, project, user)
+
+    async def tick():
+        values = await asyncio.gather(
+            *(_scalar(_model_promql(workspace, project, model, name))
+              for name in names))
+        return {"t": time.time(),
+                "series": {name: {"value": value, "unit": MODEL_UNITS[name]}
+                           for name, value in zip(names, values)}}
     return await _sse(request, tick)

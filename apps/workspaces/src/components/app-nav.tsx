@@ -1,11 +1,11 @@
 "use client";
 
-import { BookOpen, Boxes, Database, FolderGit2, Zap } from "lucide-react";
+import { BookOpen, Boxes, Database, FolderGit2, LayoutGrid, Zap } from "lucide-react";
 import { AppShell, ThemeToggle } from "@catalyst/ui";
 import { CatalystLogo } from "@/components/catalyst-logo";
 import { UserMenu } from "@/components/user-menu";
 
-export type NavKey = "workspaces" | "runtimes" | "containers" | "packages" | "models" | "storage" | "event-hub" | "docs";
+export type NavKey = "workspaces" | "apps" | "runtimes" | "containers" | "packages" | "models" | "storage" | "event-hub" | "docs";
 
 // Runtimes / Containers / Packages / Models / Storage are platform-wide admin
 // surfaces, not per-workspace — they live under Foundry Settings (the user-menu
@@ -13,6 +13,7 @@ export type NavKey = "workspaces" | "runtimes" | "containers" | "packages" | "mo
 // day-to-day surfaces.
 const NAV_ITEMS: Array<{ key: NavKey; label: string; href: string; icon: typeof Boxes }> = [
   { key: "workspaces", label: "Workspaces", href: "/", icon: FolderGit2 },
+  { key: "apps", label: "Apps", href: "/apps", icon: LayoutGrid },
   { key: "event-hub", label: "Event Hub", href: "/event-hub", icon: Zap },
   { key: "docs", label: "Docs", href: "/docs", icon: BookOpen },
 ];

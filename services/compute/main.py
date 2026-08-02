@@ -68,6 +68,11 @@ app.include_router(compute_ws.router)
 app.include_router(runtimes_router)
 app.include_router(instances_alias_router)
 
+# PV artifact source for Model Serving (spec fb278c86 D7): owner-only,
+# argv-only browse + fetch on a running Runtime's volume.
+from services.compute.pv_files import router as pv_files_router  # noqa: E402
+app.include_router(pv_files_router)
+
 # Named-query metrics proxy (GBAC-scoped Prometheus; the only browser↔Prom path).
 app.include_router(metrics_proxy_router)
 

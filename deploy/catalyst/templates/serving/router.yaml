@@ -1,0 +1,147 @@
+{{- if and .Values.serving.enabled .Values.serving.router.enabled }}
+{{- $r := .Values.serving.router }}
+{{- $host := printf "%s.%s" $r.hostPrefix .Values.global.domain }}
+# catalyst-serving-router — the Model Serving data plane (spec fb278c86 D10).
+# The pod label app.kubernetes.io/name=catalyst-serving-router is LOAD-BEARING:
+# every model pod's NetworkPolicy admits ingress from exactly this label (plus
+# prometheus). Rename here and every deployed model goes dark.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalyst-serving-router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-serving-router
+    app.kubernetes.io/component: serving-router
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  replicas: {{ $r.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: catalyst-serving-router
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: catalyst-serving-router
+        app.kubernetes.io/component: serving-router
+        app.kubernetes.io/part-of: catalyst
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: router
+          image: {{ .Values.serving.image.repository }}:{{ .Values.serving.image.tag }}
+          imagePullPolicy: Always
+          command:
+            - python3
+            - -m
+            - uvicorn
+            - services.serving.router.main:app
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ $r.port | quote }}
+          ports:
+            - containerPort: {{ $r.port }}
+              name: http
+          env:
+            - name: SERVING_SERVICE_URL
+              value: http://{{ .Values.serving.serviceName }}:{{ .Values.serving.port }}
+            - name: SERVING_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-serving-secrets
+                  key: SERVING_INTERNAL_TOKEN
+            - name: VALKEY_HOST
+              value: valkey
+            - name: VALKEY_PORT
+              value: "6379"
+            - name: EVENT_HUB_VALKEY_DB
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $r.port }}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $r.port }}
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $r.serviceName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-serving-router
+    app.kubernetes.io/component: serving-router
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    app.kubernetes.io/name: catalyst-serving-router
+  ports:
+    # Port 80 so in-cluster callers use http://catalyst-serving/... (D8).
+    - port: 80
+      targetPort: {{ $r.port }}
+      name: http
+---
+# serve.foundry.<domain> is a TWO-label host — NOT covered by wildcard-atom-tls
+# (issue 57922e2a). Dedicated cert via the proven DNS-01 ClusterIssuer.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: serving-router-tls
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/component: serving-router
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  secretName: serving-router-tls
+  issuerRef:
+    name: {{ .Values.apps.wildcardCert.issuer | default "letsencrypt-prod" }}
+    kind: ClusterIssuer
+  dnsNames:
+    - {{ $host | quote }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: catalyst-serving-router
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-serving-router
+    app.kubernetes.io/part-of: catalyst
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $r.serviceName }}
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: serving-router-tls
+{{- end }}

@@ -116,6 +116,24 @@ async def commit(runtime_id: str, request: Request,
     return resp.json()
 
 
+@router.get("/{runtime_id}/pv-files")
+async def pv_files(runtime_id: str, request: Request, path: str = "",
+                   user: CatalystUser = Depends(require_user)):
+    """Deploy-Model wizard PV picker (spec fb278c86 D7) — proxy compute,
+    which enforces owner-only/running-only/argv-only."""
+    from urllib.parse import quote
+    resp = await _compute(request, "GET",
+                          f"/runtimes/{runtime_id}/pv-files?path={quote(path)}")
+    if resp.status_code != 200:
+        detail = "volume browse failed"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
 @router.get("/{runtime_id}/git")
 async def git_status(runtime_id: str, request: Request, files: bool = False,
                      user: CatalystUser = Depends(require_user)):

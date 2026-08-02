@@ -87,9 +87,16 @@ runs must declare that type in its `supported_types`:
   Ingress** and are reachable only through the invocation choke point (below).
   Idle agents hibernate and **wake on invoke** unless `always_on`. Cap:
   `max_agent_runtimes`.
+- **model** — one MLServer pod per Model Deployment, serving a pinned model
+  version (spec `fb278c86`). Also headless: no Ingress, no PVC (the artifact
+  is pulled at startup), readiness gated on the engine's `/v2/health/ready`,
+  and NetworkPolicy admits **only the serving router**. Always-on. Cap:
+  `max_model_deployments` per workspace, counted over deployments so a surge
+  promote never trips it. See [model-serving.md](model-serving.md).
 
-`application` and `agent` Runtimes require a project (repo). All three types
-emit canonical `compute.runtime.*` events (plus deprecated `workspace.*`).
+`application`, `agent` and `model` Runtimes require a project (repo). All
+types emit canonical `compute.runtime.*` events (plus deprecated
+`workspace.*`).
 
 ### Agents & the invocation choke point
 
@@ -107,6 +114,49 @@ Catalyst API proxies to compute). NetworkPolicy allows the `catalyst` namespace
 as an ingress peer so the choke point can reach the agent. Observability:
 `agent_invocations` / `agent_run_duration` / `agent_queue_depth` metrics and
 the **Agents Ops** Grafana dashboard.
+
+## Model Serving (spec fb278c86)
+
+Deployed models are a fourth Runtime type fronted by their own data plane:
+
+```
+serve.foundry.<domain>  ─►  catalyst-serving-router (stateless, N replicas)
+                              │  owns ALL auth, JSON⇄V2 translation, per-key
+                              │  rate limits, request ids, inference logging
+                              ▼
+                            catalyst-mlserver pod (Runtime type `model`)
+                              ▲  NetworkPolicy: router-only ingress
+                              │  artifact pulled at startup, version-scoped token
+                            services/serving (control plane, `serving` schema,
+                            sole writer of the MinIO artifact store)
+```
+
+Key properties: an artifact without an input/output signature can never be
+deployed (the control plane is the only writer, so the rule is enforceable);
+promotion is a surge that auto-aborts rather than taking an endpoint down;
+in-cluster callers authenticate with the instance-bound
+`CATALYST_SERVING_TOKEN` injected into every Runtime; and every request is
+recorded to Iceberg at `catalyst_serving.logs.inference_log`.
+
+Host note: `serve.foundry.<domain>` is two labels deep, so it carries its own
+cert-manager Certificate — the platform wildcard covers single-label hosts
+only. Full reference: [model-serving.md](model-serving.md).
+
+## App Launcher
+
+`apps.foundry.<domain>` serves an Okta-style tile wall of every Application
+the caller can reach (also **Apps** in the portal top bar). It is the same
+`workspaces-app` deployment with `/` rewritten to the `/apps` route, so the
+shared session cookie carries over; it has its own Certificate for the same
+two-label reason.
+
+`GET /bff/apps` returns the grid in one request with each app's favicon
+inlined as a data URI. Icons are fetched **in-cluster** through the workspace
+Service (`/favicon.ico`, then any declared `<link rel="icon">`) because the
+public app hosts sit behind forward-auth and a browser could never load them;
+fetches are capped (2s, 96 KB) and cached, with misses expiring quickly so a
+freshly-deployed app picks up its icon. Apps without one get a deterministic
+monogram; hibernated or errored apps render dimmed and unclickable.
 
 ## Runtime images
 

@@ -500,6 +500,21 @@ async def create_workspace(
                 ),
             )
 
+    # Model backstop cap (spec fb278c86): the real quota —
+    # max_model_deployments, counted over DEPLOYMENTS not pods — lives in the
+    # serving control plane. This per-user cap only stops a runaway serving
+    # bug from flooding the cluster with pods (surge headroom included).
+    if (effective_type == "model"
+            and settings.max_model_runtimes
+            and not getattr(user, "is_super_admin", False)):
+        running_models = repo.count_running_workspaces_for_owner(user.id, runtime_type="model")
+        if running_models >= settings.max_model_runtimes:
+            record_quota_rejection()
+            raise HTTPException(
+                status_code=429,
+                detail=(f"Model pod limit reached ({running_models} of "
+                        f"{settings.max_model_runtimes}). Delete a Model Deployment first."))
+
     # Agent per-user cap (D3): max_agent_runtimes over running agent Runtimes.
     if (effective_type == "agent"
             and settings.max_agent_runtimes
@@ -517,7 +532,7 @@ async def create_workspace(
     # with a prompt, run-to-completion) does NOT require a repo: it acts against
     # the lake via MCP/REST and writes only to its own namespace.
     _batch_agent = effective_type == "agent" and payload.agent_prompt is not None
-    if (effective_type == "application"
+    if (effective_type in ("application", "model")
             or (effective_type == "agent" and not _batch_agent)) \
             and not payload.project_clone_url:
         raise HTTPException(
@@ -579,6 +594,9 @@ async def create_workspace(
             reaction_id=payload.reaction_id,
             correlation_id=payload.correlation_id,
             hibernate_on_completion=payload.hibernate_on_completion,
+            model_artifact_url=payload.model_artifact_url,
+            model_pull_token=payload.model_pull_token,
+            model_version_label=payload.model_version_label,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

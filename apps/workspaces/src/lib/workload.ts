@@ -15,7 +15,9 @@ import type { StatusDotStatus } from "@catalyst/ui";
 
 export type WorkloadType = RuntimeType;
 
-/** The three type cards, copy unchanged from the provisioning panel. */
+/** The four type cards. The first three provision runtimes; "model" hands off
+ * to the Deploy Model wizard (Deployed Models live in the serving registry,
+ * not in `/runtimes`). */
 export const WORKLOAD_TYPES: {
   id: WorkloadType; label: string; available: boolean; blurb: string;
 }[] = [
@@ -25,6 +27,8 @@ export const WORKLOAD_TYPES: {
     blurb: "Deploy a repo (or third-party app) served at its own subdomain." },
   { id: "agent", label: "Agent", available: true,
     blurb: "Headless invokable services — call them via the platform." },
+  { id: "model", label: "Model", available: true,
+    blurb: "Deploy a trained ML model as a versioned REST endpoint — keys, promote, rollback." },
 ];
 
 export const WORKLOAD_TYPE_LABEL: Record<WorkloadType, string> =

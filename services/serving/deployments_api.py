@@ -1,0 +1,281 @@
+"""Deployment API: create / promote / rollback / delete + history
+(spec fb278c86, D14-D16).
+
+Mutations return immediately with the deployment in Deploying/Promoting; the
+orchestrator's watch task lands the outcome (Healthy | Failed, or aborted
+promote with the old version still serving). Clients poll GET.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from api.middleware.auth import get_current_user
+from models.auth import CurrentUser
+from services.serving.events import publish_serving_event
+from services.serving.orchestrator import (RESOURCE_PROFILES,
+                                           QuotaExceededError)
+from services.serving.registry_api import _model_or_404, _require_access
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/workspaces/{workspace}/projects/{project}/models/{slug}/deployment",
+    tags=["serving-deployments"])
+
+
+class DeploymentCreate(BaseModel):
+    version: Optional[int] = None          # default: latest valid version
+    auth_mode: str = "api_key"
+    resource_profile: str = "small"
+
+
+class PromoteRequest(BaseModel):
+    version: int
+
+
+class RollbackRequest(BaseModel):
+    version: Optional[int] = None          # default: previous served version
+
+
+def _state(request: Request):
+    return request.app.state
+
+
+def _auth_header(request: Request) -> str:
+    jwt = request.headers.get("Authorization", "")
+    if not jwt:
+        raise HTTPException(status_code=401, detail="missing Authorization")
+    return jwt
+
+
+def _deployment_or_404(state, model: dict) -> dict:
+    deployment = state.deployments.get_by_model(str(model["id"]))
+    if deployment is None:
+        raise HTTPException(status_code=404, detail="no deployment for this model")
+    return deployment
+
+
+def _resolve_version(state, model: dict, version_number: Optional[int]) -> dict:
+    versions = state.registry.list_versions(str(model["id"]))
+    valid = [v for v in versions if v["validation_status"] == "valid"]
+    if version_number is None:
+        if not valid:
+            raise HTTPException(
+                status_code=400,
+                detail="this model has no valid version to deploy")
+        return valid[0]  # list is version DESC
+    match = next((v for v in versions if v["version"] == version_number), None)
+    if match is None:
+        raise HTTPException(
+            status_code=404, detail=f"version v{version_number} not found")
+    if match["validation_status"] != "valid":
+        raise HTTPException(
+            status_code=400,
+            detail=f"version v{version_number} is not deployable "
+                   f"(validation: {match['validation_status']})")
+    return match
+
+
+def _spawn_watch(state, coro) -> None:
+    task = asyncio.create_task(coro)
+    # Keep a reference so the task isn't garbage-collected mid-flight.
+    watches = getattr(state, "_deploy_watches", None)
+    if watches is None:
+        watches = state._deploy_watches = set()
+    watches.add(task)
+    task.add_done_callback(watches.discard)
+
+
+@router.get("")
+async def get_deployment(
+    request: Request, workspace: str, project: str, slug: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _require_access(request, user, workspace, project, write=False)
+    model = _model_or_404(request, workspace, project, slug)
+    return _deployment_or_404(_state(request), model)
+
+
+@router.post("", status_code=202)
+async def create_deployment(
+    request: Request, workspace: str, project: str, slug: str,
+    body: DeploymentCreate,
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _require_access(request, user, workspace, project, write=True)
+    state = _state(request)
+    model = _model_or_404(request, workspace, project, slug)
+    if body.auth_mode not in ("api_key", "public"):
+        raise HTTPException(status_code=400, detail="auth_mode must be api_key or public")
+    if body.resource_profile not in RESOURCE_PROFILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"resource_profile must be one of {sorted(RESOURCE_PROFILES)}")
+    if body.auth_mode == "public":
+        # Half 1 of the double gate (D11); half 2 (workspace-admin confirm)
+        # is a separate explicit call in the keys ticket.
+        if not state.config.allow_public:
+            raise HTTPException(
+                status_code=403,
+                detail="Public model endpoints are not enabled on this "
+                       "platform (serving.allow_public).")
+    if state.deployments.get_by_model(str(model["id"])) is not None:
+        raise HTTPException(
+            status_code=409, detail="this model already has a deployment")
+    version = _resolve_version(state, model, body.version)
+    try:
+        state.orchestrator.check_quota(workspace)
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+
+    deployment = state.deployments.create_deployment(
+        model_id=str(model["id"]), auth_mode=body.auth_mode,
+        resource_profile=body.resource_profile, created_by=str(user.id))
+    history = state.deployments.history_start(
+        deployment_id=str(deployment["id"]), version_id=str(version["id"]),
+        version=version["version"], action="deploy", actor=str(user.id))
+    publish_serving_event(
+        "serving.deployment.created", str(deployment["id"]),
+        {"workspace": workspace, "project": project, "model": slug,
+         "version": version["version"], "auth_mode": body.auth_mode},
+        actor_id=str(user.id), actor_name=user.email)
+    _spawn_watch(state, state.orchestrator.run_deploy(
+        model=model, version=version, deployment=deployment, history=history,
+        jwt=_auth_header(request), actor=str(user.id)))
+    return deployment
+
+
+@router.post("/promote", status_code=202)
+async def promote(
+    request: Request, workspace: str, project: str, slug: str,
+    body: PromoteRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    return await _promote_impl(request, workspace, project, slug,
+                               body.version, user, action="promote")
+
+
+@router.post("/rollback", status_code=202)
+async def rollback(
+    request: Request, workspace: str, project: str, slug: str,
+    body: RollbackRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """One-click rollback = promote-to-prior (or an explicit version)."""
+    state = _state(request)
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    target = body.version
+    if target is None:
+        deployment = _deployment_or_404(state, model)
+        current = state.registry.get_version_by_id(
+            str(deployment["active_version_id"])) if deployment.get("active_version_id") else None
+        history = state.deployments.list_history(str(deployment["id"]))
+        served = [h for h in history
+                  if h["status"] == "succeeded" and h.get("version")
+                  and (current is None or h["version"] != current["version"])]
+        if not served:
+            raise HTTPException(
+                status_code=400, detail="no prior served version to roll back to")
+        target = served[0]["version"]
+    return await _promote_impl(request, workspace, project, slug,
+                               target, user, action="rollback")
+
+
+async def _promote_impl(request, workspace, project, slug, version_number,
+                        user, *, action):
+    state = _state(request)
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    deployment = _deployment_or_404(state, model)
+    if deployment["status"] in ("deploying", "promoting"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"a {deployment['status']} operation is already in flight")
+    version = _resolve_version(state, model, version_number)
+    previous_runtime = deployment.get("runtime_id")
+    updated = state.deployments.set_status(
+        str(deployment["id"]), status="promoting",
+        status_message=f"{action} to v{version['version']} in progress")
+    history = state.deployments.history_start(
+        deployment_id=str(deployment["id"]), version_id=str(version["id"]),
+        version=version["version"], action=action, actor=str(user.id))
+    _spawn_watch(state, state.orchestrator.run_deploy(
+        model=model, version=version, deployment=deployment, history=history,
+        jwt=_auth_header(request), actor=str(user.id), action=action,
+        previous_runtime_id=previous_runtime))
+    return updated
+
+
+class DeploymentSettings(BaseModel):
+    logging_enabled: Optional[bool] = None
+    sampling_pct: Optional[int] = None
+
+
+@router.patch("/settings")
+async def update_settings(
+    request: Request, workspace: str, project: str, slug: str,
+    body: DeploymentSettings,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Inference-log knobs (D20): per-deployment sampling percentage and the
+    off switch. The router picks changes up via its event-invalidated cache."""
+    state = _state(request)
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    deployment = _deployment_or_404(state, model)
+    if body.sampling_pct is not None and not (0 <= body.sampling_pct <= 100):
+        raise HTTPException(status_code=400, detail="sampling_pct must be 0-100")
+    updated = state.deployments.update_settings(
+        str(deployment["id"]), logging_enabled=body.logging_enabled,
+        sampling_pct=body.sampling_pct)
+    publish_serving_event(
+        "serving.deployment.settings_changed", str(deployment["id"]),
+        {"workspace": workspace, "project": project, "model": slug,
+         "logging_enabled": updated["logging_enabled"],
+         "sampling_pct": updated["sampling_pct"]},
+        actor_id=str(user.id), actor_name=user.email)
+    return updated
+
+
+@router.delete("", status_code=202)
+async def delete_deployment(
+    request: Request, workspace: str, project: str, slug: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Tear down the pod and tombstone the deployment (history retained)."""
+    state = _state(request)
+    await _require_access(request, user, workspace, project, write=True)
+    model = _model_or_404(request, workspace, project, slug)
+    deployment = _deployment_or_404(state, model)
+    jwt = _auth_header(request)
+    # The active pod plus any pod provisioned by a still-in-flight deploy —
+    # deleting mid-deploy must not orphan the surge pod.
+    runtime_ids = {deployment.get("runtime_id"),
+                   *state.deployments.inflight_runtime_ids(str(deployment["id"]))}
+    for runtime_id in filter(None, runtime_ids):
+        await state.orchestrator._delete_runtime(runtime_id, jwt)
+    state.deployments.soft_delete(str(deployment["id"]))
+    publish_serving_event(
+        "serving.deployment.deleted", str(deployment["id"]),
+        {"workspace": workspace, "project": project, "model": slug},
+        actor_id=str(user.id), actor_name=user.email)
+    return {"deleted": True}
+
+
+@router.get("/history")
+async def deployment_history(
+    request: Request, workspace: str, project: str, slug: str,
+    user: CurrentUser = Depends(get_current_user),
+):
+    state = _state(request)
+    await _require_access(request, user, workspace, project, write=False)
+    model = _model_or_404(request, workspace, project, slug)
+    deployment = _deployment_or_404(state, model)
+    return {"history": state.deployments.list_history(str(deployment["id"]))}
