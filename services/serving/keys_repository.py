@@ -79,7 +79,7 @@ class ServingKeysRepository(BaseRepository):
             cursor.execute(
                 """SELECT id, deployment_id, prefix, key_hash, rps_limit
                    FROM serving.keys
-                   WHERE deployment_id = ANY(%s) AND revoked_at IS NULL""",
+                   WHERE deployment_id = ANY(%s::uuid[]) AND revoked_at IS NULL""",
                 (deployment_ids,),
             )
             return [dict(r) for r in cursor.fetchall()]
@@ -100,6 +100,6 @@ class ServingKeysRepository(BaseRepository):
             return
         with self._get_cursor() as cursor:
             cursor.execute(
-                "UPDATE serving.keys SET last_used_at = now() WHERE id = ANY(%s)",
+                "UPDATE serving.keys SET last_used_at = now() WHERE id = ANY(%s::uuid[])",
                 (key_ids,),
             )
