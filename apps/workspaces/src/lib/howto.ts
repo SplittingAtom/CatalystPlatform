@@ -174,7 +174,107 @@ Notes:
 - Subdomains are unique across the platform — pick a fresh one if Create
   reports a conflict.
 - Applications stay up: they don't hibernate like Development Workloads.
-- App state on the volume survives restarts and Container upgrades.`,
+- App state on the volume survives restarts and Container upgrades.
+
+Every running Application also appears on the **App Launcher** —
+https://apps.foundry.atom.splittingatom.io (or **Apps** in the top bar) — a
+tile wall of everything you can reach. Serve a \`/favicon.ico\` (or declare
+\`<link rel="icon">\`) and your tile uses it; otherwise it gets a monogram.`,
+  },
+  {
+    slug: "deploy-a-model",
+    title: "Deploy a model as an endpoint",
+    body: `# Deploy a model as an endpoint
+
+Turn a trained model into a versioned REST endpoint without building an
+image or pushing to git. Project page → **Workloads** → **Models** tab →
+**Deploy Model**.
+
+## Save the model with a signature
+
+The signature is what generates request validation, the test form, the
+sample code and the API docs — an unsigned model is rejected in the wizard:
+
+\`\`\`python
+from mlflow.models import infer_signature
+import mlflow.xgboost
+
+signature = infer_signature(X_train, model.predict(X_train))
+mlflow.xgboost.save_model(model, "models/my_model", signature=signature)
+# tar it for upload:
+#   tar czf models/my_model.tar.gz -C models/my_model .
+\`\`\`
+
+Flavors: xgboost, sklearn, lightgbm, and pyfunc (only if its
+\`requirements.txt\` is already satisfied by the serving image). A bare
+XGBoost \`.ubj\` / \`.json\` works too if you paste a signature in the wizard.
+
+## Run the wizard
+
+1. **Source** — upload a file, pick one off a **running Runtime's volume**
+   (the notebook you just trained in — nothing to commit), a path in the
+   project repo, or a Forgejo package.
+2. **Validate** — the artifact is loaded inside the real serving image. A
+   bad artifact or an unsatisfiable dependency fails here, with the reason.
+3. **Configure** — name, slug, resource profile, and auth mode.
+4. **Deploy** — in api-key mode a key named \`default\` is minted and shown
+   **exactly once**. Copy it now.
+
+Typical time from opening the wizard to a live endpoint: well under a minute.
+
+## Call it
+
+\`\`\`bash
+curl -s -X POST "https://serve.foundry.atom.splittingatom.io/{workspace}/{project}/{model}/infer" \\
+  -H "X-API-Key: csk_..." -H "Content-Type: application/json" \\
+  -d '[{"age": 22, "fare": 7.25}]'
+\`\`\`
+
+Send **JSON records matched by column name** — the array is the batch, and
+predictions come back in the same order. Add \`?proba=true\` for class
+probabilities. A wrong column name returns a 400 naming it.
+
+**From inside Foundry, skip the key entirely.** Every Runtime gets
+\`CATALYST_SERVING_URL\` and \`CATALYST_SERVING_TOKEN\`:
+
+\`\`\`python
+import os, requests
+resp = requests.post(
+    f"{os.environ['CATALYST_SERVING_URL']}/{ws}/{project}/{model}/infer",
+    headers={"X-API-Key": os.environ["CATALYST_SERVING_TOKEN"]},
+    json=[{"age": 22, "fare": 7.25}],
+)
+\`\`\`
+
+The model page's **Sample code** section generates all of this for your
+signature, with an External / In-cluster toggle.
+
+## The model page
+
+Open a tile to get the **test console** (a form built from your signature —
+keyless, works in both auth modes), **keys** (mint / rotate / revoke),
+**versions**, deploy history, and live request-rate and latency charts.
+
+## New versions
+
+Register another version of the same model, then **Promote**. The new pod
+starts alongside the old one and traffic flips only when it's healthy — so a
+broken version never takes the endpoint down, it just aborts and leaves the
+old one serving. **Rollback** returns to the previous version in one click;
+every version is kept.
+
+## Where the calls are recorded
+
+Every request lands in \`catalyst_serving.logs.inference_log\` — payloads,
+latency, version, which credential, and whether it came from outside, from
+inside the cluster, or from the test console. Query it like any lake table:
+
+\`\`\`sql
+SELECT model_version, source, COUNT(*) AS calls
+FROM catalyst_serving.logs.inference_log
+WHERE model = 'my-model' GROUP BY 1, 2;
+\`\`\`
+`,
   },
   {
     slug: "query-the-lake",

@@ -1,0 +1,324 @@
+# Model Serving
+
+Deploy a trained model as a versioned REST endpoint from the Project page.
+The path from "I just trained this in a notebook" to "something else is
+calling it over HTTP" is a wizard, not a build pipeline: no image to build,
+no git push required, no YAML.
+
+**Spec:** WS `fb278c86` · **UI:** Models tab inside Workloads → the model page
+
+---
+
+## The nouns
+
+| Noun | What it is |
+|---|---|
+| **Model** | The registry entry — a name and slug inside a Project (`{workspace}/{project}/{model}`) |
+| **Model Version** | An immutable validated artifact. Versions are numbered `v1`, `v2`, … and kept forever |
+| **Model Deployment** | The live thing: one Runtime of type `model` serving one version, with its own endpoint and keys |
+
+One deployment per model. The deployment points at a version; promoting
+moves the pointer, it does not create a second endpoint.
+
+> The UI calls these **Deployed Models** / **Model Serving**. The bare noun
+> "Models" in Settings belongs to the Model Gateway (the LLM catalog) — a
+> different feature.
+
+---
+
+## Deploy a model
+
+Project page → **Workloads** → **Models** tab → **Deploy Model**. The wizard
+asks where the artifact comes from:
+
+| Source | Use it when |
+|---|---|
+| **Upload a file** | The artifact is on your machine |
+| **From a running Runtime** | You just trained it in a notebook — browse that Workload's volume and pick the file. No commit needed |
+| **From the project repo** | The artifact is committed (LFS is resolved for you) |
+| **Forgejo package** | It was published to the workspace package registry |
+
+Then: validate → name, slug, resource profile, auth mode → **Deploy**. In
+api-key mode a first key named `default` is minted and **shown once** on the
+final step.
+
+### What the artifact must look like
+
+A tarred MLflow model directory, or a bare XGBoost booster (`.ubj`, `.json`,
+`.bst`) plus a signature.
+
+Flavors: `xgboost`, `sklearn`, `lightgbm`, and `pyfunc` (fenced — see below).
+
+```python
+from mlflow.models import infer_signature
+import mlflow.xgboost
+
+signature = infer_signature(X_train, model.predict(X_train))
+mlflow.xgboost.save_model(model, "models/my_model", signature=signature)
+# then tar it: tar czf models/my_model.tar.gz -C models/my_model .
+```
+
+**A signature is mandatory.** It powers request validation, the test console
+form, the sample code, and the OpenAPI document, so an unsigned model is
+rejected in the wizard with exactly the snippet above — never at runtime.
+
+### The validation gate
+
+Every version — whatever its source — is load-checked inside the real
+serving image before it can be deployed:
+
+1. **Static checks** — archive shape, supported flavor, signature present.
+2. **Sandbox load** — a short-lived Job loads the model exactly as MLServer
+   will. A corrupt artifact fails here with the loader's own error.
+3. **pyfunc dependency fence** — a `pyfunc` model deploys only if its
+   `requirements.txt` is satisfiable by the baked image. Anything else is
+   rejected with the offending packages named (`pandas==1.0.0 (image has
+   pandas==2.2.3)`). There are no startup pip installs and no per-model
+   images.
+
+A rejected version is kept as a record with its reason; it simply can't be
+deployed.
+
+---
+
+## Calling the endpoint
+
+```
+external:    https://serve.foundry.<domain>/{workspace}/{project}/{model}
+in-cluster:  http://catalyst-serving.catalyst.svc.cluster.local/{workspace}/{project}/{model}
+```
+
+| Path | Purpose |
+|---|---|
+| `POST /infer` | Inference (add `?proba=true` for class probabilities) |
+| `GET /health` | Is this model serving, and which version |
+| `GET /docs` | OpenAPI generated from the signature (obeys the auth mode) |
+| `POST /v2/...` | Raw Open Inference Protocol V2 passthrough |
+
+### The wire format
+
+**JSON records matched by column name.** The array *is* the batch, and
+responses mirror its order:
+
+```bash
+curl -s -X POST "$BASE/infer" \
+  -H "X-API-Key: csk_..." \
+  -H "Content-Type: application/json" \
+  -d '[{"pclass": 3, "sex_code": 0, "age": 22.0, "fare": 7.25}]'
+```
+
+```json
+{"predictions": [0], "model_version": "v1", "request_id": "8fef24fd…"}
+```
+
+Malformed input fails with a **400 that names the column** —
+`unknown column 'sexcode' in record 0 — expected columns: age, fare, …` —
+rather than a shape error from deep inside the model.
+
+This contract is permanent: URLs and the records format won't change under
+you once a model is deployed.
+
+---
+
+## Authentication
+
+Every request is authenticated by the serving router. There is no
+unauthenticated path unless you deliberately open one.
+
+**API keys (default).** Deployment-scoped, named, `csk_`-prefixed. Shown
+exactly once at mint; stored only as a hash. Revoking takes effect in
+seconds. Rotation mints the replacement *before* revoking the old key, so
+callers never see a gap. Each key carries its own rate limit (default 50
+requests/second) — exceeding it returns `429` with `Retry-After`.
+
+**Instance tokens.** Every Foundry Runtime is handed
+`CATALYST_SERVING_URL` and `CATALYST_SERVING_TOKEN` at spin-up, so code
+running inside the platform calls models without you managing a key:
+
+```python
+import os, requests
+requests.post(
+    f"{os.environ['CATALYST_SERVING_URL']}/acme/churn/risk/infer",
+    headers={"X-API-Key": os.environ["CATALYST_SERVING_TOKEN"]},
+    json=[{...}],
+)
+```
+
+These tokens are workspace-scoped, rotate when a Runtime resumes, and are
+revoked when it's deleted. Both variable names are reserved — you cannot
+shadow them with your own environment variables.
+
+**Public mode** is double-gated: an operator must enable
+`serving.allow_public` *and* a workspace admin must confirm it per
+deployment. Public deployments carry a persistent badge, and the switch is
+audited.
+
+The model pods themselves accept traffic **only from the router** (enforced
+by NetworkPolicy), so nothing in the cluster can bypass this.
+
+---
+
+## Versions, promotion and rollback
+
+Register a new version against the same model, then **Promote**. Promotion
+is a *surge*: the new version's pod starts alongside the old one and traffic
+flips only once it reports healthy.
+
+- **Zero downtime** — measured at 240/240 successful requests through a
+  promote.
+- **Auto-abort** — a version that never becomes healthy (bad artifact, OOM)
+  never receives traffic. The old version keeps serving and the deploy
+  record is marked Failed.
+- **Rollback** — one click returns to the previous version, or pick any
+  earlier one. Versions are never deleted.
+- **Deploy history** — every deploy, promote, rollback and abort is kept
+  with actor and outcome.
+
+**Quota:** `max_model_deployments` per workspace (default 5) counts
+*deployments*, not pods, so a surge never trips it.
+
+---
+
+## The model page
+
+- **Overview** — status, active version, both endpoint URLs, auth badge,
+  promote/rollback/delete, deploy history.
+- **Test console** — a form generated from the signature (plus a raw-JSON
+  tab). It runs **keyless**: the browser calls the portal, which calls the
+  router under a platform test credential, in both auth modes. Shows the
+  prediction, latency, model version and request id; "copy as curl" emits
+  the *real* external call. These requests are logged as `source: test` and
+  attributed to you.
+- **Sample code** — curl, Python and JavaScript generated from the signature,
+  with an **External / In-cluster** toggle. In-cluster snippets use
+  `$CATALYST_SERVING_TOKEN` and carry no key.
+- **API reference** — request/response schema from the signature, plus a
+  link to the live `/docs`.
+- **Keys** — mint, rotate, revoke; last-used is surfaced per key.
+- **Versions** — every version with flavor, size, source and validation
+  state; promote any valid one.
+- **Live metrics** — request rate, p95 latency and error rate.
+
+---
+
+## Observability
+
+**Metrics.** Three named queries — `model_request_rate`, `model_latency`,
+`model_error_rate` — reach the page through the platform metrics proxy; the
+browser never touches Prometheus, and non-members get a 403. Operators also
+get a **Model Serving** Grafana dashboard with per-model traffic plus
+router counters (auth failures, 429s by cause, log drops).
+
+**Inference log.** On by default at 100% sampling, written to Iceberg at
+`catalyst_serving.logs.inference_log` (partitioned by day and model):
+
+| Column | Notes |
+|---|---|
+| `request_id`, `ts` | Correlate with the id returned to the caller |
+| `workspace`, `project`, `model`, `deployment_id`, `model_version` | What served it |
+| `key_id` / `principal` | *Which* credential — never the key itself |
+| `source` | `external`, `internal` (in-cluster) or `test` (console) |
+| `request_payload`, `response_payload` | Truncated at 32 KB with a `truncated` flag — never dropped |
+| `latency_ms`, `status` | |
+
+Query it like any lake table:
+
+```sql
+SELECT model_version, source, COUNT(*) AS calls, AVG(latency_ms) AS ms
+FROM catalyst_serving.logs.inference_log
+WHERE model = 'titanic-survival'
+GROUP BY 1, 2;
+```
+
+Sampling is tunable per deployment and can be switched off. Retention
+defaults to 90 days. **Logging never blocks inference:** if the writer is
+unavailable the records are dropped and a counter climbs — the endpoint
+keeps serving.
+
+**Events.** `serving.model.registered`, `serving.deployment.deployed |
+rolled_back | failed`, `serving.key.created | revoked`, and
+`serving.artifact.fetched_from_runtime` land on the Event Hub, so Reactions
+can act on them.
+
+---
+
+## How it fits together
+
+```
+   browser / SDK / another workload
+                │
+                ▼
+   catalyst-serving-router  ← owns ALL auth, validation, translation,
+   (stateless, 2 replicas)     rate limits, request ids, the log writer
+                │  (NetworkPolicy: only the router may reach a model pod)
+                ▼
+   catalyst-mlserver pod    ← one per deployment, Runtime type `model`,
+                               pulls its pinned version at startup
+                ▲
+                │ artifact (version-scoped token — pods hold no S3 keys)
+   serving control plane    ← registry, validation, deploy orchestration,
+   (services/serving)          keys; sole writer of the MinIO artifact store
+```
+
+- **Control plane** (`services/serving`) owns the `serving` Postgres schema
+  and is the only writer of artifacts, which is what makes the signature
+  rule enforceable — there's no side door into the store.
+- **Router** (`services/serving/router`) is stateless and horizontally
+  scalable; its config cache is invalidated by `serving.*` events, so key
+  revocation and traffic flips take effect immediately.
+- **Model pods** are provisioned by compute like any other Runtime, but
+  headless: no ingress, no PVC (the artifact is pulled at startup), and
+  readiness gated on the engine's own `/v2/health/ready`, so "ready" means
+  "the model is loaded".
+
+---
+
+## Operating notes
+
+- **Images.** `catalyst-mlserver` lives in the Forgejo runtime registry
+  (`catalyst-containers`); the control plane and router run from the shared
+  platform image in the in-cluster registry. Pushing one to the other's
+  registry yields `ImagePullBackOff`.
+- **Helm.** `serving.enabled`, `serving.router.enabled`,
+  `serving.allow_public`, `serving.maxModelDeployments`,
+  `serving.logRetentionDays`.
+- **Host.** `serve.foundry.<domain>` is two labels deep, so it has its own
+  cert-manager Certificate — the platform wildcard covers single-label hosts
+  only. (DNS wildcards *do* span labels, so no DNS change is needed.)
+- **Schema.** The `serving` schema is created at service startup;
+  `model` was added to the `runtime_type` enum and `serving_token_id` to
+  `compute_workspaces` by hand-applied migrations in
+  `docker/supabase/migrations/`.
+
+### When something's wrong
+
+| Symptom | Look at |
+|---|---|
+| Upload rejected | The message names the cause — signature, flavor, or offending packages |
+| Deploy goes Failed | `status_message` on the deployment carries compute's fault (`ImagePullBackOff`, crash, deadline) |
+| Promote aborted | Expected for a bad version — the old one is still serving; check the deploy history row |
+| `401` from the endpoint | Key revoked, wrong deployment's key, or missing `X-API-Key` |
+| `429` | Per-key rate limit; back off using `Retry-After` |
+| `503` | The deployment isn't healthy right now — check the model page |
+| No rows in the log | The writer drops rather than blocks; check the drop counter on the router |
+
+---
+
+## Not in v1
+
+Traffic splitting / canary / shadow · multi-model pods · per-model images or
+arbitrary pyfunc dependencies · GPU and LLM hosting (that's the Model
+Gateway) · drift-detection jobs (the inference log is the substrate) ·
+feature-store lookup at inference · batch and async scoring · HA replicas ·
+per-model hibernation.
+
+---
+
+## A worked example
+
+`showcase/getting-started/titanic-survival` is a live demo built entirely
+through the product: a Titanic survival classifier trained in a JupyterLab
+Workload (`notebooks/titanic-survival.ipynb`, ~0.80 accuracy / 0.81 AUC),
+deployed from that Workload's volume, and consumed by the
+`apps/titanic-web/` Flask app — which is itself an Application Workload
+calling the model with its injected instance token, holding no key.

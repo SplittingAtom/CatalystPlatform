@@ -131,6 +131,8 @@ All ports are **in-cluster** (ClusterIP). External access is via Traefik ingress
 | **Rust HTTP** | 8817 | HTTP REST API (browser access to Rust data plane) |
 | **UI** | 3000 | Next.js frontend |
 | **Supabase Auth** | 9999 | JWT authentication (GoTrue) — internal only; UI proxies through API |
+| **Serving** | 8000 | Model Serving control plane (registry, validation, deploy orchestration) |
+| **Serving Router** | 8000 | Model inference data plane — `serve.foundry.<domain>` / in-cluster `catalyst-serving` |
 | **Shield** | 8818 | Data policy engine |
 | **Iceberg Catalog DB** | 5432 | PostgreSQL (service: `postgres`) |
 | **App DB** | 5432 | Supabase PostgreSQL (service: `supabase-db`) |
@@ -280,6 +282,8 @@ CatalystPlatform/
 | API | https://catalyst-api.atom.splittingatom.io |
 | API Docs (Swagger) | https://catalyst-api.atom.splittingatom.io/docs |
 | Flight HTTP | https://catalyst-flight.atom.splittingatom.io |
+| Foundry App Launcher | https://apps.foundry.atom.splittingatom.io |
+| Model Serving | https://serve.foundry.atom.splittingatom.io |
 | Prometheus | http://192.168.1.80:30090 |
 | Rancher | https://rancher.atom.splittingatom.io |
 
@@ -376,6 +380,7 @@ The `claude@splittingatom.com` account is for AI/automated testing only.
 | **App Database** | Supabase PostgreSQL 15 (in-cluster, service `supabase-db:5432`) — All datalake/app data |
 | **Auth** | Supabase GoTrue (in-cluster, service `supabase-auth:9999`), JWT, API keys |
 | **Compute / Workspaces** | Kubernetes-native provisioning via `core/compute/` (k8s_client, kaniko_builder) |
+| **Model Serving** | `services/serving` control plane + `catalyst-serving-router` data plane; MLServer pods as Runtime type `model` (see [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md)) |
 | **Terminal** | xterm.js, ttyd 1.7.7, Claude CLI, Debian bookworm-slim container |
 | **Monitoring** | Prometheus (in-cluster, NodePort 30090), Alertmanager, Node Exporter (DaemonSet), external Grafana |
 
@@ -488,6 +493,7 @@ All data endpoints return JSON with columnar data:
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
 | [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
+| [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md) | Model Serving: deploy models as versioned REST endpoints (`model` Runtime type, serving router, inference log) |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/feature-store.md](docs/feature-store.md) | Feature Store: entities, feature views, table-property projection |
 | [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |
@@ -552,7 +558,7 @@ sudo kubectl describe pod <pod-name> -n catalyst
 sudo kubectl get events -n catalyst --sort-by=.lastTimestamp | tail -20
 ```
 
-Deployment names: `api`, `ui`, `flight-rust`, `shield`, `terminal`, `scheduler-worker`, `compute` (Foundry control plane — `services.compute.main`, shares the api image, digest-pinned), `supabase-auth`, `alertmanager`, `registry`, `postgres-exporter-catalog`, `postgres-exporter-app`. StatefulSets: `postgres`, `supabase-db`, `valkey`, `prometheus`. DaemonSet: `node-exporter`.
+Deployment names: `api`, `ui`, `flight-rust`, `shield`, `terminal`, `scheduler-worker`, `serving` (Model Serving control plane), `catalyst-serving-router` (model inference data plane), `compute` (Foundry control plane — `services.compute.main`, shares the api image, digest-pinned), `supabase-auth`, `alertmanager`, `registry`, `postgres-exporter-catalog`, `postgres-exporter-app`. StatefulSets: `postgres`, `supabase-db`, `valkey`, `prometheus`. DaemonSet: `node-exporter`.
 
 For full operational guidance (image rebuilds, secret rotation, backups, restores, ConfigMap updates), see [k3sdocs/operations.md](k3sdocs/operations.md). For known issues and fixes, see [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md).
 
