@@ -29,7 +29,7 @@ RUN pip install \
         mlserver-sklearn==1.6.1 \
         mlserver-lightgbm==1.6.1 \
         mlserver-mlflow==1.6.1 \
-        xgboost==2.1.4 \
+        xgboost==3.3.0 \
         scikit-learn==1.5.2 \
         lightgbm==4.5.0 \
         pandas==2.2.3 \

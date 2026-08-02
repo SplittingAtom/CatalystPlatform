@@ -7,9 +7,11 @@ Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/
 
 - **Branch:** `ModelServing` (off `main` @ 15e41c1)
 - **Phase:** 1 (Deploy & serve)
-- **Ticket in flight:** none — ticket 1 DONE (in_review). Next: ticket 3 (`10e43c8e` catalyst-mlserver + model type), then 2 (validation needs the image).
-- **Last commit:** 51b3e7a (ticket 1: serving control plane, deployed live)
-- **Live state:** `serving` Deployment Running in catalyst ns (api image `sha256:8e23a6f3…`); BFF digest-pinned `sha256:f4c57e3e…` with /serving proxy; `serving` bucket exists in MinIO; `serving` schema (5 tables) in supabase-db.
+- **Ticket in flight:** ticket 3 (`10e43c8e` catalyst-mlserver + model type) — code committed (9d4a6e3), platform deployed (api digest `sha256:b3d188b5…` on api/scheduler-worker/compute; serving restarted), DB migration applied (enum + catalyst-mlserver Container `a3a198d7-3681-409a-b6b6-6653a563b6f7`). REMAINING: mlserver image build/push to Forgejo (xgboost pin bumped 2.1.4→3.3.0 AFTER first build started — must rsync + REBUILD), then E2E: provision model runtime with real toy artifact.
+- **Last commit:** 9d4a6e3
+- **E2E test coordinates:** model `showcase/getting-started/toy-survival` (id 478f7974), version 1 id `785978d3-42a8-458b-a760-ad25de014d32` (real xgb 3.3 booster, bare-booster path). Expected preds: 3rd-male ≈0.458, 1st-female ≈0.884. Local toy artifacts in scratchpad.
+- **Live state:** `serving` Deployment Running; BFF digest-pinned `sha256:f4c57e3e…` with /serving proxy; `serving` bucket in MinIO; `serving` schema live.
+- **Pull-token contract:** HMAC-SHA256(internal_token, "artifact:{version_id}") hex — compute inside serving pod via services.serving.pull_tokens.pull_token_for.
 
 ## Planned tickets (filed 2026-08-02, all with spec_id fb278c86…)
 
