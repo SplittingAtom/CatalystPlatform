@@ -323,6 +323,7 @@ async def nodes_storage(
     selector = f'{{fstype!~"{_FS_EXCLUDE}"}}'
     size_series = await fetch_instant(f"node_filesystem_size_bytes{selector}")
     avail_series = await fetch_instant(f"node_filesystem_avail_bytes{selector}")
+    free_series = await fetch_instant(f"node_filesystem_free_bytes{selector}")
     if not size_series:
         return NodeStorageResponse(available=False)
 
@@ -331,6 +332,7 @@ async def nodes_storage(
                 metric.get("mountpoint", ""))
 
     avail_by_key = {_key(s["metric"]): s["value"] for s in avail_series}
+    free_by_key = {_key(s["metric"]): s["value"] for s in free_series}
     nodes: dict[str, list[NodeDrive]] = {}
     for s in size_series:
         metric = s["metric"]
@@ -338,8 +340,13 @@ async def nodes_storage(
         size = int(s["value"])
         if not instance or size <= 0:
             continue
-        avail = int(avail_by_key.get((instance, device, mountpoint), 0))
-        used = max(0, size - avail)
+        key = (instance, device, mountpoint)
+        avail = int(avail_by_key.get(key, 0))
+        # df semantics: used excludes the fs's reserved blocks (free != avail
+        # on ext4 — ~5% is root-reserved), and Use% is used / (used + avail).
+        free = int(free_by_key.get(key, avail))
+        used = max(0, size - free)
+        denom = used + avail
         nodes.setdefault(instance, []).append(NodeDrive(
             device=device,
             mountpoint=mountpoint,
@@ -347,7 +354,7 @@ async def nodes_storage(
             size_bytes=size,
             used_bytes=used,
             avail_bytes=avail,
-            used_percent=round(100.0 * used / size, 1),
+            used_percent=round(100.0 * used / denom, 1) if denom else 0.0,
         ))
     for drives in nodes.values():
         # Root first, then the rest alphabetically — stable card layout.
