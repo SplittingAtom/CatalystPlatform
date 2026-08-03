@@ -8,16 +8,24 @@ import { SettingsBackLink } from "@/components/settings-back-link";
 import { ContainerDetail, type DetailTab } from "@/components/container-detail";
 import {
   buildContainer, getAdminContainers, getBuildStatus, importContainer,
-  type RuntimeImage,
+  type RuntimeImage, type RuntimeType,
 } from "@/lib/api";
+import { WORKLOAD_TYPES } from "@/lib/workload";
 
 const DEFAULT_DOCKERFILE =
   "FROM jupyter/base-notebook:latest\n# Add packages, then the runtime must serve on the app port.\nRUN pip install --no-cache-dir pandas numpy\n";
+
+type TypeTab = "all" | RuntimeType;
+
+/** A Container belongs to a type tab when it can be provisioned as that type. */
+const supportsType = (c: RuntimeImage, t: RuntimeType) =>
+  (c.supported_types ?? ["development"]).includes(t);
 
 export default function ContainersPage() {
   const [rows, setRows] = useState<RuntimeImage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<null | "import" | "build">(null);
+  const [tab, setTab] = useState<TypeTab>("all");
   const [detail, setDetail] = useState<{ container: RuntimeImage; tab: DetailTab } | null>(null);
 
   const load = useCallback(() => {
@@ -46,6 +54,25 @@ export default function ContainersPage() {
 
       {error && <p className="text-sm text-status-error">{error}</p>}
 
+      {/* Workload-type tabs — a Container appears wherever it can be provisioned. */}
+      <div className="flex items-center gap-1 border-b">
+        {([{ id: "all" as TypeTab, label: "All" },
+          ...WORKLOAD_TYPES.map((t) => ({ id: t.id as TypeTab, label: t.label }))]).map((t) => {
+          const count = t.id === "all" ? (rows?.length ?? 0)
+            : (rows?.filter((c) => supportsType(c, t.id as RuntimeType)).length ?? 0);
+          return (
+            <button key={t.id} onClick={() => setTab(t.id)}
+              aria-current={tab === t.id ? "page" : undefined}
+              className={`px-3 py-2 text-sm font-medium border-b-2 transition-colors ${
+                tab === t.id ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}>
+              {t.label}
+              <span className="ml-1.5 text-xs text-muted-foreground">{count}</span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="glow-hover rounded-lg border bg-card p-4">
         {rows === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
@@ -53,7 +80,7 @@ export default function ContainersPage() {
           <p className="text-sm text-muted-foreground">No containers yet — import or build one.</p>
         ) : (
           <ul className="divide-y">
-            {rows.map((c) => (
+            {(tab === "all" ? rows : rows.filter((c) => supportsType(c, tab))).map((c) => (
               <li key={c.id}
                 onClick={() => setDetail({ container: c, tab: "overview" })}
                 className="flex items-center gap-3 py-2 text-sm cursor-pointer hover:bg-secondary/40 rounded px-1 -mx-1">

@@ -5,7 +5,7 @@ import { AppShell, ThemeToggle } from "@catalyst/ui";
 import { CatalystLogo } from "@/components/catalyst-logo";
 import { UserMenu } from "@/components/user-menu";
 
-export type NavKey = "workspaces" | "apps" | "runtimes" | "containers" | "packages" | "models" | "storage" | "event-hub" | "docs";
+export type NavKey = "workspaces" | "apps" | "runtimes" | "containers" | "packages" | "models" | "storage" | "git" | "event-hub" | "docs";
 
 // Runtimes / Containers / Packages / Models / Storage are platform-wide admin
 // surfaces, not per-workspace — they live under Foundry Settings (the user-menu

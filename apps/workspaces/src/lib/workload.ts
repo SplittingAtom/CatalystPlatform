@@ -122,6 +122,8 @@ export interface Workload {
   packageName: string | null;
   createdAt: string | null;
   ownerName: string | null;
+  /** "{workspace}/{project}" the Runtime belongs to, when known. */
+  projectRef: string | null;
   /** When the current pause started — the tile counts down from it. */
   pausedAt: string | null;
   /** False when another member provisioned it — mutations are disabled. */
@@ -153,6 +155,7 @@ export function toWorkload(dto: RuntimeDTO): Workload {
     packageName: dto.package ?? null,
     createdAt: dto.created_at ?? null,
     ownerName: dto.owner_name ?? null,
+    projectRef: dto.project_ref ?? null,
     pausedAt: dto.paused_at ?? null,
     mine: dto.mine !== false,
     appCommand: dto.app_command ?? null,
@@ -163,6 +166,14 @@ export function toWorkload(dto: RuntimeDTO): Workload {
 }
 
 export const toWorkloads = (rows: RuntimeDTO[]): Workload[] => rows.map(toWorkload);
+
+/** Split a "{workspace}/{project}" ref into its parts, or nulls if absent. */
+export function splitProjectRef(ref: string | null | undefined):
+  { workspace: string | null; project: string | null } {
+  if (!ref || !ref.includes("/")) return { workspace: ref || null, project: null };
+  const [workspace, ...rest] = ref.split("/");
+  return { workspace, project: rest.join("/") || null };
+}
 
 /** `2 vCPU · 8 GiB`, or "" when the size is unknown. */
 export function sizeLabel(w: Workload): string {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Clock, Database, GitCommit, HardDrive, Lock, LockOpen, Server, SquareTerminal, Trash2, Users } from "lucide-react";
+import { Clock, Database, FolderGit2, GitCommit, HardDrive, Lock, LockOpen, Server, SquareTerminal, Trash2, Users } from "lucide-react";
 import { Tile, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
@@ -11,7 +11,7 @@ import {
   pinVolume, purgeOrphanedVolumes,
   type LonghornMetrics, type Volume,
 } from "@/lib/api";
-import { toWorkloads, type Workload } from "@/lib/workload";
+import { splitProjectRef, toWorkloads, type Workload } from "@/lib/workload";
 
 const fmtDate = (s?: string | null) => (s ? new Date(s).toLocaleDateString() : null);
 function reapIn(s?: string | null): string | null {
@@ -24,6 +24,21 @@ function reapIn(s?: string | null): string | null {
 }
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
+
+/** Volumes bucketed by their Runtime's Workspace, workspaces sorted A→Z with
+ * unassociated volumes last. */
+function groupByWorkspace(vols: Volume[]): Array<[string, Volume[]]> {
+  const groups = new Map<string, Volume[]>();
+  for (const v of vols) {
+    const ws = splitProjectRef(v.project_ref).workspace ?? "No workspace";
+    groups.set(ws, [...(groups.get(ws) ?? []), v]);
+  }
+  return [...groups.entries()].sort(([a], [b]) => {
+    if (a === "No workspace") return 1;
+    if (b === "No workspace") return -1;
+    return a.localeCompare(b);
+  });
+}
 
 export default function StoragePage() {
   const [vols, setVols] = useState<Volume[] | null>(null);
@@ -157,11 +172,24 @@ export default function StoragePage() {
         ) : vols.length === 0 ? (
           <p className="text-sm text-muted-foreground">No volumes.</p>
         ) : (
+          groupByWorkspace(vols).map(([workspace, group]) => (
+          <div key={workspace} className="mb-3 last:mb-0">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide mt-2 mb-1">
+              <FolderGit2 className="h-3.5 w-3.5" /> {workspace}
+              <span className="font-normal normal-case tracking-normal">
+                · {group.length} volume{group.length === 1 ? "" : "s"} · {group.reduce((s, v) => s + v.storage_gb, 0)} GiB
+              </span>
+            </div>
           <ul className="divide-y">
-            {vols.map((v) => (
+            {group.map((v) => (
               <li key={v.namespace} className="flex items-center gap-2 py-2 text-sm">
                 <HardDrive className={`h-4 w-4 shrink-0 ${v.orphaned ? "text-status-error" : "text-muted-foreground"}`} />
                 <span className="font-mono">{v.instance}</span>
+                {splitProjectRef(v.project_ref).project && (
+                  <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Project">
+                    {splitProjectRef(v.project_ref).project}
+                  </span>
+                )}
                 <span className="text-xs text-muted-foreground">{v.storage_gb} GiB · {v.status}</span>
                 {v.owner_name && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5">{v.owner_name}</span>}
                 {v.provisioned_at && (
@@ -212,6 +240,8 @@ export default function StoragePage() {
               </li>
             ))}
           </ul>
+          </div>
+          ))
         )}
       </div>
 
