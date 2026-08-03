@@ -65,6 +65,27 @@ class K8sNode(BaseModel):
     allocatable_memory: Optional[str] = None
 
 
+class NodeDrive(BaseModel):
+    """One real filesystem on a node, from node-exporter via Prometheus."""
+
+    device: str
+    mountpoint: str
+    fstype: str
+    size_bytes: int
+    used_bytes: int
+    avail_bytes: int
+    used_percent: float
+
+
+class NodeStorageResponse(BaseModel):
+    """Per-node drive inventory keyed by node name. ``available`` is False
+    when Prometheus / node-exporter can't be reached (the UI hides the
+    storage section rather than erroring the whole Nodes tab)."""
+
+    available: bool
+    nodes: dict[str, list[NodeDrive]] = Field(default_factory=dict)
+
+
 class K8sDeployment(BaseModel):
     name: str
     namespace: str
@@ -281,6 +302,57 @@ async def list_nodes(
         nodes=[K8sNode(**n) for n in items],
         count=len(items),
     )
+
+
+# Pseudo-filesystems carry no capacity information worth showing.
+_FS_EXCLUDE = "tmpfs|ramfs|overlay|squashfs|iso9660"
+
+
+@router.get("/nodes/storage", response_model=NodeStorageResponse)
+async def nodes_storage(
+    user: CurrentUser = Depends(require_super_admin),
+) -> NodeStorageResponse:
+    """Per-drive disk capacity/usage for every node, from node-exporter.
+
+    The node-exporter DaemonSet labels each series with the node's name as
+    ``instance``, so results key directly onto ``K8sNode.name``.
+    """
+    from core.compute.prometheus import fetch_instant
+
+    _check_mode_k8s()
+    selector = f'{{fstype!~"{_FS_EXCLUDE}"}}'
+    size_series = await fetch_instant(f"node_filesystem_size_bytes{selector}")
+    avail_series = await fetch_instant(f"node_filesystem_avail_bytes{selector}")
+    if not size_series:
+        return NodeStorageResponse(available=False)
+
+    def _key(metric: dict) -> tuple[str, str, str]:
+        return (metric.get("instance", ""), metric.get("device", ""),
+                metric.get("mountpoint", ""))
+
+    avail_by_key = {_key(s["metric"]): s["value"] for s in avail_series}
+    nodes: dict[str, list[NodeDrive]] = {}
+    for s in size_series:
+        metric = s["metric"]
+        instance, device, mountpoint = _key(metric)
+        size = int(s["value"])
+        if not instance or size <= 0:
+            continue
+        avail = int(avail_by_key.get((instance, device, mountpoint), 0))
+        used = max(0, size - avail)
+        nodes.setdefault(instance, []).append(NodeDrive(
+            device=device,
+            mountpoint=mountpoint,
+            fstype=metric.get("fstype", ""),
+            size_bytes=size,
+            used_bytes=used,
+            avail_bytes=avail,
+            used_percent=round(100.0 * used / size, 1),
+        ))
+    for drives in nodes.values():
+        # Root first, then the rest alphabetically — stable card layout.
+        drives.sort(key=lambda d: (d.mountpoint != "/", d.mountpoint))
+    return NodeStorageResponse(available=True, nodes=nodes)
 
 
 @router.get("/deployments", response_model=DeploymentListResponse)
