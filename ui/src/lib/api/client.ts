@@ -31,6 +31,22 @@ export function setAuthToken(token: string | null) {
 }
 
 const SESSION_COOKIE = "catalyst_token";
+const DEFAULT_TOKEN_TTL_SECONDS = 3600; // GOTRUE_JWT_EXP fallback
+
+function cookieTtlSeconds(token: string): number {
+  try {
+    const payload = JSON.parse(
+      atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
+    );
+    if (typeof payload.exp === "number") {
+      const remaining = Math.floor(payload.exp - Date.now() / 1000);
+      if (remaining > 0) return remaining;
+    }
+  } catch {
+    /* not a JWT — fall through to the default */
+  }
+  return DEFAULT_TOKEN_TTL_SECONDS;
+}
 
 function syncSessionCookie(token: string | null) {
   if (typeof document === "undefined") return;
@@ -42,8 +58,11 @@ function syncSessionCookie(token: string | null) {
     : "";
   const secure = window.location.protocol === "https:" ? "; Secure" : "";
   if (token) {
+    // Max-Age tracks the JWT's own exp: the cookie must not outlive the
+    // token inside it, or sibling apps read a stale token and think they're
+    // authenticated while every request 401s.
     document.cookie =
-      `${SESSION_COOKIE}=${token}; Path=/${domain}${secure}; SameSite=Lax; Max-Age=86400`;
+      `${SESSION_COOKIE}=${token}; Path=/${domain}${secure}; SameSite=Lax; Max-Age=${cookieTtlSeconds(token)}`;
   } else {
     document.cookie = `${SESSION_COOKIE}=; Path=/${domain}; Max-Age=0`;
   }

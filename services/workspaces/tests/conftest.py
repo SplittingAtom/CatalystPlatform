@@ -58,10 +58,17 @@ class FakeForgejoAPI:
 
 
 class FakeStream:
-    """Tiny Valkey-stream stand-in: xadd + xread with the subset we use."""
+    """Tiny Valkey stand-in: xadd/xread streams + get/setex KV (revocation)."""
 
     def __init__(self):
         self.entries = []
+        self.kv = {}
+
+    async def setex(self, key, ttl, value):
+        self.kv[key] = value
+
+    async def get(self, key):
+        return self.kv.get(key)
 
     async def xadd(self, stream, fields, maxlen=None, approximate=True):
         entry_id = f"{len(self.entries) + 1}-0"

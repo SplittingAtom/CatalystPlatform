@@ -1,4 +1,4 @@
-import { ApiError, BFF_BASE, bff, getSessionToken, SessionError } from "./session";
+import { ApiError, authedBffFetch, bff } from "./session";
 
 export interface Capacity {
   nodes: { ready: number; total: number };
@@ -663,14 +663,7 @@ export const getModelsObserveLogs = (filters: {
  * multi-line), 502 means the validation sandbox itself failed (retryable).
  */
 export async function bffUpload<T>(path: string, form: FormData): Promise<T> {
-  const token = getSessionToken();
-  if (!token) throw new SessionError("no catalyst session");
-  const resp = await fetch(`${BFF_BASE}${path}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  if (resp.status === 401) throw new SessionError("session expired");
+  const resp = await authedBffFetch(path, { method: "POST", body: form });
   if (!resp.ok) {
     let detail = `upload failed (${resp.status})`;
     try {
