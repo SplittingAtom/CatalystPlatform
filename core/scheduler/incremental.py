@@ -231,6 +231,14 @@ def apply_watermark_filter(df: Any, column: str, high_watermark: Any) -> Any:
         )
     if high_watermark is None:
         return df
+    # State stores watermarks as ISO strings; temporal columns need a real
+    # datetime/date to compare against.
+    dtype = df.schema[column]
+    if isinstance(high_watermark, str) and isinstance(
+        dtype, (pl.Datetime, pl.Date)
+    ):
+        parsed = datetime.fromisoformat(high_watermark)
+        high_watermark = parsed.date() if isinstance(dtype, pl.Date) else parsed
     return df.filter(pl.col(column) > high_watermark)
 
 

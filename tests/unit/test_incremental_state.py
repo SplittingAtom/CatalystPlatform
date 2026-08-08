@@ -167,3 +167,18 @@ class TestExecutorWiring:
         stored = mock_store.call_args.args
         assert stored[1]["window_end"] == seen_config["_window_end"]
         assert result.output["incremental"]["strategy"] == "time_window"
+
+
+class TestWatermarkTemporalCoercion:
+    def test_iso_string_watermark_vs_datetime_column(self):
+        """State round-trips watermarks as ISO strings; temporal columns
+        must still filter (found live at Gate 3)."""
+        from datetime import datetime as dt
+
+        df = pl.DataFrame({
+            "at": [dt(2026, 8, 1), dt(2026, 8, 2), dt(2026, 8, 3)],
+            "v": [1, 2, 3],
+        })
+        out = apply_watermark_filter(df, "at", "2026-08-02T00:00:00")
+        assert out.height == 1
+        assert advance_watermark(out, "at", None) == "2026-08-03T00:00:00"
