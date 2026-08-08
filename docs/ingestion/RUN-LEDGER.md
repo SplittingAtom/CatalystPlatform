@@ -5,63 +5,82 @@
 
 ## Current state
 
-- **Phase:** 0 (choke point & observability)
-- **Ticket in flight:** CAT-152 (about to claim)
-- **Branch:** TBD (will branch off `feat/foundry-session-refresh`? No — branch `feat/ingestion-phase-0` off `main`... decide: repo HEAD is on `feat/foundry-session-refresh` which is deployed-live but unpushed; ingestion work branches from that HEAD to include live state)
-- **Last commit:** (none yet)
+- **Phase:** 0 — code complete, **Gate 0 live verification IN PROGRESS (deploy pending)**
+- **Ticket in flight:** none (152..156 all completed in Hadron, in_review)
+- **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
+- **Last commit:** 803d9b7 (CAT-156)
 - **Session count:** 1 (started 2026-08-07)
 
 ## Gate status
 
 | Gate | Status | Evidence |
 |---|---|---|
-| 0 | NOT STARTED | |
-| 1 | not started | |
-| 2 | not started | |
-| 3 | not started | |
-| 4 | not started | |
-| 5 | not started | |
-| 6 | not started | |
-| Landing | not started | |
+| 0 | CODE DONE — live verification pending | 2383 unit + 33 conformance green; commits c0b8ba1 (152), ba22564 (153), a1dd589 (155), ede3783 (154), 803d9b7 (156) |
+| 1–6, Landing | not started | |
+
+## Gate 0 live checklist (next actions, in order)
+
+1. rsync source → compute1 (`~/catalyst-src`, remember --delete gotcha from memory: use with care)
+2. **BEFORE deploying new executor**: run stamp migration against live app DB (script `scripts/stamp_scheduled_job_write_mode.py` locally against in-cluster DB via .env, or equivalent SQL w/ RETURNING via `kubectl exec supabase-db-0 psql`); capture per-job log → ticket CAT-156 + ledger (stamp is additive; old executor tolerates it)
+3. Apply `docker/supabase/migrations/ingestion_phase0.sql` (fusion_enabled seed) to supabase-db
+4. Build api image w/ GIT_SHA=$(git rev-parse HEAD), push, **digest-pin** api + scheduler-worker + compute (memory: rollout restart deploys OLD image on these three)
+5. Rebuild UI (repo-root build context + NEXT_PUBLIC_* args per k3sdocs/dockerfiles.md) + rollout restart ui
+6. Verify:
+   - one ingest per path: single-file csv, bulk, merge, api, server, scheduled, fusion → `SELECT event_type, count(*) FROM catalyst.system.events WHERE event_type LIKE 'ingestion.%' GROUP BY 1` (via partition-pruned PyIceberg scan, NOT /query — CAT-146 small-file explosion)
+   - directory ingest w/ one unreadable file → skipped_files in response
+   - schema-mismatched file → skipped+reported, not null-filled
+   - job create without write_mode → 422
+   - fusion_enabled row exists; INGESTION_* env override sanity check
+7. Then: transition CAT-157/158 (phase 1) to ready; claim CAT-157
 
 ## Ticket status (CAT-152..172)
 
 | Ticket | Phase | Status | Commit | Notes |
 |---|---|---|---|---|
-| CAT-152 | 0.1 choke point | ready | | |
-| CAT-153 | 0.2 events | ready | | |
-| CAT-154 | 0.3 silent skips | ready | | |
-| CAT-155 | 0.4 IngestionConfig | ready | | |
-| CAT-156 | 0.5 mode stamping | ready | | |
-| CAT-157 | 1.1 upsert | backlog | | |
+| CAT-152 | 0.1 choke point | **completed** (in_review) | c0b8ba1 | write_dataframe(); scheduler+fusion ported; routes converted; alias deprecated |
+| CAT-153 | 0.2 events | **completed** (in_review) | ba22564 | pre-write failure call sites everywhere; fusion hot-tier events |
+| CAT-154 | 0.3 silent skips | **completed** (in_review) | ede3783 | read_files_to_polars shared; strict concat default; fusion_enabled seed SQL |
+| CAT-155 | 0.4 IngestionConfig | **completed** (in_review) | a1dd589 | INGESTION_* env block; allowed-paths migration w/ legacy fallback |
+| CAT-156 | 0.5 mode stamping | **completed** (in_review) | 803d9b7 | fallback deleted; 422 guards; stamp script (LIVE RUN PENDING at Gate 0); UI seeds modes |
+| CAT-157 | 1.1 upsert | backlog | | promote after Gate 0 |
 | CAT-158 | 1.2 evolution | backlog | | |
-| CAT-159 | 2.1 limits/streaming | backlog | | |
-| CAT-160 | 2.2 formats | backlog | | |
-| CAT-161 | 2.3 rejects | backlog | | |
-| CAT-162 | 3.1 incremental state | backlog | | |
-| CAT-163 | 3.2 token encryption | backlog | | |
-| CAT-164 | 4.0 cache TTL (Python, pre-split) | backlog | | must land before 165/166 |
-| CAT-165 | 4.1 DoPut rust | backlog | track-rust | |
-| CAT-166 | 4.2 DoPut clients/tests | backlog | track-rust | |
-| CAT-167 | 5 drop-zone core | backlog | | |
-| CAT-168 | 5 drop-zone sweep/setup | backlog | | |
-| CAT-169 | 6 dlt spike (GATE) | backlog | | go/no-go on ticket; 170 hard-blocked on it |
-| CAT-170 | 6 dlt engine | backlog | | |
-| CAT-171 | 6 dlt surface | backlog | | |
-| CAT-172 | 6 HA cutover | backlog | | |
+| CAT-159..161 | 2 | backlog | | |
+| CAT-162..163 | 3 | backlog | | |
+| CAT-164 | 4.0 cache TTL | backlog | | before 165/166 |
+| CAT-165/166 | 4 track-rust | backlog | | |
+| CAT-167/168 | 5 | backlog | | |
+| CAT-169 | 6 spike GATE | backlog | | 170 hard-blocked on it |
+| CAT-170..172 | 6 | backlog | | |
 
 ## Open issue tickets (must all be complete before Landing Gate)
 
 (none yet)
 
+## Key implementation facts (for future sessions)
+
+- Choke point: `core/ingestion.write_dataframe(catalog, table_identifier, df, mode, *, key_columns, evolve_schema, source_type, actor, job_id, files, create_if_missing, emit_events)`. Failure marks `exc._ingestion_event_published = True`; route helpers check it to avoid double-publish (`_record_ingestion_failure` in api/routes/ingestion.py, `_record_scheduled_ingestion_failure` in executors).
+- `ingest_dataframe` = deprecated alias, `emit_events=False` (legacy non-ingest callers: CTAS in api/routes/query.py, serving inference_log, feature_dataset_builder — they keep old behavior).
+- `read_files_to_polars(files, evolve_schema=False)` in core/scheduler/executors.py — shared directory reader, returns (df, skipped[{path,reason}]); strict schema default (first readable file = reference).
+- `IngestionConfig` in config/settings.py, `get_ingestion_config()`; default_factory so env overrides apply at instantiation.
+- `require_explicit_write_mode()` in api/routes/scheduler.py (create + update).
+- source_type labels in events: csv/json/parquet, bulk, bulk_merge, api, server_{file|directory|api|application}, scheduled, fusion, fusion_compaction.
+- publish_ingestion_event now takes mode/duration_ms/job_id/files/rejected_rows (additive).
+- Event assertions in tests patch `core.ingestion.publish_ingestion_event` (choke) or `core.event_publishers.publish_ingestion_event` (lazy import sites).
+- pytest: use `.venv/bin/python -m pytest` (repo venv is 3.12); CI runs tests/unit + tests/conformance only.
+
 ## Decisions taken unattended
 
 - 2026-08-07: Spec fetch requires full UUID `ca722af2-9b18-4387-b627-a2606a893f1d` (short id → BAD_REQUEST). Saved locally as docs/ingestion/SPEC.md.
+- Unknown HTTP mode strings now 400 (previously silently appended) — D4-consistent tightening.
+- Query jobs with target_table also require explicit write_mode (route guard + executor) — spec says "table-writing jobs"; historical effective default for them was overwrite, stamp script stamps overwrite for both types.
+- QuickScheduleRequest.write_mode made required (was default append) — UI always sends it (schedule-ingestion-dialog:266, server-source-ingestion:726); create-job-dialog seeded with explicit defaults.
+- Bulk per-file failure events use table id `{ns}.{safe_table_name(filename)}`.
+- Merge = one event (files=merged count); per-file parse failures inside a successful merge are response `errors` only (0.3 reporting), matching spec "one event per merge".
 
 ## Environment notes
 
-- CAT-149 is in_progress by another agent (claude-fable-feature-store) — scheduler-worker env fix. DO NOT TOUCH but note: it affects scheduled-job execution env, relevant to Phase 3/6 live testing.
-- Repo HEAD at session start: `0bda30e` on branch `feat/foundry-session-refresh` (clean tree).
+- CAT-149 in_progress by another agent (scheduler-worker env fix) — DO NOT TOUCH; relevant to Phase 3/6 live testing.
+- Pre-existing failures not mine: ui health-monitor-api.test.ts tsc errors (pre-date branch).
 
 ## Soak tracking (Landing Gate step 7)
 
