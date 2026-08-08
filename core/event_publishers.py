@@ -98,6 +98,8 @@ def publish_ingestion_event(
     job_id: Optional[str] = None,
     files: Optional[int] = None,
     rejected_rows: Optional[int] = None,
+    rows_updated: Optional[int] = None,
+    rows_inserted: Optional[int] = None,
 ) -> None:
     """Publish to events:ingestion stream."""
     parts = table_identifier.split(".")
@@ -121,6 +123,10 @@ def publish_ingestion_event(
         data["files"] = files
     if rejected_rows is not None:
         data["rejected_rows"] = rejected_rows
+    if rows_updated is not None:
+        data["rows_updated"] = rows_updated
+    if rows_inserted is not None:
+        data["rows_inserted"] = rows_inserted
 
     event = _build_envelope(
         event_type=event_type,

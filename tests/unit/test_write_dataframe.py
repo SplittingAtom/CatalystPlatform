@@ -29,10 +29,10 @@ def _catalog_and_table():
 class TestWriteDispatch:
     def test_append_dispatches_and_returns_rows(self):
         catalog, table = _catalog_and_table()
-        rows = write_dataframe(
+        result = write_dataframe(
             catalog, "cat.ns.t", _df(), "append", source_type="test"
         )
-        assert rows == 3
+        assert result.rows == 3
         table.append.assert_called_once()
         table.overwrite.assert_not_called()
 
@@ -71,11 +71,11 @@ class TestCreateIfMissing:
             RuntimeError("Table cat.ns.t does not exist"),
             created_table,
         ]
-        rows = write_dataframe(
+        result = write_dataframe(
             catalog, "cat.ns.t", _df(), "append",
             source_type="scheduled", create_if_missing=True,
         )
-        assert rows == 3
+        assert result.rows == 3
         catalog.create_table_from_arrow.assert_called_once()
         args = catalog.create_table_from_arrow.call_args[0]
         assert args[0] == "cat.ns"
@@ -141,8 +141,8 @@ class TestObservability:
     @patch("core.ingestion.publish_ingestion_event", side_effect=RuntimeError("hub down"))
     def test_event_publish_failure_never_breaks_the_write(self, mock_pub):
         catalog, _ = _catalog_and_table()
-        rows = write_dataframe(catalog, "cat.ns.t", _df(), "append", source_type="test")
-        assert rows == 3
+        result = write_dataframe(catalog, "cat.ns.t", _df(), "append", source_type="test")
+        assert result.rows == 3
 
     @patch("core.ingestion.publish_ingestion_event")
     @patch("core.ingestion.INGESTION_TOTAL")

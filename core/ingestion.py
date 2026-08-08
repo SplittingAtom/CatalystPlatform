@@ -11,6 +11,7 @@ import logging
 import re
 import time
 import warnings
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -25,12 +26,40 @@ from core.metrics import INGESTION_ROWS, INGESTION_TOTAL
 
 logger = logging.getLogger(__name__)
 
-# "upsert" joins in Phase 1 (CAT-157).
-WriteMode = Literal["append", "overwrite"]
+WriteMode = Literal["append", "overwrite", "upsert"]
 # Deprecated name, kept for imports that predate the choke point.
 OverwriteMode = WriteMode
 
-_VALID_MODES = ("append", "overwrite")
+_VALID_MODES = ("append", "overwrite", "upsert")
+
+
+class UpsertKeyError(ValueError):
+    """Upsert key resolution/validation failure — maps to HTTP 422.
+
+    D1: no keys declared anywhere; D3: NULL values in key columns; or key
+    columns absent from the incoming frame.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        columns: Optional[list[str]] = None,
+        null_rows: Optional[int] = None,
+    ):
+        super().__init__(message)
+        self.columns = columns or []
+        self.null_rows = null_rows
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    """Outcome of a write_dataframe() commit."""
+
+    rows: int
+    mode: str
+    warnings: list[str] = dataclass_field(default_factory=list)
+    rows_updated: Optional[int] = None
+    rows_inserted: Optional[int] = None
 
 
 def normalize_column_name(name: str) -> str:
@@ -114,6 +143,84 @@ def _load_or_create_table(
         return catalog.get_table(table_identifier)
 
 
+def _resolve_upsert_keys(table: Any, key_columns: Optional[list[str]]) -> list[str]:
+    """D1: explicit key_columns win; else the table's identifier fields."""
+    if key_columns:
+        return list(key_columns)
+    identifier_fields = sorted(table.schema().identifier_field_names())
+    if not identifier_fields:
+        raise UpsertKeyError(
+            "mode=upsert requires key_columns in the request or identifier "
+            "fields declared on the table (set them via "
+            "PUT /tables/{ns}/{table}/schema/identifier-fields)"
+        )
+    return identifier_fields
+
+
+def _validate_upsert_frame(df: pa.Table, keys: list[str]) -> None:
+    """Key columns must exist in the frame and contain no NULLs (D3)."""
+    missing = [k for k in keys if k not in df.column_names]
+    if missing:
+        raise UpsertKeyError(
+            f"Upsert key columns missing from the incoming data: {missing}",
+            columns=missing,
+        )
+    null_counts = {k: df.column(k).null_count for k in keys}
+    null_cols = {k: n for k, n in null_counts.items() if n}
+    if null_cols:
+        total = max(null_cols.values())
+        raise UpsertKeyError(
+            f"NULL values in upsert key column(s) {sorted(null_cols)} "
+            f"({sum(null_cols.values())} null value(s), affecting up to {total} "
+            "row(s)) — whole request rejected (D3; Phase 2.3 adds "
+            "reject-capture)",
+            columns=sorted(null_cols),
+            null_rows=sum(null_cols.values()),
+        )
+
+
+def _dedupe_keep_last(df: pa.Table, keys: list[str]) -> pa.Table:
+    """PyIceberg upsert requires unique join keys in the source frame.
+
+    Keeps the LAST occurrence of each key, preserving the original arrow
+    schema (rows are selected by index, never round-tripped).
+    """
+    import polars as pl
+
+    key_frame = pl.from_arrow(df.select(keys)).with_row_index("__row_idx")
+    kept = key_frame.unique(subset=keys, keep="last", maintain_order=True)
+    if kept.height == df.num_rows:
+        return df
+    indices = sorted(kept["__row_idx"].to_list())
+    return df.take(indices)
+
+
+def _partition_alignment_warning(
+    table: Any, keys: list[str], table_identifier: str
+) -> Optional[str]:
+    """D2: warn (never block) when no upsert key is a partition source column."""
+    try:
+        spec = table.spec()
+        if not spec.fields:
+            return None
+        schema = table.schema()
+        partition_columns = set()
+        for pf in spec.fields:
+            try:
+                partition_columns.add(schema.find_field(pf.source_id).name)
+            except Exception:
+                continue
+        if partition_columns and not (set(keys) & partition_columns):
+            return (
+                f"upsert keys {sorted(keys)} do not include any partition "
+                f"column of {table_identifier} ({sorted(partition_columns)}); "
+                "the merge scans the whole table (proceeding per D2)"
+            )
+    except Exception as exc:
+        logger.debug("Partition alignment check skipped: %s", exc)
+    return None
+
+
 def write_dataframe(
     catalog: Catalog,
     table_identifier: str,
@@ -128,20 +235,22 @@ def write_dataframe(
     files: Optional[int] = None,
     create_if_missing: bool = False,
     emit_events: bool = True,
-) -> int:
+) -> WriteResult:
     """Commit a PyArrow Table to an Iceberg table — the single ingest choke point.
 
-    Owns, in one place for every ingest path: the Iceberg write dispatch,
-    table-cache invalidation, Prometheus counters, and ingestion event
-    publication (fail-safe — observability errors never fail the write).
+    Owns, in one place for every ingest path: the Iceberg write dispatch
+    (append | overwrite | upsert), table-cache invalidation, Prometheus
+    counters, and ingestion event publication (fail-safe — observability
+    errors never fail the write).
 
     Args:
         catalog: The catalog instance
         table_identifier: Full table path (catalog.namespace.table)
         df: PyArrow Table to commit
-        mode: 'append' or 'overwrite' ('upsert' arrives in Phase 1)
-        key_columns: reserved for mode='upsert' (Phase 1)
-        evolve_schema: reserved for opt-in schema evolution (Phase 1)
+        mode: 'append', 'overwrite', or 'upsert'
+        key_columns: upsert join keys; overrides the table's identifier
+            fields (D1). Ignored for append/overwrite.
+        evolve_schema: reserved for opt-in schema evolution (CAT-158)
         source_type: ingest path label for metrics/events (csv, scheduled, ...)
         actor: optional {'user_id', 'user_email'} attributed on events
         job_id: scheduled-job id, carried on events
@@ -150,30 +259,56 @@ def write_dataframe(
             keep legacy (non-ingest) callers' behavior identical
 
     Returns:
-        Number of rows committed
+        WriteResult (rows, mode, warnings, upsert counts)
+
+    Raises:
+        UpsertKeyError: no keys resolvable, keys missing from the frame, or
+            NULLs in key columns (maps to HTTP 422)
     """
     if mode not in _VALID_MODES:
         raise ValueError(
             f"Unsupported write mode {mode!r}; expected one of {_VALID_MODES}"
         )
-    if key_columns is not None or evolve_schema:
-        raise NotImplementedError(
-            "key_columns/evolve_schema land in Phase 1 (CAT-157/CAT-158)"
-        )
+    if evolve_schema:
+        raise NotImplementedError("evolve_schema lands with CAT-158")
 
     actor = actor or {}
     user_id = actor.get("user_id", "system")
     user_email = actor.get("user_email", "system")
     start = time.monotonic()
+    warnings_out: list[str] = []
+    rows_updated: Optional[int] = None
+    rows_inserted: Optional[int] = None
 
     try:
         table = _load_or_create_table(
             catalog, table_identifier, df.schema, create_if_missing
         )
-        if mode == "overwrite":
+        if mode == "upsert":
+            keys = _resolve_upsert_keys(table, key_columns)
+            _validate_upsert_frame(df, keys)
+            alignment = _partition_alignment_warning(table, keys, table_identifier)
+            if alignment:
+                warnings_out.append(alignment)
+                logger.warning(alignment)
+            deduped = _dedupe_keep_last(df, keys)
+            if deduped.num_rows < df.num_rows:
+                dropped = df.num_rows - deduped.num_rows
+                warnings_out.append(
+                    f"{dropped} duplicate-key row(s) in the batch were "
+                    "collapsed (keep-last) before the merge"
+                )
+            upsert_result = table.upsert(deduped, join_cols=keys)
+            rows_updated = getattr(upsert_result, "rows_updated", None)
+            rows_inserted = getattr(upsert_result, "rows_inserted", None)
+        elif mode == "overwrite":
             table.overwrite(df)
         else:
             table.append(df)
+    except UpsertKeyError:
+        # Client error before any write — no failure event/metric; route
+        # layers translate to 422 and record via their failure helpers.
+        raise
     except Exception as exc:
         if emit_events:
             _emit_failure(
@@ -193,9 +328,16 @@ def write_dataframe(
             table_identifier, source_type, df.num_rows, user_id, user_email,
             mode=mode, job_id=job_id, files=files,
             duration_ms=(time.monotonic() - start) * 1000,
+            rows_updated=rows_updated, rows_inserted=rows_inserted,
         )
 
-    return df.num_rows
+    return WriteResult(
+        rows=df.num_rows,
+        mode=mode,
+        warnings=warnings_out,
+        rows_updated=rows_updated,
+        rows_inserted=rows_inserted,
+    )
 
 
 def _emit_success(
@@ -209,6 +351,8 @@ def _emit_success(
     job_id: Optional[str],
     duration_ms: float,
     files: Optional[int] = None,
+    rows_updated: Optional[int] = None,
+    rows_inserted: Optional[int] = None,
 ) -> None:
     """Fail-safe: metrics + completed event; errors logged, never raised."""
     try:
@@ -233,6 +377,8 @@ def _emit_success(
             job_id=job_id,
             files=files,
             duration_ms=duration_ms,
+            rows_updated=rows_updated,
+            rows_inserted=rows_inserted,
         )
     except Exception as exc:
         logger.warning("Ingestion event error for %s: %s", table_identifier, exc)
@@ -292,7 +438,7 @@ def ingest_dataframe(
     return write_dataframe(
         catalog, table_identifier, df, mode,
         source_type="legacy", emit_events=False,
-    )
+    ).rows
 
 
 def ingest_csv(

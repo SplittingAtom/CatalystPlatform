@@ -266,8 +266,12 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     # Optional: Write results to target table
     target_table = config.get("target_table")
     if target_table:
-        _write_results_to_table(catalog, result_table, target_table, config, job_id=str(job.id))
+        write_result = _write_results_to_table(
+            catalog, result_table, target_table, config, job_id=str(job.id)
+        )
         output["target_table"] = target_table
+        if write_result.warnings:
+            output["warnings"] = write_result.warnings
 
     logger.info(f"Query job {job.id} completed: {row_count} rows")
     return JobExecutionResult(success=True, output=output)
@@ -348,7 +352,7 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
 
         catalog = Catalog()
         result_arrow = result_df.to_arrow()
-        _write_results_to_table(
+        write_result = _write_results_to_table(
             catalog, result_arrow, target_table, config, job_id=str(job.id)
         )
     except Exception as e:
@@ -364,6 +368,11 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         "source_type": source_type,
         "skipped_files": skipped_files,
     }
+    if write_result.warnings:
+        output["warnings"] = write_result.warnings
+    if write_result.rows_updated is not None:
+        output["rows_updated"] = write_result.rows_updated
+        output["rows_inserted"] = write_result.rows_inserted
 
     logger.info(f"Ingestion job {job.id} completed: {len(result_df)} rows")
     return JobExecutionResult(success=True, output=output)
@@ -501,7 +510,7 @@ def _write_results_to_table(
     target_table: str,
     config: dict[str, Any],
     job_id: Optional[str] = None,
-) -> None:
+) -> Any:
     """Write results to an Iceberg table via the write_dataframe() choke point.
 
     The choke point owns cache invalidation (previously skipped here — the
@@ -514,28 +523,34 @@ def _write_results_to_table(
         config: Job config with optional write mode
         job_id: Scheduled-job id, attributed on ingestion events
     """
-    from core.ingestion import write_dataframe
+    from core.ingestion import UpsertKeyError, write_dataframe
 
     # D4: implicit modes are dead. Pre-existing jobs were stamped by
     # scripts/stamp_scheduled_job_write_mode.py; create/update requires an
     # explicit mode. A config without one must fail loudly, never overwrite.
     write_mode = config.get("write_mode")
-    if write_mode not in ("append", "overwrite"):
+    if write_mode not in ("append", "overwrite", "upsert"):
         raise JobExecutionError(
-            "Job config has no explicit 'write_mode' (append|overwrite). "
+            "Job config has no explicit 'write_mode' (append|overwrite|upsert). "
             "Implicit defaults were removed (spec D4) — update the job config."
         )
 
-    rows = write_dataframe(
-        catalog,
-        target_table,
-        arrow_table,
-        write_mode,
-        source_type="scheduled",
-        job_id=job_id,
-        create_if_missing=True,
-    )
-    logger.info(f"Wrote {rows} rows to {target_table}")
+    try:
+        # D1: upsert keys come from the table's identifier fields — never
+        # from job config, so they cannot drift.
+        result = write_dataframe(
+            catalog,
+            target_table,
+            arrow_table,
+            write_mode,
+            source_type="scheduled",
+            job_id=job_id,
+            create_if_missing=True,
+        )
+    except UpsertKeyError as e:
+        raise JobExecutionError(str(e)) from e
+    logger.info(f"Wrote {result.rows} rows to {target_table}")
+    return result
 
 
 def _ingest_from_api(config: dict[str, Any]):

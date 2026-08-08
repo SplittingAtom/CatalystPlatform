@@ -94,13 +94,13 @@ def require_explicit_write_mode(job_type: JobType, config: Optional[dict]) -> No
     )
     if not writes_to_table:
         return
-    if config.get("write_mode") not in ("append", "overwrite"):
+    if config.get("write_mode") not in ("append", "overwrite", "upsert"):
         raise HTTPException(
             status_code=422,
             detail=(
                 "Jobs that write to a table require an explicit "
-                "config.write_mode of 'append' or 'overwrite' — implicit "
-                "defaults were removed (spec D4)."
+                "config.write_mode of 'append', 'overwrite', or 'upsert' — "
+                "implicit defaults were removed (spec D4)."
             ),
         )
 

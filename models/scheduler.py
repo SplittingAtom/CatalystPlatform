@@ -513,7 +513,7 @@ class IngestionJobConfig(BaseModel):
 
     # Target configuration
     target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
-    write_mode: Literal["append", "overwrite"] = Field(..., description="How to write to target table (explicit — no implicit default, spec D4)")
+    write_mode: Literal["append", "overwrite", "upsert"] = Field(..., description="How to write to target table (explicit — no implicit default, spec D4). Upsert keys come from the table's identifier fields (D1)")
     create_table: bool = Field(default=False, description="Create table if it doesn't exist")
     normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
 
@@ -617,7 +617,7 @@ class ScheduledIngestionCreate(BaseModel):
 
     # Target configuration
     target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
-    write_mode: Literal["append", "overwrite"] = Field(..., description="How to write to target table (explicit — no implicit default, spec D4)")
+    write_mode: Literal["append", "overwrite", "upsert"] = Field(..., description="How to write to target table (explicit — no implicit default, spec D4). Upsert keys come from the table's identifier fields (D1)")
     create_table: bool = Field(default=False, description="Create table if it doesn't exist")
     normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
 

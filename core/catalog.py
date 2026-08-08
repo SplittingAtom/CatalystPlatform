@@ -1612,6 +1612,104 @@ class Catalog:
         return self.get_table_schema(table_identifier)
 
     @track_operation()
+    def get_identifier_fields(self, table_identifier: str) -> list[str]:
+        """Return the table's Iceberg identifier field names (sorted).
+
+        These are the durable upsert-key authority (spec D1).
+        """
+        table = self.get_table(table_identifier)
+        return sorted(table.schema().identifier_field_names())
+
+    def set_identifier_fields(
+        self, table_identifier: str, columns: list[str]
+    ) -> list[str]:
+        """Set (or clear, with an empty list) a table's identifier fields.
+
+        Identifier fields are the upsert-key authority (spec D1). Iceberg
+        requires them to be REQUIRED primitive non-float fields; optional
+        columns are promoted to required automatically — but only after a
+        scan proves the existing data contains no NULLs in them (promoting
+        a column that holds NULLs would corrupt the table contract).
+
+        Args:
+            table_identifier: Full table path (catalog.namespace.table)
+            columns: Key column names; empty list clears identifier fields
+
+        Returns:
+            The table's identifier field names after the update (sorted)
+
+        Raises:
+            ValueError: Unknown columns, float/double keys, or NULLs present
+                in a column that would need promotion to required
+        """
+        start_time = time.perf_counter()
+        table = self.get_table(table_identifier)
+        schema = table.schema()
+        existing = {f.name for f in schema.fields}
+        unknown = [c for c in columns if c not in existing]
+        if unknown:
+            raise ValueError(
+                f"Column(s) not found in {table_identifier}: {unknown}"
+            )
+
+        # Promote optional key columns to required — only when provably
+        # NULL-free.
+        optional = [
+            c for c in columns if not schema.find_field(c).required
+        ]
+        if optional:
+            from pyiceberg.expressions import IsNull
+
+            for column in optional:
+                null_count = table.scan(
+                    row_filter=IsNull(column), selected_fields=(column,)
+                ).count()
+                if null_count:
+                    raise ValueError(
+                        f"Cannot use '{column}' as an identifier field: the "
+                        f"column contains {null_count} NULL value(s). Clean "
+                        "the data first, or choose different key columns."
+                    )
+            with table.update_schema(
+                allow_incompatible_changes=True
+            ) as update:
+                for column in optional:
+                    update.update_column(column, required=True)
+            # Reload so set_identifier_fields sees the promoted schema
+            self.invalidate_table_cache(table_identifier)
+            table = self.get_table(table_identifier)
+
+        try:
+            with table.update_schema() as update:
+                update.set_identifier_fields(*columns)
+            self.invalidate_table_cache(table_identifier)
+
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.UPDATE_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                metadata={"identifier_fields": columns},
+                duration_ms=duration_ms,
+            )
+        except ValueError:
+            raise
+        except Exception as e:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            self._audit_log(
+                operation=CatalogOperationType.UPDATE_TABLE,
+                resource_type=CatalogResourceType.TABLE,
+                resource_id=table_identifier,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                metadata={"identifier_fields": columns},
+                duration_ms=duration_ms,
+            )
+            raise
+
+        refreshed = self.get_table(table_identifier)
+        return sorted(refreshed.schema().identifier_field_names())
+
     def drop_column(
         self,
         table_identifier: str,

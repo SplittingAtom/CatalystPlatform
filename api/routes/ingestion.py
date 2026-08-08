@@ -43,6 +43,7 @@ from core.scheduler.executors import (
     ALLOWED_INGESTION_PATHS,
 )
 from core.ingestion import (
+    UpsertKeyError,
     arrow_to_iceberg_type,
     normalize_column_name,
     write_dataframe,
@@ -67,7 +68,7 @@ def _read_arrow_ipc(content: bytes) -> pa.Table:
         buf.seek(0)
         return pa.ipc.open_stream(buf).read_all()
 
-_VALID_HTTP_MODES = ("append", "overwrite")
+_VALID_HTTP_MODES = ("append", "overwrite", "upsert")
 
 
 def _validate_mode(mode: str) -> str:
@@ -90,6 +91,26 @@ def _safe_table_name(filename: Optional[str]) -> str:
     if name[0].isdigit():
         name = "t_" + name
     return name
+
+
+def _parse_key_columns(key_columns: Optional[str]) -> Optional[list[str]]:
+    """Comma-separated query param -> list (None when absent/empty)."""
+    if not key_columns:
+        return None
+    cols = [c.strip() for c in key_columns.split(",") if c.strip()]
+    return cols or None
+
+
+def _write_response(result, table_identifier: str) -> dict:
+    """Standard ingest response from a WriteResult."""
+    response = {"rows_ingested": result.rows, "table": table_identifier}
+    if result.warnings:
+        response["warnings"] = result.warnings
+    if result.rows_updated is not None:
+        response["rows_updated"] = result.rows_updated
+    if result.rows_inserted is not None:
+        response["rows_inserted"] = result.rows_inserted
+    return response
 
 
 def _record_ingestion_failure(
@@ -224,7 +245,8 @@ class APIIngestRequest(BaseModel):
     url: str
     headers: Optional[dict[str, str]] = None
     json_path: Optional[str] = None
-    mode: Literal["append", "overwrite"] = "append"
+    mode: Literal["append", "overwrite", "upsert"] = "append"
+    key_columns: Optional[list[str]] = None
     create_table: bool = False
 
 
@@ -264,7 +286,11 @@ class ServerSourceIngestRequest(BaseModel):
     json_path: Optional[str] = None
     timeout: int = Field(default=30, ge=5, le=300)
     # Target options
-    mode: Literal["append", "overwrite"] = "append"
+    mode: Literal["append", "overwrite", "upsert"] = "append"
+    key_columns: Optional[list[str]] = Field(
+        default=None,
+        description="Upsert key columns; defaults to the table's identifier fields",
+    )
     create_table: bool = False
     normalize_columns: bool = True
     # Directory sources: combine mismatched schemas via diagonal concat
@@ -379,6 +405,7 @@ async def ingest_csv(
     file: UploadFile = File(...),
     delimiter: str = ",",
     mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
 ):
     """Ingest a CSV file into an Iceberg table."""
     catalog = get_catalog()
@@ -390,10 +417,14 @@ async def ingest_csv(
         parse_options = pcsv.ParseOptions(delimiter=delimiter)
         df = pcsv.read_csv(io.BytesIO(content), parse_options=parse_options)
 
-        rows = write_dataframe(
-            catalog, table_identifier, df, mode, source_type="csv"
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="csv",
+            key_columns=_parse_key_columns(key_columns),
         )
-        return {"rows_ingested": rows, "table": table_identifier}
+        return _write_response(result, table_identifier)
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         _record_ingestion_failure(e, table_identifier, "csv")
         raise
@@ -405,6 +436,7 @@ async def ingest_json(
     table_name: str,
     file: UploadFile = File(...),
     mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
 ):
     """Ingest a JSON file into an Iceberg table."""
     catalog = get_catalog()
@@ -415,10 +447,14 @@ async def ingest_json(
         content = await file.read()
         df = pjson.read_json(io.BytesIO(content))
 
-        rows = write_dataframe(
-            catalog, table_identifier, df, mode, source_type="json"
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="json",
+            key_columns=_parse_key_columns(key_columns),
         )
-        return {"rows_ingested": rows, "table": table_identifier}
+        return _write_response(result, table_identifier)
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         _record_ingestion_failure(e, table_identifier, "json")
         raise
@@ -430,6 +466,7 @@ async def ingest_parquet(
     table_name: str,
     file: UploadFile = File(...),
     mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
 ):
     """Ingest a Parquet file into an Iceberg table."""
     catalog = get_catalog()
@@ -440,10 +477,14 @@ async def ingest_parquet(
         content = await file.read()
         df = pq.read_table(io.BytesIO(content))
 
-        rows = write_dataframe(
-            catalog, table_identifier, df, mode, source_type="parquet"
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="parquet",
+            key_columns=_parse_key_columns(key_columns),
         )
-        return {"rows_ingested": rows, "table": table_identifier}
+        return _write_response(result, table_identifier)
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         _record_ingestion_failure(e, table_identifier, "parquet")
         raise
@@ -455,6 +496,8 @@ async def bulk_import(
     domain: str = Query(..., description="Domain name"),
     database: str = Query(..., description="Database name"),
     quality: str = Query("bronze", description="Quality tier"),
+    mode: str = Query("overwrite", description="Write mode: append, overwrite, or upsert"),
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
 ):
     """Bulk import multiple files as tables in a database.
 
@@ -464,6 +507,8 @@ async def bulk_import(
     proceeding with ingestion.
     """
     catalog = get_catalog()
+    _validate_mode(mode)
+    parsed_keys = _parse_key_columns(key_columns)
     results = []
     errors = []
 
@@ -522,17 +567,30 @@ async def bulk_import(
             if column_mapping:
                 df = df.rename_columns([column_mapping.get(c, c) for c in df.column_names])
 
-            table_id = catalog.create_table(catalog_obj, namespace_obj, table)
-            rows = write_dataframe(
-                catalog, table_id, df, "overwrite", source_type="bulk"
+            table_id = f"{namespace}.{table_name}"
+            if mode == "upsert" and catalog.table_exists(table_id):
+                # merge into the existing table; keys from request or the
+                # table's identifier fields (D1)
+                pass
+            else:
+                table_id = catalog.create_table(catalog_obj, namespace_obj, table)
+            result = write_dataframe(
+                catalog, table_id, df, mode, source_type="bulk",
+                key_columns=parsed_keys,
             )
 
-            results.append({
+            entry = {
                 "file": filename,
                 "table": table_id,
-                "rows": rows,
+                "rows": result.rows,
                 "columns": len(df.schema),
-            })
+            }
+            if result.warnings:
+                entry["warnings"] = result.warnings
+            if result.rows_updated is not None:
+                entry["rows_updated"] = result.rows_updated
+                entry["rows_inserted"] = result.rows_inserted
+            results.append(entry)
 
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
@@ -563,7 +621,8 @@ async def bulk_merge_import(
     database: str = Query(..., description="Database name"),
     table_name: str = Query(..., description="Target table name"),
     quality: str = Query("bronze", description="Quality tier"),
-    mode: str = Query("overwrite", description="Write mode: append or overwrite"),
+    mode: str = Query("overwrite", description="Write mode: append, overwrite, or upsert"),
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
     partition_by: Optional[str] = Query(
         None,
         description="JSON array of partition field definitions",
@@ -724,26 +783,36 @@ async def bulk_merge_import(
         )
 
     # Ingest the combined data (use append since we just created/recreated the table)
-    rows = write_dataframe(
-        catalog,
-        table_identifier,
-        combined,
-        "append" if mode == "overwrite" else mode,
-        source_type="bulk_merge",
-        files=len(file_info),
-    )
+    try:
+        result = write_dataframe(
+            catalog,
+            table_identifier,
+            combined,
+            "append" if mode == "overwrite" else mode,
+            source_type="bulk_merge",
+            key_columns=_parse_key_columns(key_columns),
+            files=len(file_info),
+        )
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "bulk_merge")
+        raise HTTPException(status_code=422, detail=str(e))
 
     response = {
         "domain": domain,
         "database": database,
         "table": table_identifier,
         "quality": quality,
-        "total_rows": rows,
+        "total_rows": result.rows,
         "total_columns": len(combined.schema),
         "files_merged": len(file_info),
         "file_details": file_info,
         "errors": errors,
     }
+    if result.warnings:
+        response["warnings"] = result.warnings
+    if result.rows_updated is not None:
+        response["rows_updated"] = result.rows_updated
+        response["rows_inserted"] = result.rows_inserted
 
     if bucket_info:
         response["storage"] = bucket_info
@@ -937,10 +1006,14 @@ async def _ingest_from_api_impl(
         new_names = [normalize_column_name(f.name) for f in df.schema]
         df = df.rename_columns(new_names)
 
-    rows = write_dataframe(
-        catalog, table_identifier, df, request.mode, source_type="api"
-    )
-    return {"rows_ingested": rows, "table": table_identifier}
+    try:
+        result = write_dataframe(
+            catalog, table_identifier, df, request.mode, source_type="api",
+            key_columns=request.key_columns,
+        )
+    except UpsertKeyError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return _write_response(result, table_identifier)
 
 
 # =============================================================================
@@ -1141,21 +1214,23 @@ async def ingest_from_server(
 
             catalog.create_table(catalog_obj, namespace_obj, table)
 
-        rows = write_dataframe(
+        result = write_dataframe(
             catalog,
             table_identifier,
             arrow_table,
             request.mode,
             source_type=f"server_{request.source_type}",
+            key_columns=request.key_columns,
         )
 
-        return {
-            "rows_ingested": rows,
-            "table": table_identifier,
-            "source_type": request.source_type,
-            "skipped_files": skipped_files,
-        }
+        response = _write_response(result, table_identifier)
+        response["source_type"] = request.source_type
+        response["skipped_files"] = skipped_files
+        return response
 
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
+        raise HTTPException(status_code=422, detail=str(e))
     except JobExecutionError as e:
         _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -1466,7 +1541,7 @@ class QuickScheduleRequest(BaseModel):
     entity_filter: Optional[str] = None
     # Target
     target_table: str = Field(..., description="Target table (catalog.namespace.table)")
-    write_mode: Literal["append", "overwrite"]
+    write_mode: Literal["append", "overwrite", "upsert"]
     create_table: bool = False
     normalize_columns: bool = True
 
