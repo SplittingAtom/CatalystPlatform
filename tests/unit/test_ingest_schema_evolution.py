@@ -107,12 +107,88 @@ class TestEvolution:
             "v" in str(excinfo.value)
 
     @patch("core.ingestion.publish_ingestion_event")
-    def test_missing_column_gets_structured_error(self, _, sql_stub):
-        """PyIceberg rejects frames missing table columns; the error must be
-        the structured diff naming the missing column, not a raw exception."""
+    def test_missing_optional_column_is_null_filled(self, _, sql_stub):
+        """Frames may omit optional table columns — PyIceberg fills NULLs.
+
+        (The apparent 'missing column' rejection earlier was actually the
+        required/optional nullability mismatch fixed in CAT-175/176.)"""
         df = pa.table({"id": pa.array([1], type=pa.int64())})
-        with pytest.raises(SchemaDriftError) as excinfo:
-            write_dataframe(
-                sql_stub, "lake.demo.t", df, "append", source_type="t"
-            )
-        assert excinfo.value.missing_columns == ["v"]
+        result = write_dataframe(
+            sql_stub, "lake.demo.t", df, "append", source_type="t"
+        )
+        assert result.rows == 1
+        final = sql_stub.get_table("lake.demo.t").scan().to_arrow()
+        assert final.to_pylist()[0]["v"] is None
+
+
+class TestEvolutionWithIdentifierFields:
+    """CAT-176: evolution must not downgrade required identifier fields."""
+
+    @patch("core.ingestion.publish_schema_evolved")
+    @patch("core.ingestion.publish_ingestion_event")
+    def test_evolve_on_table_with_identifier_fields(self, _, __, tmp_path):
+        from pyiceberg.catalog.sql import SqlCatalog
+
+        cat = SqlCatalog(
+            "test",
+            uri=f"sqlite:///{tmp_path}/cat.db",
+            warehouse=f"file://{tmp_path}/wh",
+        )
+        cat.create_namespace(("lake", "demo"))
+        schema = pa.schema([
+            pa.field("id", pa.int64(), nullable=False),
+            pa.field("v", pa.string()),
+        ])
+        tbl = cat.create_table(("lake", "demo", "idf"), schema=schema)
+        with tbl.update_schema() as upd:
+            upd.set_identifier_fields("id")
+
+        class Stub:
+            def get_table(self, ident):
+                return cat.load_table(ident)
+
+            def invalidate_table_cache(self, ident=None):
+                pass
+
+        # all-optional parser-style frame with a new column
+        df = pa.table({"id": [1, 2], "v": ["a", "b"], "battery_pct": [88, 90]})
+        result = write_dataframe(
+            Stub(), "lake.demo.idf", df, "upsert",
+            evolve_schema=True, source_type="t",
+        )
+        assert result.rows == 2
+        final = cat.load_table(("lake", "demo", "idf"))
+        assert "battery_pct" in {f.name for f in final.schema().fields}
+        # identifier field survived, still required
+        assert final.schema().identifier_field_names() == {"id"}
+        assert final.schema().find_field("id").required is True
+
+    @patch("core.ingestion.publish_ingestion_event")
+    def test_append_aligns_required_nonkey_columns(self, _, tmp_path):
+        """CAT-175 generalization: appends into required columns work when
+        the (nullable-typed) frame is actually null-free."""
+        from pyiceberg.catalog.sql import SqlCatalog
+
+        cat = SqlCatalog(
+            "test",
+            uri=f"sqlite:///{tmp_path}/cat.db",
+            warehouse=f"file://{tmp_path}/wh",
+        )
+        cat.create_namespace(("lake", "demo"))
+        schema = pa.schema([
+            pa.field("id", pa.int64(), nullable=False),
+            pa.field("v", pa.string()),
+        ])
+        cat.create_table(("lake", "demo", "req"), schema=schema)
+
+        class Stub:
+            def get_table(self, ident):
+                return cat.load_table(ident)
+
+            def invalidate_table_cache(self, ident=None):
+                pass
+
+        df = pa.table({"id": [1], "v": ["a"]})  # id nullable-typed but null-free
+        assert df.schema.field("id").nullable is True
+        result = write_dataframe(Stub(), "lake.demo.req", df, "append", source_type="t")
+        assert result.rows == 1

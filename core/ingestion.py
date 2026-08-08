@@ -209,8 +209,17 @@ def _evolve_table_schema(
     """
     new_columns, missing_columns, retyped_columns = drift
     try:
+        # Add ONLY the genuinely-new columns. union_by_name is unusable here:
+        # it also merges existing fields and downgrades required -> optional
+        # (incoming parser schemas are all-optional), which invalidates
+        # identifier-field constraints (CAT-176).
+        from pyiceberg.catalog import Catalog as _PyIcebergCatalog
+
+        converted = _PyIcebergCatalog._convert_schema_if_needed(incoming)
         with table.update_schema() as update:
-            update.union_by_name(incoming)
+            for column in new_columns:
+                field = converted.find_field(column)
+                update.add_column(column, field.field_type, required=False)
     except Exception as exc:
         raise SchemaDriftError(
             f"Schema evolution failed for {table_identifier}: {exc}",
@@ -309,6 +318,30 @@ def _align_key_nullability(df: pa.Table, keys: list[str]) -> pa.Table:
     changed = False
     for f in df.schema:
         if f.name in keys and f.nullable:
+            fields.append(f.with_nullable(False))
+            changed = True
+        else:
+            fields.append(f)
+    return df.cast(pa.schema(fields)) if changed else df
+
+
+def _align_required_nullability(df: pa.Table, table_schema: pa.Schema) -> pa.Table:
+    """Cast null-free frame columns non-nullable where the table requires it.
+
+    Parsers emit all-optional fields; PyIceberg rejects optional frame
+    columns against required table columns on EVERY mode (CAT-175/176).
+    Columns that actually contain NULLs are left alone — the write then
+    fails with PyIceberg's own required-field violation, which is correct.
+    """
+    fields = []
+    changed = False
+    for f in df.schema:
+        idx = table_schema.get_field_index(f.name)
+        if idx < 0:
+            fields.append(f)
+            continue
+        table_field = table_schema.field(idx)
+        if not table_field.nullable and f.nullable and df.column(f.name).null_count == 0:
             fields.append(f.with_nullable(False))
             changed = True
         else:
@@ -448,6 +481,10 @@ def write_dataframe(
                 f"schema evolved: added column(s) {new_columns}"
             )
             evolved_this_call = True
+
+        if isinstance(table_arrow_schema, pa.Schema):
+            # required-column nullability alignment applies to every mode
+            df = _align_required_nullability(df, table_arrow_schema)
 
         if mode == "upsert":
             keys = _resolve_upsert_keys(table, key_columns)
