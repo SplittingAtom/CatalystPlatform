@@ -273,6 +273,31 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     return JobExecutionResult(success=True, output=output)
 
 
+def _record_scheduled_ingestion_failure(
+    exc: Exception, target_table: str, job_id: str
+) -> None:
+    """Fail-safe INGESTION_FAILED event for pre-write scheduled-job failures.
+
+    The write_dataframe() choke point publishes write-stage failures itself
+    and marks the exception to prevent double-publishing.
+    """
+    if getattr(exc, "_ingestion_event_published", False):
+        return
+    try:
+        from core import event_types
+        from core.event_publishers import publish_ingestion_event
+
+        publish_ingestion_event(
+            event_types.INGESTION_FAILED,
+            target_table,
+            source_type="scheduled",
+            error=str(exc),
+            job_id=job_id,
+        )
+    except Exception as event_exc:
+        logger.warning("Failed to publish ingestion event: %s", event_exc)
+
+
 def execute_ingestion_job(job: Job) -> JobExecutionResult:
     """Execute an ingestion job.
 
@@ -303,24 +328,32 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
 
     logger.info(f"Executing ingestion job {job.id}: {job.name}")
 
-    if source_type == "api":
-        result_df = _ingest_from_api(config)
-    elif source_type == "file":
-        result_df = _ingest_from_file(config)
-    elif source_type == "directory":
-        result_df = _ingest_from_directory(config)
-    elif source_type == "application":
-        result_df = _ingest_from_application(config)
-    else:
-        raise JobExecutionError(f"Unknown source_type: {source_type}")
+    try:
+        if source_type == "api":
+            result_df = _ingest_from_api(config)
+        elif source_type == "file":
+            result_df = _ingest_from_file(config)
+        elif source_type == "directory":
+            result_df = _ingest_from_directory(config)
+        elif source_type == "application":
+            result_df = _ingest_from_application(config)
+        else:
+            raise JobExecutionError(f"Unknown source_type: {source_type}")
 
-    # Normalize column names if requested
-    if normalize_columns:
-        result_df = _normalize_dataframe_columns(result_df)
+        # Normalize column names if requested
+        if normalize_columns:
+            result_df = _normalize_dataframe_columns(result_df)
 
-    catalog = Catalog()
-    result_arrow = result_df.to_arrow()
-    _write_results_to_table(catalog, result_arrow, target_table, config, job_id=str(job.id))
+        catalog = Catalog()
+        result_arrow = result_df.to_arrow()
+        _write_results_to_table(
+            catalog, result_arrow, target_table, config, job_id=str(job.id)
+        )
+    except Exception as e:
+        # Write-stage failures already published at the choke point; this
+        # covers source fetch/parse failures before the write.
+        _record_scheduled_ingestion_failure(e, target_table, str(job.id))
+        raise
 
     output = {
         "rows_ingested": len(result_df),

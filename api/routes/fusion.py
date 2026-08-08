@@ -230,6 +230,34 @@ def delete_fusion_table(
 # ============================================================================
 
 
+def _publish_fusion_ingest_event(
+    table_identifier: str,
+    rows: Optional[int] = None,
+    error: Optional[str] = None,
+) -> None:
+    """Fail-safe ingestion event for hot-tier ingests (source_type=fusion).
+
+    Hot-tier writes go to the DuckDB WAL, not through the write_dataframe()
+    choke point, so this path publishes its own events.
+    """
+    try:
+        from core import event_types
+        from core.event_publishers import publish_ingestion_event
+        from core.metrics import INGESTION_TOTAL
+
+        status = "error" if error else "success"
+        INGESTION_TOTAL.labels(source_type="fusion", status=status).inc()
+        publish_ingestion_event(
+            event_types.INGESTION_FAILED if error else event_types.INGESTION_COMPLETED,
+            table_identifier,
+            source_type="fusion",
+            rows=rows,
+            error=error,
+        )
+    except Exception as exc:
+        logger.warning("Failed to publish fusion ingestion event: %s", exc)
+
+
 @router.post("/tables/{fusion_id}/ingest", response_model=IngestResult)
 def ingest_rows(
     fusion_id: UUID,
@@ -243,10 +271,13 @@ def ingest_rows(
     if not table:
         raise HTTPException(status_code=404, detail=f"Fusion table not found: {fusion_id}")
 
+    table_identifier = f"{table.catalog_name}.{table.namespace}.{table.table_name}"
+
     # Convert rows to Arrow table
     try:
         arrow_table = pa.Table.from_pylist(req.rows)
     except Exception as e:
+        _publish_fusion_ingest_event(table_identifier, error=str(e))
         raise HTTPException(status_code=400, detail=f"Invalid row data: {e}")
 
     # Insert into hot tier
@@ -254,7 +285,10 @@ def ingest_rows(
     try:
         rows_inserted = hot_tier.insert_rows(arrow_table)
     except Exception as e:
+        _publish_fusion_ingest_event(table_identifier, error=str(e))
         raise HTTPException(status_code=500, detail=f"Failed to insert rows: {e}")
+
+    _publish_fusion_ingest_event(table_identifier, rows=rows_inserted)
 
     # Update metrics
     size_delta = hot_tier.get_size_bytes() - table.hot_size_bytes

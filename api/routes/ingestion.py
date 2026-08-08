@@ -80,6 +80,18 @@ def _validate_mode(mode: str) -> str:
     return mode
 
 
+def _safe_table_name(filename: Optional[str]) -> str:
+    """Derive a table name from an uploaded filename (bulk import convention)."""
+    name = (filename or "unknown").rsplit(".", 1)[0].lower()
+    name = name.replace(" ", "_").replace("-", "_")
+    name = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
+    if not name:
+        return "unknown"
+    if name[0].isdigit():
+        name = "t_" + name
+    return name
+
+
 def _record_ingestion_failure(
     exc: Exception, table_identifier: str, source_type: str
 ) -> None:
@@ -473,10 +485,7 @@ async def bulk_import(
         try:
             filename = file.filename or "unknown"
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-            table_name = filename.rsplit(".", 1)[0].lower().replace(" ", "_").replace("-", "_")
-            table_name = "".join(c if c.isalnum() or c == "_" else "_" for c in table_name)
-            if table_name[0].isdigit():
-                table_name = "t_" + table_name
+            table_name = _safe_table_name(filename)
 
             content = await file.read()
 
@@ -490,6 +499,11 @@ async def bulk_import(
                 df = _read_arrow_ipc(content)
             else:
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
+                _record_ingestion_failure(
+                    ValueError(f"Unsupported file type: {ext}"),
+                    f"{namespace}.{table_name}",
+                    "bulk",
+                )
                 continue
 
             # Create table definition from schema
@@ -519,6 +533,9 @@ async def bulk_import(
 
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
+            _record_ingestion_failure(
+                e, f"{namespace}.{_safe_table_name(file.filename)}", "bulk"
+            )
 
     response = {
         "domain": domain,
@@ -637,13 +654,19 @@ async def bulk_merge_import(
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
 
+    merge_target = f"{domain}.{database}.{table_name}"
+
     if not tables:
+        _record_ingestion_failure(
+            ValueError("No valid files to import"), merge_target, "bulk_merge"
+        )
         raise HTTPException(status_code=400, detail="No valid files to import")
 
     # Concatenate all tables
     try:
         combined = pa.concat_tables(tables, promote_options="default")
     except Exception as e:
+        _record_ingestion_failure(e, merge_target, "bulk_merge")
         raise HTTPException(
             status_code=400,
             detail=f"Failed to merge files - schemas may be incompatible: {str(e)}"
@@ -704,6 +727,7 @@ async def bulk_merge_import(
         combined,
         "append" if mode == "overwrite" else mode,
         source_type="bulk_merge",
+        files=len(file_info),
     )
 
     response = {
@@ -827,13 +851,28 @@ async def ingest_from_api(
     request: APIIngestRequest,
 ):
     """Ingest data from an external API endpoint into an Iceberg table."""
+    table_identifier = f"{namespace}.{table_name}"
+    try:
+        return await _ingest_from_api_impl(
+            namespace, table_name, request, table_identifier
+        )
+    except Exception as e:
+        _record_ingestion_failure(e, table_identifier, "api")
+        raise
+
+
+async def _ingest_from_api_impl(
+    namespace: str,
+    table_name: str,
+    request: APIIngestRequest,
+    table_identifier: str,
+):
     try:
         validate_source_url(request.url)
     except JobExecutionError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:

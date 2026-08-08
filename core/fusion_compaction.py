@@ -111,6 +111,26 @@ def compact_fusion_table(
         error_msg = str(e)
         logger.error(f"Compaction failed for {fusion_table.id}: {error_msg}")
 
+        # Write-stage failures are already published at the write_dataframe()
+        # choke point; this covers hot-tier read failures before the write.
+        if not getattr(e, "_ingestion_event_published", False):
+            try:
+                from core import event_types
+                from core.event_publishers import publish_ingestion_event
+
+                publish_ingestion_event(
+                    event_types.INGESTION_FAILED,
+                    f"{fusion_table.catalog_name}.{fusion_table.namespace}."
+                    f"{fusion_table.table_name}",
+                    source_type="fusion_compaction",
+                    error=error_msg,
+                    duration_ms=duration_ms,
+                )
+            except Exception as event_exc:
+                logger.warning(
+                    "Failed to publish compaction failure event: %s", event_exc
+                )
+
         repository.record_compaction_end(
             compaction_id,
             status=CompactionStatus.FAILED,

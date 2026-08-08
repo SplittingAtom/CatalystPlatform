@@ -125,6 +125,7 @@ def write_dataframe(
     source_type: str = "unknown",
     actor: Optional[dict[str, str]] = None,
     job_id: Optional[str] = None,
+    files: Optional[int] = None,
     create_if_missing: bool = False,
     emit_events: bool = True,
 ) -> int:
@@ -190,7 +191,7 @@ def write_dataframe(
     if emit_events:
         _emit_success(
             table_identifier, source_type, df.num_rows, user_id, user_email,
-            mode=mode, job_id=job_id,
+            mode=mode, job_id=job_id, files=files,
             duration_ms=(time.monotonic() - start) * 1000,
         )
 
@@ -207,6 +208,7 @@ def _emit_success(
     mode: str,
     job_id: Optional[str],
     duration_ms: float,
+    files: Optional[int] = None,
 ) -> None:
     """Fail-safe: metrics + completed event; errors logged, never raised."""
     try:
@@ -229,6 +231,7 @@ def _emit_success(
             rows=rows,
             mode=mode,
             job_id=job_id,
+            files=files,
             duration_ms=duration_ms,
         )
     except Exception as exc:
