@@ -86,6 +86,46 @@ def execute_job(
 
 
 def _execute_locally(job, execution, repo) -> dict:
+    """Execute a job locally under the per-job single-runner guard (D8).
+
+    A session-scoped pg_try_advisory_lock is held for the run's duration:
+    if another live execution of this job holds it (the broker's
+    stuck-message recovery can requeue a job whose thread is still
+    running), this run SKIPS instead of racing its state/writes.
+    """
+    from config.settings import get_app_db_uri
+    from core.scheduler.incremental import try_job_lock
+
+    with try_job_lock(get_app_db_uri(), job.id) as acquired:
+        if not acquired:
+            logger.warning(
+                f"Job {job.name} skipped: another execution holds the "
+                "single-runner lock (job.skipped_concurrent)"
+            )
+            output = {
+                "skipped": True,
+                "reason": "concurrent execution of this job is still running",
+            }
+            repo.complete_execution(
+                execution.id, ExecutionStatus.SUCCESS, output=output
+            )
+            publish_scheduler_event(
+                event_types.JOB_SKIPPED_CONCURRENT,
+                job_id=str(job.id),
+                job_name=job.name,
+                execution_id=str(execution.id),
+            )
+            return {
+                "success": True,
+                "job_id": str(job.id),
+                "execution_id": str(execution.id),
+                "mode": "local",
+                "output": output,
+            }
+        return _execute_locally_inner(job, execution, repo)
+
+
+def _execute_locally_inner(job, execution, repo) -> dict:
     """Execute a job locally using the standard executors.
 
     Enforces the job's timeout_seconds via a thread pool. If the job

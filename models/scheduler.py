@@ -324,6 +324,9 @@ class Job(BaseModel):
     cron_expression: str
     timezone: str
     config: dict[str, Any]
+    # Incremental ingestion state (spec §3.1); CAS-guarded via state_version
+    state: dict[str, Any] = {}
+    state_version: int = 0
     status: JobStatus
     max_runtime_seconds: int
     retry_count: int

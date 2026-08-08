@@ -630,6 +630,10 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     cron_expression VARCHAR(100) NOT NULL,
     timezone VARCHAR(100) NOT NULL DEFAULT 'UTC',
     config JSONB NOT NULL DEFAULT '{}',
+    -- Incremental ingestion state (spec ca722af2 §3.1): advances only after
+    -- a successful Iceberg commit; writes CAS on state_version (D8)
+    state JSONB NOT NULL DEFAULT '{}',
+    state_version INTEGER NOT NULL DEFAULT 0,
     status job_status NOT NULL DEFAULT 'enabled',
     max_runtime_seconds INTEGER DEFAULT 3600,
     retry_count INTEGER DEFAULT 0,

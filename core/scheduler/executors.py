@@ -277,6 +277,23 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     return JobExecutionResult(success=True, output=output)
 
 
+def _load_job_state(job: Job) -> tuple[dict, int]:
+    """Fresh (state, state_version) from the DB — state may have advanced
+    between the poll and this run."""
+    from config.settings import get_app_db_uri
+    from core.scheduler.incremental import read_job_state
+
+    return read_job_state(get_app_db_uri(), job.id)
+
+
+def _store_job_state(job: Job, new_state: dict, read_version: int) -> bool:
+    """CAS state write; False = a conflicting writer won (do not advance)."""
+    from config.settings import get_app_db_uri
+    from core.scheduler.incremental import cas_update_job_state
+
+    return cas_update_job_state(get_app_db_uri(), job.id, new_state, read_version)
+
+
 def _record_scheduled_ingestion_failure(
     exc: Exception, target_table: str, job_id: str
 ) -> None:
@@ -333,6 +350,29 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     logger.info(f"Executing ingestion job {job.id}: {job.name}")
 
     skipped_files: list[dict[str, str]] = []
+    processed_files: list[str] = []
+
+    # Incremental state (spec §3.1): plan BEFORE the fetch, advance ONLY
+    # after a successful commit.
+    incremental = config.get("incremental") or {}
+    strategy = incremental.get("strategy")
+    state: dict = {}
+    state_version = 0
+    if strategy:
+        state, state_version = _load_job_state(job)
+        if strategy == "time_window":
+            from core.scheduler.incremental import build_time_window
+
+            window_start, window_end = build_time_window(
+                state,
+                window_seconds=int(incremental.get("window_seconds", 3600)),
+                overlap_seconds=int(incremental.get("overlap_seconds", 0)),
+            )
+            config = {
+                **config,
+                "_window_start": window_start.isoformat(),
+                "_window_end": window_end.isoformat(),
+            }
 
     try:
         if source_type == "api":
@@ -340,11 +380,40 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         elif source_type == "file":
             result_df = _ingest_from_file(config)
         elif source_type == "directory":
-            result_df, skipped_files = _ingest_from_directory(config)
+            ledger = state.get("processed", {}) if strategy == "file_ledger" else None
+            result_df, skipped_files, processed_files = _ingest_from_directory(
+                config, ledger=ledger
+            )
         elif source_type == "application":
             result_df = _ingest_from_application(config)
         else:
             raise JobExecutionError(f"Unknown source_type: {source_type}")
+
+        if result_df is None:
+            # file_ledger: every matched file already processed — success, no write
+            output = {
+                "rows_ingested": 0,
+                "target_table": target_table,
+                "source_type": source_type,
+                "skipped_files": skipped_files,
+                "incremental": {"strategy": strategy, "all_files_current": True},
+            }
+            logger.info(f"Ingestion job {job.id}: ledger current, nothing to do")
+            return JobExecutionResult(success=True, output=output)
+
+        if strategy == "watermark":
+            from core.scheduler.incremental import apply_watermark_filter
+
+            watermark_column = incremental.get("column")
+            if not watermark_column:
+                raise JobExecutionError(
+                    "incremental.strategy=watermark requires incremental.column"
+                )
+            result_df = apply_watermark_filter(
+                result_df,
+                watermark_column,
+                state.get("high_watermark", incremental.get("initial")),
+            )
 
         # Normalize column names if requested
         if normalize_columns:
@@ -355,6 +424,9 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         write_result = _write_results_to_table(
             catalog, result_arrow, target_table, config, job_id=str(job.id)
         )
+    except ValueError as e:
+        _record_scheduled_ingestion_failure(e, target_table, str(job.id))
+        raise JobExecutionError(str(e)) from e
     except Exception as e:
         # Write-stage failures already published at the choke point; this
         # covers source fetch/parse failures before the write.
@@ -368,6 +440,35 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         "source_type": source_type,
         "skipped_files": skipped_files,
     }
+
+    # Commit succeeded — NOW the state may advance (CAS-guarded).
+    if strategy:
+        from core.scheduler.incremental import advance_watermark, ledger_entries_for
+
+        new_state = dict(state)
+        if strategy == "watermark":
+            previous = state.get("high_watermark", incremental.get("initial"))
+            new_state["high_watermark"] = advance_watermark(
+                result_df, incremental.get("column"), previous
+            )
+        elif strategy == "time_window":
+            new_state["window_end"] = config["_window_end"]
+        elif strategy == "file_ledger":
+            ledger = dict(state.get("processed", {}))
+            ledger.update(ledger_entries_for(processed_files))
+            new_state["processed"] = ledger
+        advanced = _store_job_state(job, new_state, state_version)
+        output["incremental"] = {
+            "strategy": strategy,
+            "state_advanced": advanced,
+            "state": {
+                k: v for k, v in new_state.items() if k != "processed"
+            } | (
+                {"processed_files": len(new_state.get("processed", {}))}
+                if strategy == "file_ledger"
+                else {}
+            ),
+        }
     if write_result.warnings:
         output["warnings"] = write_result.warnings
     if write_result.rows_updated is not None:
@@ -781,15 +882,20 @@ def read_files_to_polars(
     return result, skipped
 
 
-def _ingest_from_directory(config: dict[str, Any]) -> tuple[Any, list[dict[str, str]]]:
+def _ingest_from_directory(
+    config: dict[str, Any], ledger: Optional[dict] = None
+) -> tuple[Any, list[dict[str, str]], list[str]]:
     """Ingest all matching files from a directory.
 
     Args:
         config: Job config with source_path, file_pattern, recursive,
             optional evolve_schema (diagonal concat when true)
+        ledger: file_ledger state ({path: {mtime, size}}) — files with an
+            unchanged entry are skipped; None disables ledger filtering
 
     Returns:
-        (DataFrame, skipped_files) — skips are reported, never silent
+        (DataFrame | None, skipped_files, processed_paths) — None means the
+        ledger found nothing new; skips are reported, never silent
     """
     raw_path = config.get("source_path", "")
     if not raw_path:
@@ -819,9 +925,24 @@ def _ingest_from_directory(config: dict[str, Any]) -> tuple[Any, list[dict[str, 
 
     logger.info(f"Found {len(files)} files matching '{file_pattern}' in {source_path}")
 
-    return read_files_to_polars(
+    ledger_skipped: list[dict[str, str]] = []
+    if ledger is not None:
+        from core.scheduler.incremental import filter_file_ledger
+
+        files, already_done = filter_file_ledger(files, ledger)
+        ledger_skipped = [
+            {"path": str(f), "reason": "unchanged since last successful run (ledger)"}
+            for f in already_done
+        ]
+        if not files:
+            return None, ledger_skipped, []
+
+    df, skipped = read_files_to_polars(
         files, evolve_schema=bool(config.get("evolve_schema", False))
     )
+    skipped_paths = {entry["path"] for entry in skipped}
+    processed = [str(f) for f in files if str(f) not in skipped_paths]
+    return df, ledger_skipped + skipped, processed
 
 
 def _ingest_from_application(config: dict[str, Any]):
@@ -862,18 +983,27 @@ def _ingest_from_application(config: dict[str, Any]):
     )
 
     if app_name == "home_assistant":
-        return _ingest_home_assistant(base_url, headers, timeout, app_endpoint, entity_filter)
+        return _ingest_home_assistant(
+            base_url, headers, timeout, app_endpoint, entity_filter,
+            window_start=config.get("_window_start"),
+            window_end=config.get("_window_end"),
+        )
     else:
         raise JobExecutionError(f"Unsupported application: {app_name}")
 
 
-def _ha_request(url: str, headers: dict[str, str], timeout: int):
+def _ha_request(
+    url: str,
+    headers: dict[str, str],
+    timeout: int,
+    params: Optional[dict[str, str]] = None,
+):
     """Make an HTTP request to Home Assistant with proper error handling."""
     import httpx
 
     try:
         with httpx.Client(timeout=timeout) as client:
-            response = client.get(url, headers=headers)
+            response = client.get(url, headers=headers, params=params)
     except httpx.TimeoutException as e:
         raise JobExecutionError(
             f"Connection timeout to Home Assistant (timeout={timeout}s). "
@@ -905,6 +1035,8 @@ def _ingest_home_assistant(
     timeout: int,
     endpoint: str,
     entity_filter: str | None,
+    window_start: Optional[str] = None,
+    window_end: Optional[str] = None,
 ):
     """Fetch and flatten data from Home Assistant REST API.
 
@@ -965,10 +1097,19 @@ def _ingest_home_assistant(
         return pl.DataFrame(rows)
 
     elif endpoint == "history":
-        url = f"{base_url}/api/history/period"
-        logger.info(f"Fetching Home Assistant history from {url}")
+        # Explicit window (spec §3.1): without it HA silently applies its
+        # server-side 24h default — the plan's headline duplication bug.
+        if window_start:
+            url = f"{base_url}/api/history/period/{window_start}"
+        else:
+            url = f"{base_url}/api/history/period"
+        params = {"end_time": window_end} if window_end else None
+        logger.info(
+            f"Fetching Home Assistant history from {url}"
+            + (f" (end_time={window_end})" if window_end else "")
+        )
 
-        response = _ha_request(url, headers, timeout)
+        response = _ha_request(url, headers, timeout, params=params)
 
         history = response.json()
         if not isinstance(history, list):

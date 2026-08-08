@@ -78,6 +78,9 @@ USER_PASSWORD_RESET = "user.password_reset"
 # events:scheduler
 # ---------------------------------------------------------------------------
 JOB_STARTED = "job.started"
+# Run skipped because a live execution holds the single-runner advisory
+# lock (spec ca722af2 §3.1, D8)
+JOB_SKIPPED_CONCURRENT = "job.skipped_concurrent"
 JOB_COMPLETED = "job.completed"
 JOB_FAILED = "job.failed"
 JOB_TIMED_OUT = "job.timed_out"
@@ -141,6 +144,7 @@ EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
     }),
     "events:scheduler": frozenset({
         JOB_STARTED, JOB_COMPLETED, JOB_FAILED, JOB_TIMED_OUT,
+        JOB_SKIPPED_CONCURRENT,
     }),
     "events:workloads": frozenset({
         WORKLOAD_DISPATCHED, WORKLOAD_DISPATCH_FAILED,
