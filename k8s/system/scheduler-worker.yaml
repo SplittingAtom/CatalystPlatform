@@ -29,6 +29,10 @@ spec:
             - --pool
             - Default
           env:
+            # Fusion hot tier (CAT-174): container-writable path. Ephemeral —
+            # a durable PVC is the follow-up before the fusion soak.
+            - name: FUSION_HOT_TIER_PATH
+              value: /tmp/fusion
             - name: APP_DB_HOST
               value: supabase-db
             - name: APP_DB_PORT

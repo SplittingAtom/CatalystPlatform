@@ -54,6 +54,35 @@ class TestStrictSchema:
         assert skipped[0]["path"].endswith("c.csv")
         assert "schema" in skipped[0]["reason"].lower()
 
+    def test_reference_schema_is_majority_not_first(self, data_dir):
+        """CAT-173: one odd file sorting first must not shadow the directory.
+
+        '_first.csv' sorts before the two matching files; the majority
+        schema (a.csv + b.csv) must win and the odd file gets skipped.
+        """
+        (data_dir / "_first.csv").write_text("id,other_col\n9,q\n")
+        files = sorted(data_dir.iterdir())
+        assert files[0].name == "_first.csv"
+
+        df, skipped = read_files_to_polars(files)
+
+        assert df.height == 3  # a.csv + b.csv
+        assert "other_col" not in df.columns
+        assert len(skipped) == 1
+        assert skipped[0]["path"].endswith("_first.csv")
+
+    def test_schema_tie_prefers_earliest_file(self, data_dir):
+        """On a 1-1 schema split, the earliest file's schema wins."""
+        (data_dir / "b.csv").unlink()  # leaves only a.csv from the fixture
+        (data_dir / "z.csv").write_text("id,other_col\n9,q\n")
+        files = sorted(data_dir.iterdir())
+
+        df, skipped = read_files_to_polars(files)
+
+        assert list(df.columns) == ["id", "v"]  # a.csv's schema
+        assert len(skipped) == 1
+        assert skipped[0]["path"].endswith("z.csv")
+
     def test_evolve_schema_uses_diagonal_concat(self, data_dir):
         (data_dir / "c.csv").write_text("id,other_col\n9,q\n")
         files = sorted(data_dir.iterdir())

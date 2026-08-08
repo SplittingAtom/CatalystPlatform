@@ -47,6 +47,11 @@ spec:
             - containerPort: 8000
               name: http
           env:
+            # Fusion hot tier (CAT-174): container-writable path. Ephemeral —
+            # a durable PVC is the follow-up before the fusion soak.
+            - name: FUSION_HOT_TIER_PATH
+              value: /tmp/fusion
+
             # Platform
             - name: PLATFORM_URL
               value: catalyst-api.atom.splittingatom.io

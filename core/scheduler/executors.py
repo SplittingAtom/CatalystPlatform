@@ -701,13 +701,30 @@ def read_files_to_polars(
         )
         return result, skipped
 
-    reference_schema = dataframes[0].schema
+    # Reference = the MAJORITY schema among readable files (ties -> earliest
+    # file), so a single odd file sorting first can't shadow the directory
+    # (CAT-173).
+    schema_counts: dict[tuple, int] = {}
+    schema_first_idx: dict[tuple, int] = {}
+    for idx, df in enumerate(dataframes):
+        key = tuple(sorted((name, str(dtype)) for name, dtype in df.schema.items()))
+        schema_counts[key] = schema_counts.get(key, 0) + 1
+        schema_first_idx.setdefault(key, idx)
+    best_key = max(
+        schema_counts, key=lambda k: (schema_counts[k], -schema_first_idx[k])
+    )
+    reference_idx = schema_first_idx[best_key]
+    reference_schema = dataframes[reference_idx].schema
+    reference_file = sources[reference_idx]
+
     kept = []
     for df, source in zip(dataframes, sources):
         if df.schema == reference_schema:
             kept.append(df)
         else:
-            reason = _schema_mismatch_reason(reference_schema, df.schema, sources[0])
+            reason = _schema_mismatch_reason(
+                reference_schema, df.schema, reference_file
+            )
             logger.warning(f"Skipping schema-mismatched file {source}: {reason}")
             skipped.append({"path": source, "reason": reason})
 
