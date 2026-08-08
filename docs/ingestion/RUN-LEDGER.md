@@ -5,17 +5,18 @@
 
 ## Current state
 
-- **Phase:** 0 — code complete, **Gate 0 live verification IN PROGRESS (deploy pending)**
-- **Ticket in flight:** none (152..156 all completed in Hadron, in_review)
+- **Phase:** 1 (upsert & evolution) — CAT-157/158 promoted to ready, CAT-157 next
+- **Ticket in flight:** none (about to claim CAT-157)
 - **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
-- **Last commit:** 803d9b7 (CAT-156)
+- **Last commit:** b9195fe (CAT-173 fix + fusion env manifests)
+- **Deployed:** api digest sha256:4435572e (= b9195fe) pinned on api/scheduler-worker/compute; UI sha256:6bd15f98 rebuilt+rolled
 - **Session count:** 1 (started 2026-08-07)
 
 ## Gate status
 
 | Gate | Status | Evidence |
 |---|---|---|
-| 0 | CODE DONE — live verification pending | 2383 unit + 33 conformance green; commits c0b8ba1 (152), ba22564 (153), a1dd589 (155), ede3783 (154), 803d9b7 (156) |
+| 0 | **PASSED 2026-08-08** | Events from ALL paths in catalyst.system.events: completed×{csv,bulk,bulk_merge,api,server_directory,scheduled,fusion,fusion_compaction} + failed×scheduled(4). skipped_files w/ reasons (unreadable + schema-mismatch) live-verified. 422 on modeless job create; explicit-mode job ran (2 rows). Stamp migration: 0 jobs in scope (all 4 = feature_dataset_build), idempotent, logged. fusion_enabled seeded FALSE + visible. IngestionConfig live defaults verified in-pod. Read-back counts correct (g1=5 incl. fusion compaction, sched=2). Suite 2385+33 green. |
 | 1–6, Landing | not started | |
 
 ## Gate 0 live checklist (next actions, in order)
@@ -54,7 +55,8 @@
 
 ## Open issue tickets (must all be complete before Landing Gate)
 
-(none yet)
+- CAT-173 majority-schema reference — **COMPLETED** (b9195fe, live-verified on api 4435572e)
+- **CAT-174 fusion hot tier k3s — OPEN (backlog)**: interim env fix live + in manifests; REMAINING = PVC-backed durable hot tier before the Landing soak. Complete before Landing Gate.
 
 ## Key implementation facts (for future sessions)
 
@@ -78,6 +80,12 @@
 - Merge = one event (files=merged count); per-file parse failures inside a successful merge are response `errors` only (0.3 reporting), matching spec "one event per merge".
 
 ## Environment notes
+
+- **STORAGE_ENCRYPTION_KEY is NOT set on the live api pod** (warning seen in-pod). Phase 3.2 (CAT-163) requires it — generate + add to catalyst-secrets + wire into api/scheduler-worker deployments BEFORE deploying 3.2 (startup fails when encrypted tokens exist without key; and without the key tokens can't encrypt).
+- Fusion routes live under **/api/fusion** (not /fusion). fusion_enabled flag toggled back OFF after Gate 0; re-enable for the soak.
+- Scheduled jobs execute on the **scheduler-worker** pod (server-side files must exist THERE, not on api pod). run-now endpoint = POST /scheduler/jobs/{id}/trigger.
+- Gate 0 test artifacts: gate0.demo.{g1,merged,apidata,serverdata,serverdata2,sched} tables left in lake (useful for Phase 1 upsert tests); job gate0-sched (2fc76e4f) PAUSED; fusion table record d54927aa for gate0.demo.g1 still registered (hot tier /tmp/fusion, drained).
+- claude@splittingatom.com account CAN toggle feature flags + create jobs (no admin needed so far).
 
 - CAT-149 in_progress by another agent (scheduler-worker env fix) — DO NOT TOUCH; relevant to Phase 3/6 live testing.
 - Pre-existing failures not mine: ui health-monitor-api.test.ts tsc errors (pre-date branch).
