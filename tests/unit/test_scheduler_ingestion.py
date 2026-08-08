@@ -20,11 +20,12 @@ class TestIngestionJobConfig:
             source_type="api",
             source_url="https://api.example.com/data",
             target_table="catalog.namespace.table",
+            write_mode="append",
         )
         assert config.source_type == "api"
         assert config.source_url == "https://api.example.com/data"
         assert config.target_table == "catalog.namespace.table"
-        assert config.write_mode == "append"
+        assert config.write_mode == "append"  # explicit (D4)
         assert config.normalize_columns is True
 
     def test_valid_file_config(self):
@@ -33,6 +34,7 @@ class TestIngestionJobConfig:
             source_type="file",
             source_path="/path/to/data.csv",
             target_table="catalog.namespace.table",
+            write_mode="append",
         )
         assert config.source_type == "file"
         assert config.source_path == "/path/to/data.csv"
@@ -45,6 +47,7 @@ class TestIngestionJobConfig:
             file_pattern="*.csv",
             recursive=True,
             target_table="catalog.namespace.table",
+            write_mode="append",
         )
         assert config.source_type == "directory"
         assert config.source_path == "/path/to/data/"
@@ -57,7 +60,8 @@ class TestIngestionJobConfig:
             IngestionJobConfig(
                 source_type="api",
                 target_table="catalog.namespace.table",
-            )
+            write_mode="append",
+        )
 
     def test_file_config_requires_source_path(self):
         """File config without source_path should fail."""
@@ -65,7 +69,8 @@ class TestIngestionJobConfig:
             IngestionJobConfig(
                 source_type="file",
                 target_table="catalog.namespace.table",
-            )
+            write_mode="append",
+        )
 
     def test_directory_config_requires_source_path(self):
         """Directory config without source_path should fail."""
@@ -73,7 +78,8 @@ class TestIngestionJobConfig:
             IngestionJobConfig(
                 source_type="directory",
                 target_table="catalog.namespace.table",
-            )
+            write_mode="append",
+        )
 
     def test_target_table_format_validation(self):
         """Target table must be in catalog.namespace.table format."""
@@ -82,14 +88,16 @@ class TestIngestionJobConfig:
                 source_type="api",
                 source_url="https://api.example.com/data",
                 target_table="invalid_table",
-            )
+            write_mode="append",
+        )
 
         with pytest.raises(ValidationError, match="catalog.namespace.table"):
             IngestionJobConfig(
                 source_type="api",
                 source_url="https://api.example.com/data",
                 target_table="schema.table",
-            )
+            write_mode="append",
+        )
 
     def test_target_table_min_length(self):
         """Target table must be at least 5 characters."""
@@ -98,7 +106,8 @@ class TestIngestionJobConfig:
                 source_type="api",
                 source_url="https://api.example.com/data",
                 target_table="a.b",
-            )
+            write_mode="append",
+        )
 
     def test_timeout_bounds(self):
         """Timeout must be between 5 and 300 seconds."""
@@ -108,6 +117,7 @@ class TestIngestionJobConfig:
             source_url="https://api.example.com/data",
             target_table="catalog.namespace.table",
             timeout=60,
+            write_mode="append",
         )
         assert config.timeout == 60
 
@@ -118,7 +128,8 @@ class TestIngestionJobConfig:
                 source_url="https://api.example.com/data",
                 target_table="catalog.namespace.table",
                 timeout=2,
-            )
+            write_mode="append",
+        )
 
         # Too high
         with pytest.raises(ValidationError):
@@ -127,7 +138,8 @@ class TestIngestionJobConfig:
                 source_url="https://api.example.com/data",
                 target_table="catalog.namespace.table",
                 timeout=500,
-            )
+            write_mode="append",
+        )
 
     def test_write_mode_validation(self):
         """Write mode must be append or overwrite."""
@@ -146,6 +158,7 @@ class TestIngestionJobConfig:
             source_url="https://api.example.com/data",
             target_table="catalog.namespace.table",
             headers={"Authorization": "Bearer token123"},
+            write_mode="append",
         )
         assert config.headers == {"Authorization": "Bearer token123"}
 
@@ -156,6 +169,7 @@ class TestIngestionJobConfig:
             source_url="https://api.example.com/data",
             target_table="catalog.namespace.table",
             json_path="data.items",
+            write_mode="append",
         )
         assert config.json_path == "data.items"
 
@@ -318,7 +332,8 @@ class TestSecurityValidation:
                 source_url="https://api.example.com/data",
                 target_table="catalog.namespace.table",
                 headers={"Host": "evil.com"},
-            )
+            write_mode="append",
+        )
 
     def test_validate_headers_blocks_injection(self):
         """Should block header injection attempts."""
@@ -328,7 +343,8 @@ class TestSecurityValidation:
                 source_url="https://api.example.com/data",
                 target_table="catalog.namespace.table",
                 headers={"X-Custom": "value\r\nEvil-Header: injected"},
-            )
+            write_mode="append",
+        )
 
 
 class TestColumnNormalization:

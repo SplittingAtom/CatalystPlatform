@@ -72,8 +72,15 @@ export function CreateJobDialog({
   const [ingestionConfig, setIngestionConfig] = useState<Partial<IngestionJobConfig>>({
     source_type: "api",
     target_table: "",
+    write_mode: "append",
   });
-  const [queryConfig, setQueryConfig] = useState({ sql: "", target_table: "" });
+  const [queryConfig, setQueryConfig] = useState({
+    sql: "",
+    target_table: "",
+    // Explicit mode required by the API (spec D4); overwrite matches the
+    // historical effective default for query jobs with a target table.
+    write_mode: "overwrite",
+  });
   const [scriptConfig, setScriptConfig] = useState({ language: "sql", code: "" });
 
   const resetForm = () => {
@@ -83,8 +90,8 @@ export function CreateJobDialog({
     setCronExpression("0 * * * *");
     setTimezone("UTC");
     setTags("");
-    setIngestionConfig({ source_type: "api", target_table: "" });
-    setQueryConfig({ sql: "", target_table: "" });
+    setIngestionConfig({ source_type: "api", target_table: "", write_mode: "append" });
+    setQueryConfig({ sql: "", target_table: "", write_mode: "overwrite" });
     setScriptConfig({ language: "sql", code: "" });
   };
 

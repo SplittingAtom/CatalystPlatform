@@ -81,6 +81,30 @@ def require_scheduler_enabled():
         )
 
 
+def require_explicit_write_mode(job_type: JobType, config: Optional[dict]) -> None:
+    """D4: table-writing jobs must declare write_mode explicitly (422 without).
+
+    Applies to ingestion jobs and query jobs with a target_table. The
+    executor's implicit-overwrite fallback was removed; pre-existing jobs
+    were stamped by scripts/stamp_scheduled_job_write_mode.py.
+    """
+    config = config or {}
+    writes_to_table = job_type == JobType.INGESTION or (
+        job_type == JobType.QUERY and config.get("target_table")
+    )
+    if not writes_to_table:
+        return
+    if config.get("write_mode") not in ("append", "overwrite"):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Jobs that write to a table require an explicit "
+                "config.write_mode of 'append' or 'overwrite' — implicit "
+                "defaults were removed (spec D4)."
+            ),
+        )
+
+
 # ============================================================================
 # Health & State Endpoints
 # ============================================================================
@@ -565,6 +589,8 @@ def create_job(
     if not valid:
         raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
 
+    require_explicit_write_mode(job.job_type, job.config)
+
     # Pass None for owner_id when auth is disabled (anonymous user doesn't exist in DB)
     owner_id = user.id if is_auth_enabled() else None
     return repo.create_job(job, owner_id)
@@ -600,6 +626,12 @@ def update_job(
         valid, error = repo.validate_cron(update.cron_expression)
         if not valid:
             raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
+
+    if update.config is not None:
+        existing = repo.get_job(job_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        require_explicit_write_mode(existing.job_type, update.config)
 
     job = repo.update_job(job_id, update)
     if not job:

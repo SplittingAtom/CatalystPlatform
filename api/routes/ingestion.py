@@ -1466,7 +1466,7 @@ class QuickScheduleRequest(BaseModel):
     entity_filter: Optional[str] = None
     # Target
     target_table: str = Field(..., description="Target table (catalog.namespace.table)")
-    write_mode: Literal["append", "overwrite"] = "append"
+    write_mode: Literal["append", "overwrite"]
     create_table: bool = False
     normalize_columns: bool = True
 

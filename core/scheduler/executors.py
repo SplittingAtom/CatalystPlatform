@@ -516,7 +516,15 @@ def _write_results_to_table(
     """
     from core.ingestion import write_dataframe
 
-    write_mode = config.get("write_mode", "overwrite")
+    # D4: implicit modes are dead. Pre-existing jobs were stamped by
+    # scripts/stamp_scheduled_job_write_mode.py; create/update requires an
+    # explicit mode. A config without one must fail loudly, never overwrite.
+    write_mode = config.get("write_mode")
+    if write_mode not in ("append", "overwrite"):
+        raise JobExecutionError(
+            "Job config has no explicit 'write_mode' (append|overwrite). "
+            "Implicit defaults were removed (spec D4) — update the job config."
+        )
 
     rows = write_dataframe(
         catalog,
