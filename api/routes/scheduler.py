@@ -591,6 +591,11 @@ def create_job(
 
     require_explicit_write_mode(job.job_type, job.config)
 
+    # spec §3.2 (D9): plaintext connector tokens never persist
+    from core.ingestion_secrets import encrypt_config_tokens
+
+    job.config = encrypt_config_tokens(job.config)
+
     # Pass None for owner_id when auth is disabled (anonymous user doesn't exist in DB)
     owner_id = user.id if is_auth_enabled() else None
     return repo.create_job(job, owner_id)
@@ -632,6 +637,10 @@ def update_job(
         if not existing:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         require_explicit_write_mode(existing.job_type, update.config)
+
+        from core.ingestion_secrets import encrypt_config_tokens
+
+        update.config = encrypt_config_tokens(update.config)
 
     job = repo.update_job(job_id, update)
     if not job:

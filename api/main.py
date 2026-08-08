@@ -304,6 +304,15 @@ async def startup_event():
     from config.settings import is_feature_enabled, get_settings
 
     logger = logging.getLogger(__name__)
+
+    # spec §3.2 (D9): refuse to start when encrypted connector tokens exist
+    # but STORAGE_ENCRYPTION_KEY is missing — every scheduled connector run
+    # would otherwise fail at decrypt time.
+    from config.settings import get_app_db_uri
+    from core.ingestion_secrets import verify_startup_key_presence
+
+    verify_startup_key_presence(get_app_db_uri())
+
     catalog = get_catalog()
     # Default to postgresql - Iceberg catalog always uses PostgreSQL
     catalog_type = os.getenv("CATALOG_DB_BACKEND", "postgresql")

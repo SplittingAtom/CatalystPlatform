@@ -962,7 +962,9 @@ def _ingest_from_application(config: dict[str, Any]):
 
     app_name = config.get("app_name", "home_assistant")
     app_url = config.get("app_url")
-    app_token = config.get("app_token")
+    from core.ingestion_secrets import resolve_app_token
+
+    app_token = resolve_app_token(config)
     app_endpoint = config.get("app_endpoint", "states")
     entity_filter = config.get("entity_filter")
 
