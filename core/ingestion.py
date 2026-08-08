@@ -298,6 +298,24 @@ def _validate_upsert_frame(df: pa.Table, keys: list[str]) -> None:
         )
 
 
+def _align_key_nullability(df: pa.Table, keys: list[str]) -> pa.Table:
+    """Cast key columns to non-nullable to match required identifier fields.
+
+    Safe because _validate_upsert_frame already proved they hold no NULLs;
+    without this, frames from CSV/JSON parsers (always nullable) fail
+    PyIceberg's required-vs-optional field check (CAT-175).
+    """
+    fields = []
+    changed = False
+    for f in df.schema:
+        if f.name in keys and f.nullable:
+            fields.append(f.with_nullable(False))
+            changed = True
+        else:
+            fields.append(f)
+    return df.cast(pa.schema(fields)) if changed else df
+
+
 def _dedupe_keep_last(df: pa.Table, keys: list[str]) -> pa.Table:
     """PyIceberg upsert requires unique join keys in the source frame.
 
@@ -438,7 +456,7 @@ def write_dataframe(
             if alignment:
                 warnings_out.append(alignment)
                 logger.warning(alignment)
-            deduped = _dedupe_keep_last(df, keys)
+            deduped = _align_key_nullability(_dedupe_keep_last(df, keys), keys)
             if deduped.num_rows < df.num_rows:
                 dropped = df.num_rows - deduped.num_rows
                 warnings_out.append(

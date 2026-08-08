@@ -114,7 +114,9 @@ class TestBatchDedupe:
         assert sent.num_rows == 2
         rows = {r["id"]: r["v"] for r in sent.to_pylist()}
         assert rows == {1: "new", 2: "b"}
-        assert sent.schema == df.schema  # original arrow schema preserved
+        # arrow types preserved; key columns become non-nullable (CAT-175)
+        assert [f.type for f in sent.schema] == [f.type for f in df.schema]
+        assert sent.schema.field("id").nullable is False
 
     @patch("core.ingestion.publish_ingestion_event")
     def test_composite_keys(self, _):
@@ -262,3 +264,42 @@ class TestRealIcebergUpsert:
 
         final = stub_catalog.get_table("lake.demo.t2").scan().to_arrow()
         assert {r["id"]: r["v"] for r in final.to_pylist()} == {1: "a", 2: "B"}
+
+
+class TestKeyNullabilityAlignment:
+    """CAT-175: parsers emit nullable columns; required identifier fields
+    must still accept null-free frames."""
+
+    @patch("core.ingestion.publish_ingestion_event")
+    def test_nullable_key_frame_upserts_into_required_key_table(self, _, tmp_path):
+        from pyiceberg.catalog.sql import SqlCatalog
+
+        cat = SqlCatalog(
+            "test",
+            uri=f"sqlite:///{tmp_path}/cat.db",
+            warehouse=f"file://{tmp_path}/wh",
+        )
+        cat.create_namespace(("lake", "demo"))
+        schema = pa.schema([
+            pa.field("id", pa.int64(), nullable=False),
+            pa.field("v", pa.string()),
+        ])
+        tbl = cat.create_table(("lake", "demo", "nk"), schema=schema)
+        with tbl.update_schema() as upd:
+            upd.set_identifier_fields("id")
+
+        class Stub:
+            def get_table(self, ident):
+                return cat.load_table(ident)
+
+            def invalidate_table_cache(self, ident=None):
+                pass
+
+        # frame parsed the way CSV/JSON readers produce it: nullable id
+        df = pa.table({"id": pa.array([1, 2], type=pa.int64()), "v": ["a", "b"]})
+        assert df.schema.field("id").nullable is True
+
+        result = write_dataframe(Stub(), "lake.demo.nk", df, "upsert", source_type="t")
+        assert result.rows == 2
+        final = cat.load_table(("lake", "demo", "nk")).scan().to_arrow()
+        assert final.num_rows == 2
