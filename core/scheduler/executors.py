@@ -1042,7 +1042,9 @@ def _with_ha_timestamps(df: Any) -> Any:
     for column in ("last_changed", "last_updated"):
         if column in df.columns:
             df = df.with_columns(
-                pl.col(column).str.to_datetime(time_unit="us", time_zone="UTC")
+                pl.col(column)
+                .str.to_datetime(time_unit="us", time_zone="UTC")
+                .dt.replace_time_zone(None)
             )
     return df
 
