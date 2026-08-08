@@ -1031,6 +1031,22 @@ def _ha_request(
     return response
 
 
+def _with_ha_timestamps(df: Any) -> Any:
+    """Type HA's ISO-8601 last_changed/last_updated as datetimes (CAT-178).
+
+    Raw strings clash with any typed target table and make time-window
+    queries painful; HA guarantees ISO 8601 in these fields.
+    """
+    import polars as pl
+
+    for column in ("last_changed", "last_updated"):
+        if column in df.columns:
+            df = df.with_columns(
+                pl.col(column).str.to_datetime(time_unit="us", time_zone="UTC")
+            )
+    return df
+
+
 def _ingest_home_assistant(
     base_url: str,
     headers: dict[str, str],
@@ -1096,7 +1112,7 @@ def _ingest_home_assistant(
             }
             rows.append(row)
 
-        return pl.DataFrame(rows)
+        return _with_ha_timestamps(pl.DataFrame(rows))
 
     elif endpoint == "history":
         # Explicit window (spec §3.1): without it HA silently applies its
@@ -1136,7 +1152,7 @@ def _ingest_home_assistant(
         if not rows:
             raise JobExecutionError("No history records found matching the configured filter")
 
-        return pl.DataFrame(rows)
+        return _with_ha_timestamps(pl.DataFrame(rows))
 
     else:
         raise JobExecutionError(f"Unsupported Home Assistant endpoint: {endpoint}")
