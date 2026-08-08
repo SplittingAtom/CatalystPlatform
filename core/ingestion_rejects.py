@@ -96,7 +96,11 @@ def make_invalid_row_handler(collector: RejectCollector):
                 f"got {invalid_row.actual_columns}"
             ),
             raw_record=invalid_row.text,
-            locator=f"line {invalid_row.number}",
+            locator=(
+                f"line {invalid_row.number}"
+                if invalid_row.number is not None
+                else "line unknown"
+            ),
         )
         return "skip"
 
