@@ -126,3 +126,17 @@ class TestSharedDispatchSites:
         assert df.height == 1
         import polars as pl
         assert isinstance(df.schema["at"], pl.Datetime)
+
+
+class TestGzOnSpool:
+    def test_gz_from_spooled_tempfile(self):
+        """GzipFile must open read-mode explicitly: SpooledTemporaryFile's
+        w+b mode otherwise flips it to write mode and rewind() breaks
+        (found live at Gate 2)."""
+        import tempfile
+
+        spool = tempfile.SpooledTemporaryFile(max_size=1024)
+        spool.write(gzip.compress(b"id,v\n1,a\n2,b\n"))
+        spool.seek(0)
+        t = read_stream_auto(spool, "data.csv.gz")
+        assert t.num_rows == 2

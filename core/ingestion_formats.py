@@ -189,7 +189,7 @@ def read_stream_auto(
         return _read_excel(stream, sheet_name, non_streamable_max_bytes)
 
     if compressed:
-        decompressed = gzip.GzipFile(fileobj=stream)
+        decompressed = gzip.GzipFile(fileobj=stream, mode="rb")
         return read_spooled_table(
             _SeeklessWrapper(decompressed), fmt, delimiter=delimiter,
             invalid_row_handler=invalid_row_handler,
