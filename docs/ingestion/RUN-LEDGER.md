@@ -5,11 +5,11 @@
 
 ## Current state
 
-- **Phase:** 2 (memory, formats, rejects) — CAT-159/160/161 promoted to ready, CAT-159 next
-- **Ticket in flight:** none (about to claim CAT-159)
+- **Phase:** 2 — CAT-159 + CAT-160 code-complete (completed in Hadron); **CAT-161 (rejects) next**, then deploy + Gate 2 live verification
+- **Ticket in flight:** none (claim CAT-161 next)
 - **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
-- **Last commit:** 522717d (CAT-177 fix)
-- **Deployed:** api digest sha256:0c2d7532 (= 522717d) pinned on api/scheduler-worker/compute; UI sha256:6bd15f98 (Gate 0 build, unchanged)
+- **Last commit:** 89560db (CAT-160)
+- **Deployed:** api digest sha256:0c2d7532 (= 522717d, Gate 1 build) — CAT-159/160 NOT yet deployed; deploy with CAT-161 for Gate 2
 - **Session count:** 1 (started 2026-08-07)
 
 ## Gate status
@@ -46,7 +46,9 @@
 | CAT-156 | 0.5 mode stamping | **completed** (in_review) | 803d9b7 | fallback deleted; 422 guards; stamp script (LIVE RUN PENDING at Gate 0); UI seeds modes |
 | CAT-157 | 1.1 upsert | **completed** | d50c97f | WriteResult; identifier-fields API; keys D1; dedupe keep-last |
 | CAT-158 | 1.2 evolution | **completed** | b397b74 | add_column-only evolution; SchemaDriftError 422; schema.evolved on events:schema |
-| CAT-159..161 | 2 | ready | | CAT-159 next |
+| CAT-159 | 2.1 limits/streaming | **completed** | 72aa561 | core/ingestion_uploads.py; 7 read sites replaced; aggregate cap; 1-snapshot AC via zero-copy concat (multi-append txn = N snapshots, verified) |
+| CAT-160 | 2.2 formats | **completed** | 89560db | core/ingestion_formats.py; fastexcel 0.20.2 pinned (uv-compiled constraints); /excel endpoint; gz+sniffing; json-array capped decode |
+| CAT-161 | 2.3 rejects | ready | | NEXT — {table}__rejects dead-letter, D6 Shield metadata-only, D7 cap/atomicity |
 | CAT-162..163 | 3 | backlog | | |
 | CAT-164 | 4.0 cache TTL | backlog | | before 165/166 |
 | CAT-165/166 | 4 track-rust | backlog | | |
@@ -73,6 +75,14 @@
 - publish_ingestion_event now takes mode/duration_ms/job_id/files/rejected_rows (additive).
 - Event assertions in tests patch `core.ingestion.publish_ingestion_event` (choke) or `core.event_publishers.publish_ingestion_event` (lazy import sites).
 - pytest: use `.venv/bin/python -m pytest` (repo venv is 3.12); CI runs tests/unit + tests/conformance only.
+
+## Phase 2 implementation facts (so far)
+
+- `core/ingestion_uploads.py`: spool_upload (1MB chunks, 64MB spill, UploadTooLargeError→413), check_content_length (request header, +1MB slack), read_spooled_table (open_csv/iter_batches/chunked-NDJSON/IPC → pa.Table.from_batches = zero-copy). NON_STREAMABLE_MAX_MB=64.
+- `core/ingestion_formats.py`: detect_format(filename, 64-byte sample) → (fmt, gz); read_stream_auto = single dispatch used by _decode_upload (routes), bulk/merge/preview loops, scheduler _read_single_file (arrow→pl.from_arrow). Excel = fastexcel, sheet_name; json_array whole-decode capped; unknown ext w/o content signal → ValueError (no CSV fallback).
+- Gate 2 pending items: deploy; live 1GB CSV RSS check (CAT-159 ac-2 note on ticket); 413 with+without CL live; .csv.gz wrong-extension live; Excel sheet live; rejects checks (CAT-161).
+- xlsxwriter is a TEST-only dep (installed in local venv, NOT in requirements) — used to synthesize xlsx fixtures.
+- uv compile cmd used: `uv pip compile requirements.txt docker-extras.txt --python-version 3.11 --python-platform x86_64-unknown-linux-gnu -o constraints.txt`.
 
 ## Phase 1 implementation facts
 
