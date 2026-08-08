@@ -244,26 +244,22 @@ class TestMaskingPolicyLookup:
         from core import ingestion_rejects as ir
 
         ir.reset_policy_cache()
-        policy = MagicMock(
-            is_enabled=True, policy_type="mask",
-            catalog_pattern="*", namespace_pattern="*", table_pattern="cust*",
-            masking_columns=["email"],
-        )
-        client = MagicMock()
-        client.list_policies.return_value = [policy]
         with patch("config.settings.is_feature_enabled", return_value=True), \
-             patch("core.data_policies.client.get_shield_client", return_value=client):
+             patch(
+                 "core.ingestion_rejects._fetch_masking_policies",
+                 return_value=[("*", "*", "cust*")],
+             ):
             assert ir.table_has_masking_policy("c.n.customers") is True
             assert ir.table_has_masking_policy("c.n.orders") is False
 
-    def test_shield_down_fails_closed(self):
+    def test_lookup_failure_fails_closed(self):
         from core import ingestion_rejects as ir
 
         ir.reset_policy_cache()
         with patch("config.settings.is_feature_enabled", return_value=True), \
              patch(
-                 "core.data_policies.client.get_shield_client",
-                 side_effect=RuntimeError("down"),
+                 "core.ingestion_rejects._fetch_masking_policies",
+                 side_effect=RuntimeError("db down"),
              ):
             assert ir.table_has_masking_policy("c.n.t") is True
 

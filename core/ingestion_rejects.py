@@ -157,12 +157,34 @@ _policy_cache: dict[str, tuple[bool, float]] = {}
 _POLICY_CACHE_TTL_SECONDS = 60.0
 
 
-def _matches(policy: Any, catalog_name: str, namespace: str, table: str) -> bool:
-    return (
-        fnmatch.fnmatch(catalog_name, policy.catalog_pattern)
-        and fnmatch.fnmatch(namespace, policy.namespace_pattern)
-        and fnmatch.fnmatch(table, policy.table_pattern)
-    )
+def _fetch_masking_policies() -> list[tuple[str, str, str]]:
+    """Enabled masking-policy patterns straight from the app DB.
+
+    Shield's HTTP /policies endpoint requires a user token the choke point
+    doesn't have (scheduled runs have no request context), so this reads
+    the same data_policies table Shield serves from.
+    """
+    import psycopg2
+
+    from config.settings import get_app_db_uri
+
+    conn = psycopg2.connect(get_app_db_uri())
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT catalog_pattern, namespace_pattern, table_pattern
+                FROM data_policies
+                WHERE is_enabled
+                  AND (
+                        policy_type::text IN ('masking', 'mask')
+                     OR cardinality(masking_columns) > 0
+                  )
+                """
+            )
+            return [tuple(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
 
 
 def table_has_masking_policy(table_identifier: str) -> bool:
@@ -195,23 +217,22 @@ def _lookup_masking_policy(table_identifier: str) -> bool:
     catalog_name, namespace, table = parts
 
     try:
-        from core.data_policies.client import get_shield_client
-
-        policies = get_shield_client().list_policies()
+        patterns = _fetch_masking_policies()
     except Exception as exc:
         logger.warning(
-            "Shield unreachable for masking check on %s — treating as "
-            "masked (fail-closed, metadata-only rejects): %s",
+            "Masking-policy lookup failed for %s — treating as masked "
+            "(fail-closed, metadata-only rejects): %s",
             table_identifier,
             exc,
         )
         return True
 
-    for policy in policies:
-        if not policy.is_enabled:
-            continue
-        is_masking = policy.policy_type == "mask" or bool(policy.masking_columns)
-        if is_masking and _matches(policy, catalog_name, namespace, table):
+    for catalog_pattern, namespace_pattern, table_pattern in patterns:
+        if (
+            fnmatch.fnmatch(catalog_name, catalog_pattern)
+            and fnmatch.fnmatch(namespace, namespace_pattern)
+            and fnmatch.fnmatch(table, table_pattern)
+        ):
             return True
     return False
 
