@@ -5,8 +5,8 @@
 
 ## Current state
 
-- **Phase:** 4.0 — CAT-164 (cache TTL, Python, pre-split) promoted to ready; **CAT-164 next**
-- **Ticket in flight:** none (claim CAT-164 next)
+- **Phase:** 4 — CAT-164 DONE; **track split now allowed (D16). Next: CAT-165 (Rust DoPut) — solo default order 165→166→167/168→169+. Rust track keeps RUN-LEDGER-RUST.md.**
+- **Ticket in flight:** none (claim CAT-165 next; read rust-flight/src/flight/server.rs:347 do_put stub first)
 - **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
 - **Last commit:** watermark-coercion fix (git log HEAD)
 - **Deployed:** api digest sha256:a19607b6 pinned on api/scheduler-worker/compute (Gate 3 build); STORAGE_ENCRYPTION_KEY provisioned in catalyst-secrets + both deployments + manifests
@@ -54,9 +54,9 @@
 | CAT-161 | 2.3 rejects | **completed** | 91f5b18 (+fb87bc3 D6 DB-lookup fix) | scope note: cast failures remain structural 422; parse+NULL-key capture shipped |
 | CAT-162 | 3.1 incremental state | **completed** | 1fe4989 (+watermark fix) | core/scheduler/incremental.py; job.skipped_concurrent event; HA windows |
 | CAT-163 | 3.2 token encryption | **completed** | 580f9d5 | core/ingestion_secrets.py; Job.config serializer masks; startup key check; scripts/encrypt_connector_tokens.py |
-| CAT-164 | 4.0 cache TTL | backlog | | before 165/166 |
-| CAT-165/166 | 4 track-rust | backlog | | |
-| CAT-167/168 | 5 | backlog | | |
+| CAT-164 | 4.0 cache TTL | **completed** | e588f84 | 30s TTL verified + 60s ceiling clamp |
+| CAT-165/166 | 4 track-rust | ready | | DoPut append-v1, strict schema (D10), HTTP events/invalidation (D11) |
+| CAT-167/168 | 5 | ready | | drop-zone; CAT-174 fusion PVC still open — do before soak |
 | CAT-169 | 6 spike GATE | backlog | | 170 hard-blocked on it |
 | CAT-170..172 | 6 | backlog | | |
 
