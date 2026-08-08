@@ -52,6 +52,16 @@ spec:
             - name: FUSION_HOT_TIER_PATH
               value: /tmp/fusion
 
+            # Connector-token + storage-credential encryption (spec ca722af2
+            # §3.2, D9). One key for both; v1: ciphertext prefix is the
+            # rotation escape hatch. NEVER remove while encrypted tokens
+            # exist (startup refuses to boot).
+            - name: STORAGE_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-secrets
+                  key: STORAGE_ENCRYPTION_KEY
+
             # Platform
             - name: PLATFORM_URL
               value: catalyst-api.atom.splittingatom.io
