@@ -21,13 +21,13 @@ from models.scheduler import Job, JobType
 
 logger = logging.getLogger(__name__)
 
-# Security: Allowed base directories for file/directory ingestion
-# Configure via environment variable: CATALYST_ALLOWED_INGESTION_PATHS
+# Security: Allowed base directories for file/directory ingestion.
+# Configured via INGESTION_ALLOWED_PATHS (legacy CATALYST_ALLOWED_INGESTION_PATHS
+# still honored as a fallback — see config.settings.IngestionConfig).
+from config.settings import get_ingestion_config
+
 DEFAULT_ALLOWED_PATHS = ["/data", "/var/catalyst/data", "/tmp"]
-ALLOWED_INGESTION_PATHS = os.environ.get(
-    "CATALYST_ALLOWED_INGESTION_PATHS",
-    ",".join(DEFAULT_ALLOWED_PATHS)
-).split(",")
+ALLOWED_INGESTION_PATHS = get_ingestion_config().allowed_paths
 
 # Security: Blocked networks for SSRF protection
 BLOCKED_NETWORKS = [

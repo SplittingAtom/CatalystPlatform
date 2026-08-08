@@ -472,6 +472,56 @@ class FusionConfig:
     default_target_file_size_mb: int = int(os.getenv("FUSION_TARGET_FILE_SIZE_MB", "128"))
 
 
+def _ingestion_allowed_paths() -> list[str]:
+    """INGESTION_ALLOWED_PATHS, falling back to the legacy CATALYST_* var."""
+    raw = os.getenv("INGESTION_ALLOWED_PATHS") or os.getenv(
+        "CATALYST_ALLOWED_INGESTION_PATHS", "/data,/var/catalyst/data,/tmp"
+    )
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+@dataclass
+class IngestionConfig:
+    """Ingestion subsystem configuration (spec: Data Ingestion plan §0.4).
+
+    default_factory (not import-time getenv) so instances pick up the
+    current environment — required for tests and config reloads.
+    """
+
+    # Per-file upload cap (D5); enforced from Phase 2.1
+    max_upload_mb: int = field(
+        default_factory=lambda: int(os.getenv("INGESTION_MAX_UPLOAD_MB", "512"))
+    )
+    # Aggregate cap for /ingest/bulk* (D5)
+    max_request_mb: int = field(
+        default_factory=lambda: int(os.getenv("INGESTION_MAX_REQUEST_MB", "2048"))
+    )
+    # Batched-read size for streaming decodes
+    batch_rows: int = field(
+        default_factory=lambda: int(os.getenv("INGESTION_BATCH_ROWS", "100000"))
+    )
+    # Allowed base dirs for server-side file/directory ingestion
+    # (migrated from CATALYST_ALLOWED_INGESTION_PATHS, which still works)
+    allowed_paths: list[str] = field(default_factory=_ingestion_allowed_paths)
+    # Dead-letter capture (Phase 2.3)
+    rejects_enabled: bool = field(
+        default_factory=lambda: os.getenv("INGESTION_REJECTS_ENABLED", "true").lower()
+        in ("true", "1", "yes")
+    )
+    rejects_max_rows: int = field(
+        default_factory=lambda: int(os.getenv("INGESTION_REJECTS_MAX_ROWS", "10000"))
+    )
+    # S3 drop-zone (Phase 5, D12)
+    dropzone_bucket: str = field(
+        default_factory=lambda: os.getenv(
+            "INGESTION_DROPZONE_BUCKET", "catalyst-landing"
+        )
+    )
+    dropzone_secret: str = field(
+        default_factory=lambda: os.getenv("INGESTION_DROPZONE_SECRET", "")
+    )
+
+
 @dataclass
 class EventLogConfig:
     """Durable Iceberg event log (drained from the events:all firehose)."""
@@ -527,6 +577,7 @@ class Settings:
     rust_flight: RustFlightConfig = field(default_factory=RustFlightConfig)
     fusion: FusionConfig = field(default_factory=FusionConfig)
     event_log: EventLogConfig = field(default_factory=EventLogConfig)
+    ingestion: IngestionConfig = field(default_factory=IngestionConfig)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -1227,3 +1278,14 @@ def get_fusion_config() -> FusionConfig:
     """
     settings = get_settings()
     return settings.fusion
+
+
+def get_ingestion_config() -> IngestionConfig:
+    """
+    Get the ingestion subsystem configuration.
+
+    Returns:
+        IngestionConfig instance with current settings
+    """
+    settings = get_settings()
+    return settings.ingestion
