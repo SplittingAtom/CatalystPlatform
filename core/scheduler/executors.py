@@ -635,6 +635,7 @@ def _read_single_file(file_path: str):
     import polars as pl
 
     from config.settings import get_ingestion_config
+    from core.ingestion_formats import read_stream_auto
 
     max_bytes = get_ingestion_config().max_upload_mb * 1024 * 1024
     try:
@@ -647,20 +648,15 @@ def _read_single_file(file_path: str):
             f"{max_bytes // (1024 * 1024)} MB ingestion limit (D5)"
         )
 
-    # Detect format from extension
-    if file_path.endswith(".csv"):
-        # try_parse_dates keeps timestamp columns typed like the HTTP
-        # (pyarrow) path — without it the same file ingests differently
-        # by path and can't target timestamp table columns (CAT-177)
-        return pl.read_csv(file_path, try_parse_dates=True)
-    elif file_path.endswith(".parquet"):
-        return pl.read_parquet(file_path)
-    elif file_path.endswith(".json"):
-        return pl.read_json(file_path)
-    elif file_path.endswith(".ndjson") or file_path.endswith(".jsonl"):
-        return pl.read_ndjson(file_path)
-    else:
-        raise JobExecutionError(f"Unsupported file format: {file_path}")
+    # Shared detection + batched readers (magic-byte sniffing, gzip, Excel)
+    # — the same dispatch path as the HTTP endpoints (spec §2.2). Arrow's
+    # CSV reader types ISO timestamps natively (CAT-177 stays fixed).
+    try:
+        with open(file_path, "rb") as stream:
+            arrow_table = read_stream_auto(stream, file_path)
+    except ValueError as e:
+        raise JobExecutionError(str(e)) from e
+    return pl.from_arrow(arrow_table)
 
 
 def _schema_mismatch_reason(reference: Any, actual: Any, reference_file: str) -> str:

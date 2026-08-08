@@ -79,6 +79,8 @@ email-validator==2.3.0
     # via -r docker-extras.txt
 fastapi==0.139.0
     # via -r requirements.txt
+fastexcel==0.20.2
+    # via -r requirements.txt
 frozenlist==1.8.0
     # via
     #   aiohttp

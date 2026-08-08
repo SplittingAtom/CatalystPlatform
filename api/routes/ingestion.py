@@ -103,13 +103,25 @@ def _safe_table_name(filename: Optional[str]) -> str:
 
 
 async def _decode_upload(
-    file: UploadFile, fmt: str, *, delimiter: str = ","
+    file: UploadFile,
+    fmt_hint: Optional[str] = None,
+    *,
+    delimiter: str = ",",
+    sheet_name: Optional[str] = None,
 ) -> pa.Table:
-    """Spool an upload (hard size stop) and decode via batched readers."""
+    """Spool an upload (hard size stop) and decode via the shared
+    detection + batched readers (magic-byte sniffing, gzip, Excel)."""
+    from core.ingestion_formats import read_stream_auto
+
     cfg = get_ingestion_config()
     spool = await spool_upload(file, cfg.max_upload_mb * 1024 * 1024)
     try:
-        return read_spooled_table(spool, fmt, delimiter=delimiter)
+        return read_stream_auto(
+            spool,
+            file.filename or (f"upload.{fmt_hint}" if fmt_hint else None),
+            delimiter=delimiter,
+            sheet_name=sheet_name,
+        )
     finally:
         spool.close()
 
@@ -386,9 +398,10 @@ def _flatten_nested_values(records: list) -> list:
 async def preview_file(
     request: Request,
     file: UploadFile = File(...),
-    file_type: str = Query(..., description="csv, json, parquet, or arrow"),
+    file_type: str = Query(..., description="csv, json, parquet, arrow, or excel"),
     delimiter: str = ",",
     limit: int = 100,
+    sheet_name: Optional[str] = Query(None, description="Excel sheet (default: first)"),
 ):
     """Preview a file before ingesting."""
     cfg = get_ingestion_config()
@@ -396,11 +409,15 @@ async def preview_file(
         check_content_length(
             request.headers.get("content-length"), cfg.max_upload_mb * 1024 * 1024
         )
-        if file_type not in ("csv", "json", "parquet", "arrow", "feather"):
+        if file_type not in (
+            "csv", "json", "parquet", "arrow", "feather", "excel", "xlsx"
+        ):
             raise HTTPException(
                 status_code=400, detail=f"Unsupported file type: {file_type}"
             )
-        df = await _decode_upload(file, file_type, delimiter=delimiter)
+        df = await _decode_upload(
+            file, file_type, delimiter=delimiter, sheet_name=sheet_name
+        )
     except UploadTooLargeError as e:
         raise HTTPException(status_code=413, detail=str(e))
 
@@ -545,6 +562,53 @@ async def ingest_parquet(
         raise
 
 
+@router.post("/{namespace:path}/{table_name}/excel")
+async def ingest_excel(
+    request: Request,
+    namespace: str,
+    table_name: str,
+    file: UploadFile = File(...),
+    mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
+    sheet_name: Optional[str] = Query(None, description="Sheet to ingest (default: first)"),
+):
+    """Ingest an Excel (.xlsx/.xls) file into an Iceberg table.
+
+    Whole-file decode is inherent to the format, so the 64 MB
+    non-streamable cap applies (D5) instead of the streaming limit.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
+
+    try:
+        check_content_length(
+            request.headers.get("content-length"),
+            NON_STREAMABLE_MAX_MB * 1024 * 1024,
+        )
+        df = await _decode_upload(file, "xlsx", sheet_name=sheet_name)
+
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="excel",
+            key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
+        )
+        return _write_response(result, table_identifier)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise HTTPException(status_code=413, detail=str(e))
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise
+
+
 @router.post("/bulk")
 async def bulk_import(
     files: list[UploadFile] = File(...),
@@ -593,15 +657,6 @@ async def bulk_import(
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
             table_name = _safe_table_name(filename)
 
-            if ext not in ("csv", "json", "parquet", "arrow", "feather"):
-                errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
-                _record_ingestion_failure(
-                    ValueError(f"Unsupported file type: {ext}"),
-                    f"{namespace}.{table_name}",
-                    "bulk",
-                )
-                continue
-
             spool = await spool_upload(file, _cfg.max_upload_mb * 1024 * 1024)
             try:
                 spool.seek(0, 2)
@@ -614,7 +669,10 @@ async def bulk_import(
                             f"{_cfg.max_request_mb} MB request limit"
                         ),
                     )
-                df = read_spooled_table(spool, ext)
+                from core.ingestion_formats import read_stream_auto
+
+                spool.seek(0)
+                df = read_stream_auto(spool, filename)
             finally:
                 spool.close()
 
@@ -768,10 +826,6 @@ async def bulk_merge_import(
         try:
             filename = file.filename or "unknown"
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-            if ext not in ("csv", "json", "parquet", "arrow", "feather"):
-                errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
-                continue
-
             spool = await spool_upload(file, _cfg.max_upload_mb * 1024 * 1024)
             try:
                 spool.seek(0, 2)
@@ -784,7 +838,10 @@ async def bulk_merge_import(
                             f"{_cfg.max_request_mb} MB request limit"
                         ),
                     )
-                df = read_spooled_table(spool, ext)
+                from core.ingestion_formats import read_stream_auto
+
+                spool.seek(0)
+                df = read_stream_auto(spool, filename)
             finally:
                 spool.close()
 
@@ -919,15 +976,13 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
             if table_name[0].isdigit():
                 table_name = "t_" + table_name
 
-            if ext not in ("csv", "json", "parquet", "arrow", "feather"):
-                previews.append({"file": filename, "error": f"Unsupported file type: {ext}"})
-                continue
-
             spool = await spool_upload(
                 file, get_ingestion_config().max_upload_mb * 1024 * 1024
             )
             try:
-                df = read_spooled_table(spool, ext)
+                from core.ingestion_formats import read_stream_auto
+
+                df = read_stream_auto(spool, filename)
             finally:
                 spool.close()
             schema = [{"name": f.name, "type": str(f.type)} for f in df.schema]

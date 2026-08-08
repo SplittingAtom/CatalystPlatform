@@ -136,4 +136,4 @@ class TestCsvTimestampParsing:
         f = tmp_path / "ts.csv"
         f.write_text("id,at\n1,2026-08-01T00:00:00\n")
         df = _read_single_file(str(f))
-        assert df.schema["at"] == pl.Datetime("us")
+        assert isinstance(df.schema["at"], pl.Datetime)
