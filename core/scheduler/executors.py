@@ -636,7 +636,10 @@ def _read_single_file(file_path: str):
 
     # Detect format from extension
     if file_path.endswith(".csv"):
-        return pl.read_csv(file_path)
+        # try_parse_dates keeps timestamp columns typed like the HTTP
+        # (pyarrow) path — without it the same file ingests differently
+        # by path and can't target timestamp table columns (CAT-177)
+        return pl.read_csv(file_path, try_parse_dates=True)
     elif file_path.endswith(".parquet"):
         return pl.read_parquet(file_path)
     elif file_path.endswith(".json"):

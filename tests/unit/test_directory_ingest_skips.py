@@ -124,3 +124,16 @@ class TestSchedulerDirectoryOutput:
         skipped = result.output["skipped_files"]
         assert len(skipped) == 1
         assert skipped[0]["path"] == str(bad)
+
+
+class TestCsvTimestampParsing:
+    def test_scheduler_csv_parses_iso_timestamps(self, tmp_path):
+        """CAT-177: scheduled CSV reads must type timestamps like the HTTP
+        (pyarrow) path does."""
+        import polars as pl
+        from core.scheduler.executors import _read_single_file
+
+        f = tmp_path / "ts.csv"
+        f.write_text("id,at\n1,2026-08-01T00:00:00\n")
+        df = _read_single_file(str(f))
+        assert df.schema["at"] == pl.Datetime("us")
