@@ -127,14 +127,30 @@ _shared_table_cache: Optional[KeyedTTLCache] = None
 _shared_table_cache_lock = threading.Lock()
 
 
+# Freshness backstop for writers that invalidate over the network (the Rust
+# Flight DoPut path, spec ca722af2 D11): a lost invalidation callback must
+# degrade to "stale <= this ceiling", never "stale indefinitely".
+TABLE_CACHE_TTL_CEILING_SECONDS = 60.0
+
+
 def _get_shared_table_cache() -> KeyedTTLCache:
     global _shared_table_cache
     if _shared_table_cache is None:
         with _shared_table_cache_lock:
             if _shared_table_cache is None:
                 _wc = get_worker_config()
+                ttl = _wc.catalog_table_cache_ttl
+                if ttl > TABLE_CACHE_TTL_CEILING_SECONDS:
+                    logger.warning(
+                        "CATALOG_TABLE_CACHE_TTL=%.0fs exceeds the %.0fs "
+                        "freshness ceiling the Flight DoPut contract relies "
+                        "on (spec ca722af2 D11) — clamping to the ceiling",
+                        ttl,
+                        TABLE_CACHE_TTL_CEILING_SECONDS,
+                    )
+                    ttl = TABLE_CACHE_TTL_CEILING_SECONDS
                 _shared_table_cache = KeyedTTLCache(
-                    ttl_seconds=_wc.catalog_table_cache_ttl,
+                    ttl_seconds=ttl,
                     max_entries=_wc.catalog_table_cache_max,
                 )
     return _shared_table_cache
