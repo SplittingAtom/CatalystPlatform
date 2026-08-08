@@ -523,7 +523,7 @@ def _write_results_to_table(
         config: Job config with optional write mode
         job_id: Scheduled-job id, attributed on ingestion events
     """
-    from core.ingestion import UpsertKeyError, write_dataframe
+    from core.ingestion import SchemaDriftError, UpsertKeyError, write_dataframe
 
     # D4: implicit modes are dead. Pre-existing jobs were stamped by
     # scripts/stamp_scheduled_job_write_mode.py; create/update requires an
@@ -546,8 +546,9 @@ def _write_results_to_table(
             source_type="scheduled",
             job_id=job_id,
             create_if_missing=True,
+            evolve_schema=bool(config.get("evolve_schema", False)),
         )
-    except UpsertKeyError as e:
+    except (UpsertKeyError, SchemaDriftError) as e:
         raise JobExecutionError(str(e)) from e
     logger.info(f"Wrote {result.rows} rows to {target_table}")
     return result

@@ -21,7 +21,7 @@ import pyarrow.json as pjson
 import pyarrow.parquet as pq
 
 from core.catalog import Catalog
-from core.event_publishers import publish_ingestion_event
+from core.event_publishers import publish_ingestion_event, publish_schema_evolved
 from core.metrics import INGESTION_ROWS, INGESTION_TOTAL
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,35 @@ class UpsertKeyError(ValueError):
         super().__init__(message)
         self.columns = columns or []
         self.null_rows = null_rows
+
+
+class SchemaDriftError(ValueError):
+    """Incoming data's schema does not fit the table — maps to HTTP 422.
+
+    Carries the structured column diff (new/missing/retyped) so callers see
+    exactly what drifted instead of a raw PyIceberg exception.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        new_columns: Optional[list[str]] = None,
+        missing_columns: Optional[list[str]] = None,
+        retyped_columns: Optional[list[str]] = None,
+    ):
+        super().__init__(message)
+        self.new_columns = new_columns or []
+        self.missing_columns = missing_columns or []
+        self.retyped_columns = retyped_columns or []
+
+    def to_detail(self) -> dict:
+        """Structured payload for HTTP 422 responses."""
+        return {
+            "message": str(self),
+            "new_columns": self.new_columns,
+            "missing_columns": self.missing_columns,
+            "retyped_columns": self.retyped_columns,
+        }
 
 
 @dataclass(frozen=True)
@@ -141,6 +170,96 @@ def _load_or_create_table(
         catalog.create_table_from_arrow(f"{cat}.{ns}", table_name, schema)
         logger.info("Auto-created table %s for ingest", table_identifier)
         return catalog.get_table(table_identifier)
+
+
+def _compute_schema_drift(
+    table_schema: pa.Schema, incoming: pa.Schema
+) -> tuple[list[str], list[str], list[str]]:
+    """Diff the incoming Arrow schema against the table's Arrow schema.
+
+    Returns (new_columns, missing_columns, retyped_columns) by name.
+    Retyped compares the *Iceberg* logical types, so representation-only
+    differences (string vs large_string) don't flag.
+    """
+    table_types = {f.name: arrow_to_iceberg_type(str(f.type)) for f in table_schema}
+    incoming_types = {f.name: arrow_to_iceberg_type(str(f.type)) for f in incoming}
+    new_columns = [n for n in incoming_types if n not in table_types]
+    missing_columns = [n for n in table_types if n not in incoming_types]
+    retyped_columns = [
+        f"{n} ({table_types[n]} -> {incoming_types[n]})"
+        for n in incoming_types
+        if n in table_types and incoming_types[n] != table_types[n]
+    ]
+    return new_columns, missing_columns, retyped_columns
+
+
+def _evolve_table_schema(
+    catalog: Catalog,
+    table: Any,
+    table_identifier: str,
+    incoming: pa.Schema,
+    drift: tuple[list[str], list[str], list[str]],
+    actor: dict[str, str],
+) -> Any:
+    """union_by_name the incoming schema into the table (new columns only).
+
+    Type widening beyond PyIceberg's built-in promotion rules, renames, and
+    drops stay with the manual column API. Publishes schema.evolved
+    (fail-safe) and returns the reloaded table.
+    """
+    new_columns, missing_columns, retyped_columns = drift
+    try:
+        with table.update_schema() as update:
+            update.union_by_name(incoming)
+    except Exception as exc:
+        raise SchemaDriftError(
+            f"Schema evolution failed for {table_identifier}: {exc}",
+            new_columns=new_columns,
+            missing_columns=missing_columns,
+            retyped_columns=retyped_columns,
+        ) from exc
+    catalog.invalidate_table_cache(table_identifier)
+    reloaded = catalog.get_table(table_identifier)
+    try:
+        publish_schema_evolved(
+            table_identifier,
+            added_columns=new_columns,
+            user_id=actor.get("user_id", "system"),
+            user_email=actor.get("user_email", "system"),
+        )
+    except Exception as exc:
+        logger.warning("schema.evolved publish error for %s: %s", table_identifier, exc)
+    logger.info(
+        "Schema evolved for %s: added columns %s", table_identifier, new_columns
+    )
+    return reloaded
+
+
+def _merge_via_delete_append(
+    table: Any, df: pa.Table, keys: list[str]
+) -> tuple[int, int]:
+    """Upsert-equivalent merge as one delete+append transaction.
+
+    Used right after schema evolution: PyIceberg 0.11's upsert() reads
+    matched rows through a batch reader that does not project freshly-added
+    columns for pre-evolution data files, so the join cast fails. Deleting
+    the matched keys and appending the batch has identical semantics to
+    upsert with when_matched_update_all (unconditional update), in a single
+    commit.
+
+    Returns:
+        (rows_updated, rows_inserted)
+    """
+    from pyiceberg.table import upsert_util
+
+    match_filter = upsert_util.create_match_filter(df, keys)
+    matched = table.scan(
+        row_filter=match_filter, selected_fields=tuple(keys)
+    ).count()
+    with table.transaction() as tx:
+        tx.delete(delete_filter=match_filter)
+        tx.append(df)
+    return matched, df.num_rows - matched
 
 
 def _resolve_upsert_keys(table: Any, key_columns: Optional[list[str]]) -> list[str]:
@@ -269,9 +388,6 @@ def write_dataframe(
         raise ValueError(
             f"Unsupported write mode {mode!r}; expected one of {_VALID_MODES}"
         )
-    if evolve_schema:
-        raise NotImplementedError("evolve_schema lands with CAT-158")
-
     actor = actor or {}
     user_id = actor.get("user_id", "system")
     user_email = actor.get("user_email", "system")
@@ -279,11 +395,42 @@ def write_dataframe(
     warnings_out: list[str] = []
     rows_updated: Optional[int] = None
     rows_inserted: Optional[int] = None
+    evolved_this_call = False
 
     try:
         table = _load_or_create_table(
             catalog, table_identifier, df.schema, create_if_missing
         )
+
+        try:
+            table_arrow_schema = table.schema().as_arrow()
+        except Exception:
+            table_arrow_schema = None
+        if isinstance(table_arrow_schema, pa.Schema):
+            drift = _compute_schema_drift(table_arrow_schema, df.schema)
+        else:
+            drift = ([], [], [])
+        new_columns, _missing, _retyped = drift
+        if new_columns:
+            if not evolve_schema:
+                raise SchemaDriftError(
+                    f"Incoming data adds column(s) {new_columns} unknown to "
+                    f"{table_identifier}. Retry with evolve_schema=true to add "
+                    "them, or drop them from the upload. "
+                    f"(missing from upload: {_missing or 'none'}; "
+                    f"type changes: {_retyped or 'none'})",
+                    new_columns=new_columns,
+                    missing_columns=_missing,
+                    retyped_columns=_retyped,
+                )
+            table = _evolve_table_schema(
+                catalog, table, table_identifier, df.schema, drift, actor
+            )
+            warnings_out.append(
+                f"schema evolved: added column(s) {new_columns}"
+            )
+            evolved_this_call = True
+
         if mode == "upsert":
             keys = _resolve_upsert_keys(table, key_columns)
             _validate_upsert_frame(df, keys)
@@ -298,16 +445,49 @@ def write_dataframe(
                     f"{dropped} duplicate-key row(s) in the batch were "
                     "collapsed (keep-last) before the merge"
                 )
-            upsert_result = table.upsert(deduped, join_cols=keys)
-            rows_updated = getattr(upsert_result, "rows_updated", None)
-            rows_inserted = getattr(upsert_result, "rows_inserted", None)
+            if evolved_this_call:
+                rows_updated, rows_inserted = _merge_via_delete_append(
+                    table, deduped, keys
+                )
+            else:
+                upsert_result = table.upsert(deduped, join_cols=keys)
+                rows_updated = getattr(upsert_result, "rows_updated", None)
+                rows_inserted = getattr(upsert_result, "rows_inserted", None)
         elif mode == "overwrite":
             table.overwrite(df)
         else:
             table.append(df)
-    except UpsertKeyError:
-        # Client error before any write — no failure event/metric; route
+    except (UpsertKeyError, SchemaDriftError):
+        # Client errors before any commit — no failure event/metric; route
         # layers translate to 422 and record via their failure helpers.
+        raise
+    except ValueError as exc:
+        # PyIceberg schema-compatibility failures surface as ValueError;
+        # convert to the structured drift error when a diff explains it.
+        try:
+            _write_stage_schema = table.schema().as_arrow()
+            if not isinstance(_write_stage_schema, pa.Schema):
+                raise TypeError("not a real arrow schema (mock)")
+            new_c, miss_c, retyped_c = _compute_schema_drift(
+                _write_stage_schema, df.schema
+            )
+        except Exception:
+            # table may be unbound (load failure) or schema unreadable
+            new_c, miss_c, retyped_c = [], [], []
+        if retyped_c or new_c or miss_c:
+            raise SchemaDriftError(
+                f"Incoming data does not fit {table_identifier}: {exc}",
+                new_columns=new_c,
+                missing_columns=miss_c,
+                retyped_columns=retyped_c,
+            ) from exc
+        if emit_events:
+            _emit_failure(
+                table_identifier, source_type, exc, user_id, user_email,
+                mode=mode, job_id=job_id,
+                duration_ms=(time.monotonic() - start) * 1000,
+            )
+            exc._ingestion_event_published = True  # type: ignore[attr-defined]
         raise
     except Exception as exc:
         if emit_events:

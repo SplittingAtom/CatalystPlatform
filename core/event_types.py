@@ -44,6 +44,8 @@ COLUMN_ADDED = "column.added"
 COLUMN_DROPPED = "column.dropped"
 COLUMN_RENAMED = "column.renamed"
 COLUMN_UPDATED = "column.updated"
+# Opt-in ingest-time evolution (union_by_name) — spec ca722af2 §1.2
+SCHEMA_EVOLVED = "schema.evolved"
 
 # ---------------------------------------------------------------------------
 # events:query
@@ -125,6 +127,7 @@ EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
     }),
     "events:schema": frozenset({
         COLUMN_ADDED, COLUMN_DROPPED, COLUMN_RENAMED, COLUMN_UPDATED,
+        SCHEMA_EVOLVED,
     }),
     "events:query": frozenset({QUERY_EXECUTED, QUERY_FAILED}),
     "events:ingestion": frozenset({INGESTION_COMPLETED, INGESTION_FAILED}),

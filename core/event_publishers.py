@@ -143,6 +143,34 @@ def publish_ingestion_event(
     _safe_publish("events:ingestion", event)
 
 
+def publish_schema_evolved(
+    table_identifier: str,
+    added_columns: list[str],
+    user_id: str = "system",
+    user_email: str = "system",
+) -> None:
+    """Publish schema.evolved to events:schema (opt-in ingest evolution)."""
+    from core import event_types
+
+    parts = table_identifier.split(".")
+    catalog = parts[0] if len(parts) >= 1 else ""
+    namespace = parts[1] if len(parts) >= 2 else ""
+
+    event = _build_envelope(
+        event_type=event_types.SCHEMA_EVOLVED,
+        source="ingestion-service",
+        subject_type="table",
+        subject_identifier=table_identifier,
+        user_id=user_id,
+        user_email=user_email,
+        module="ingestion",
+        subject_catalog=catalog,
+        subject_namespace=namespace,
+        data={"table_identifier": table_identifier, "added_columns": added_columns},
+    )
+    _safe_publish("events:schema", event)
+
+
 def publish_config_event(
     event_type: str,
     config_key: str,

@@ -43,6 +43,7 @@ from core.scheduler.executors import (
     ALLOWED_INGESTION_PATHS,
 )
 from core.ingestion import (
+    SchemaDriftError,
     UpsertKeyError,
     arrow_to_iceberg_type,
     normalize_column_name,
@@ -247,6 +248,7 @@ class APIIngestRequest(BaseModel):
     json_path: Optional[str] = None
     mode: Literal["append", "overwrite", "upsert"] = "append"
     key_columns: Optional[list[str]] = None
+    evolve_schema: bool = False
     create_table: bool = False
 
 
@@ -406,6 +408,7 @@ async def ingest_csv(
     delimiter: str = ",",
     mode: str = "append",
     key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
 ):
     """Ingest a CSV file into an Iceberg table."""
     catalog = get_catalog()
@@ -420,8 +423,12 @@ async def ingest_csv(
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="csv",
             key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
         )
         return _write_response(result, table_identifier)
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise HTTPException(status_code=422, detail=e.to_detail())
     except UpsertKeyError as e:
         _record_ingestion_failure(e, table_identifier, "csv")
         raise HTTPException(status_code=422, detail=str(e))
@@ -437,6 +444,7 @@ async def ingest_json(
     file: UploadFile = File(...),
     mode: str = "append",
     key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
 ):
     """Ingest a JSON file into an Iceberg table."""
     catalog = get_catalog()
@@ -450,8 +458,12 @@ async def ingest_json(
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="json",
             key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
         )
         return _write_response(result, table_identifier)
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise HTTPException(status_code=422, detail=e.to_detail())
     except UpsertKeyError as e:
         _record_ingestion_failure(e, table_identifier, "json")
         raise HTTPException(status_code=422, detail=str(e))
@@ -467,6 +479,7 @@ async def ingest_parquet(
     file: UploadFile = File(...),
     mode: str = "append",
     key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
 ):
     """Ingest a Parquet file into an Iceberg table."""
     catalog = get_catalog()
@@ -480,8 +493,12 @@ async def ingest_parquet(
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="parquet",
             key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
         )
         return _write_response(result, table_identifier)
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise HTTPException(status_code=422, detail=e.to_detail())
     except UpsertKeyError as e:
         _record_ingestion_failure(e, table_identifier, "parquet")
         raise HTTPException(status_code=422, detail=str(e))
@@ -498,6 +515,7 @@ async def bulk_import(
     quality: str = Query("bronze", description="Quality tier"),
     mode: str = Query("overwrite", description="Write mode: append, overwrite, or upsert"),
     key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to existing tables"),
 ):
     """Bulk import multiple files as tables in a database.
 
@@ -577,6 +595,7 @@ async def bulk_import(
             result = write_dataframe(
                 catalog, table_id, df, mode, source_type="bulk",
                 key_columns=parsed_keys,
+                evolve_schema=evolve_schema,
             )
 
             entry = {
@@ -623,6 +642,7 @@ async def bulk_merge_import(
     quality: str = Query("bronze", description="Quality tier"),
     mode: str = Query("overwrite", description="Write mode: append, overwrite, or upsert"),
     key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
     partition_by: Optional[str] = Query(
         None,
         description="JSON array of partition field definitions",
@@ -791,8 +811,12 @@ async def bulk_merge_import(
             "append" if mode == "overwrite" else mode,
             source_type="bulk_merge",
             key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
             files=len(file_info),
         )
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "bulk_merge")
+        raise HTTPException(status_code=422, detail=e.to_detail())
     except UpsertKeyError as e:
         _record_ingestion_failure(e, table_identifier, "bulk_merge")
         raise HTTPException(status_code=422, detail=str(e))
@@ -1010,7 +1034,10 @@ async def _ingest_from_api_impl(
         result = write_dataframe(
             catalog, table_identifier, df, request.mode, source_type="api",
             key_columns=request.key_columns,
+            evolve_schema=request.evolve_schema,
         )
+    except SchemaDriftError as e:
+        raise HTTPException(status_code=422, detail=e.to_detail())
     except UpsertKeyError as e:
         raise HTTPException(status_code=422, detail=str(e))
     return _write_response(result, table_identifier)
@@ -1221,6 +1248,7 @@ async def ingest_from_server(
             request.mode,
             source_type=f"server_{request.source_type}",
             key_columns=request.key_columns,
+            evolve_schema=request.evolve_schema,
         )
 
         response = _write_response(result, table_identifier)
@@ -1228,6 +1256,9 @@ async def ingest_from_server(
         response["skipped_files"] = skipped_files
         return response
 
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
+        raise HTTPException(status_code=422, detail=e.to_detail())
     except UpsertKeyError as e:
         _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=422, detail=str(e))
