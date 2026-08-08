@@ -1,8 +1,18 @@
-"""Data ingestion functions for loading data into Iceberg tables."""
+"""Data ingestion functions for loading data into Iceberg tables.
 
+``write_dataframe()`` is the single choke point through which every ingest
+path (HTTP upload, bulk, API pull, server file, scheduled job, Fusion
+compaction, drop-zone, Flight, dlt) commits data to Iceberg tables. Cache
+invalidation, Prometheus metrics, and ingestion event publication live here
+once — mirroring the EventHub.publish() single-XADD pattern.
+"""
+
+import logging
 import re
+import time
+import warnings
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import pyarrow as pa
 import pyarrow.csv as pcsv
@@ -10,8 +20,17 @@ import pyarrow.json as pjson
 import pyarrow.parquet as pq
 
 from core.catalog import Catalog
+from core.event_publishers import publish_ingestion_event
+from core.metrics import INGESTION_ROWS, INGESTION_TOTAL
 
-OverwriteMode = Literal["append", "overwrite"]
+logger = logging.getLogger(__name__)
+
+# "upsert" joins in Phase 1 (CAT-157).
+WriteMode = Literal["append", "overwrite"]
+# Deprecated name, kept for imports that predate the choke point.
+OverwriteMode = WriteMode
+
+_VALID_MODES = ("append", "overwrite")
 
 
 def normalize_column_name(name: str) -> str:
@@ -66,36 +85,211 @@ def arrow_to_iceberg_type(arrow_type_str: str) -> str:
     return "string"
 
 
-def ingest_dataframe(
+def _is_missing_table_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "does not exist" in msg or "not found" in msg or "nosuchtable" in msg
+
+
+def _load_or_create_table(
+    catalog: Catalog,
+    table_identifier: str,
+    schema: pa.Schema,
+    create_if_missing: bool,
+) -> Any:
+    try:
+        # Writer: load UNCACHED (never commit against a cached/stale snapshot).
+        return catalog.get_table(table_identifier)
+    except Exception as exc:
+        if not (create_if_missing and _is_missing_table_error(exc)):
+            raise
+        parts = table_identifier.split(".")
+        if len(parts) != 3:
+            raise ValueError(
+                f"Cannot auto-create table: invalid identifier {table_identifier!r} "
+                "(expected catalog.namespace.table)"
+            ) from exc
+        cat, ns, table_name = parts
+        catalog.create_table_from_arrow(f"{cat}.{ns}", table_name, schema)
+        logger.info("Auto-created table %s for ingest", table_identifier)
+        return catalog.get_table(table_identifier)
+
+
+def write_dataframe(
     catalog: Catalog,
     table_identifier: str,
     df: pa.Table,
-    mode: OverwriteMode = "append",
+    mode: WriteMode = "append",
+    *,
+    key_columns: Optional[list[str]] = None,
+    evolve_schema: bool = False,
+    source_type: str = "unknown",
+    actor: Optional[dict[str, str]] = None,
+    job_id: Optional[str] = None,
+    create_if_missing: bool = False,
+    emit_events: bool = True,
 ) -> int:
-    """
-    Ingest a PyArrow Table into an Iceberg table.
+    """Commit a PyArrow Table to an Iceberg table — the single ingest choke point.
+
+    Owns, in one place for every ingest path: the Iceberg write dispatch,
+    table-cache invalidation, Prometheus counters, and ingestion event
+    publication (fail-safe — observability errors never fail the write).
 
     Args:
         catalog: The catalog instance
         table_identifier: Full table path (catalog.namespace.table)
-        df: PyArrow Table to ingest
-        mode: 'append' to add rows, 'overwrite' to replace all data
+        df: PyArrow Table to commit
+        mode: 'append' or 'overwrite' ('upsert' arrives in Phase 1)
+        key_columns: reserved for mode='upsert' (Phase 1)
+        evolve_schema: reserved for opt-in schema evolution (Phase 1)
+        source_type: ingest path label for metrics/events (csv, scheduled, ...)
+        actor: optional {'user_id', 'user_email'} attributed on events
+        job_id: scheduled-job id, carried on events
+        create_if_missing: create the table from the frame's schema when absent
+        emit_events: internal — the deprecated alias disables observability to
+            keep legacy (non-ingest) callers' behavior identical
 
     Returns:
-        Number of rows ingested
+        Number of rows committed
     """
-    # Writer: load UNCACHED (never commit against a cached/stale snapshot).
-    table = catalog.get_table(table_identifier)
+    if mode not in _VALID_MODES:
+        raise ValueError(
+            f"Unsupported write mode {mode!r}; expected one of {_VALID_MODES}"
+        )
+    if key_columns is not None or evolve_schema:
+        raise NotImplementedError(
+            "key_columns/evolve_schema land in Phase 1 (CAT-157/CAT-158)"
+        )
 
-    if mode == "overwrite":
-        table.overwrite(df)
-    else:
-        table.append(df)
+    actor = actor or {}
+    user_id = actor.get("user_id", "system")
+    user_email = actor.get("user_email", "system")
+    start = time.monotonic()
+
+    try:
+        table = _load_or_create_table(
+            catalog, table_identifier, df.schema, create_if_missing
+        )
+        if mode == "overwrite":
+            table.overwrite(df)
+        else:
+            table.append(df)
+    except Exception as exc:
+        if emit_events:
+            _emit_failure(
+                table_identifier, source_type, exc, user_id, user_email,
+                mode=mode, job_id=job_id,
+                duration_ms=(time.monotonic() - start) * 1000,
+            )
+            # Route-level handlers check this to avoid double-publishing.
+            exc._ingestion_event_published = True  # type: ignore[attr-defined]
+        raise
 
     # New snapshot committed -> drop any cached read copy so readers see it.
     catalog.invalidate_table_cache(table_identifier)
 
+    if emit_events:
+        _emit_success(
+            table_identifier, source_type, df.num_rows, user_id, user_email,
+            mode=mode, job_id=job_id,
+            duration_ms=(time.monotonic() - start) * 1000,
+        )
+
     return df.num_rows
+
+
+def _emit_success(
+    table_identifier: str,
+    source_type: str,
+    rows: int,
+    user_id: str,
+    user_email: str,
+    *,
+    mode: str,
+    job_id: Optional[str],
+    duration_ms: float,
+) -> None:
+    """Fail-safe: metrics + completed event; errors logged, never raised."""
+    try:
+        INGESTION_TOTAL.labels(source_type=source_type, status="success").inc()
+        parts = table_identifier.rsplit(".", 1)
+        namespace = parts[0] if len(parts) == 2 else ""
+        table_name = parts[-1]
+        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+    except Exception as exc:
+        logger.warning("Ingestion metrics error for %s: %s", table_identifier, exc)
+    try:
+        from core import event_types
+
+        publish_ingestion_event(
+            event_types.INGESTION_COMPLETED,
+            table_identifier,
+            user_id=user_id,
+            user_email=user_email,
+            source_type=source_type,
+            rows=rows,
+            mode=mode,
+            job_id=job_id,
+            duration_ms=duration_ms,
+        )
+    except Exception as exc:
+        logger.warning("Ingestion event error for %s: %s", table_identifier, exc)
+
+
+def _emit_failure(
+    table_identifier: str,
+    source_type: str,
+    error: Exception,
+    user_id: str,
+    user_email: str,
+    *,
+    mode: str,
+    job_id: Optional[str],
+    duration_ms: float,
+) -> None:
+    """Fail-safe: metrics + failed event; errors logged, never raised."""
+    try:
+        INGESTION_TOTAL.labels(source_type=source_type, status="error").inc()
+    except Exception as exc:
+        logger.warning("Ingestion metrics error for %s: %s", table_identifier, exc)
+    try:
+        from core import event_types
+
+        publish_ingestion_event(
+            event_types.INGESTION_FAILED,
+            table_identifier,
+            user_id=user_id,
+            user_email=user_email,
+            source_type=source_type,
+            error=str(error),
+            mode=mode,
+            job_id=job_id,
+            duration_ms=duration_ms,
+        )
+    except Exception as exc:
+        logger.warning("Ingestion event error for %s: %s", table_identifier, exc)
+
+
+def ingest_dataframe(
+    catalog: Catalog,
+    table_identifier: str,
+    df: pa.Table,
+    mode: WriteMode = "append",
+) -> int:
+    """Deprecated alias for :func:`write_dataframe`.
+
+    Preserves the pre-choke-point contract exactly (write + cache
+    invalidation, no metrics/events) for legacy non-ingest callers
+    (CTAS, serving inference log, feature builds).
+    """
+    warnings.warn(
+        "ingest_dataframe() is deprecated; use write_dataframe()",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return write_dataframe(
+        catalog, table_identifier, df, mode,
+        source_type="legacy", emit_events=False,
+    )
 
 
 def ingest_csv(

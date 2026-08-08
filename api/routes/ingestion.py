@@ -44,8 +44,8 @@ from core.scheduler.executors import (
 )
 from core.ingestion import (
     arrow_to_iceberg_type,
-    ingest_dataframe,
     normalize_column_name,
+    write_dataframe,
 )
 from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
 from core import event_types
@@ -66,6 +66,46 @@ def _read_arrow_ipc(content: bytes) -> pa.Table:
     except pa.ArrowInvalid:
         buf.seek(0)
         return pa.ipc.open_stream(buf).read_all()
+
+_VALID_HTTP_MODES = ("append", "overwrite")
+
+
+def _validate_mode(mode: str) -> str:
+    """Reject unknown write modes up front (they used to silently append)."""
+    if mode not in _VALID_HTTP_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid mode {mode!r}; expected one of {list(_VALID_HTTP_MODES)}",
+        )
+    return mode
+
+
+def _record_ingestion_failure(
+    exc: Exception, table_identifier: str, source_type: str
+) -> None:
+    """Record metrics + a failed event for errors BEFORE the write stage.
+
+    Write-stage failures are already recorded at the write_dataframe()
+    choke point, which marks the exception to prevent double-publishing.
+    """
+    if getattr(exc, "_ingestion_event_published", False):
+        return
+    try:
+        INGESTION_TOTAL.labels(source_type=source_type, status="error").inc()
+    except Exception as metric_exc:
+        logger.warning("Ingestion metric error: %s", metric_exc)
+    try:
+        from core.event_publishers import publish_ingestion_event
+
+        publish_ingestion_event(
+            event_types.INGESTION_FAILED,
+            table_identifier,
+            source_type=source_type,
+            error=str(exc),
+        )
+    except Exception as event_exc:
+        logger.warning("Failed to publish ingestion event: %s", event_exc)
+
 
 _catalog: Optional[Catalog] = None
 
@@ -172,7 +212,7 @@ class APIIngestRequest(BaseModel):
     url: str
     headers: Optional[dict[str, str]] = None
     json_path: Optional[str] = None
-    mode: str = "append"
+    mode: Literal["append", "overwrite"] = "append"
     create_table: bool = False
 
 
@@ -328,32 +368,19 @@ async def ingest_csv(
     """Ingest a CSV file into an Iceberg table."""
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
 
     try:
         content = await file.read()
         parse_options = pcsv.ParseOptions(delimiter=delimiter)
         df = pcsv.read_csv(io.BytesIO(content), parse_options=parse_options)
 
-        rows = ingest_dataframe(catalog, table_identifier, df, mode)
-        INGESTION_TOTAL.labels(source_type="csv", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="csv", rows=rows)
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        rows = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="csv"
+        )
         return {"rows_ingested": rows, "table": table_identifier}
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type="csv", status="error").inc()
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="csv", error=str(e))
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        _record_ingestion_failure(e, table_identifier, "csv")
         raise
 
 
@@ -367,31 +394,18 @@ async def ingest_json(
     """Ingest a JSON file into an Iceberg table."""
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
 
     try:
         content = await file.read()
         df = pjson.read_json(io.BytesIO(content))
 
-        rows = ingest_dataframe(catalog, table_identifier, df, mode)
-        INGESTION_TOTAL.labels(source_type="json", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="json", rows=rows)
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        rows = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="json"
+        )
         return {"rows_ingested": rows, "table": table_identifier}
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type="json", status="error").inc()
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="json", error=str(e))
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        _record_ingestion_failure(e, table_identifier, "json")
         raise
 
 
@@ -405,31 +419,18 @@ async def ingest_parquet(
     """Ingest a Parquet file into an Iceberg table."""
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
 
     try:
         content = await file.read()
         df = pq.read_table(io.BytesIO(content))
 
-        rows = ingest_dataframe(catalog, table_identifier, df, mode)
-        INGESTION_TOTAL.labels(source_type="parquet", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="parquet", rows=rows)
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        rows = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="parquet"
+        )
         return {"rows_ingested": rows, "table": table_identifier}
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type="parquet", status="error").inc()
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="parquet", error=str(e))
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        _record_ingestion_failure(e, table_identifier, "parquet")
         raise
 
 
@@ -505,7 +506,9 @@ async def bulk_import(
                 df = df.rename_columns([column_mapping.get(c, c) for c in df.column_names])
 
             table_id = catalog.create_table(catalog_obj, namespace_obj, table)
-            rows = ingest_dataframe(catalog, table_id, df, "overwrite")
+            rows = write_dataframe(
+                catalog, table_id, df, "overwrite", source_type="bulk"
+            )
 
             results.append({
                 "file": filename,
@@ -557,6 +560,7 @@ async def bulk_merge_import(
     [{"source_column": "year", "transform": "identity"}, {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}]
     """
     catalog = get_catalog()
+    _validate_mode(mode)
 
     # Parse partition_by JSON if provided
     partition_fields: list[PartitionField] = []
@@ -694,7 +698,13 @@ async def bulk_merge_import(
         )
 
     # Ingest the combined data (use append since we just created/recreated the table)
-    rows = ingest_dataframe(catalog, table_identifier, combined, "append" if mode == "overwrite" else mode)
+    rows = write_dataframe(
+        catalog,
+        table_identifier,
+        combined,
+        "append" if mode == "overwrite" else mode,
+        source_type="bulk_merge",
+    )
 
     response = {
         "domain": domain,
@@ -885,9 +895,9 @@ async def ingest_from_api(
         new_names = [normalize_column_name(f.name) for f in df.schema]
         df = df.rename_columns(new_names)
 
-    rows = ingest_dataframe(catalog, table_identifier, df, request.mode)
-    INGESTION_TOTAL.labels(source_type="api", status="success").inc()
-    INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+    rows = write_dataframe(
+        catalog, table_identifier, df, request.mode, source_type="api"
+    )
     return {"rows_ingested": rows, "table": table_identifier}
 
 
@@ -1086,9 +1096,13 @@ async def ingest_from_server(
 
             catalog.create_table(catalog_obj, namespace_obj, table)
 
-        rows = ingest_dataframe(catalog, table_identifier, arrow_table, request.mode)
-        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+        rows = write_dataframe(
+            catalog,
+            table_identifier,
+            arrow_table,
+            request.mode,
+            source_type=f"server_{request.source_type}",
+        )
 
         return {
             "rows_ingested": rows,
@@ -1097,10 +1111,10 @@ async def ingest_from_server(
         }
 
     except JobExecutionError as e:
-        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="error").inc()
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="error").inc()
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
 
 

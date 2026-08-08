@@ -12,7 +12,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import pyarrow as pa
@@ -266,7 +266,7 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     # Optional: Write results to target table
     target_table = config.get("target_table")
     if target_table:
-        _write_results_to_table(catalog, result_table, target_table, config)
+        _write_results_to_table(catalog, result_table, target_table, config, job_id=str(job.id))
         output["target_table"] = target_table
 
     logger.info(f"Query job {job.id} completed: {row_count} rows")
@@ -320,7 +320,7 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
 
     catalog = Catalog()
     result_arrow = result_df.to_arrow()
-    _write_results_to_table(catalog, result_arrow, target_table, config)
+    _write_results_to_table(catalog, result_arrow, target_table, config, job_id=str(job.id))
 
     output = {
         "rows_ingested": len(result_df),
@@ -464,39 +464,34 @@ def _write_results_to_table(
     arrow_table: pa.Table,
     target_table: str,
     config: dict[str, Any],
+    job_id: Optional[str] = None,
 ) -> None:
-    """Write results to an Iceberg table.
+    """Write results to an Iceberg table via the write_dataframe() choke point.
+
+    The choke point owns cache invalidation (previously skipped here — the
+    stale-snapshot bug), metrics, and ingestion events.
 
     Args:
         catalog: Iceberg catalog
         arrow_table: Results to write
         target_table: Target table identifier
         config: Job config with optional write mode
+        job_id: Scheduled-job id, attributed on ingestion events
     """
+    from core.ingestion import write_dataframe
+
     write_mode = config.get("write_mode", "overwrite")
 
-    try:
-        table = catalog.get_table(target_table)
-        if write_mode == "append":
-            table.append(arrow_table)
-        else:
-            table.overwrite(arrow_table)
-        logger.info(f"Wrote {arrow_table.num_rows} rows to {target_table}")
-    except Exception as e:
-        # If table doesn't exist and we have create permission, create it
-        if "does not exist" in str(e).lower() or "not found" in str(e).lower():
-            parts = target_table.split(".")
-            if len(parts) != 3:
-                raise JobExecutionError(f"Invalid target table format: {target_table}")
-            db, schema, table_name = parts
-            namespace = f"{db}.{schema}"
-            # Create table from Arrow schema then append the data
-            catalog.create_table_from_arrow(namespace, table_name, arrow_table.schema)
-            table = catalog.get_table(target_table)
-            table.append(arrow_table)
-            logger.info(f"Created new table {target_table} with {arrow_table.num_rows} rows")
-        else:
-            raise
+    rows = write_dataframe(
+        catalog,
+        target_table,
+        arrow_table,
+        write_mode,
+        source_type="scheduled",
+        job_id=job_id,
+        create_if_missing=True,
+    )
+    logger.info(f"Wrote {rows} rows to {target_table}")
 
 
 def _ingest_from_api(config: dict[str, Any]):

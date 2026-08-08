@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.fusion_hot_tier import FusionHotTier
 from core.fusion_repository import FusionRepository
+from core.ingestion import write_dataframe
 from models.fusion import (
     CompactionResult,
     CompactionStatus,
@@ -69,8 +70,13 @@ def compact_fusion_table(
             )
 
         table_identifier = f"{fusion_table.catalog_name}.{fusion_table.namespace}.{fusion_table.table_name}"
-        iceberg_table = catalog.get_table(table_identifier)
-        iceberg_table.append(arrow_table)
+        write_dataframe(
+            catalog,
+            table_identifier,
+            arrow_table,
+            "append",
+            source_type="fusion_compaction",
+        )
 
         hot_tier.delete_all_rows()
         repository.reset_hot_metrics(fusion_table.id)
