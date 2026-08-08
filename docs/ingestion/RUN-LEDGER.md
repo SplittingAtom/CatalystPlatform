@@ -5,11 +5,11 @@
 
 ## Current state
 
-- **Phase:** 1 (upsert & evolution) — CAT-157/158 promoted to ready, CAT-157 next
-- **Ticket in flight:** none (about to claim CAT-157)
+- **Phase:** 2 (memory, formats, rejects) — CAT-159/160/161 promoted to ready, CAT-159 next
+- **Ticket in flight:** none (about to claim CAT-159)
 - **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
-- **Last commit:** b9195fe (CAT-173 fix + fusion env manifests)
-- **Deployed:** api digest sha256:4435572e (= b9195fe) pinned on api/scheduler-worker/compute; UI sha256:6bd15f98 rebuilt+rolled
+- **Last commit:** 522717d (CAT-177 fix)
+- **Deployed:** api digest sha256:0c2d7532 (= 522717d) pinned on api/scheduler-worker/compute; UI sha256:6bd15f98 (Gate 0 build, unchanged)
 - **Session count:** 1 (started 2026-08-07)
 
 ## Gate status
@@ -17,7 +17,8 @@
 | Gate | Status | Evidence |
 |---|---|---|
 | 0 | **PASSED 2026-08-08** | Events from ALL paths in catalyst.system.events: completed×{csv,bulk,bulk_merge,api,server_directory,scheduled,fusion,fusion_compaction} + failed×scheduled(4). skipped_files w/ reasons (unreadable + schema-mismatch) live-verified. 422 on modeless job create; explicit-mode job ran (2 rows). Stamp migration: 0 jobs in scope (all 4 = feature_dataset_build), idempotent, logged. fusion_enabled seeded FALSE + visible. IngestionConfig live defaults verified in-pod. Read-back counts correct (g1=5 incl. fusion compaction, sched=2). Suite 2385+33 green. |
-| 1–6, Landing | not started | |
+| 1 | **PASSED 2026-08-08** | Identifier fields via PUT /tables/{ns}/{t}/schema/identifier-fields (auto-promotes null-free optional cols to required); keyless upsert 422 without them, works with them; explicit key_columns override live-verified; keyless upsert run1 (1 upd,1 ins) run2 (0,0) — idempotent; NULL-key JSON → 422 naming cols+counts; partition non-alignment warning in response (gate0.demo.parted); SCHEDULED upsert run1 (1 upd,1 ins) + run2 same data (0,0) → 3 rows 3 distinct keys ZERO DUPES (headline); evolution: 422 structured diff without flag, battery_pct added with flag, schema.evolved event w/ diff verified in catalyst.system.events; type conflicts fail structurally. 4 live-found defects fixed same-session (CAT-175/176/177 + pre-existing pyiceberg upsert-projection gap workaround). |
+| 2–6, Landing | not started | |
 
 ## Gate 0 live checklist (next actions, in order)
 
@@ -43,9 +44,9 @@
 | CAT-154 | 0.3 silent skips | **completed** (in_review) | ede3783 | read_files_to_polars shared; strict concat default; fusion_enabled seed SQL |
 | CAT-155 | 0.4 IngestionConfig | **completed** (in_review) | a1dd589 | INGESTION_* env block; allowed-paths migration w/ legacy fallback |
 | CAT-156 | 0.5 mode stamping | **completed** (in_review) | 803d9b7 | fallback deleted; 422 guards; stamp script (LIVE RUN PENDING at Gate 0); UI seeds modes |
-| CAT-157 | 1.1 upsert | backlog | | promote after Gate 0 |
-| CAT-158 | 1.2 evolution | backlog | | |
-| CAT-159..161 | 2 | backlog | | |
+| CAT-157 | 1.1 upsert | **completed** | d50c97f | WriteResult; identifier-fields API; keys D1; dedupe keep-last |
+| CAT-158 | 1.2 evolution | **completed** | b397b74 | add_column-only evolution; SchemaDriftError 422; schema.evolved on events:schema |
+| CAT-159..161 | 2 | ready | | CAT-159 next |
 | CAT-162..163 | 3 | backlog | | |
 | CAT-164 | 4.0 cache TTL | backlog | | before 165/166 |
 | CAT-165/166 | 4 track-rust | backlog | | |
@@ -55,8 +56,11 @@
 
 ## Open issue tickets (must all be complete before Landing Gate)
 
-- CAT-173 majority-schema reference — **COMPLETED** (b9195fe, live-verified on api 4435572e)
+- CAT-173 majority-schema reference — **COMPLETED** (b9195fe)
 - **CAT-174 fusion hot tier k3s — OPEN (backlog)**: interim env fix live + in manifests; REMAINING = PVC-backed durable hot tier before the Landing soak. Complete before Landing Gate.
+- CAT-175 upsert key nullability — **COMPLETED** (2a87c1a)
+- CAT-176 evolution vs identifier fields — **COMPLETED** (b397b74)
+- CAT-177 scheduler CSV timestamps — **COMPLETED** (522717d)
 
 ## Key implementation facts (for future sessions)
 
@@ -69,6 +73,17 @@
 - publish_ingestion_event now takes mode/duration_ms/job_id/files/rejected_rows (additive).
 - Event assertions in tests patch `core.ingestion.publish_ingestion_event` (choke) or `core.event_publishers.publish_ingestion_event` (lazy import sites).
 - pytest: use `.venv/bin/python -m pytest` (repo venv is 3.12); CI runs tests/unit + tests/conformance only.
+
+## Phase 1 implementation facts
+
+- Upsert: `_resolve_upsert_keys` (explicit > sorted identifier fields > UpsertKeyError), `_validate_upsert_frame` (missing cols + D3 NULLs), `_dedupe_keep_last` (polars row-index take, arrow schema preserved), `_align_key_nullability` + `_align_required_nullability` (CAT-175/176: parser frames all-optional vs required cols — cast when null-free, all modes), `_partition_alignment_warning` (D2).
+- Evolution: `_evolve_table_schema` uses update.add_column per NEW column only (union_by_name downgrades required→optional — never use it here); post-evolution upsert uses `_merge_via_delete_append` (single txn) because pyiceberg 0.11 upsert can't project fresh columns from pre-evolution files.
+- SchemaDriftError.to_detail() = structured 422 payload; UpsertKeyError = string 422. Both bypass failure events at choke (client errors); route helpers still record them.
+- Identifier fields: Catalog.set_identifier_fields promotes optional→required gated on IsNull scan count == 0; GET/PUT/DELETE routes on /tables/{ns}/{t}/schema/identifier-fields; audit op UPDATE_TABLE.
+- write_dataframe returns WriteResult(rows, mode, warnings, rows_updated, rows_inserted) — alias returns .rows int.
+- **Deploy gotcha:** extract image digest with `sudo docker inspect --format='{{index .RepoDigests 0}}' localhost:30500/catalyst/api:latest` — awk-parsing the push output once produced an empty digest → InvalidImageName pods (old pods kept serving; re-set image fixed it).
+- pyarrow CSV: empty strings are NOT nulls (D3 can't catch "" keys); test NULL keys via JSON.
+- Existing file overwrite hazard: tests/unit/test_schema_evolution.py already existed (manual column API tests) — my ingest tests live in test_ingest_schema_evolution.py. CHECK before Write-ing new test files.
 
 ## Decisions taken unattended
 
