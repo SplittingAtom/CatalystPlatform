@@ -713,6 +713,13 @@ The application ingestion system is designed to be extensible. To add a new appl
 
 - Tables are created automatically if they don't exist (when bucket is configured)
 - Schema is inferred from the first file
-- Subsequent uploads must match the existing schema
-- Large files are processed in batches
+- Subsequent uploads must match the existing schema (or pass `evolve_schema=true`
+  to add new columns; drift otherwise returns a structured 422 diff)
+- Uploads stream to a disk-backed spool (never held whole in RAM) and decode in
+  batches; each request commits exactly one Iceberg snapshot
+- Size limits: `INGESTION_MAX_UPLOAD_MB` (default 512) per file — 413 on the
+  declared Content-Length when present and a hard stop while streaming when not;
+  `INGESTION_MAX_REQUEST_MB` (default 2048) aggregate across `/ingest/bulk*`
+  requests; 64 MB for non-streamable payloads (single-document JSON API pulls,
+  Excel)
 - Storage bucket must be configured for the target tier before creating new tables

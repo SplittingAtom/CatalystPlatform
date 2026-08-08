@@ -634,6 +634,19 @@ def _read_single_file(file_path: str):
     """
     import polars as pl
 
+    from config.settings import get_ingestion_config
+
+    max_bytes = get_ingestion_config().max_upload_mb * 1024 * 1024
+    try:
+        size = os.path.getsize(file_path)
+    except OSError:
+        size = 0
+    if size > max_bytes:
+        raise JobExecutionError(
+            f"File {file_path} is {size // (1024 * 1024)} MB — exceeds the "
+            f"{max_bytes // (1024 * 1024)} MB ingestion limit (D5)"
+        )
+
     # Detect format from extension
     if file_path.endswith(".csv"):
         # try_parse_dates keeps timestamp columns typed like the HTTP

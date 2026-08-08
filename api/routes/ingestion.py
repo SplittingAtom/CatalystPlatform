@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.csv as pcsv
 import pyarrow.json as pjson
 import pyarrow.parquet as pq
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from config.settings import get_app_db_uri
@@ -49,6 +49,14 @@ from core.ingestion import (
     normalize_column_name,
     write_dataframe,
 )
+from core.ingestion_uploads import (
+    NON_STREAMABLE_MAX_MB,
+    UploadTooLargeError,
+    check_content_length,
+    read_spooled_table,
+    spool_upload,
+)
+from config.settings import get_ingestion_config
 from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
 from core import event_types
 from core.query import sanitize_for_json
@@ -92,6 +100,18 @@ def _safe_table_name(filename: Optional[str]) -> str:
     if name[0].isdigit():
         name = "t_" + name
     return name
+
+
+async def _decode_upload(
+    file: UploadFile, fmt: str, *, delimiter: str = ","
+) -> pa.Table:
+    """Spool an upload (hard size stop) and decode via batched readers."""
+    cfg = get_ingestion_config()
+    spool = await spool_upload(file, cfg.max_upload_mb * 1024 * 1024)
+    try:
+        return read_spooled_table(spool, fmt, delimiter=delimiter)
+    finally:
+        spool.close()
 
 
 def _parse_key_columns(key_columns: Optional[str]) -> Optional[list[str]]:
@@ -364,27 +384,25 @@ def _flatten_nested_values(records: list) -> list:
 
 @router.post("/preview")
 async def preview_file(
+    request: Request,
     file: UploadFile = File(...),
     file_type: str = Query(..., description="csv, json, parquet, or arrow"),
     delimiter: str = ",",
     limit: int = 100,
 ):
     """Preview a file before ingesting."""
-    content = await file.read()
-
-    if file_type == "csv":
-        df = pcsv.read_csv(
-            io.BytesIO(content),
-            parse_options=pcsv.ParseOptions(delimiter=delimiter),
+    cfg = get_ingestion_config()
+    try:
+        check_content_length(
+            request.headers.get("content-length"), cfg.max_upload_mb * 1024 * 1024
         )
-    elif file_type == "json":
-        df = pjson.read_json(io.BytesIO(content))
-    elif file_type == "parquet":
-        df = pq.read_table(io.BytesIO(content))
-    elif file_type in ("arrow", "feather"):
-        df = _read_arrow_ipc(content)
-    else:
-        raise HTTPException(status_code=400, detail=f"Unsupported file type: {file_type}")
+        if file_type not in ("csv", "json", "parquet", "arrow", "feather"):
+            raise HTTPException(
+                status_code=400, detail=f"Unsupported file type: {file_type}"
+            )
+        df = await _decode_upload(file, file_type, delimiter=delimiter)
+    except UploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
 
     if df.num_rows > limit:
         df = df.slice(0, limit)
@@ -402,6 +420,7 @@ async def preview_file(
 
 @router.post("/{namespace:path}/{table_name}/csv")
 async def ingest_csv(
+    request: Request,
     namespace: str,
     table_name: str,
     file: UploadFile = File(...),
@@ -416,9 +435,11 @@ async def ingest_csv(
     _validate_mode(mode)
 
     try:
-        content = await file.read()
-        parse_options = pcsv.ParseOptions(delimiter=delimiter)
-        df = pcsv.read_csv(io.BytesIO(content), parse_options=parse_options)
+        check_content_length(
+            request.headers.get("content-length"),
+            get_ingestion_config().max_upload_mb * 1024 * 1024,
+        )
+        df = await _decode_upload(file, "csv", delimiter=delimiter)
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="csv",
@@ -426,6 +447,9 @@ async def ingest_csv(
             evolve_schema=evolve_schema,
         )
         return _write_response(result, table_identifier)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise HTTPException(status_code=413, detail=str(e))
     except SchemaDriftError as e:
         _record_ingestion_failure(e, table_identifier, "csv")
         raise HTTPException(status_code=422, detail=e.to_detail())
@@ -439,6 +463,7 @@ async def ingest_csv(
 
 @router.post("/{namespace:path}/{table_name}/json")
 async def ingest_json(
+    request: Request,
     namespace: str,
     table_name: str,
     file: UploadFile = File(...),
@@ -452,8 +477,11 @@ async def ingest_json(
     _validate_mode(mode)
 
     try:
-        content = await file.read()
-        df = pjson.read_json(io.BytesIO(content))
+        check_content_length(
+            request.headers.get("content-length"),
+            get_ingestion_config().max_upload_mb * 1024 * 1024,
+        )
+        df = await _decode_upload(file, "json")
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="json",
@@ -461,6 +489,9 @@ async def ingest_json(
             evolve_schema=evolve_schema,
         )
         return _write_response(result, table_identifier)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise HTTPException(status_code=413, detail=str(e))
     except SchemaDriftError as e:
         _record_ingestion_failure(e, table_identifier, "json")
         raise HTTPException(status_code=422, detail=e.to_detail())
@@ -474,6 +505,7 @@ async def ingest_json(
 
 @router.post("/{namespace:path}/{table_name}/parquet")
 async def ingest_parquet(
+    request: Request,
     namespace: str,
     table_name: str,
     file: UploadFile = File(...),
@@ -487,8 +519,11 @@ async def ingest_parquet(
     _validate_mode(mode)
 
     try:
-        content = await file.read()
-        df = pq.read_table(io.BytesIO(content))
+        check_content_length(
+            request.headers.get("content-length"),
+            get_ingestion_config().max_upload_mb * 1024 * 1024,
+        )
+        df = await _decode_upload(file, "parquet")
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="parquet",
@@ -496,6 +531,9 @@ async def ingest_parquet(
             evolve_schema=evolve_schema,
         )
         return _write_response(result, table_identifier)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise HTTPException(status_code=413, detail=str(e))
     except SchemaDriftError as e:
         _record_ingestion_failure(e, table_identifier, "parquet")
         raise HTTPException(status_code=422, detail=e.to_detail())
@@ -527,6 +565,8 @@ async def bulk_import(
     catalog = get_catalog()
     _validate_mode(mode)
     parsed_keys = _parse_key_columns(key_columns)
+    _cfg = get_ingestion_config()
+    _aggregate_bytes = 0
     results = []
     errors = []
 
@@ -553,17 +593,7 @@ async def bulk_import(
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
             table_name = _safe_table_name(filename)
 
-            content = await file.read()
-
-            if ext == "csv":
-                df = pcsv.read_csv(io.BytesIO(content))
-            elif ext == "json":
-                df = pjson.read_json(io.BytesIO(content))
-            elif ext == "parquet":
-                df = pq.read_table(io.BytesIO(content))
-            elif ext in ("arrow", "feather"):
-                df = _read_arrow_ipc(content)
-            else:
+            if ext not in ("csv", "json", "parquet", "arrow", "feather"):
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 _record_ingestion_failure(
                     ValueError(f"Unsupported file type: {ext}"),
@@ -571,6 +601,22 @@ async def bulk_import(
                     "bulk",
                 )
                 continue
+
+            spool = await spool_upload(file, _cfg.max_upload_mb * 1024 * 1024)
+            try:
+                spool.seek(0, 2)
+                _aggregate_bytes += spool.tell()
+                if _aggregate_bytes > _cfg.max_request_mb * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Combined upload size exceeds the "
+                            f"{_cfg.max_request_mb} MB request limit"
+                        ),
+                    )
+                df = read_spooled_table(spool, ext)
+            finally:
+                spool.close()
 
             # Create table definition from schema
             table = Table(name=table_name)
@@ -611,6 +657,9 @@ async def bulk_import(
                 entry["rows_inserted"] = result.rows_inserted
             results.append(entry)
 
+        except HTTPException:
+            # aggregate 413 aborts the whole request, not just this file
+            raise
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
             _record_ingestion_failure(
@@ -712,27 +761,39 @@ async def bulk_merge_import(
     file_info = []
     errors = []
 
+    _cfg = get_ingestion_config()
+    _aggregate_bytes = 0
+
     for file in files:
         try:
             filename = file.filename or "unknown"
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-            content = await file.read()
-
-            if ext == "csv":
-                df = pcsv.read_csv(io.BytesIO(content))
-            elif ext == "json":
-                df = pjson.read_json(io.BytesIO(content))
-            elif ext == "parquet":
-                df = pq.read_table(io.BytesIO(content))
-            elif ext in ("arrow", "feather"):
-                df = _read_arrow_ipc(content)
-            else:
+            if ext not in ("csv", "json", "parquet", "arrow", "feather"):
                 errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
+
+            spool = await spool_upload(file, _cfg.max_upload_mb * 1024 * 1024)
+            try:
+                spool.seek(0, 2)
+                _aggregate_bytes += spool.tell()
+                if _aggregate_bytes > _cfg.max_request_mb * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Combined upload size exceeds the "
+                            f"{_cfg.max_request_mb} MB request limit"
+                        ),
+                    )
+                df = read_spooled_table(spool, ext)
+            finally:
+                spool.close()
 
             tables.append(df)
             file_info.append({"file": filename, "rows": df.num_rows})
 
+        except HTTPException:
+            # aggregate 413 aborts the whole request
+            raise
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
 
@@ -858,20 +919,17 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
             if table_name[0].isdigit():
                 table_name = "t_" + table_name
 
-            content = await file.read()
-
-            if ext == "csv":
-                df = pcsv.read_csv(io.BytesIO(content))
-            elif ext == "json":
-                df = pjson.read_json(io.BytesIO(content))
-            elif ext == "parquet":
-                df = pq.read_table(io.BytesIO(content))
-            elif ext in ("arrow", "feather"):
-                df = _read_arrow_ipc(content)
-            else:
+            if ext not in ("csv", "json", "parquet", "arrow", "feather"):
                 previews.append({"file": filename, "error": f"Unsupported file type: {ext}"})
                 continue
 
+            spool = await spool_upload(
+                file, get_ingestion_config().max_upload_mb * 1024 * 1024
+            )
+            try:
+                df = read_spooled_table(spool, ext)
+            finally:
+                spool.close()
             schema = [{"name": f.name, "type": str(f.type)} for f in df.schema]
             previews.append({
                 "file": filename,
@@ -899,6 +957,14 @@ async def preview_api_endpoint(request: APIIngestPreviewRequest):
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(request.url, headers=request.headers or {})
             response.raise_for_status()
+            if len(response.content) > NON_STREAMABLE_MAX_MB * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"API response exceeds the {NON_STREAMABLE_MAX_MB} MB "
+                        "limit for single-document JSON (D5)"
+                    ),
+                )
             data = response.json()
     except httpx.HTTPStatusError as e:
         raise HTTPException(
@@ -974,6 +1040,14 @@ async def _ingest_from_api_impl(
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.get(request.url, headers=request.headers or {})
             response.raise_for_status()
+            if len(response.content) > NON_STREAMABLE_MAX_MB * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"API response exceeds the {NON_STREAMABLE_MAX_MB} MB "
+                        "limit for single-document JSON (D5)"
+                    ),
+                )
             data = response.json()
     except httpx.HTTPStatusError as e:
         raise HTTPException(
