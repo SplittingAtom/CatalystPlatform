@@ -5,13 +5,13 @@
 
 ## Current state
 
-- **Phase:** 3 (incremental state & tokens) — CAT-162/163 promoted to ready; **CAT-162 next**
-- **Ticket in flight:** none (claim CAT-162 next)
+- **Phase:** 4.0 — CAT-164 (cache TTL, Python, pre-split) promoted to ready; **CAT-164 next**
+- **Ticket in flight:** none (claim CAT-164 next)
 - **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
-- **Last commit:** see git log (locator-fix commit after fb87bc3)
-- **Deployed:** api digest sha256:6e119915 pinned on api/scheduler-worker/compute (Gate 2 build)
+- **Last commit:** watermark-coercion fix (git log HEAD)
+- **Deployed:** api digest sha256:a19607b6 pinned on api/scheduler-worker/compute (Gate 3 build); STORAGE_ENCRYPTION_KEY provisioned in catalyst-secrets + both deployments + manifests
 - **Session count:** 2 (2026-08-07/08)
-- **PHASE 3 PREREQ:** provision STORAGE_ENCRYPTION_KEY into catalyst-secrets + api/scheduler-worker deployments BEFORE deploying CAT-163 (currently unset on the cluster)
+- **After CAT-164:** track split allowed (D16) — CAT-165/166 (track-rust) vs Phase 5 (CAT-167/168). Solo default: 164 → 165/166 → 167/168 → 169+
 
 ## Gate status
 
@@ -20,7 +20,8 @@
 | 0 | **PASSED 2026-08-08** | Events from ALL paths in catalyst.system.events: completed×{csv,bulk,bulk_merge,api,server_directory,scheduled,fusion,fusion_compaction} + failed×scheduled(4). skipped_files w/ reasons (unreadable + schema-mismatch) live-verified. 422 on modeless job create; explicit-mode job ran (2 rows). Stamp migration: 0 jobs in scope (all 4 = feature_dataset_build), idempotent, logged. fusion_enabled seeded FALSE + visible. IngestionConfig live defaults verified in-pod. Read-back counts correct (g1=5 incl. fusion compaction, sched=2). Suite 2385+33 green. |
 | 1 | **PASSED 2026-08-08** | Identifier fields via PUT /tables/{ns}/{t}/schema/identifier-fields (auto-promotes null-free optional cols to required); keyless upsert 422 without them, works with them; explicit key_columns override live-verified; keyless upsert run1 (1 upd,1 ins) run2 (0,0) — idempotent; NULL-key JSON → 422 naming cols+counts; partition non-alignment warning in response (gate0.demo.parted); SCHEDULED upsert run1 (1 upd,1 ins) + run2 same data (0,0) → 3 rows 3 distinct keys ZERO DUPES (headline); evolution: 422 structured diff without flag, battery_pct added with flag, schema.evolved event w/ diff verified in catalyst.system.events; type conflicts fail structurally. 4 live-found defects fixed same-session (CAT-175/176/177 + pre-existing pyiceberg upsert-projection gap workaround). |
 | 2 | **PASSED 2026-08-08** | 1GB CSV/30M rows in 38.3s: RSS 928MB→peak 2.52GB (Δ≈1.6× file, spool on disk, no OOM on 6Gi pod), EXACTLY 1 snapshot, count exact. 413 both ways live (declared CL early + chunked hard-stop), limits quoted. .csv.gz wrong-ext sniffed+ingested; Excel preview sheet_name + bulk xlsx auto-create live; fastexcel pinned. Rejects: partial-bad CSV → good in/bad queryable w/ reason+raw+locator; D6 masked customers → NULL raw_record; cap overflow 10,001 → 422 + ZERO rows written; ingestion.rejected in event log w/ persist flag. 3 live bugs found+fixed same-session (gz spool mode, Shield-401 D6 lookup → app-DB read, locator fallback). Suite 2460 green. |
-| 3–6, Landing | not started | |
+| 3 | **PASSED 2026-08-08** | time_window+upsert: overlapping runs → 0 dupes (4 rows/4 keys), explicit /api/history/period/{start}?end_time= in mock-HA request log, window_end CAS-advanced. file_ledger: skip/all-current-noop/mtime-reprocess. watermark: advance+strictly-greater filter (backdated row filtered), holds on failure. D8 zombie: lock held → skipped+job.skipped_concurrent event; backend terminated → lock freed (pg_locks 0) → run proceeds; CAS stale UPDATE 0. Tokens: v1:gcm1: ciphertext in DB, *** via API, idempotent migration (0 plaintext existed). 3 live-found fixes (CAT-178 HA string→naive-UTC datetimes; watermark ISO-vs-temporal coercion; setsid for pod-background procs). |
+| 4–6, Landing | not started | |
 
 ## Gate 0 live checklist (next actions, in order)
 
@@ -51,8 +52,8 @@
 | CAT-159 | 2.1 limits/streaming | **completed** | 72aa561 | core/ingestion_uploads.py; 7 read sites replaced; aggregate cap; 1-snapshot AC via zero-copy concat (multi-append txn = N snapshots, verified) |
 | CAT-160 | 2.2 formats | **completed** | 89560db | core/ingestion_formats.py; fastexcel 0.20.2 pinned (uv-compiled constraints); /excel endpoint; gz+sniffing; json-array capped decode |
 | CAT-161 | 2.3 rejects | **completed** | 91f5b18 (+fb87bc3 D6 DB-lookup fix) | scope note: cast failures remain structural 422; parse+NULL-key capture shipped |
-| CAT-162 | 3.1 incremental state | ready | | watermark/file_ledger/time_window + pg_try_advisory_lock + state_version CAS |
-| CAT-163 | 3.2 token encryption | ready | | NEEDS STORAGE_ENCRYPTION_KEY provisioned on cluster first |
+| CAT-162 | 3.1 incremental state | **completed** | 1fe4989 (+watermark fix) | core/scheduler/incremental.py; job.skipped_concurrent event; HA windows |
+| CAT-163 | 3.2 token encryption | **completed** | 580f9d5 | core/ingestion_secrets.py; Job.config serializer masks; startup key check; scripts/encrypt_connector_tokens.py |
 | CAT-164 | 4.0 cache TTL | backlog | | before 165/166 |
 | CAT-165/166 | 4 track-rust | backlog | | |
 | CAT-167/168 | 5 | backlog | | |
@@ -66,6 +67,7 @@
 - CAT-175 upsert key nullability — **COMPLETED** (2a87c1a)
 - CAT-176 evolution vs identifier fields — **COMPLETED** (b397b74)
 - CAT-177 scheduler CSV timestamps — **COMPLETED** (522717d)
+- CAT-178 HA string timestamps — **COMPLETED** (1acc14a + naive-UTC follow-up)
 
 ## Key implementation facts (for future sessions)
 
@@ -78,6 +80,15 @@
 - publish_ingestion_event now takes mode/duration_ms/job_id/files/rejected_rows (additive).
 - Event assertions in tests patch `core.ingestion.publish_ingestion_event` (choke) or `core.event_publishers.publish_ingestion_event` (lazy import sites).
 - pytest: use `.venv/bin/python -m pytest` (repo venv is 3.12); CI runs tests/unit + tests/conformance only.
+
+## Phase 3 implementation facts
+
+- `core/scheduler/incremental.py`: try_job_lock (session-scoped, job-UUID→int64 key, FAIL-OPEN on lock-conn errors), read_job_state/cas_update_job_state, build_time_window, filter_file_ledger/ledger_entries_for, apply_watermark_filter (coerces ISO strings for temporal cols)/advance_watermark. tasks._execute_locally wraps in the lock → skip publishes job.skipped_concurrent.
+- `core/ingestion_secrets.py`: encrypt_token/decrypt_token (v1:gcm1:...), resolve_app_token, encrypt_config_tokens (raw /scheduler/jobs path), mask via Job.config @field_serializer (serialization-only — in-process sees real values), wrap_secret/resolve_secrets ({__enc__}) for dlt, verify_startup_key_presence in api startup.
+- **Live-test gotchas:** background procs in pods need `setsid nohup ... < /dev/null` (kubectl exec background dies with session); mock HA server /tmp/mock_ha.py on compute1 (copy to worker pod + setsid start; logs requests to /tmp/ha_requests.log in pod); scripts/ NOT in docker image (kubectl cp to run); worker-pod /tmp wiped on every deploy (recreate test files + mock).
+- **HA soak dependency:** NO real Home Assistant credentials available — Landing Gate HA schedule needs owner-provided HA URL/token OR uses the mock-HA windowed job (protocol-faithful). ASK OWNER at soak setup.
+- Gate 3 artifacts: jobs gate3-hawin (38703723, PAUSED), gate3-ledger (0163c258), gate3-watermark; tables gate0.demo.{hawin,ledgertest,wmtest}.
+- STORAGE_ENCRYPTION_KEY: urlsafe-b64 32B in catalyst-secrets (Fernet-compatible — storage repo shares it; its decrypt falls back to plaintext-as-is so pre-existing plaintext S3 creds still work). NEVER remove while ciphertext exists.
 
 ## Phase 2 implementation facts
 
