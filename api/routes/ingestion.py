@@ -267,6 +267,9 @@ class ServerSourceIngestRequest(BaseModel):
     mode: Literal["append", "overwrite"] = "append"
     create_table: bool = False
     normalize_columns: bool = True
+    # Directory sources: combine mismatched schemas via diagonal concat
+    # instead of skip-and-report (Phase 1.2 extends this to table evolution)
+    evolve_schema: bool = False
     quality: Literal["bronze", "silver", "gold", "sandbox"] = Field(
         default="bronze",
         description="Data quality tier for new tables (determines S3 bucket)"
@@ -992,7 +995,7 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
         elif request.source_type == "directory":
             if not request.source_path:
                 raise HTTPException(status_code=400, detail="source_path required for directory source")
-            df, files_found = _read_directory_to_polars(
+            df, files_found, skipped_files = _read_directory_to_polars(
                 source_path=request.source_path,
                 file_pattern=request.file_pattern or "*",
                 recursive=request.recursive,
@@ -1001,6 +1004,7 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
                 "path": request.source_path,
                 "file_pattern": request.file_pattern,
                 "files_found": files_found,
+                "skipped_files": skipped_files,
             }
         elif request.source_type == "application":
             if not request.app_url or not request.app_token:
@@ -1068,6 +1072,7 @@ async def ingest_from_server(
     """
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    skipped_files: list[dict[str, str]] = []
 
     try:
         if request.source_type == "api":
@@ -1085,10 +1090,11 @@ async def ingest_from_server(
         elif request.source_type == "directory":
             if not request.source_path:
                 raise HTTPException(status_code=400, detail="source_path required for directory source")
-            df, _ = _read_directory_to_polars(
+            df, _, skipped_files = _read_directory_to_polars(
                 source_path=request.source_path,
                 file_pattern=request.file_pattern or "*",
                 recursive=request.recursive,
+                evolve_schema=request.evolve_schema,
             )
         else:
             raise HTTPException(status_code=400, detail=f"Unknown source_type: {request.source_type}")
@@ -1147,6 +1153,7 @@ async def ingest_from_server(
             "rows_ingested": rows,
             "table": table_identifier,
             "source_type": request.source_type,
+            "skipped_files": skipped_files,
         }
 
     except JobExecutionError as e:
@@ -1184,13 +1191,20 @@ def _read_directory_to_polars(
     source_path: str,
     file_pattern: str,
     recursive: bool,
-) -> tuple[pl.DataFrame, list[str]]:
+    evolve_schema: bool = False,
+) -> tuple[pl.DataFrame, list[str], list[dict[str, str]]]:
     """Read all matching files from a directory into a Polars DataFrame.
 
+    Unreadable and (by default) schema-mismatched files are skipped and
+    reported — never silently dropped (spec §0.3). Diagonal (null-filling)
+    concat only applies when evolve_schema=True.
+
     Returns:
-        Tuple of (DataFrame, list of matched file paths)
+        Tuple of (DataFrame, matched file paths, skipped [{path, reason}])
     """
     from pathlib import Path
+
+    from core.scheduler.executors import read_files_to_polars
 
     # Validate path
     validated_path = validate_source_path(source_path)
@@ -1211,23 +1225,8 @@ def _read_directory_to_polars(
             f"No files matching '{file_pattern}' found in {source_path}"
         )
 
-    # Read and concatenate all files
-    dataframes = []
-    for file_path in files:
-        try:
-            df = _read_single_file(file_path)
-            dataframes.append(df)
-        except Exception as e:
-            # Log warning but continue with other files
-            continue
-
-    if not dataframes:
-        raise JobExecutionError("No files could be read successfully")
-
-    # Use diagonal concat to handle schema differences
-    result = pl.concat(dataframes, how="diagonal")
-
-    return result, files
+    result, skipped = read_files_to_polars(files, evolve_schema=evolve_schema)
+    return result, files, skipped
 
 
 def _fetch_from_api_to_polars(

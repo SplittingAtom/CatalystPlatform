@@ -328,13 +328,15 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
 
     logger.info(f"Executing ingestion job {job.id}: {job.name}")
 
+    skipped_files: list[dict[str, str]] = []
+
     try:
         if source_type == "api":
             result_df = _ingest_from_api(config)
         elif source_type == "file":
             result_df = _ingest_from_file(config)
         elif source_type == "directory":
-            result_df = _ingest_from_directory(config)
+            result_df, skipped_files = _ingest_from_directory(config)
         elif source_type == "application":
             result_df = _ingest_from_application(config)
         else:
@@ -360,6 +362,7 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
         "columns": result_df.columns,
         "target_table": target_table,
         "source_type": source_type,
+        "skipped_files": skipped_files,
     }
 
     logger.info(f"Ingestion job {job.id} completed: {len(result_df)} rows")
@@ -620,17 +623,104 @@ def _read_single_file(file_path: str):
         raise JobExecutionError(f"Unsupported file format: {file_path}")
 
 
-def _ingest_from_directory(config: dict[str, Any]):
-    """Ingest all matching files from a directory.
+def _schema_mismatch_reason(reference: Any, actual: Any, reference_file: str) -> str:
+    """Human-readable diff between two polars schemas."""
+    ref_cols = dict(reference)
+    act_cols = dict(actual)
+    missing = [c for c in ref_cols if c not in act_cols]
+    extra = [c for c in act_cols if c not in ref_cols]
+    retyped = [
+        f"{c} ({ref_cols[c]} -> {act_cols[c]})"
+        for c in ref_cols
+        if c in act_cols and ref_cols[c] != act_cols[c]
+    ]
+    parts = []
+    if missing:
+        parts.append(f"missing columns: {missing}")
+    if extra:
+        parts.append(f"unexpected columns: {extra}")
+    if retyped:
+        parts.append(f"retyped columns: {retyped}")
+    detail = "; ".join(parts) or "column order differs"
+    return f"schema mismatch vs {reference_file}: {detail}"
 
-    Args:
-        config: Job config with source_path, file_pattern, recursive
+
+def read_files_to_polars(
+    files: list[Any],
+    *,
+    evolve_schema: bool = False,
+) -> tuple[Any, list[dict[str, str]]]:
+    """Read a list of files into one Polars DataFrame, reporting every skip.
+
+    Unreadable files are logged and returned in the skip list — never
+    silently dropped (spec §0.3). By default the first readable file's
+    schema is the reference and mismatched files are skipped-and-reported;
+    with evolve_schema=True files are combined with a diagonal (null-filling)
+    concat instead.
 
     Returns:
-        Polars DataFrame with concatenated data from all matching files
+        (DataFrame, skipped) where skipped is [{path, reason}, ...]
+
+    Raises:
+        JobExecutionError: when no file could be read
     """
     import polars as pl
 
+    dataframes: list[Any] = []
+    sources: list[str] = []
+    skipped: list[dict[str, str]] = []
+
+    for file_path in files:
+        path_str = str(file_path)
+        try:
+            df = _read_single_file(path_str)
+            dataframes.append(df)
+            sources.append(path_str)
+            logger.debug(f"Read {len(df)} rows from {path_str}")
+        except Exception as e:
+            logger.warning(f"Skipping unreadable file {path_str}: {e}")
+            skipped.append({"path": path_str, "reason": str(e)})
+
+    if not dataframes:
+        detail = "; ".join(f"{s['path']}: {s['reason']}" for s in skipped[:10])
+        raise JobExecutionError(f"No files could be read successfully ({detail})")
+
+    if evolve_schema:
+        result = pl.concat(dataframes, how="diagonal")
+        logger.info(
+            f"Concatenated {len(dataframes)} files into {len(result)} rows "
+            "(diagonal, evolve_schema=true)"
+        )
+        return result, skipped
+
+    reference_schema = dataframes[0].schema
+    kept = []
+    for df, source in zip(dataframes, sources):
+        if df.schema == reference_schema:
+            kept.append(df)
+        else:
+            reason = _schema_mismatch_reason(reference_schema, df.schema, sources[0])
+            logger.warning(f"Skipping schema-mismatched file {source}: {reason}")
+            skipped.append({"path": source, "reason": reason})
+
+    result = pl.concat(kept, how="vertical")
+    logger.info(
+        f"Concatenated {len(kept)} files into {len(result)} rows "
+        f"({len(skipped)} skipped)"
+    )
+    return result, skipped
+
+
+def _ingest_from_directory(config: dict[str, Any]) -> tuple[Any, list[dict[str, str]]]:
+    """Ingest all matching files from a directory.
+
+    Args:
+        config: Job config with source_path, file_pattern, recursive,
+            optional evolve_schema (diagonal concat when true)
+
+    Returns:
+        (DataFrame, skipped_files) — skips are reported, never silent
+    """
     raw_path = config.get("source_path", "")
     if not raw_path:
         raise JobExecutionError("Directory ingestion requires 'source_path' in config")
@@ -659,25 +749,9 @@ def _ingest_from_directory(config: dict[str, Any]):
 
     logger.info(f"Found {len(files)} files matching '{file_pattern}' in {source_path}")
 
-    # Read and concatenate all files
-    dataframes = []
-    for file_path in files:
-        try:
-            df = _read_single_file(str(file_path))
-            dataframes.append(df)
-            logger.debug(f"Read {len(df)} rows from {file_path}")
-        except Exception as e:
-            logger.warning(f"Failed to read {file_path}: {e}")
-            continue
-
-    if not dataframes:
-        raise JobExecutionError("No files could be read successfully")
-
-    # Use diagonal concat to handle schema differences
-    result = pl.concat(dataframes, how="diagonal")
-    logger.info(f"Concatenated {len(dataframes)} files into {len(result)} rows")
-
-    return result
+    return read_files_to_polars(
+        files, evolve_schema=bool(config.get("evolve_schema", False))
+    )
 
 
 def _ingest_from_application(config: dict[str, Any]):

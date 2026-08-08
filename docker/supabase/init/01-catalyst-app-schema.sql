@@ -975,7 +975,8 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('event_hub_enabled', FALSE, 'Enable the Event Hub for real-time event streaming'),
     ('event_hub_age_trim_enabled', FALSE, 'Enable age-based (MINID) Event Hub stream trimming; waits for the event-log backfill marker'),
     ('event_log_enabled', FALSE, 'Drain Event Hub events into the durable Iceberg log (catalyst.system.events)'),
-    ('mcp_enabled', FALSE, 'Mount the MCP server at /mcp for agent-native access')
+    ('mcp_enabled', FALSE, 'Mount the MCP server at /mcp for agent-native access'),
+    ('fusion_enabled', FALSE, 'Enable Fusion Tables (DuckDB hot tier + Iceberg cold tier)')
 ON CONFLICT (flag_key) DO NOTHING;
 
 -- Infrastructure module mode: 'disabled' | 'docker' | 'k8s'
