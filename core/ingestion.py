@@ -22,6 +22,7 @@ import pyarrow.parquet as pq
 
 from core.catalog import Catalog
 from core.event_publishers import publish_ingestion_event, publish_schema_evolved
+from core.ingestion_rejects import RejectCapExceeded
 from core.metrics import INGESTION_ROWS, INGESTION_TOTAL
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,8 @@ class WriteResult:
     warnings: list[str] = dataclass_field(default_factory=list)
     rows_updated: Optional[int] = None
     rows_inserted: Optional[int] = None
+    rejected_rows: Optional[int] = None
+    rejects_persist_failed: bool = False
 
 
 def normalize_column_name(name: str) -> str:
@@ -271,6 +274,92 @@ def _merge_via_delete_append(
     return matched, df.num_rows - matched
 
 
+def _split_null_key_rows(df: pa.Table, keys: list[str], collector: Any) -> pa.Table:
+    """Route NULL-key rows into the reject collector; return the clean rows.
+
+    Phase 2.3 relaxation of D3: instead of failing the whole request, rows
+    with NULL key values become dead-letter rows.
+    """
+    import json as _json
+
+    import pyarrow.compute as pc
+
+    mask = None
+    for key in keys:
+        col_null = pc.is_null(df.column(key))
+        mask = col_null if mask is None else pc.or_(mask, col_null)
+    flags = mask.to_pylist()
+    null_indices = [i for i, bad in enumerate(flags) if bad]
+    if not null_indices:
+        return df
+
+    for i in null_indices:
+        row = {c: df.column(c)[i].as_py() for c in df.column_names}
+        null_cols = sorted(k for k in keys if row.get(k) is None)
+        collector.add(
+            reason=f"NULL value in upsert key column(s) {null_cols}",
+            raw_record=_json.dumps(row, default=str),
+            locator=f"row {i}",
+        )
+    keep = [i for i, bad in enumerate(flags) if not bad]
+    if not keep:
+        return df.slice(0, 0)
+    return df.take(keep)
+
+
+def _persist_collected_rejects(
+    catalog: Catalog,
+    table_identifier: str,
+    collector: Any,
+    *,
+    source_type: str,
+    job_id: Optional[str],
+    user_id: str,
+    user_email: str,
+) -> bool:
+    """Persist rejects AFTER the main commit (D7 ordering) + publish
+    ingestion.rejected. A persist failure downgrades to a loud warning and
+    a flagged event — the request never fails here. Returns the flag."""
+    from core import ingestion_rejects
+
+    persist_failed = False
+    try:
+        masked = ingestion_rejects.table_has_masking_policy(table_identifier)
+        rejects_arrow = ingestion_rejects.build_rejects_table(
+            collector,
+            source_type=source_type,
+            job_id=job_id,
+            mask_raw_record=masked,
+        )
+        ingestion_rejects.persist_rejects(catalog, table_identifier, rejects_arrow)
+    except Exception as exc:
+        persist_failed = True
+        logger.error(
+            "REJECTS PERSIST FAILED for %s — %d reject(s) accounted "
+            "in-memory only (reasons: %s): %s",
+            table_identifier,
+            collector.count,
+            collector.distinct_reasons(5),
+            exc,
+        )
+    try:
+        from core import event_types
+
+        publish_ingestion_event(
+            event_types.INGESTION_REJECTED,
+            table_identifier,
+            user_id=user_id,
+            user_email=user_email,
+            source_type=source_type,
+            job_id=job_id,
+            rejected_rows=collector.count,
+            rejects_persist_failed=persist_failed,
+        )
+    except Exception as exc:
+        logger.warning("ingestion.rejected publish error: %s", exc)
+    return persist_failed
+
+
 def _resolve_upsert_keys(table: Any, key_columns: Optional[list[str]]) -> list[str]:
     """D1: explicit key_columns win; else the table's identifier fields."""
     if key_columns:
@@ -405,6 +494,7 @@ def write_dataframe(
     files: Optional[int] = None,
     create_if_missing: bool = False,
     emit_events: bool = True,
+    rejects: Optional[Any] = None,
 ) -> WriteResult:
     """Commit a PyArrow Table to an Iceberg table — the single ingest choke point.
 
@@ -447,6 +537,8 @@ def write_dataframe(
     rows_updated: Optional[int] = None
     rows_inserted: Optional[int] = None
     evolved_this_call = False
+    committed_rows = df.num_rows
+    rejects_persist_failed = False
 
     try:
         table = _load_or_create_table(
@@ -488,19 +580,45 @@ def write_dataframe(
 
         if mode == "upsert":
             keys = _resolve_upsert_keys(table, key_columns)
-            _validate_upsert_frame(df, keys)
+            missing_keys = [k for k in keys if k not in df.column_names]
+            if missing_keys:
+                raise UpsertKeyError(
+                    f"Upsert key columns missing from the incoming data: "
+                    f"{missing_keys}",
+                    columns=missing_keys,
+                )
+            rejects_active = False
+            if rejects is not None:
+                from config.settings import get_ingestion_config
+
+                rejects_active = get_ingestion_config().rejects_enabled
+            if rejects_active:
+                # Phase 2.3: NULL-key rows become dead-letter rows instead
+                # of failing the whole request (relaxes D3)
+                df = _split_null_key_rows(df, keys, rejects)
+                committed_rows = df.num_rows
+            else:
+                _validate_upsert_frame(df, keys)
             alignment = _partition_alignment_warning(table, keys, table_identifier)
             if alignment:
                 warnings_out.append(alignment)
                 logger.warning(alignment)
-            deduped = _align_key_nullability(_dedupe_keep_last(df, keys), keys)
+            # empty frame (every row rejected) skips dedupe and the merge —
+            # rejects still persist below and the request reports rows=0
+            deduped = (
+                _align_key_nullability(_dedupe_keep_last(df, keys), keys)
+                if df.num_rows
+                else df
+            )
             if deduped.num_rows < df.num_rows:
                 dropped = df.num_rows - deduped.num_rows
                 warnings_out.append(
                     f"{dropped} duplicate-key row(s) in the batch were "
                     "collapsed (keep-last) before the merge"
                 )
-            if evolved_this_call:
+            if deduped.num_rows == 0:
+                rows_updated, rows_inserted = 0, 0
+            elif evolved_this_call:
                 rows_updated, rows_inserted = _merge_via_delete_append(
                     table, deduped, keys
                 )
@@ -512,9 +630,10 @@ def write_dataframe(
             table.overwrite(df)
         else:
             table.append(df)
-    except (UpsertKeyError, SchemaDriftError):
+    except (UpsertKeyError, SchemaDriftError, RejectCapExceeded):
         # Client errors before any commit — no failure event/metric; route
         # layers translate to 422 and record via their failure helpers.
+        # (RejectCapExceeded = D7 whole-request abort, nothing written.)
         raise
     except ValueError as exc:
         # PyIceberg schema-compatibility failures surface as ValueError;
@@ -556,22 +675,46 @@ def write_dataframe(
         raise
 
     # New snapshot committed -> drop any cached read copy so readers see it.
-    catalog.invalidate_table_cache(table_identifier)
+    if committed_rows:
+        catalog.invalidate_table_cache(table_identifier)
+
+    # D7 ordering: main table first, rejects second. A rejects failure is a
+    # loud warning + flagged event, never a request failure.
+    rejected_count: Optional[int] = None
+    if rejects is not None and getattr(rejects, "count", 0):
+        rejected_count = rejects.count
+        rejects_persist_failed = _persist_collected_rejects(
+            catalog,
+            table_identifier,
+            rejects,
+            source_type=source_type,
+            job_id=job_id,
+            user_id=user_id,
+            user_email=user_email,
+        )
+        warnings_out.append(
+            f"{rejected_count} row(s) rejected into "
+            f"{table_identifier}__rejects"
+            + (" (PERSIST FAILED — counts in-memory only)"
+               if rejects_persist_failed else "")
+        )
 
     if emit_events:
         _emit_success(
-            table_identifier, source_type, df.num_rows, user_id, user_email,
+            table_identifier, source_type, committed_rows, user_id, user_email,
             mode=mode, job_id=job_id, files=files,
             duration_ms=(time.monotonic() - start) * 1000,
             rows_updated=rows_updated, rows_inserted=rows_inserted,
         )
 
     return WriteResult(
-        rows=df.num_rows,
+        rows=committed_rows,
         mode=mode,
         warnings=warnings_out,
         rows_updated=rows_updated,
         rows_inserted=rows_inserted,
+        rejected_rows=rejected_count,
+        rejects_persist_failed=rejects_persist_failed,
     )
 
 

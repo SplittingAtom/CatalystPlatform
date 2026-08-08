@@ -167,6 +167,7 @@ def read_stream_auto(
     delimiter: str = ",",
     sheet_name: Optional[str] = None,
     non_streamable_max_bytes: int = NON_STREAMABLE_MAX_MB * 1024 * 1024,
+    invalid_row_handler: Optional[Any] = None,
 ) -> pa.Table:
     """Detect and decode a binary stream (spool or file handle) to Arrow.
 
@@ -190,9 +191,13 @@ def read_stream_auto(
     if compressed:
         decompressed = gzip.GzipFile(fileobj=stream)
         return read_spooled_table(
-            _SeeklessWrapper(decompressed), fmt, delimiter=delimiter
+            _SeeklessWrapper(decompressed), fmt, delimiter=delimiter,
+            invalid_row_handler=invalid_row_handler,
         )
-    return read_spooled_table(stream, fmt, delimiter=delimiter)
+    return read_spooled_table(
+        stream, fmt, delimiter=delimiter,
+        invalid_row_handler=invalid_row_handler,
+    )
 
 
 class _SeeklessWrapper:

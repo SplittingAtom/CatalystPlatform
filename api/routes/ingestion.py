@@ -49,6 +49,11 @@ from core.ingestion import (
     normalize_column_name,
     write_dataframe,
 )
+from core.ingestion_rejects import (
+    RejectCapExceeded,
+    RejectCollector,
+    make_invalid_row_handler,
+)
 from core.ingestion_uploads import (
     NON_STREAMABLE_MAX_MB,
     UploadTooLargeError,
@@ -102,12 +107,33 @@ def _safe_table_name(filename: Optional[str]) -> str:
     return name
 
 
+def _make_collector(source_file: Optional[str]) -> Optional[RejectCollector]:
+    """A reject collector when dead-letter capture is enabled (spec §2.3)."""
+    cfg = get_ingestion_config()
+    if not cfg.rejects_enabled:
+        return None
+    return RejectCollector(max_rows=cfg.rejects_max_rows, source_file=source_file)
+
+
+def _reject_cap_response(e: RejectCapExceeded) -> HTTPException:
+    return HTTPException(
+        status_code=422,
+        detail={
+            "message": str(e),
+            "rejected_rows": e.count,
+            "reject_cap": e.cap,
+            "reasons_sample": e.reasons_sample,
+        },
+    )
+
+
 async def _decode_upload(
     file: UploadFile,
     fmt_hint: Optional[str] = None,
     *,
     delimiter: str = ",",
     sheet_name: Optional[str] = None,
+    rejects: Optional[RejectCollector] = None,
 ) -> pa.Table:
     """Spool an upload (hard size stop) and decode via the shared
     detection + batched readers (magic-byte sniffing, gzip, Excel)."""
@@ -121,6 +147,9 @@ async def _decode_upload(
             file.filename or (f"upload.{fmt_hint}" if fmt_hint else None),
             delimiter=delimiter,
             sheet_name=sheet_name,
+            invalid_row_handler=(
+                make_invalid_row_handler(rejects) if rejects is not None else None
+            ),
         )
     finally:
         spool.close()
@@ -143,6 +172,11 @@ def _write_response(result, table_identifier: str) -> dict:
         response["rows_updated"] = result.rows_updated
     if result.rows_inserted is not None:
         response["rows_inserted"] = result.rows_inserted
+    if result.rejected_rows is not None:
+        response["rejected_rows"] = result.rejected_rows
+        response["rejects_table"] = f"{table_identifier}__rejects"
+    if result.rejects_persist_failed:
+        response["rejects_persist_failed"] = True
     return response
 
 
@@ -456,14 +490,19 @@ async def ingest_csv(
             request.headers.get("content-length"),
             get_ingestion_config().max_upload_mb * 1024 * 1024,
         )
-        df = await _decode_upload(file, "csv", delimiter=delimiter)
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "csv", delimiter=delimiter, rejects=collector)
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="csv",
             key_columns=_parse_key_columns(key_columns),
             evolve_schema=evolve_schema,
+            rejects=collector,
         )
         return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise _reject_cap_response(e)
     except UploadTooLargeError as e:
         _record_ingestion_failure(e, table_identifier, "csv")
         raise HTTPException(status_code=413, detail=str(e))
@@ -498,14 +537,19 @@ async def ingest_json(
             request.headers.get("content-length"),
             get_ingestion_config().max_upload_mb * 1024 * 1024,
         )
-        df = await _decode_upload(file, "json")
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "json", rejects=collector)
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="json",
             key_columns=_parse_key_columns(key_columns),
             evolve_schema=evolve_schema,
+            rejects=collector,
         )
         return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise _reject_cap_response(e)
     except UploadTooLargeError as e:
         _record_ingestion_failure(e, table_identifier, "json")
         raise HTTPException(status_code=413, detail=str(e))
@@ -540,14 +584,19 @@ async def ingest_parquet(
             request.headers.get("content-length"),
             get_ingestion_config().max_upload_mb * 1024 * 1024,
         )
-        df = await _decode_upload(file, "parquet")
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "parquet", rejects=collector)
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="parquet",
             key_columns=_parse_key_columns(key_columns),
             evolve_schema=evolve_schema,
+            rejects=collector,
         )
         return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise _reject_cap_response(e)
     except UploadTooLargeError as e:
         _record_ingestion_failure(e, table_identifier, "parquet")
         raise HTTPException(status_code=413, detail=str(e))
@@ -587,14 +636,19 @@ async def ingest_excel(
             request.headers.get("content-length"),
             NON_STREAMABLE_MAX_MB * 1024 * 1024,
         )
-        df = await _decode_upload(file, "xlsx", sheet_name=sheet_name)
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "xlsx", sheet_name=sheet_name, rejects=collector)
 
         result = write_dataframe(
             catalog, table_identifier, df, mode, source_type="excel",
             key_columns=_parse_key_columns(key_columns),
             evolve_schema=evolve_schema,
+            rejects=collector,
         )
         return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise _reject_cap_response(e)
     except UploadTooLargeError as e:
         _record_ingestion_failure(e, table_identifier, "excel")
         raise HTTPException(status_code=413, detail=str(e))
@@ -1370,6 +1424,7 @@ async def ingest_from_server(
 
             catalog.create_table(catalog_obj, namespace_obj, table)
 
+        collector = _make_collector(request.source_path or request.source_url)
         result = write_dataframe(
             catalog,
             table_identifier,
@@ -1378,6 +1433,7 @@ async def ingest_from_server(
             source_type=f"server_{request.source_type}",
             key_columns=request.key_columns,
             evolve_schema=request.evolve_schema,
+            rejects=collector,
         )
 
         response = _write_response(result, table_identifier)
@@ -1385,6 +1441,9 @@ async def ingest_from_server(
         response["skipped_files"] = skipped_files
         return response
 
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
+        raise _reject_cap_response(e)
     except SchemaDriftError as e:
         _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=422, detail=e.to_detail())

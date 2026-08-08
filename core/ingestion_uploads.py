@@ -81,7 +81,10 @@ async def spool_upload(upload: Any, max_bytes: int) -> tempfile.SpooledTemporary
 
 
 def _read_csv_batched(
-    spool: Any, delimiter: str, block_bytes: Optional[int] = None
+    spool: Any,
+    delimiter: str,
+    block_bytes: Optional[int] = None,
+    invalid_row_handler: Optional[Any] = None,
 ) -> pa.Table:
     read_options = (
         pacsv.ReadOptions(block_size=block_bytes) if block_bytes else None
@@ -89,7 +92,9 @@ def _read_csv_batched(
     reader = pacsv.open_csv(
         spool,
         read_options=read_options,
-        parse_options=pacsv.ParseOptions(delimiter=delimiter),
+        parse_options=pacsv.ParseOptions(
+            delimiter=delimiter, invalid_row_handler=invalid_row_handler
+        ),
     )
     batches = [b for b in reader]
     return pa.Table.from_batches(batches)
@@ -144,6 +149,7 @@ def read_spooled_table(
     delimiter: str = ",",
     batch_bytes: int = NDJSON_BATCH_BYTES,
     csv_block_bytes: Optional[int] = None,
+    invalid_row_handler: Optional[Any] = None,
 ) -> pa.Table:
     """Decode a spooled upload into an Arrow table via batched readers.
 
@@ -152,7 +158,9 @@ def read_spooled_table(
     """
     spool.seek(0)
     if fmt == "csv":
-        return _read_csv_batched(spool, delimiter, csv_block_bytes)
+        return _read_csv_batched(
+            spool, delimiter, csv_block_bytes, invalid_row_handler
+        )
     if fmt == "parquet":
         return _read_parquet_batched(spool)
     if fmt in ("json", "ndjson", "jsonl"):

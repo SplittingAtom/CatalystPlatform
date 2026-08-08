@@ -100,6 +100,7 @@ def publish_ingestion_event(
     rejected_rows: Optional[int] = None,
     rows_updated: Optional[int] = None,
     rows_inserted: Optional[int] = None,
+    rejects_persist_failed: Optional[bool] = None,
 ) -> None:
     """Publish to events:ingestion stream."""
     parts = table_identifier.split(".")
@@ -127,6 +128,8 @@ def publish_ingestion_event(
         data["rows_updated"] = rows_updated
     if rows_inserted is not None:
         data["rows_inserted"] = rows_inserted
+    if rejects_persist_failed is not None:
+        data["rejects_persist_failed"] = rejects_persist_failed
 
     event = _build_envelope(
         event_type=event_type,

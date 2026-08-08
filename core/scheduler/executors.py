@@ -373,6 +373,9 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     if write_result.rows_updated is not None:
         output["rows_updated"] = write_result.rows_updated
         output["rows_inserted"] = write_result.rows_inserted
+    if write_result.rejected_rows is not None:
+        output["rejected_rows"] = write_result.rejected_rows
+        output["rejects_persist_failed"] = write_result.rejects_persist_failed
 
     logger.info(f"Ingestion job {job.id} completed: {len(result_df)} rows")
     return JobExecutionResult(success=True, output=output)
@@ -524,6 +527,7 @@ def _write_results_to_table(
         job_id: Scheduled-job id, attributed on ingestion events
     """
     from core.ingestion import SchemaDriftError, UpsertKeyError, write_dataframe
+    from core.ingestion_rejects import RejectCapExceeded, RejectCollector
 
     # D4: implicit modes are dead. Pre-existing jobs were stamped by
     # scripts/stamp_scheduled_job_write_mode.py; create/update requires an
@@ -534,6 +538,18 @@ def _write_results_to_table(
             "Job config has no explicit 'write_mode' (append|overwrite|upsert). "
             "Implicit defaults were removed (spec D4) — update the job config."
         )
+
+    from config.settings import get_ingestion_config
+
+    cfg = get_ingestion_config()
+    collector = (
+        RejectCollector(
+            max_rows=cfg.rejects_max_rows,
+            source_file=config.get("source_path") or config.get("source_url"),
+        )
+        if cfg.rejects_enabled
+        else None
+    )
 
     try:
         # D1: upsert keys come from the table's identifier fields — never
@@ -547,8 +563,9 @@ def _write_results_to_table(
             job_id=job_id,
             create_if_missing=True,
             evolve_schema=bool(config.get("evolve_schema", False)),
+            rejects=collector,
         )
-    except (UpsertKeyError, SchemaDriftError) as e:
+    except (UpsertKeyError, SchemaDriftError, RejectCapExceeded) as e:
         raise JobExecutionError(str(e)) from e
     logger.info(f"Wrote {result.rows} rows to {target_table}")
     return result

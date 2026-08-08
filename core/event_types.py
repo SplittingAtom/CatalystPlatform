@@ -58,6 +58,8 @@ QUERY_FAILED = "query.failed"
 # ---------------------------------------------------------------------------
 INGESTION_COMPLETED = "ingestion.completed"
 INGESTION_FAILED = "ingestion.failed"
+# Request produced dead-letter rows in {table}__rejects (spec ca722af2 §2.3)
+INGESTION_REJECTED = "ingestion.rejected"
 
 # ---------------------------------------------------------------------------
 # events:config
@@ -130,7 +132,9 @@ EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
         SCHEMA_EVOLVED,
     }),
     "events:query": frozenset({QUERY_EXECUTED, QUERY_FAILED}),
-    "events:ingestion": frozenset({INGESTION_COMPLETED, INGESTION_FAILED}),
+    "events:ingestion": frozenset({
+        INGESTION_COMPLETED, INGESTION_FAILED, INGESTION_REJECTED,
+    }),
     "events:config": frozenset({FLAG_TOGGLED}),
     "events:auth": frozenset({
         USER_CREATED, USER_DELETED, USER_LOGIN, USER_PASSWORD_RESET,
