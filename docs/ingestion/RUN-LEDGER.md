@@ -5,12 +5,13 @@
 
 ## Current state
 
-- **Phase:** 2 — CAT-159 + CAT-160 code-complete (completed in Hadron); **CAT-161 (rejects) next**, then deploy + Gate 2 live verification
-- **Ticket in flight:** none (claim CAT-161 next)
+- **Phase:** 3 (incremental state & tokens) — CAT-162/163 promoted to ready; **CAT-162 next**
+- **Ticket in flight:** none (claim CAT-162 next)
 - **Branch:** `feat/ingestion` (based on feat/foundry-session-refresh @ 0bda30e = the live-deployed code)
-- **Last commit:** 89560db (CAT-160)
-- **Deployed:** api digest sha256:0c2d7532 (= 522717d, Gate 1 build) — CAT-159/160 NOT yet deployed; deploy with CAT-161 for Gate 2
-- **Session count:** 1 (started 2026-08-07)
+- **Last commit:** see git log (locator-fix commit after fb87bc3)
+- **Deployed:** api digest sha256:6e119915 pinned on api/scheduler-worker/compute (Gate 2 build)
+- **Session count:** 2 (2026-08-07/08)
+- **PHASE 3 PREREQ:** provision STORAGE_ENCRYPTION_KEY into catalyst-secrets + api/scheduler-worker deployments BEFORE deploying CAT-163 (currently unset on the cluster)
 
 ## Gate status
 
@@ -18,7 +19,8 @@
 |---|---|---|
 | 0 | **PASSED 2026-08-08** | Events from ALL paths in catalyst.system.events: completed×{csv,bulk,bulk_merge,api,server_directory,scheduled,fusion,fusion_compaction} + failed×scheduled(4). skipped_files w/ reasons (unreadable + schema-mismatch) live-verified. 422 on modeless job create; explicit-mode job ran (2 rows). Stamp migration: 0 jobs in scope (all 4 = feature_dataset_build), idempotent, logged. fusion_enabled seeded FALSE + visible. IngestionConfig live defaults verified in-pod. Read-back counts correct (g1=5 incl. fusion compaction, sched=2). Suite 2385+33 green. |
 | 1 | **PASSED 2026-08-08** | Identifier fields via PUT /tables/{ns}/{t}/schema/identifier-fields (auto-promotes null-free optional cols to required); keyless upsert 422 without them, works with them; explicit key_columns override live-verified; keyless upsert run1 (1 upd,1 ins) run2 (0,0) — idempotent; NULL-key JSON → 422 naming cols+counts; partition non-alignment warning in response (gate0.demo.parted); SCHEDULED upsert run1 (1 upd,1 ins) + run2 same data (0,0) → 3 rows 3 distinct keys ZERO DUPES (headline); evolution: 422 structured diff without flag, battery_pct added with flag, schema.evolved event w/ diff verified in catalyst.system.events; type conflicts fail structurally. 4 live-found defects fixed same-session (CAT-175/176/177 + pre-existing pyiceberg upsert-projection gap workaround). |
-| 2–6, Landing | not started | |
+| 2 | **PASSED 2026-08-08** | 1GB CSV/30M rows in 38.3s: RSS 928MB→peak 2.52GB (Δ≈1.6× file, spool on disk, no OOM on 6Gi pod), EXACTLY 1 snapshot, count exact. 413 both ways live (declared CL early + chunked hard-stop), limits quoted. .csv.gz wrong-ext sniffed+ingested; Excel preview sheet_name + bulk xlsx auto-create live; fastexcel pinned. Rejects: partial-bad CSV → good in/bad queryable w/ reason+raw+locator; D6 masked customers → NULL raw_record; cap overflow 10,001 → 422 + ZERO rows written; ingestion.rejected in event log w/ persist flag. 3 live bugs found+fixed same-session (gz spool mode, Shield-401 D6 lookup → app-DB read, locator fallback). Suite 2460 green. |
+| 3–6, Landing | not started | |
 
 ## Gate 0 live checklist (next actions, in order)
 
@@ -48,8 +50,9 @@
 | CAT-158 | 1.2 evolution | **completed** | b397b74 | add_column-only evolution; SchemaDriftError 422; schema.evolved on events:schema |
 | CAT-159 | 2.1 limits/streaming | **completed** | 72aa561 | core/ingestion_uploads.py; 7 read sites replaced; aggregate cap; 1-snapshot AC via zero-copy concat (multi-append txn = N snapshots, verified) |
 | CAT-160 | 2.2 formats | **completed** | 89560db | core/ingestion_formats.py; fastexcel 0.20.2 pinned (uv-compiled constraints); /excel endpoint; gz+sniffing; json-array capped decode |
-| CAT-161 | 2.3 rejects | ready | | NEXT — {table}__rejects dead-letter, D6 Shield metadata-only, D7 cap/atomicity |
-| CAT-162..163 | 3 | backlog | | |
+| CAT-161 | 2.3 rejects | **completed** | 91f5b18 (+fb87bc3 D6 DB-lookup fix) | scope note: cast failures remain structural 422; parse+NULL-key capture shipped |
+| CAT-162 | 3.1 incremental state | ready | | watermark/file_ledger/time_window + pg_try_advisory_lock + state_version CAS |
+| CAT-163 | 3.2 token encryption | ready | | NEEDS STORAGE_ENCRYPTION_KEY provisioned on cluster first |
 | CAT-164 | 4.0 cache TTL | backlog | | before 165/166 |
 | CAT-165/166 | 4 track-rust | backlog | | |
 | CAT-167/168 | 5 | backlog | | |
@@ -76,11 +79,12 @@
 - Event assertions in tests patch `core.ingestion.publish_ingestion_event` (choke) or `core.event_publishers.publish_ingestion_event` (lazy import sites).
 - pytest: use `.venv/bin/python -m pytest` (repo venv is 3.12); CI runs tests/unit + tests/conformance only.
 
-## Phase 2 implementation facts (so far)
+## Phase 2 implementation facts
 
 - `core/ingestion_uploads.py`: spool_upload (1MB chunks, 64MB spill, UploadTooLargeError→413), check_content_length (request header, +1MB slack), read_spooled_table (open_csv/iter_batches/chunked-NDJSON/IPC → pa.Table.from_batches = zero-copy). NON_STREAMABLE_MAX_MB=64.
 - `core/ingestion_formats.py`: detect_format(filename, 64-byte sample) → (fmt, gz); read_stream_auto = single dispatch used by _decode_upload (routes), bulk/merge/preview loops, scheduler _read_single_file (arrow→pl.from_arrow). Excel = fastexcel, sheet_name; json_array whole-decode capped; unknown ext w/o content signal → ValueError (no CSV fallback).
-- Gate 2 pending items: deploy; live 1GB CSV RSS check (CAT-159 ac-2 note on ticket); 413 with+without CL live; .csv.gz wrong-extension live; Excel sheet live; rejects checks (CAT-161).
+- Rejects: core/ingestion_rejects.py — RejectCollector→write_dataframe(rejects=...); NULL-key split relaxes D3 when collector present; D6 masking lookup reads data_policies from APP DB directly (Shield HTTP /policies needs a user token — 401s from system contexts); persist = main-first, downgrade-to-warning; ingestion.rejected event (additive). Routes: _make_collector/_reject_cap_response; cap → 422 with count+20 reasons.
+- Gate 2 test artifacts live: gate0.demo.{bigtest(30M rows),customers(+__rejects),r1__rejects,g2,xltest-absent}; capfile/partial CSVs in scratchpad.
 - xlsxwriter is a TEST-only dep (installed in local venv, NOT in requirements) — used to synthesize xlsx fixtures.
 - uv compile cmd used: `uv pip compile requirements.txt docker-extras.txt --python-version 3.11 --python-platform x86_64-unknown-linux-gnu -o constraints.txt`.
 
