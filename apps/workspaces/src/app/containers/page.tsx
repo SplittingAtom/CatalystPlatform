@@ -120,7 +120,8 @@ export default function ContainersPage() {
       )}
       {detail && (
         <ContainerDetail container={detail.container} initialTab={detail.tab}
-          onClose={() => setDetail(null)} onChanged={load} />
+          onClose={() => setDetail(null)} onChanged={load}
+          onForked={(fork) => { setDetail({ container: fork, tab: "overview" }); load(); }} />
       )}
     </SettingsShell>
   );

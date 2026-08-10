@@ -264,6 +264,8 @@ export const putContainerDockerfile = (id: string, body: { dockerfile: string; r
   bff<RuntimeImage>(`${C(id)}/dockerfile`, { method: "PUT", body: JSON.stringify(body) });
 export const getContainerLogs = (id: string) =>
   bff<{ status: string; logs: string }>(`${C(id)}/logs`);
+export const forkContainer = (id: string, body: { name: string; slug?: string; description?: string; app_port?: number }) =>
+  bff<RuntimeImage>(`${C(id)}/fork`, { method: "POST", body: JSON.stringify(body) });
 
 // ── Admin: Git (Forgejo fleet overview) ──
 export interface GitProject {

@@ -69,7 +69,7 @@ the viewer keeps the most recent 5,000 lines and tells you when it trims.`,
     body: `# Create a Foundry Container
 
 Containers are the images Runtimes launch from. Admins manage them at
-**Settings → Containers**. There are two ways to add one:
+**Settings → Containers**. There are three ways to add one:
 
 ## Import an existing image
 
@@ -96,6 +96,20 @@ Rules that matter for the Dockerfile:
   \`OPENAI_API_KEY\`, …) — read these at start rather than baking keys in.
   The key **rotates on resume**, so never cache it to disk.
 - 128 KB Dockerfile limit; one build per container at a time.
+
+## Fork an existing Container
+
+The fastest way to customize: open any container (builtins included) →
+**Overview → Fork**, name the copy, and **Create fork**. The fork copies the
+source's current Dockerfile, app port, and supported runtime types, then
+builds **v1** of the copy immediately. It is fully independent from that
+point — edit its Dockerfile and version it without ever touching the
+original.
+
+If the source's Dockerfile uses \`COPY\`/\`ADD\` (true of some builtins seeded
+from the platform repo), the fork's first build fails on the missing build
+context — open the fork's **Dockerfile tab**, inline those files with
+\`RUN printf\` (the build log names the missing file), and **Save & Build**.
 
 ## Edit & version
 

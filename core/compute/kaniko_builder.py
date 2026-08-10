@@ -203,6 +203,53 @@ class KanikoBuilder:
         )
         return runtime, build
 
+    async def fork_runtime(
+        self,
+        source: Runtime,
+        *,
+        slug: str,
+        name: str,
+        description: Optional[str],
+        app_port: Optional[int] = None,
+        started_by: Optional[UUID],
+    ) -> tuple[Runtime, ComputeBuild]:
+        """Create a new runtime seeded from ``source``'s Dockerfile.
+
+        The fork copies the source's current Dockerfile (falling back to a
+        ``FROM <source image>`` wrapper when none is stored — e.g. imported
+        images that predate the Dockerfile backfill), its app port, and its
+        supported runtime types, then builds v1 of the copy. The fork is an
+        independent runtime from that point on: edits and rebuilds never
+        touch the source.
+        """
+        dockerfile = self._repo.get_runtime_dockerfile(source.id)
+        if not dockerfile:
+            base = source.source_image or source.image
+            if not base:
+                raise ValueError(
+                    "Source runtime has no Dockerfile or image to fork from"
+                )
+            dockerfile = f"FROM {base}\n"
+        image_ref = names.runtime_image(slug, self._settings.image_registry)
+        runtime = self._repo.create_runtime(
+            slug=slug,
+            name=name,
+            description=description,
+            image=image_ref,
+            app_port=app_port if app_port is not None else source.app_port,
+            source_type=ComputeRuntimeSourceType.DOCKERFILE,
+            source_image=None,
+            dockerfile=dockerfile,
+            status=ComputeRuntimeStatus.BUILDING,
+            owner_id=started_by,
+            supported_types=source.supported_types,
+        )
+        build = await self.build_runtime(
+            runtime, dockerfile, started_by=started_by,
+            note=f"Forked from {source.name}",
+        )
+        return runtime, build
+
     # ------------------------------------------------------------------
     # Build status reconciliation
     # ------------------------------------------------------------------
