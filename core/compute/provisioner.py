@@ -1150,7 +1150,9 @@ class WorkspaceProvisioner:
                     # callers could bypass the router's auth (fb278c86 D10).
                     await self._k8s.apply_model_network_policy(namespace, labels=labels)
                 else:
-                    await self._k8s.apply_network_policy(namespace, labels=labels)
+                    await self._k8s.apply_network_policy(
+                        namespace, labels=labels,
+                        allow_ssh=(cfg.runtime_type == "development"))
             except Exception as e:
                 logger.warning("namespace guardrails for %s: %s", slug, e)
 
@@ -1573,6 +1575,15 @@ class WorkspaceProvisioner:
                 ssh_nodeport=(workspace.ssh_nodeport
                               if _wtype == "development" else None),
             )
+            if _wtype == "development":
+                # Re-assert the isolation policy with the SSH allowance so
+                # namespaces provisioned before SSH shipped heal on resume.
+                try:
+                    await self._k8s.apply_network_policy(
+                        workspace.namespace, labels=labels, allow_ssh=True)
+                except Exception as e:
+                    logger.warning("ssh network policy re-apply for %s: %s",
+                                   workspace.slug, e)
         except Exception as e:
             logger.exception("Workspace start failed for slug=%s", workspace.slug)
             self._repo.update_workspace_status(

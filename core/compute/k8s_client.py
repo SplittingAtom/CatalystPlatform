@@ -342,7 +342,7 @@ class K8sClient:
 
     async def apply_network_policy(
         self, namespace: str, *, ingress_namespace: str = "kube-system",
-        labels: dict[str, str] | None = None,
+        labels: dict[str, str] | None = None, allow_ssh: bool = False,
     ) -> None:
         """Namespace-boundary isolation: deny cross-WORKSPACE ingress while
         allowing (a) intra-namespace traffic and (b) the ingress controller
@@ -354,32 +354,43 @@ class K8sClient:
             logger.info("[dry-run] apply_network_policy(%s)", namespace)
             return
         await self.load()
+        ingress_rules = [k8s.V1NetworkPolicyIngressRule(
+            _from=[
+                # same workspace namespace
+                k8s.V1NetworkPolicyPeer(
+                    namespace_selector=k8s.V1LabelSelector(
+                        match_labels={"kubernetes.io/metadata.name": namespace}),
+                ),
+                # ingress controller + SSH LoadBalancer (kube-system)
+                k8s.V1NetworkPolicyPeer(
+                    namespace_selector=k8s.V1LabelSelector(
+                        match_labels={"kubernetes.io/metadata.name": ingress_namespace}),
+                ),
+                # the platform namespace — the Agent invocation choke
+                # point (compute) reaches headless agents here (v1.4 D14).
+                k8s.V1NetworkPolicyPeer(
+                    namespace_selector=k8s.V1LabelSelector(
+                        match_labels={"kubernetes.io/metadata.name":
+                                      self._settings.system_namespace}),
+                ),
+            ],
+        )]
+        if allow_ssh:
+            # Development runtimes: sshd on port 22 must be reachable from
+            # outside the cluster via the NodePort Service. NodePort traffic
+            # arrives with a non-namespace source (LAN client / SNAT'd node
+            # IP), which none of the namespace selectors above match — so
+            # open port 22 to all sources. Auth is sshd's job (pubkey-only,
+            # no root, no passwords); every other port stays isolated.
+            ingress_rules.append(k8s.V1NetworkPolicyIngressRule(
+                ports=[k8s.V1NetworkPolicyPort(port=22, protocol="TCP")],
+            ))
         body = k8s.V1NetworkPolicy(
             metadata=k8s.V1ObjectMeta(name="workspace-isolation", labels=labels or {}),
             spec=k8s.V1NetworkPolicySpec(
                 pod_selector=k8s.V1LabelSelector(),
                 policy_types=["Ingress"],
-                ingress=[k8s.V1NetworkPolicyIngressRule(
-                    _from=[
-                        # same workspace namespace
-                        k8s.V1NetworkPolicyPeer(
-                            namespace_selector=k8s.V1LabelSelector(
-                                match_labels={"kubernetes.io/metadata.name": namespace}),
-                        ),
-                        # ingress controller + SSH LoadBalancer (kube-system)
-                        k8s.V1NetworkPolicyPeer(
-                            namespace_selector=k8s.V1LabelSelector(
-                                match_labels={"kubernetes.io/metadata.name": ingress_namespace}),
-                        ),
-                        # the platform namespace — the Agent invocation choke
-                        # point (compute) reaches headless agents here (v1.4 D14).
-                        k8s.V1NetworkPolicyPeer(
-                            namespace_selector=k8s.V1LabelSelector(
-                                match_labels={"kubernetes.io/metadata.name":
-                                              self._settings.system_namespace}),
-                        ),
-                    ],
-                )],
+                ingress=ingress_rules,
             ),
         )
         try:
