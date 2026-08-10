@@ -1540,6 +1540,17 @@ class K8sClient:
             if e.status != 404:
                 raise
 
+        if self._settings.kaniko_cache_enabled:
+            # Registry-backed RUN-layer cache: repeat builds of heavy layers
+            # (e.g. the AI images' pip installs) pull cached layers instead
+            # of re-executing. Pushed with the same registry creds.
+            cache_args = [
+                "--cache=true",
+                f"--cache-repo={self._settings.kaniko_cache_repo}",
+            ]
+        else:
+            cache_args = ["--cache=false"]
+
         job = k8s.V1Job(
             metadata=k8s.V1ObjectMeta(name=job_name, namespace=ns),
             spec=k8s.V1JobSpec(
@@ -1559,7 +1570,7 @@ class K8sClient:
                                         f"--destination={d}"
                                         for d in (additional_destinations or [])
                                     ],
-                                    "--cache=false",
+                                    *cache_args,
                                 ],
                                 volume_mounts=[
                                     k8s.V1VolumeMount(

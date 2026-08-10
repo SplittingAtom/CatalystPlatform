@@ -12,12 +12,19 @@ Two idempotent backfills, run at compute-service startup:
 
 from __future__ import annotations
 
+import base64
 import logging
+import re
 from pathlib import Path
 
 from core.compute.admin_repository import ComputeAdminRepository
 
 logger = logging.getLogger(__name__)
+
+# Simple two-argument context COPY: `COPY <src> <dst>`. Flagged forms
+# (--from stage copies don't read the context; --chown/--chmod are unused
+# in our images) and multi-source forms pass through untouched.
+_CONTEXT_COPY_RE = re.compile(r"^COPY\s+(?!--)(\S+)\s+(\S+)\s*$")
 
 # Containers that share one image directory: several opencode Containers are
 # built from the single docker/compute-runtimes/opencode/ Dockerfile.
@@ -29,6 +36,37 @@ SLUG_TO_DIR: dict[str, str] = {
 }
 
 DEFAULT_RUNTIMES_DIR = Path(__file__).resolve().parents[2] / "docker" / "compute-runtimes"
+
+
+def inline_copy_instructions(dockerfile: str, context_dir: Path) -> str:
+    """Rewrite context ``COPY`` lines into self-contained ``RUN`` writes.
+
+    Kaniko builds receive a ConfigMap holding ONLY the Dockerfile — there is
+    no build context — so ``COPY <file> <dst>`` can never succeed in-cluster
+    and would fail any Rebuild or Fork of the seeded version. The repo
+    Dockerfiles keep their COPY lines (docker builds with real context use
+    them); the *seeded* copy inlines each file as base64. Execute bits are
+    unaffected: every image chmods its scripts in a later RUN. Stage copies
+    (``COPY --from=…``) don't read the context and pass through.
+    """
+    out: list[str] = []
+    for line in dockerfile.splitlines():
+        m = _CONTEXT_COPY_RE.match(line.strip())
+        if m:
+            src, dst = m.groups()
+            src_path = context_dir / src
+            if src_path.is_file():
+                b64 = base64.b64encode(src_path.read_bytes()).decode("ascii")
+                out.append(f"# {line.strip()} — inlined: kaniko builds have no context")
+                out.append(f"RUN printf '%s' '{b64}' | base64 -d > {dst}")
+                continue
+            logger.warning(
+                "COPY source '%s' not found under %s; leaving line as-is "
+                "(in-cluster rebuilds of this Dockerfile will fail)",
+                src, context_dir,
+            )
+        out.append(line)
+    return "\n".join(out) + ("\n" if dockerfile.endswith("\n") else "")
 
 
 def seed_builtin_dockerfiles(
@@ -65,6 +103,7 @@ def seed_builtin_dockerfiles(
             missing += 1
             logger.warning("Could not read %s: %s", dockerfile_path, e)
             continue
+        content = inline_copy_instructions(content, dockerfile_path.parent)
         repo.update_runtime_dockerfile(runtime.id, content)
         seeded += 1
         logger.info("Seeded Dockerfile for builtin runtime '%s' from %s",

@@ -61,3 +61,43 @@ def test_default_kaniko_image_is_not_archived_upstream():
     image = get_compute_settings().kaniko_image
     assert "gcr.io/kaniko-project" not in image
     assert image  # non-empty
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled,expect", [
+    (True, ["--cache=true", "--cache-repo=reg.example.com/org/kaniko-cache"]),
+    (False, ["--cache=false"]),
+])
+async def test_kaniko_cache_args_follow_settings(monkeypatch, enabled, expect):
+    settings = dataclasses.replace(
+        get_compute_settings(), dry_run=False, kaniko_image=PINNED,
+        kaniko_cache_enabled=enabled,
+        kaniko_cache_repo="reg.example.com/org/kaniko-cache")
+    client = K8sClient(settings=settings)
+    captured = {}
+
+    async def _noop_load():
+        return None
+
+    async def _noop_ns(namespace, labels=None):
+        return None
+
+    async def _noop_cm(namespace, name, data):
+        return None
+
+    monkeypatch.setattr(client, "load", _noop_load)
+    monkeypatch.setattr(client, "ensure_namespace", _noop_ns)
+    monkeypatch.setattr(client, "apply_configmap", _noop_cm)
+    monkeypatch.setattr(client, "_batch", lambda: _FakeBatch(captured))
+
+    await client.submit_kaniko_build(
+        runtime_slug="cache-test",
+        dockerfile="FROM scratch\n",
+        build_destination="reg/workspace-cache-test:v1",
+    )
+
+    args = captured["job"].spec.template.spec.containers[0].args
+    for a in expect:
+        assert a in args
+    if enabled:
+        assert "--cache=false" not in args

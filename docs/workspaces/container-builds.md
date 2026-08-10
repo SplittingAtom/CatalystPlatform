@@ -63,10 +63,13 @@ Because the Dockerfile is the only build input:
   such file or directory`). Materialize files in the Dockerfile itself:
   inline them with `RUN printf '%s\n' … > /path`, or fetch at build time
   with `curl`/`pip`/`apt-get`.
-- Some **builtin seeded Dockerfiles** still contain `COPY` lines (they were
-  backfilled verbatim from `docker/compute-runtimes/`, where the files sit
-  next to the Dockerfile). Rebuilding or forking those versions fails until
-  the `COPY` is inlined — the build log names the missing file.
+- **Builtin seeded Dockerfiles are auto-inlined**: the seed
+  (`core/compute/dockerfile_seed.py`) rewrites each `COPY <src> <dst>` into
+  a `RUN … base64 -d > <dst>` write of the neighboring repo file, so
+  rebuilds and forks of builtins are buildable in-cluster. The repo
+  Dockerfiles keep their `COPY` lines (docker builds with real context use
+  them). Stage copies (`COPY --from=…`) don't read the context and pass
+  through untouched.
 - The persistent volume mounts over `/home/workspace` at runtime — bake
   config into `/etc` or `/opt`, never the home dir.
 - 128 KB Dockerfile limit; one build per Container at a time.
@@ -119,16 +122,33 @@ complete in seconds; check the Job pod's `image:` shows the new digest).
 | `COMPUTE_BUILD_REGISTRY` | Registry Kaniko pushes to (pod-reachable name) | `git.atom.splittingatom.io/catalyst-containers` |
 | `COMPUTE_BUILD_NAMESPACE` | Namespace for build Jobs + Dockerfile ConfigMaps | `catalyst-compute-builds` |
 | `COMPUTE_KANIKO_IMAGE` | Kaniko executor image | digest-pinned in-cluster mirror |
+| `COMPUTE_KANIKO_CACHE` | Registry-backed RUN-layer caching (`true`/`false`) | `true` (default) |
+| `COMPUTE_KANIKO_CACHE_REPO` | Where cache layers live | `<build registry>/kaniko-cache` (default) |
+
+Caching means a rebuild whose early layers are unchanged (e.g. the AI
+images' multi-minute pip layer) reuses pushed cache layers instead of
+re-executing them. Cache entries expire per Kaniko's default `--cache-ttl`
+(two weeks); the `kaniko-cache` repo can be deleted at any time — the only
+cost is a cold next build.
 
 ## Troubleshooting
 
 | Symptom | Cause & fix |
 |---|---|
-| Build fails: `failed to get fileinfo for /workspace/<file>` | Dockerfile uses `COPY`/`ADD` — inline the file with `RUN printf` (see rules above) |
+| Build fails: `failed to get fileinfo for /workspace/<file>` | Dockerfile uses `COPY`/`ADD` from context — inline the file (`RUN printf` or a base64 `RUN` write; see rules above) |
 | Build pod `ImagePullBackOff` on the **kaniko** image | `COMPUTE_KANIKO_IMAGE` digest doesn't match what the in-cluster registry serves — re-run the refresh procedure and pin the registry-reported digest |
 | Build pod evicted (ephemeral storage) | Node disk pressure — prune Docker build cache on compute1 first (`sudo docker builder prune -f`); build large images sequentially |
 | Build stuck `building` forever | Check `kubectl get pods -n catalyst-compute-builds` and the Job logs; the reconciler only flips status when the Job reaches a terminal state |
-| Fork of a builtin fails at v1 | The seeded Dockerfile has `COPY` lines — edit the fork's Dockerfile tab and inline them |
+| Fork/rebuild of a builtin fails on a `COPY` | The row was seeded before the auto-inlining fix — `PUT /compute/runtimes/{id}/dockerfile` (rebuild `false`) with the transformed content, or edit the Dockerfile tab by hand |
+
+## Executor refresh cadence
+
+The pinned executor is refreshed **quarterly** via a rolling Hadron chore
+ticket (WS project): run the refresh procedure above, then complete the
+ticket and file the next quarter's. If the GitLab CI Utils project stops
+publishing, fall back to building the
+[chainguard-forks/kaniko](https://github.com/chainguard-forks/kaniko)
+source directly and mirror that.
 
 Future direction (multi-distro portability, pluggable BuildKit driver):
 see the "Portable Runtime Image Builds" spec in Hadron — WS project,
