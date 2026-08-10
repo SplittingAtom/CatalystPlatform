@@ -194,6 +194,15 @@ spec:
         # SSH endpoint host advertised to users; NodePorts answer on any node.
         - name: COMPUTE_SSH_HOST
           value: compute1.atom.splittingatom.io
+        # Kaniko executor for Container builds: digest-pinned in-cluster
+        # mirror of the maintained Chainguard fork (v1.25.17, mirrored from
+        # registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug).
+        # Upstream gcr.io/kaniko-project is archived. NOTE: pin the digest
+        # the IN-CLUSTER registry reports (docker push can rewrite the
+        # manifest, changing it from the source digest) — refresh procedure:
+        # docs/workspaces/container-builds.md.
+        - name: COMPUTE_KANIKO_IMAGE
+          value: localhost:30500/catalyst/kaniko-executor@sha256:14e65d8bb0a1a28efb7b62620553767e655b5f8a2a501a3284817373200b0497
         - name: COMPUTE_STORAGE_CLASS
           value: longhorn
         - name: COMPUTE_MAX_WORKSPACES_PER_USER

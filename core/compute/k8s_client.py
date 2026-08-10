@@ -1551,7 +1551,7 @@ class K8sClient:
                         containers=[
                             k8s.V1Container(
                                 name="kaniko",
-                                image="gcr.io/kaniko-project/executor:latest",
+                                image=self._settings.kaniko_image,
                                 args=[
                                     "--dockerfile=/workspace/Dockerfile",
                                     f"--destination={build_destination}",

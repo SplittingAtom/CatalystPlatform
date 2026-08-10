@@ -24,6 +24,13 @@ class ComputeSettings:
     image_registry: str
     build_registry: str
 
+    # Kaniko executor image the build Jobs run. Upstream
+    # gcr.io/kaniko-project is archived/unmaintained; deployments should pin
+    # a digest of a maintained build of the Chainguard fork (ours is
+    # mirrored into the in-cluster registry — see
+    # docs/workspaces/container-builds.md).
+    kaniko_image: str
+
     # Kubernetes namespaces.
     workspace_namespace_prefix: str        # e.g. "catalyst-ws-" → catalyst-ws-<slug>
     build_namespace: str                   # Kaniko jobs live here
@@ -217,6 +224,14 @@ def get_compute_settings() -> ComputeSettings:
             # Where Kaniko pushes from inside a pod — uses cluster DNS since
             # ``localhost`` from a pod refers to the pod itself.
             "git.atom.splittingatom.io/catalyst-containers",
+        ),
+        kaniko_image=os.environ.get(
+            "COMPUTE_KANIKO_IMAGE",
+            # Maintained build of the Chainguard kaniko fork (entrypoint
+            # /kaniko/executor, same CLI as upstream). Fresh installs pull
+            # this directly; our k8s manifest overrides it with a
+            # digest-pinned in-cluster mirror.
+            "registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug",
         ),
         workspace_namespace_prefix=os.environ.get(
             "COMPUTE_WORKSPACE_NS_PREFIX", "catalyst-ws-"
