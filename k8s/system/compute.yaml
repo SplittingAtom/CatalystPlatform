@@ -191,6 +191,9 @@ spec:
           value: catalyst-compute-builds
         - name: COMPUTE_TRAEFIK_ENTRYPOINT
           value: websecure
+        # SSH endpoint host advertised to users; NodePorts answer on any node.
+        - name: COMPUTE_SSH_HOST
+          value: compute1.atom.splittingatom.io
         - name: COMPUTE_STORAGE_CLASS
           value: longhorn
         - name: COMPUTE_MAX_WORKSPACES_PER_USER

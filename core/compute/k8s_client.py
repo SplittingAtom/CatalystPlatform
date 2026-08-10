@@ -745,12 +745,20 @@ class K8sClient:
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
         pvc_name: "str | None",
+        create_ssh_service: bool = True,
+        ssh_nodeport: "int | None" = None,
     ) -> None:
         """Create the Deployment + ClusterIP + SSH NodePort Service + Ingress.
 
         ``pvc_name=None`` mounts an ephemeral emptyDir as workspace-data
         instead of a PVC (model pods — the artifact is pulled at startup, so
         nothing needs to survive a restart).
+
+        ``create_ssh_service=False`` skips the SSH NodePort Service (app /
+        model / agent runtimes have no usable sshd). ``ssh_nodeport`` pins the
+        node port on resume so a workspace keeps its SSH endpoint across
+        hibernate cycles; if the pinned port is taken we fall back to
+        auto-allocation (the READY poll re-reads and persists the real port).
 
         Mirrors CribPOC's ``create_workspace`` but without the inline PVC/CM
         steps (those are handled separately by the provisioner so we can
@@ -950,7 +958,10 @@ class K8sClient:
             spec=k8s.V1ServiceSpec(
                 type="NodePort",
                 selector=selector_labels,
-                ports=[k8s.V1ServicePort(port=22, target_port=22, protocol="TCP", name="ssh")],
+                ports=[k8s.V1ServicePort(
+                    port=22, target_port=22, protocol="TCP", name="ssh",
+                    node_port=ssh_nodeport,
+                )],
             ),
         )
 
@@ -1017,7 +1028,24 @@ class K8sClient:
         await self.load()
         await self._apps().create_namespaced_deployment(namespace=namespace, body=deployment)
         await self._core().create_namespaced_service(namespace=namespace, body=http_service)
-        await self._core().create_namespaced_service(namespace=namespace, body=ssh_service)
+        if create_ssh_service:
+            try:
+                await self._core().create_namespaced_service(
+                    namespace=namespace, body=ssh_service)
+            except ApiException as e:
+                # 422 = pinned node port already allocated / out of range.
+                # Fall back to auto-allocation; the READY poll re-reads the
+                # real port and self-heals the persisted value.
+                if ssh_nodeport and e.status in (409, 422):
+                    logger.warning(
+                        "SSH node port %s unavailable for %s; falling back to "
+                        "auto-allocation", ssh_nodeport, spec.slug,
+                    )
+                    ssh_service.spec.ports[0].node_port = None
+                    await self._core().create_namespaced_service(
+                        namespace=namespace, body=ssh_service)
+                else:
+                    raise
         # Headless Agents skip the Ingress — only the ClusterIP Service is exposed.
         if spec.create_ingress:
             await self._net().create_namespaced_ingress(namespace=namespace, body=ingress)

@@ -32,6 +32,11 @@ class ComputeSettings:
     # Traefik entrypoint used for workspace ingress.
     traefik_entrypoint: str
 
+    # Hostname users SSH to for workspace access. NodePorts answer on every
+    # cluster node, so any node's name works; advertised via the /ssh API,
+    # never hardcoded in the UI.
+    ssh_host: str
+
     # Name of the TLS secret (in ``system_namespace``) that covers
     # ``<anything>.<ingress_domain>``. The provisioner copies it into each
     # workspace namespace so the per-workspace Ingress can reference it.
@@ -224,6 +229,9 @@ def get_compute_settings() -> ComputeSettings:
         ),
         traefik_entrypoint=os.environ.get(
             "COMPUTE_TRAEFIK_ENTRYPOINT", "websecure"
+        ),
+        ssh_host=os.environ.get(
+            "COMPUTE_SSH_HOST", "compute1.atom.splittingatom.io"
         ),
         tls_secret_name=os.environ.get(
             "COMPUTE_TLS_SECRET_NAME", "wildcard-atom-tls"

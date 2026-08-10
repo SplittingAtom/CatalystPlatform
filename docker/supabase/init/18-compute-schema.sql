@@ -417,6 +417,23 @@ CREATE INDEX IF NOT EXISTS idx_compute_env_var_audit_scope
 CREATE INDEX IF NOT EXISTS idx_compute_env_var_audit_created
     ON compute_env_var_audit USING BRIN(created_at);
 
+-- User SSH public keys for workspace access. Injected into a development
+-- Runtime's ~/.ssh/authorized_keys (owner's keys only in v1). Distinct from
+-- Forgejo git keys — these never reach the forge.
+CREATE TABLE IF NOT EXISTS compute_workspace_ssh_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    public_key TEXT NOT NULL,
+    -- "SHA256:<base64-no-padding>", matches `ssh-keygen -lf` output
+    fingerprint VARCHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT uq_ws_ssh_keys_user_fingerprint UNIQUE (user_id, fingerprint)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ws_ssh_keys_user
+    ON compute_workspace_ssh_keys (user_id);
+
 -- ============================================================================
 -- HELPER FUNCTIONS
 -- ============================================================================

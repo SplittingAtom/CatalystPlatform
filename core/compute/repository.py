@@ -17,6 +17,8 @@ import logging
 from typing import Any, Optional
 from uuid import UUID
 
+import psycopg2
+
 from core.base_repository import BaseRepository
 from models.compute import (
     ComputeBuild,
@@ -37,6 +39,10 @@ from models.compute import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class DuplicateSshKeyError(Exception):
+    """Raised when a user registers an SSH key they already have."""
 
 
 # Columns selected for full workspace rows. Keep in one place so list/get
@@ -298,6 +304,9 @@ class ComputeRepository(BaseRepository):
             sets.append("ingress_host = %s")
             params.append(ingress_host)
 
+        # ``None`` deliberately leaves ssh_nodeport untouched: the persisted
+        # value is the port reservation the next resume re-requests, so the
+        # SSH endpoint stays stable across hibernate cycles.
         if ssh_nodeport is not None:
             sets.append("ssh_nodeport = %s")
             params.append(ssh_nodeport)
@@ -724,6 +733,74 @@ class ComputeRepository(BaseRepository):
                         str(granted_by),
                     ),
                 )
+
+    # =====================================================================
+    # Workspace SSH keys
+    # =====================================================================
+
+    def create_ssh_key(
+        self,
+        *,
+        user_id: UUID,
+        name: str,
+        public_key: str,
+        fingerprint: str,
+    ) -> dict[str, Any]:
+        try:
+            with self._get_cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO compute_workspace_ssh_keys
+                        (user_id, name, public_key, fingerprint)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING id, name, public_key, fingerprint, created_at
+                    """,
+                    (str(user_id), name, public_key, fingerprint),
+                )
+                return dict(cursor.fetchone())
+        except psycopg2.errors.UniqueViolation as e:
+            raise DuplicateSshKeyError(
+                f"a key with fingerprint {fingerprint} is already registered"
+            ) from e
+
+    def list_ssh_keys(self, user_id: UUID) -> list[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, public_key, fingerprint, created_at
+                FROM compute_workspace_ssh_keys
+                WHERE user_id = %s
+                ORDER BY created_at
+                """,
+                (str(user_id),),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def delete_ssh_key(self, key_id: UUID, user_id: UUID) -> bool:
+        """Delete the key; scoped to the owner so callers can't cross users."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                DELETE FROM compute_workspace_ssh_keys
+                WHERE id = %s AND user_id = %s
+                """,
+                (str(key_id), str(user_id)),
+            )
+            return cursor.rowcount > 0
+
+    def list_ssh_public_keys(self, user_id: UUID) -> list[str]:
+        """Just the key material, in registration order (authorized_keys)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT public_key
+                FROM compute_workspace_ssh_keys
+                WHERE user_id = %s
+                ORDER BY created_at
+                """,
+                (str(user_id),),
+            )
+            return [row["public_key"] for row in cursor.fetchall()]
 
     # =====================================================================
     # Audit

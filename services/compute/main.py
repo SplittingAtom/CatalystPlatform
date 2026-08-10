@@ -85,6 +85,10 @@ app.include_router(reactions_router)
 # Per-user stars for Projects and Workloads (spec e9523fa8 D15).
 app.include_router(favorites_router)
 
+# Workspace SSH public keys (injected into development Runtimes).
+from services.compute.ssh_keys import router as ssh_keys_router  # noqa: E402
+app.include_router(ssh_keys_router)
+
 # Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)
 

@@ -42,6 +42,7 @@ from core.compute.k8s_client import (
 )
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import ComputeRepository
+from core.compute.ssh_keys import build_authorized_keys
 from models.compute import (
     PackageRequirement,
     Workspace,
@@ -77,6 +78,29 @@ def _parse_memory_mib(value: str) -> int:
 # Anything not in this set runs with auth disabled and relies on slug
 # obscurity + Catalyst-level access control for protection.
 _RUNTIMES_SUPPORTING_URL_TOKEN = {"jupyterlab"}
+
+# Writes ~/.ssh/authorized_keys for the uid-1000 user from a base64 payload
+# in $1. Runs via pod-exec (as root — the runtime entrypoint drops privileges
+# for the app only). POSIX sh: must run on busybox ash (n8n is Alpine).
+# The home dir lives on the PVC, so the file survives restarts and resumes.
+_SSH_KEY_SYNC_SCRIPT = r"""set -e
+U=$(awk -F: '$3==1000{print $1; exit}' /etc/passwd)
+H=$(awk -F: '$3==1000{print $6; exit}' /etc/passwd)
+[ -n "$U" ] && [ -n "$H" ] || { echo "no uid-1000 user"; exit 1; }
+mkdir -p "$H/.ssh"
+printf '%s' "$1" | base64 -d > "$H/.ssh/authorized_keys"
+chown -R 1000:1000 "$H/.ssh"
+chmod 700 "$H/.ssh"
+chmod 600 "$H/.ssh/authorized_keys"
+# StrictModes: fsGroup=1000 leaves the PVC root root-owned and group-writable,
+# which makes sshd refuse pubkey auth. Owner-write is all uid 1000 needs.
+chown 1000 "$H" 2>/dev/null || true
+chmod g-w,o-w "$H" 2>/dev/null || true
+# Portable OpenSSH without PAM (Alpine) refuses '!'-locked accounts entirely.
+# '*' still blocks password auth but permits pubkey.
+sed -i "s/^\($U:\)!!*/\1*/" /etc/shadow 2>/dev/null || true
+echo ok
+"""
 
 # Where a headless batch Agent Runtime's prompt is mounted (ConfigMap volume),
 # read by the opencode agent-run entrypoint via CATALYST_AGENT_PROMPT_FILE.
@@ -1298,6 +1322,9 @@ class WorkspaceProvisioner:
                     labels=labels,
                     # Model pods have no PVC — workspace-data becomes emptyDir.
                     pvc_name=(None if is_model else names.workspace_app_name(slug)),
+                    # Only development runtimes run a usable sshd; skip the
+                    # NodePort for apps/agents/models (was a dead port).
+                    create_ssh_service=(cfg.runtime_type == "development"),
                 )
                 # Update DB with resolved ingress host (may differ if defaults changed).
                 self._repo.update_workspace_status(
@@ -1540,6 +1567,11 @@ class WorkspaceProvisioner:
                 spec=pod_spec,
                 labels=labels,
                 pvc_name=names.workspace_app_name(workspace.slug),
+                create_ssh_service=(_wtype == "development"),
+                # Re-request the previous node port so the SSH endpoint stays
+                # stable across hibernate/resume (falls back if taken).
+                ssh_nodeport=(workspace.ssh_nodeport
+                              if _wtype == "development" else None),
             )
         except Exception as e:
             logger.exception("Workspace start failed for slug=%s", workspace.slug)
@@ -1561,6 +1593,57 @@ class WorkspaceProvisioner:
         refreshed = self._repo.get_workspace(workspace_id)
         assert refreshed is not None
         return refreshed
+
+    # ------------------------------------------------------------------
+    # Workspace SSH access (authorized_keys sync)
+    # ------------------------------------------------------------------
+
+    async def sync_ssh_authorized_keys(self, workspace: Workspace) -> None:
+        """Write the owner's registered SSH keys into the workspace pod.
+
+        Exec-based (no image rebuild): writes ``~/.ssh/authorized_keys`` on
+        the PVC-backed home dir, fixes the perms sshd's StrictModes checks,
+        and unlocks the account for pubkey auth on PAM-less images. v1 scope:
+        development runtimes, owner's keys only. An empty key list writes an
+        empty file — i.e. revokes access.
+        """
+        wtype = str(getattr(workspace.type, "value", workspace.type) or "")
+        if wtype != "development":
+            return
+        keys = self._repo.list_ssh_public_keys(workspace.owner_id)
+        payload = base64.b64encode(
+            build_authorized_keys(keys).encode("utf-8")).decode("ascii")
+        # sh -c: the arg after the script becomes $0, the payload lands in $1.
+        output = await self._k8s.exec_in_workspace(
+            workspace.namespace, workspace.slug,
+            ["sh", "-c", _SSH_KEY_SYNC_SCRIPT, "sync-ssh-keys", payload],
+        )
+        if "ok" not in (output or "") and not self._settings.dry_run:
+            raise RuntimeError(f"ssh key sync script failed: {output!r}")
+        logger.info("Synced %d SSH key(s) into workspace %s",
+                    len(keys), workspace.slug)
+
+    async def sync_ssh_keys_for_user(self, user_id: UUID) -> int:
+        """Push the user's current key set to every running workspace they own.
+
+        Fired after key add/delete so changes (especially revocations) reach
+        running pods without a restart. Returns the number of workspaces
+        synced; failures are logged per-workspace and never raised.
+        """
+        workspaces = self._repo.list_workspaces_for_user(user_id)
+        synced = 0
+        for ws in workspaces:
+            wtype = str(getattr(ws.type, "value", ws.type) or "")
+            if (ws.owner_id != user_id or wtype != "development"
+                    or ws.status != WorkspaceStatus.READY):
+                continue
+            try:
+                await self.sync_ssh_authorized_keys(ws)
+                synced += 1
+            except Exception:
+                logger.warning("ssh key sync failed for %s", ws.slug,
+                               exc_info=True)
+        return synced
 
     # ------------------------------------------------------------------
     # Headless Agent Runtime lifecycle (spec 0caa3c5e P1)
@@ -1878,6 +1961,15 @@ class WorkspaceProvisioner:
                 ready_at_now=True,
             )
             self._repo.set_provision_phase(workspace_id, None)
+            # Sync the owner's SSH keys into the pod. Covers first provision,
+            # resume, and crash-recovery back to READY; also re-fixes home-dir
+            # perms if fsGroup re-applied group-write on pod start. Fail-soft:
+            # SSH is an add-on, never a reason to block readiness.
+            try:
+                await self.sync_ssh_authorized_keys(workspace)
+            except Exception:
+                logger.warning("ssh key sync failed for %s",
+                               workspace.slug, exc_info=True)
             # Readiness was the one lifecycle transition with no event —
             # SSE consumers (Event Hub console, portal live views) could see
             # created/hibernated/deleted but never "it's up". Fail-safe.

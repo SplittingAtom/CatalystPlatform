@@ -8,6 +8,7 @@ mode, auto-registration on) creates/logs in the shadow user.
 
 import logging
 
+import httpx
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -266,6 +267,61 @@ async def add_my_ssh_key(payload: SshKeyCreate, request: Request,
     sync = request.app.state.sync
     await sync.ensure_user(user.email, user.email.split("@")[0], True)
     return await sync.add_ssh_key(user.forgejo_username, payload.title, payload.key)
+
+
+# ── Workspace SSH keys (compute-injected; NOT Forgejo git keys) ──────────────
+# Proxied to the compute service, which owns storage, validation, and the
+# authorized_keys resync into running development Runtimes.
+
+async def _compute_ssh_keys(request: Request, method: str, path: str = ""):
+    from .instances_global import COMPUTE_SERVICE_URL
+    from ..http_client import get_client
+
+    token = request.headers.get("Authorization", "")
+    body = await request.body() if method == "POST" else None
+    try:
+        return await get_client().request(
+            method, f"{COMPUTE_SERVICE_URL}/me/ssh-keys{path}",
+            headers={"Authorization": token,
+                     **({"Content-Type": "application/json"} if body else {})},
+            content=body, timeout=30)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="compute service unavailable")
+
+
+def _passthrough_error(resp) -> None:
+    detail = "ssh key operation failed"
+    try:
+        detail = resp.json().get("detail", detail)
+    except Exception:
+        pass
+    raise HTTPException(status_code=resp.status_code, detail=detail)
+
+
+@router.get("/me/workspace-ssh-keys")
+async def list_workspace_ssh_keys(request: Request,
+                                  user: CatalystUser = Depends(require_user)):
+    resp = await _compute_ssh_keys(request, "GET")
+    if resp.status_code != 200:
+        _passthrough_error(resp)
+    return resp.json()
+
+
+@router.post("/me/workspace-ssh-keys", status_code=201)
+async def add_workspace_ssh_key(request: Request,
+                                user: CatalystUser = Depends(require_user)):
+    resp = await _compute_ssh_keys(request, "POST")
+    if resp.status_code != 201:
+        _passthrough_error(resp)
+    return resp.json()
+
+
+@router.delete("/me/workspace-ssh-keys/{key_id}", status_code=204)
+async def delete_workspace_ssh_key(key_id: str, request: Request,
+                                   user: CatalystUser = Depends(require_user)):
+    resp = await _compute_ssh_keys(request, "DELETE", f"/{key_id}")
+    if resp.status_code != 204:
+        _passthrough_error(resp)
 
 
 @router.post("/me/tokens", status_code=201)

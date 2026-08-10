@@ -159,6 +159,22 @@ async def connect(runtime_id: str, request: Request,
     return resp.json()
 
 
+@router.get("/{runtime_id}/ssh")
+async def ssh_info(runtime_id: str, request: Request,
+                   user: CatalystUser = Depends(require_user)):
+    """SSH connection details. Preserve compute's status + detail — the
+    portal renders the 409 reason ("not running" vs "wrong type") verbatim."""
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/ssh")
+    if resp.status_code != 200:
+        detail = "ssh info unavailable"
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
 @router.get("/{runtime_id}/logs")
 async def logs(runtime_id: str, request: Request, tail: int = 200,
                user: CatalystUser = Depends(require_user)):

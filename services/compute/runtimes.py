@@ -122,6 +122,7 @@ async def _list_runtimes(all: bool, user: CurrentUser):
             "app_port": w.app_port,
             "app_health_path": w.app_health_path,
             "config_source": w.config_source,
+            "ssh_nodeport": getattr(w, "ssh_nodeport", None),
         }
         for w in workspaces
     ]
@@ -650,6 +651,55 @@ async def runtime_injected_env(runtime_id: UUID,
                                user: CurrentUser = Depends(get_current_user),
                                _: None = Depends(require_workspaces_enabled)):
     return await ws_routes.get_workspace_injected_env(runtime_id, user, None)
+
+
+@router.get("/{runtime_id}/ssh")
+async def runtime_ssh_info(runtime_id: UUID,
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    """SSH connection details for a running development Runtime.
+
+    Same EDITOR gate as the in-browser terminal. Only the owner's registered
+    keys are authorized on the pod in v1 — ``keys_injected_for_owner`` lets
+    the portal explain that to a shared editor.
+    """
+    from core.compute.config import get_compute_settings
+
+    ws = await run_in_threadpool(get_repository().get_workspace, runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    ws_routes._require_workspace_access(user, ws, WorkspaceAccessLevel.EDITOR)
+    if str(getattr(ws.type, "value", ws.type)) != "development":
+        raise HTTPException(
+            status_code=409,
+            detail="SSH is available for development Runtimes only")
+    if ws.status != WorkspaceStatus.READY or not ws.ssh_nodeport:
+        raise HTTPException(
+            status_code=409,
+            detail="Runtime is not running (SSH requires a ready Runtime)")
+
+    settings = get_compute_settings()
+    # All catalog images create their login user at uid 1000; only the
+    # username differs (n8n's Alpine image ships ``node``).
+    ssh_user = "node" if (ws.runtime_slug or "").startswith("n8n") else "workspace"
+    host, port = settings.ssh_host, ws.ssh_nodeport
+    has_keys = bool(await run_in_threadpool(
+        get_repository().list_ssh_keys, user.id))
+    return {
+        "host": host,
+        "port": port,
+        "user": ssh_user,
+        "ssh_command": f"ssh -p {port} {ssh_user}@{host}",
+        "ssh_config": (
+            f"Host foundry-{ws.slug}\n"
+            f"  HostName {host}\n"
+            f"  Port {port}\n"
+            f"  User {ssh_user}\n"
+            f"  StrictHostKeyChecking accept-new\n"
+        ),
+        "has_keys": has_keys,
+        "keys_injected_for_owner": ws.owner_id == user.id,
+    }
 
 
 @router.get("/{runtime_id}/metrics")

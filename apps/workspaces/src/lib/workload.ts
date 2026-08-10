@@ -134,6 +134,8 @@ export interface Workload {
   appHealthPath: string | null;
   /** Where the process config came from: foundry_yaml | panel | container. */
   configSource: string | null;
+  /** NodePort exposing sshd (development type only; null until first READY). */
+  sshNodeport: number | null;
 }
 
 export function toWorkload(dto: RuntimeDTO): Workload {
@@ -162,6 +164,7 @@ export function toWorkload(dto: RuntimeDTO): Workload {
     appPort: dto.app_port ?? null,
     appHealthPath: dto.app_health_path ?? null,
     configSource: dto.config_source ?? null,
+    sshNodeport: dto.ssh_nodeport ?? null,
   };
 }
 
