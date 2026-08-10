@@ -163,6 +163,8 @@ The project repo is cloned to `/home/workspace` with a push-capable remote
 
 ## SSH & VS Code Remote-SSH
 
+Full guide: [ssh-access.md](ssh-access.md).
+
 Every **running development Runtime** exposes sshd on a per-Runtime NodePort,
 so you can attach a real terminal or a full local editor:
 

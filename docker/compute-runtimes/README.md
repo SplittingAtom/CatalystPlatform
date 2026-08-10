@@ -24,6 +24,13 @@ and `PermitRootLogin no` — access is **pubkey-only**:
 - The entrypoints still honor `$WORKSPACE_SSH_PASSWORD` (sets the password
   and re-enables password auth) as a legacy/dev hook, but the platform never
   injects it.
+- **Dockerfile-managed platform containers** (built via the Foundry
+  Containers admin API, not from this directory) must follow the same
+  contract when they can run as development Runtimes: install
+  `openssh-server` + `gosu`, bake host keys (`ssh-keygen -A`), and start
+  sshd from a root entrypoint before dropping to the app user. Precedents:
+  `workspace-jupyterlab-ai:v9`, `workspace-marimo-ai:v5` (their Dockerfiles
+  live on `compute_builds.dockerfile`).
 
 ## Build & publish
 

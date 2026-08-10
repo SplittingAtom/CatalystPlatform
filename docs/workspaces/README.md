@@ -18,6 +18,7 @@ a tile wall of every deployed Application) and
 | [overview.md](overview.md) | Operators / contributors | Architecture, services, identity flow, instance model, runtime **types** (development/application/agent) + the agent invocation choke point, runtime-image contract, deploy |
 | [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, n8n, **invoking Foundry agents**, packages, commit & push |
 | [model-serving.md](model-serving.md) | Data scientists / operators | **Model Serving**: deploy a trained model as a versioned REST endpoint — sources, the signature + dependency gate, wire format, keys and instance tokens, surge promote & rollback, the inference log |
+| [ssh-access.md](ssh-access.md) | All users | **SSH access**: register a public key, connect to a running development Runtime with a terminal or VS Code Remote-SSH, key revocation, troubleshooting |
 
 ## In-product How-to guides
 
