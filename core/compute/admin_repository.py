@@ -538,6 +538,19 @@ class ComputeAdminRepository(ComputeRepository):
             )
             return [_row_to_build(r) for r in cursor.fetchall()]
 
+    def list_unfinished_builds(self) -> list[ComputeBuild]:
+        """Builds still pending/building — the background reconciler's
+        worklist, so builds resolve even when no client is polling."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT * FROM compute_builds
+                WHERE status IN ('pending', 'building')
+                ORDER BY started_at
+                """,
+            )
+            return [_row_to_build(r) for r in cursor.fetchall()]
+
     def get_latest_build_for_runtime(
         self, runtime_id: UUID
     ) -> Optional[ComputeBuild]:

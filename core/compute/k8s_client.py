@@ -17,6 +17,7 @@ Design choices:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -689,6 +690,24 @@ class K8sClient:
         except ApiException as e:
             if e.status != 404:
                 raise
+
+    async def read_secret_data(self, namespace: str, name: str) -> dict[str, str]:
+        """Base64-decoded ``data`` of a Secret; ``{}`` if it doesn't exist."""
+        if self._settings.dry_run:
+            return {}
+        await self.load()
+        try:
+            sec = await self._core().read_namespaced_secret(
+                name=name, namespace=namespace,
+            )
+        except ApiException as e:
+            if e.status == 404:
+                return {}
+            raise
+        return {
+            k: base64.b64decode(v).decode("utf-8", "replace")
+            for k, v in (sec.data or {}).items()
+        }
 
     async def copy_secret(
         self,
