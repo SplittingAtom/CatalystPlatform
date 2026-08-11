@@ -191,6 +191,24 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     }
 
+    // Terminate the Foundry BFF session too — it holds an httpOnly cookie on
+    // the foundry host that can otherwise keep minting platform tokens after
+    // this sign-out. no-cors: the response is opaque, but the browser still
+    // applies its cookie clears; the httpOnly session cookie is same-site so
+    // it rides along without CORS setup on the BFF.
+    try {
+      const host = window.location.hostname;
+      if (host.endsWith("atom.splittingatom.io")) {
+        await fetch("https://foundry.atom.splittingatom.io/bff/auth/logout", {
+          method: "POST",
+          mode: "no-cors",
+          credentials: "include",
+        });
+      }
+    } catch (error) {
+      console.error("Failed to end Foundry session:", error);
+    }
+
     // Sign out from Supabase
     if (supabase) {
       await supabase.auth.signOut();

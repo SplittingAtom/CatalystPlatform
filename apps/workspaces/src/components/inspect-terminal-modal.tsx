@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SquareTerminal, X } from "lucide-react";
 import { inspectStatus, startInspect, stopInspect } from "@/lib/api";
-import { bffWsUrl, getSessionToken } from "@/lib/session";
+import { bffWsUrl, getFreshToken } from "@/lib/session";
 import "@xterm/xterm/css/xterm.css";
 
 /** Inspect a retained (orphaned/stopped) volume: provisions an ephemeral
@@ -48,6 +48,9 @@ export function InspectTerminalModal({ namespace, workload, onClose }:
         fit.fit();
         setPhase("ready");
 
+        // Fresh token BEFORE opening the socket — compute validates the first
+        // frame, and a stale cookie token would kill the session on connect.
+        const token = await getFreshToken();
         const ws = new WebSocket(
           bffWsUrl(`/volumes/${encodeURIComponent(namespace)}/inspect/ws/terminal`));
         ws.binaryType = "arraybuffer";
@@ -56,7 +59,7 @@ export function InspectTerminalModal({ namespace, workload, onClose }:
           if (ws.readyState === WebSocket.OPEN)
             ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } }));
         };
-        ws.onopen = () => { ws.send(JSON.stringify({ token: getSessionToken() })); sendResize(); };
+        ws.onopen = () => { ws.send(JSON.stringify({ token })); sendResize(); };
         ws.onmessage = (ev) => {
           if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
           else term.write(ev.data as string);

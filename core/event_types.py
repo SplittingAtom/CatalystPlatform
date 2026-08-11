@@ -44,6 +44,8 @@ COLUMN_ADDED = "column.added"
 COLUMN_DROPPED = "column.dropped"
 COLUMN_RENAMED = "column.renamed"
 COLUMN_UPDATED = "column.updated"
+# Opt-in ingest-time evolution (union_by_name) — spec ca722af2 §1.2
+SCHEMA_EVOLVED = "schema.evolved"
 
 # ---------------------------------------------------------------------------
 # events:query
@@ -56,6 +58,8 @@ QUERY_FAILED = "query.failed"
 # ---------------------------------------------------------------------------
 INGESTION_COMPLETED = "ingestion.completed"
 INGESTION_FAILED = "ingestion.failed"
+# Request produced dead-letter rows in {table}__rejects (spec ca722af2 §2.3)
+INGESTION_REJECTED = "ingestion.rejected"
 
 # ---------------------------------------------------------------------------
 # events:config
@@ -74,6 +78,9 @@ USER_PASSWORD_RESET = "user.password_reset"
 # events:scheduler
 # ---------------------------------------------------------------------------
 JOB_STARTED = "job.started"
+# Run skipped because a live execution holds the single-runner advisory
+# lock (spec ca722af2 §3.1, D8)
+JOB_SKIPPED_CONCURRENT = "job.skipped_concurrent"
 JOB_COMPLETED = "job.completed"
 JOB_FAILED = "job.failed"
 JOB_TIMED_OUT = "job.timed_out"
@@ -125,15 +132,19 @@ EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
     }),
     "events:schema": frozenset({
         COLUMN_ADDED, COLUMN_DROPPED, COLUMN_RENAMED, COLUMN_UPDATED,
+        SCHEMA_EVOLVED,
     }),
     "events:query": frozenset({QUERY_EXECUTED, QUERY_FAILED}),
-    "events:ingestion": frozenset({INGESTION_COMPLETED, INGESTION_FAILED}),
+    "events:ingestion": frozenset({
+        INGESTION_COMPLETED, INGESTION_FAILED, INGESTION_REJECTED,
+    }),
     "events:config": frozenset({FLAG_TOGGLED}),
     "events:auth": frozenset({
         USER_CREATED, USER_DELETED, USER_LOGIN, USER_PASSWORD_RESET,
     }),
     "events:scheduler": frozenset({
         JOB_STARTED, JOB_COMPLETED, JOB_FAILED, JOB_TIMED_OUT,
+        JOB_SKIPPED_CONCURRENT,
     }),
     "events:workloads": frozenset({
         WORKLOAD_DISPATCHED, WORKLOAD_DISPATCH_FAILED,

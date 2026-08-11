@@ -86,7 +86,7 @@ export default function ModelsPage() {
       <SettingsBackLink />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold flex items-center gap-2">
-          <BrainCircuit className="h-6 w-6 text-primary" /> Models
+          <BrainCircuit className="h-6 w-6 text-primary" /> AI Model Gateway
         </h1>
         {catalog && (
           <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">

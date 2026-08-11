@@ -630,6 +630,10 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     cron_expression VARCHAR(100) NOT NULL,
     timezone VARCHAR(100) NOT NULL DEFAULT 'UTC',
     config JSONB NOT NULL DEFAULT '{}',
+    -- Incremental ingestion state (spec ca722af2 §3.1): advances only after
+    -- a successful Iceberg commit; writes CAS on state_version (D8)
+    state JSONB NOT NULL DEFAULT '{}',
+    state_version INTEGER NOT NULL DEFAULT 0,
     status job_status NOT NULL DEFAULT 'enabled',
     max_runtime_seconds INTEGER DEFAULT 3600,
     retry_count INTEGER DEFAULT 0,
@@ -975,7 +979,8 @@ INSERT INTO feature_flags (flag_key, enabled, description) VALUES
     ('event_hub_enabled', FALSE, 'Enable the Event Hub for real-time event streaming'),
     ('event_hub_age_trim_enabled', FALSE, 'Enable age-based (MINID) Event Hub stream trimming; waits for the event-log backfill marker'),
     ('event_log_enabled', FALSE, 'Drain Event Hub events into the durable Iceberg log (catalyst.system.events)'),
-    ('mcp_enabled', FALSE, 'Mount the MCP server at /mcp for agent-native access')
+    ('mcp_enabled', FALSE, 'Mount the MCP server at /mcp for agent-native access'),
+    ('fusion_enabled', FALSE, 'Enable Fusion Tables (DuckDB hot tier + Iceberg cold tier)')
 ON CONFLICT (flag_key) DO NOTHING;
 
 -- Infrastructure module mode: 'disabled' | 'docker' | 'k8s'

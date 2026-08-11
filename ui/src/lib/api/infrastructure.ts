@@ -14,6 +14,7 @@ import type {
   ProtectedContainersResponse,
   K8sNamespaceListResponse,
   K8sNodeListResponse,
+  NodeStorageResponse,
   K8sDeploymentListResponse,
   K8sPodListResponse,
   K8sPodDetails,
@@ -264,6 +265,13 @@ export async function listK8sNodes(): Promise<{
   error?: string;
 }> {
   return fetchInfrastructureApi<K8sNodeListResponse>("/infrastructure/nodes");
+}
+
+export async function getNodesStorage(): Promise<{
+  data?: NodeStorageResponse;
+  error?: string;
+}> {
+  return fetchInfrastructureApi<NodeStorageResponse>("/infrastructure/nodes/storage");
 }
 
 export async function listK8sDeployments(params?: {

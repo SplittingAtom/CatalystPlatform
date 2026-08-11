@@ -156,6 +156,39 @@ class ForgejoClient:
                                sudo, json=payload)
 
 
+    # ── Admin fleet reads (Git settings page) ───────────────────────────
+
+    async def _admin_paginated(self, path: str, page_size: int = 50,
+                               max_pages: int = 40) -> list:
+        """Collect every page of an admin-token list endpoint."""
+        out: list = []
+        for page in range(1, max_pages + 1):
+            resp = await self.admin("GET", path,
+                                    params={"page": page, "limit": page_size})
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502,
+                                    detail=f"forge error {resp.status_code}")
+            batch = resp.body if isinstance(resp.body, list) else []
+            out.extend(batch)
+            if len(batch) < page_size:
+                break
+        return out
+
+    async def list_all_orgs(self) -> list:
+        """Every organization on the forge (admin token, no Sudo)."""
+        return await self._admin_paginated("/admin/orgs")
+
+    async def list_all_org_repos(self, org: str) -> list:
+        """Every repo in an org as the admin — includes ``size`` (KiB) and
+        ``updated_at`` (last push/activity), which the Sudo reads drop."""
+        return await self._admin_paginated(f"/orgs/{org}/repos")
+
+    async def version(self) -> str | None:
+        resp = await self.admin("GET", "/version")
+        if resp.status_code == 200 and isinstance(resp.body, dict):
+            return resp.body.get("version")
+        return None
+
     # ── Admin / sync surface (no Sudo — acts as the admin) ──────────────
 
     async def admin(self, method: str, path: str, json: dict | None = None,

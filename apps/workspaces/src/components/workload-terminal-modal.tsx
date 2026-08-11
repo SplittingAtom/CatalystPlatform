@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, SquareTerminal, X } from "lucide-react";
 import { readTheme } from "@catalyst/ui";
 import { getTerminalTheme } from "@catalyst/tokens/xterm";
-import { bffWsUrl, getSessionToken } from "@/lib/session";
+import { bffWsUrl, getFreshToken } from "@/lib/session";
 import { foundrySplash } from "@/lib/terminal-art";
 import type { Workload } from "@/lib/workload";
 import "@xterm/xterm/css/xterm.css";
@@ -77,6 +77,9 @@ export function WorkloadTerminalModal({ workload, onClose }: {
 
         foundrySplash(workload).forEach((line) => term.writeln(line));
 
+        // Fresh token BEFORE opening the socket — compute validates the first
+        // frame, and a stale cookie token would kill the session on connect.
+        const token = await getFreshToken();
         const ws = new WebSocket(bffWsUrl(`/runtimes/${workload.id}/ws/terminal`));
         ws.binaryType = "arraybuffer";
         const sendResize = () => {
@@ -84,7 +87,7 @@ export function WorkloadTerminalModal({ workload, onClose }: {
             ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } }));
         };
         ws.onopen = () => {
-          ws.send(JSON.stringify({ token: getSessionToken() }));
+          ws.send(JSON.stringify({ token }));
           sendResize();
           setStatus("ready");
         };

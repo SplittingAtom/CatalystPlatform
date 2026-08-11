@@ -12,7 +12,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import pyarrow as pa
@@ -21,13 +21,13 @@ from models.scheduler import Job, JobType
 
 logger = logging.getLogger(__name__)
 
-# Security: Allowed base directories for file/directory ingestion
-# Configure via environment variable: CATALYST_ALLOWED_INGESTION_PATHS
+# Security: Allowed base directories for file/directory ingestion.
+# Configured via INGESTION_ALLOWED_PATHS (legacy CATALYST_ALLOWED_INGESTION_PATHS
+# still honored as a fallback — see config.settings.IngestionConfig).
+from config.settings import get_ingestion_config
+
 DEFAULT_ALLOWED_PATHS = ["/data", "/var/catalyst/data", "/tmp"]
-ALLOWED_INGESTION_PATHS = os.environ.get(
-    "CATALYST_ALLOWED_INGESTION_PATHS",
-    ",".join(DEFAULT_ALLOWED_PATHS)
-).split(",")
+ALLOWED_INGESTION_PATHS = get_ingestion_config().allowed_paths
 
 # Security: Blocked networks for SSRF protection
 BLOCKED_NETWORKS = [
@@ -266,11 +266,57 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     # Optional: Write results to target table
     target_table = config.get("target_table")
     if target_table:
-        _write_results_to_table(catalog, result_table, target_table, config)
+        write_result = _write_results_to_table(
+            catalog, result_table, target_table, config, job_id=str(job.id)
+        )
         output["target_table"] = target_table
+        if write_result.warnings:
+            output["warnings"] = write_result.warnings
 
     logger.info(f"Query job {job.id} completed: {row_count} rows")
     return JobExecutionResult(success=True, output=output)
+
+
+def _load_job_state(job: Job) -> tuple[dict, int]:
+    """Fresh (state, state_version) from the DB — state may have advanced
+    between the poll and this run."""
+    from config.settings import get_app_db_uri
+    from core.scheduler.incremental import read_job_state
+
+    return read_job_state(get_app_db_uri(), job.id)
+
+
+def _store_job_state(job: Job, new_state: dict, read_version: int) -> bool:
+    """CAS state write; False = a conflicting writer won (do not advance)."""
+    from config.settings import get_app_db_uri
+    from core.scheduler.incremental import cas_update_job_state
+
+    return cas_update_job_state(get_app_db_uri(), job.id, new_state, read_version)
+
+
+def _record_scheduled_ingestion_failure(
+    exc: Exception, target_table: str, job_id: str
+) -> None:
+    """Fail-safe INGESTION_FAILED event for pre-write scheduled-job failures.
+
+    The write_dataframe() choke point publishes write-stage failures itself
+    and marks the exception to prevent double-publishing.
+    """
+    if getattr(exc, "_ingestion_event_published", False):
+        return
+    try:
+        from core import event_types
+        from core.event_publishers import publish_ingestion_event
+
+        publish_ingestion_event(
+            event_types.INGESTION_FAILED,
+            target_table,
+            source_type="scheduled",
+            error=str(exc),
+            job_id=job_id,
+        )
+    except Exception as event_exc:
+        logger.warning("Failed to publish ingestion event: %s", event_exc)
 
 
 def execute_ingestion_job(job: Job) -> JobExecutionResult:
@@ -303,31 +349,134 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
 
     logger.info(f"Executing ingestion job {job.id}: {job.name}")
 
-    if source_type == "api":
-        result_df = _ingest_from_api(config)
-    elif source_type == "file":
-        result_df = _ingest_from_file(config)
-    elif source_type == "directory":
-        result_df = _ingest_from_directory(config)
-    elif source_type == "application":
-        result_df = _ingest_from_application(config)
-    else:
-        raise JobExecutionError(f"Unknown source_type: {source_type}")
+    skipped_files: list[dict[str, str]] = []
+    processed_files: list[str] = []
 
-    # Normalize column names if requested
-    if normalize_columns:
-        result_df = _normalize_dataframe_columns(result_df)
+    # Incremental state (spec §3.1): plan BEFORE the fetch, advance ONLY
+    # after a successful commit.
+    incremental = config.get("incremental") or {}
+    strategy = incremental.get("strategy")
+    state: dict = {}
+    state_version = 0
+    if strategy:
+        state, state_version = _load_job_state(job)
+        if strategy == "time_window":
+            from core.scheduler.incremental import build_time_window
 
-    catalog = Catalog()
-    result_arrow = result_df.to_arrow()
-    _write_results_to_table(catalog, result_arrow, target_table, config)
+            window_start, window_end = build_time_window(
+                state,
+                window_seconds=int(incremental.get("window_seconds", 3600)),
+                overlap_seconds=int(incremental.get("overlap_seconds", 0)),
+            )
+            config = {
+                **config,
+                "_window_start": window_start.isoformat(),
+                "_window_end": window_end.isoformat(),
+            }
+
+    try:
+        if source_type == "api":
+            result_df = _ingest_from_api(config)
+        elif source_type == "file":
+            result_df = _ingest_from_file(config)
+        elif source_type == "directory":
+            ledger = state.get("processed", {}) if strategy == "file_ledger" else None
+            result_df, skipped_files, processed_files = _ingest_from_directory(
+                config, ledger=ledger
+            )
+        elif source_type == "application":
+            result_df = _ingest_from_application(config)
+        else:
+            raise JobExecutionError(f"Unknown source_type: {source_type}")
+
+        if result_df is None:
+            # file_ledger: every matched file already processed — success, no write
+            output = {
+                "rows_ingested": 0,
+                "target_table": target_table,
+                "source_type": source_type,
+                "skipped_files": skipped_files,
+                "incremental": {"strategy": strategy, "all_files_current": True},
+            }
+            logger.info(f"Ingestion job {job.id}: ledger current, nothing to do")
+            return JobExecutionResult(success=True, output=output)
+
+        if strategy == "watermark":
+            from core.scheduler.incremental import apply_watermark_filter
+
+            watermark_column = incremental.get("column")
+            if not watermark_column:
+                raise JobExecutionError(
+                    "incremental.strategy=watermark requires incremental.column"
+                )
+            result_df = apply_watermark_filter(
+                result_df,
+                watermark_column,
+                state.get("high_watermark", incremental.get("initial")),
+            )
+
+        # Normalize column names if requested
+        if normalize_columns:
+            result_df = _normalize_dataframe_columns(result_df)
+
+        catalog = Catalog()
+        result_arrow = result_df.to_arrow()
+        write_result = _write_results_to_table(
+            catalog, result_arrow, target_table, config, job_id=str(job.id)
+        )
+    except ValueError as e:
+        _record_scheduled_ingestion_failure(e, target_table, str(job.id))
+        raise JobExecutionError(str(e)) from e
+    except Exception as e:
+        # Write-stage failures already published at the choke point; this
+        # covers source fetch/parse failures before the write.
+        _record_scheduled_ingestion_failure(e, target_table, str(job.id))
+        raise
 
     output = {
         "rows_ingested": len(result_df),
         "columns": result_df.columns,
         "target_table": target_table,
         "source_type": source_type,
+        "skipped_files": skipped_files,
     }
+
+    # Commit succeeded — NOW the state may advance (CAS-guarded).
+    if strategy:
+        from core.scheduler.incremental import advance_watermark, ledger_entries_for
+
+        new_state = dict(state)
+        if strategy == "watermark":
+            previous = state.get("high_watermark", incremental.get("initial"))
+            new_state["high_watermark"] = advance_watermark(
+                result_df, incremental.get("column"), previous
+            )
+        elif strategy == "time_window":
+            new_state["window_end"] = config["_window_end"]
+        elif strategy == "file_ledger":
+            ledger = dict(state.get("processed", {}))
+            ledger.update(ledger_entries_for(processed_files))
+            new_state["processed"] = ledger
+        advanced = _store_job_state(job, new_state, state_version)
+        output["incremental"] = {
+            "strategy": strategy,
+            "state_advanced": advanced,
+            "state": {
+                k: v for k, v in new_state.items() if k != "processed"
+            } | (
+                {"processed_files": len(new_state.get("processed", {}))}
+                if strategy == "file_ledger"
+                else {}
+            ),
+        }
+    if write_result.warnings:
+        output["warnings"] = write_result.warnings
+    if write_result.rows_updated is not None:
+        output["rows_updated"] = write_result.rows_updated
+        output["rows_inserted"] = write_result.rows_inserted
+    if write_result.rejected_rows is not None:
+        output["rejected_rows"] = write_result.rejected_rows
+        output["rejects_persist_failed"] = write_result.rejects_persist_failed
 
     logger.info(f"Ingestion job {job.id} completed: {len(result_df)} rows")
     return JobExecutionResult(success=True, output=output)
@@ -464,39 +613,63 @@ def _write_results_to_table(
     arrow_table: pa.Table,
     target_table: str,
     config: dict[str, Any],
-) -> None:
-    """Write results to an Iceberg table.
+    job_id: Optional[str] = None,
+) -> Any:
+    """Write results to an Iceberg table via the write_dataframe() choke point.
+
+    The choke point owns cache invalidation (previously skipped here — the
+    stale-snapshot bug), metrics, and ingestion events.
 
     Args:
         catalog: Iceberg catalog
         arrow_table: Results to write
         target_table: Target table identifier
         config: Job config with optional write mode
+        job_id: Scheduled-job id, attributed on ingestion events
     """
-    write_mode = config.get("write_mode", "overwrite")
+    from core.ingestion import SchemaDriftError, UpsertKeyError, write_dataframe
+    from core.ingestion_rejects import RejectCapExceeded, RejectCollector
+
+    # D4: implicit modes are dead. Pre-existing jobs were stamped by
+    # scripts/stamp_scheduled_job_write_mode.py; create/update requires an
+    # explicit mode. A config without one must fail loudly, never overwrite.
+    write_mode = config.get("write_mode")
+    if write_mode not in ("append", "overwrite", "upsert"):
+        raise JobExecutionError(
+            "Job config has no explicit 'write_mode' (append|overwrite|upsert). "
+            "Implicit defaults were removed (spec D4) — update the job config."
+        )
+
+    from config.settings import get_ingestion_config
+
+    cfg = get_ingestion_config()
+    collector = (
+        RejectCollector(
+            max_rows=cfg.rejects_max_rows,
+            source_file=config.get("source_path") or config.get("source_url"),
+        )
+        if cfg.rejects_enabled
+        else None
+    )
 
     try:
-        table = catalog.get_table(target_table)
-        if write_mode == "append":
-            table.append(arrow_table)
-        else:
-            table.overwrite(arrow_table)
-        logger.info(f"Wrote {arrow_table.num_rows} rows to {target_table}")
-    except Exception as e:
-        # If table doesn't exist and we have create permission, create it
-        if "does not exist" in str(e).lower() or "not found" in str(e).lower():
-            parts = target_table.split(".")
-            if len(parts) != 3:
-                raise JobExecutionError(f"Invalid target table format: {target_table}")
-            db, schema, table_name = parts
-            namespace = f"{db}.{schema}"
-            # Create table from Arrow schema then append the data
-            catalog.create_table_from_arrow(namespace, table_name, arrow_table.schema)
-            table = catalog.get_table(target_table)
-            table.append(arrow_table)
-            logger.info(f"Created new table {target_table} with {arrow_table.num_rows} rows")
-        else:
-            raise
+        # D1: upsert keys come from the table's identifier fields — never
+        # from job config, so they cannot drift.
+        result = write_dataframe(
+            catalog,
+            target_table,
+            arrow_table,
+            write_mode,
+            source_type="scheduled",
+            job_id=job_id,
+            create_if_missing=True,
+            evolve_schema=bool(config.get("evolve_schema", False)),
+            rejects=collector,
+        )
+    except (UpsertKeyError, SchemaDriftError, RejectCapExceeded) as e:
+        raise JobExecutionError(str(e)) from e
+    logger.info(f"Wrote {result.rows} rows to {target_table}")
+    return result
 
 
 def _ingest_from_api(config: dict[str, Any]):
@@ -579,30 +752,151 @@ def _read_single_file(file_path: str):
     """
     import polars as pl
 
-    # Detect format from extension
-    if file_path.endswith(".csv"):
-        return pl.read_csv(file_path)
-    elif file_path.endswith(".parquet"):
-        return pl.read_parquet(file_path)
-    elif file_path.endswith(".json"):
-        return pl.read_json(file_path)
-    elif file_path.endswith(".ndjson") or file_path.endswith(".jsonl"):
-        return pl.read_ndjson(file_path)
-    else:
-        raise JobExecutionError(f"Unsupported file format: {file_path}")
+    from config.settings import get_ingestion_config
+    from core.ingestion_formats import read_stream_auto
+
+    max_bytes = get_ingestion_config().max_upload_mb * 1024 * 1024
+    try:
+        size = os.path.getsize(file_path)
+    except OSError:
+        size = 0
+    if size > max_bytes:
+        raise JobExecutionError(
+            f"File {file_path} is {size // (1024 * 1024)} MB — exceeds the "
+            f"{max_bytes // (1024 * 1024)} MB ingestion limit (D5)"
+        )
+
+    # Shared detection + batched readers (magic-byte sniffing, gzip, Excel)
+    # — the same dispatch path as the HTTP endpoints (spec §2.2). Arrow's
+    # CSV reader types ISO timestamps natively (CAT-177 stays fixed).
+    try:
+        with open(file_path, "rb") as stream:
+            arrow_table = read_stream_auto(stream, file_path)
+    except ValueError as e:
+        raise JobExecutionError(str(e)) from e
+    return pl.from_arrow(arrow_table)
 
 
-def _ingest_from_directory(config: dict[str, Any]):
-    """Ingest all matching files from a directory.
+def _schema_mismatch_reason(reference: Any, actual: Any, reference_file: str) -> str:
+    """Human-readable diff between two polars schemas."""
+    ref_cols = dict(reference)
+    act_cols = dict(actual)
+    missing = [c for c in ref_cols if c not in act_cols]
+    extra = [c for c in act_cols if c not in ref_cols]
+    retyped = [
+        f"{c} ({ref_cols[c]} -> {act_cols[c]})"
+        for c in ref_cols
+        if c in act_cols and ref_cols[c] != act_cols[c]
+    ]
+    parts = []
+    if missing:
+        parts.append(f"missing columns: {missing}")
+    if extra:
+        parts.append(f"unexpected columns: {extra}")
+    if retyped:
+        parts.append(f"retyped columns: {retyped}")
+    detail = "; ".join(parts) or "column order differs"
+    return f"schema mismatch vs {reference_file}: {detail}"
 
-    Args:
-        config: Job config with source_path, file_pattern, recursive
+
+def read_files_to_polars(
+    files: list[Any],
+    *,
+    evolve_schema: bool = False,
+) -> tuple[Any, list[dict[str, str]]]:
+    """Read a list of files into one Polars DataFrame, reporting every skip.
+
+    Unreadable files are logged and returned in the skip list — never
+    silently dropped (spec §0.3). By default the first readable file's
+    schema is the reference and mismatched files are skipped-and-reported;
+    with evolve_schema=True files are combined with a diagonal (null-filling)
+    concat instead.
 
     Returns:
-        Polars DataFrame with concatenated data from all matching files
+        (DataFrame, skipped) where skipped is [{path, reason}, ...]
+
+    Raises:
+        JobExecutionError: when no file could be read
     """
     import polars as pl
 
+    dataframes: list[Any] = []
+    sources: list[str] = []
+    skipped: list[dict[str, str]] = []
+
+    for file_path in files:
+        path_str = str(file_path)
+        try:
+            df = _read_single_file(path_str)
+            dataframes.append(df)
+            sources.append(path_str)
+            logger.debug(f"Read {len(df)} rows from {path_str}")
+        except Exception as e:
+            logger.warning(f"Skipping unreadable file {path_str}: {e}")
+            skipped.append({"path": path_str, "reason": str(e)})
+
+    if not dataframes:
+        detail = "; ".join(f"{s['path']}: {s['reason']}" for s in skipped[:10])
+        raise JobExecutionError(f"No files could be read successfully ({detail})")
+
+    if evolve_schema:
+        result = pl.concat(dataframes, how="diagonal")
+        logger.info(
+            f"Concatenated {len(dataframes)} files into {len(result)} rows "
+            "(diagonal, evolve_schema=true)"
+        )
+        return result, skipped
+
+    # Reference = the MAJORITY schema among readable files (ties -> earliest
+    # file), so a single odd file sorting first can't shadow the directory
+    # (CAT-173).
+    schema_counts: dict[tuple, int] = {}
+    schema_first_idx: dict[tuple, int] = {}
+    for idx, df in enumerate(dataframes):
+        key = tuple(sorted((name, str(dtype)) for name, dtype in df.schema.items()))
+        schema_counts[key] = schema_counts.get(key, 0) + 1
+        schema_first_idx.setdefault(key, idx)
+    best_key = max(
+        schema_counts, key=lambda k: (schema_counts[k], -schema_first_idx[k])
+    )
+    reference_idx = schema_first_idx[best_key]
+    reference_schema = dataframes[reference_idx].schema
+    reference_file = sources[reference_idx]
+
+    kept = []
+    for df, source in zip(dataframes, sources):
+        if df.schema == reference_schema:
+            kept.append(df)
+        else:
+            reason = _schema_mismatch_reason(
+                reference_schema, df.schema, reference_file
+            )
+            logger.warning(f"Skipping schema-mismatched file {source}: {reason}")
+            skipped.append({"path": source, "reason": reason})
+
+    result = pl.concat(kept, how="vertical")
+    logger.info(
+        f"Concatenated {len(kept)} files into {len(result)} rows "
+        f"({len(skipped)} skipped)"
+    )
+    return result, skipped
+
+
+def _ingest_from_directory(
+    config: dict[str, Any], ledger: Optional[dict] = None
+) -> tuple[Any, list[dict[str, str]], list[str]]:
+    """Ingest all matching files from a directory.
+
+    Args:
+        config: Job config with source_path, file_pattern, recursive,
+            optional evolve_schema (diagonal concat when true)
+        ledger: file_ledger state ({path: {mtime, size}}) — files with an
+            unchanged entry are skipped; None disables ledger filtering
+
+    Returns:
+        (DataFrame | None, skipped_files, processed_paths) — None means the
+        ledger found nothing new; skips are reported, never silent
+    """
     raw_path = config.get("source_path", "")
     if not raw_path:
         raise JobExecutionError("Directory ingestion requires 'source_path' in config")
@@ -631,25 +925,24 @@ def _ingest_from_directory(config: dict[str, Any]):
 
     logger.info(f"Found {len(files)} files matching '{file_pattern}' in {source_path}")
 
-    # Read and concatenate all files
-    dataframes = []
-    for file_path in files:
-        try:
-            df = _read_single_file(str(file_path))
-            dataframes.append(df)
-            logger.debug(f"Read {len(df)} rows from {file_path}")
-        except Exception as e:
-            logger.warning(f"Failed to read {file_path}: {e}")
-            continue
+    ledger_skipped: list[dict[str, str]] = []
+    if ledger is not None:
+        from core.scheduler.incremental import filter_file_ledger
 
-    if not dataframes:
-        raise JobExecutionError("No files could be read successfully")
+        files, already_done = filter_file_ledger(files, ledger)
+        ledger_skipped = [
+            {"path": str(f), "reason": "unchanged since last successful run (ledger)"}
+            for f in already_done
+        ]
+        if not files:
+            return None, ledger_skipped, []
 
-    # Use diagonal concat to handle schema differences
-    result = pl.concat(dataframes, how="diagonal")
-    logger.info(f"Concatenated {len(dataframes)} files into {len(result)} rows")
-
-    return result
+    df, skipped = read_files_to_polars(
+        files, evolve_schema=bool(config.get("evolve_schema", False))
+    )
+    skipped_paths = {entry["path"] for entry in skipped}
+    processed = [str(f) for f in files if str(f) not in skipped_paths]
+    return df, ledger_skipped + skipped, processed
 
 
 def _ingest_from_application(config: dict[str, Any]):
@@ -669,7 +962,9 @@ def _ingest_from_application(config: dict[str, Any]):
 
     app_name = config.get("app_name", "home_assistant")
     app_url = config.get("app_url")
-    app_token = config.get("app_token")
+    from core.ingestion_secrets import resolve_app_token
+
+    app_token = resolve_app_token(config)
     app_endpoint = config.get("app_endpoint", "states")
     entity_filter = config.get("entity_filter")
 
@@ -690,18 +985,27 @@ def _ingest_from_application(config: dict[str, Any]):
     )
 
     if app_name == "home_assistant":
-        return _ingest_home_assistant(base_url, headers, timeout, app_endpoint, entity_filter)
+        return _ingest_home_assistant(
+            base_url, headers, timeout, app_endpoint, entity_filter,
+            window_start=config.get("_window_start"),
+            window_end=config.get("_window_end"),
+        )
     else:
         raise JobExecutionError(f"Unsupported application: {app_name}")
 
 
-def _ha_request(url: str, headers: dict[str, str], timeout: int):
+def _ha_request(
+    url: str,
+    headers: dict[str, str],
+    timeout: int,
+    params: Optional[dict[str, str]] = None,
+):
     """Make an HTTP request to Home Assistant with proper error handling."""
     import httpx
 
     try:
         with httpx.Client(timeout=timeout) as client:
-            response = client.get(url, headers=headers)
+            response = client.get(url, headers=headers, params=params)
     except httpx.TimeoutException as e:
         raise JobExecutionError(
             f"Connection timeout to Home Assistant (timeout={timeout}s). "
@@ -727,12 +1031,32 @@ def _ha_request(url: str, headers: dict[str, str], timeout: int):
     return response
 
 
+def _with_ha_timestamps(df: Any) -> Any:
+    """Type HA's ISO-8601 last_changed/last_updated as datetimes (CAT-178).
+
+    Raw strings clash with any typed target table and make time-window
+    queries painful; HA guarantees ISO 8601 in these fields.
+    """
+    import polars as pl
+
+    for column in ("last_changed", "last_updated"):
+        if column in df.columns:
+            df = df.with_columns(
+                pl.col(column)
+                .str.to_datetime(time_unit="us", time_zone="UTC")
+                .dt.replace_time_zone(None)
+            )
+    return df
+
+
 def _ingest_home_assistant(
     base_url: str,
     headers: dict[str, str],
     timeout: int,
     endpoint: str,
     entity_filter: str | None,
+    window_start: Optional[str] = None,
+    window_end: Optional[str] = None,
 ):
     """Fetch and flatten data from Home Assistant REST API.
 
@@ -790,13 +1114,22 @@ def _ingest_home_assistant(
             }
             rows.append(row)
 
-        return pl.DataFrame(rows)
+        return _with_ha_timestamps(pl.DataFrame(rows))
 
     elif endpoint == "history":
-        url = f"{base_url}/api/history/period"
-        logger.info(f"Fetching Home Assistant history from {url}")
+        # Explicit window (spec §3.1): without it HA silently applies its
+        # server-side 24h default — the plan's headline duplication bug.
+        if window_start:
+            url = f"{base_url}/api/history/period/{window_start}"
+        else:
+            url = f"{base_url}/api/history/period"
+        params = {"end_time": window_end} if window_end else None
+        logger.info(
+            f"Fetching Home Assistant history from {url}"
+            + (f" (end_time={window_end})" if window_end else "")
+        )
 
-        response = _ha_request(url, headers, timeout)
+        response = _ha_request(url, headers, timeout, params=params)
 
         history = response.json()
         if not isinstance(history, list):
@@ -821,7 +1154,7 @@ def _ingest_home_assistant(
         if not rows:
             raise JobExecutionError("No history records found matching the configured filter")
 
-        return pl.DataFrame(rows)
+        return _with_ha_timestamps(pl.DataFrame(rows))
 
     else:
         raise JobExecutionError(f"Unsupported Home Assistant endpoint: {endpoint}")

@@ -115,6 +115,14 @@ class CreateTableRequest(BaseModel):
 # =============================================================================
 
 
+class SetIdentifierFieldsRequest(BaseModel):
+    """Request to set a table's Iceberg identifier fields (upsert keys, D1)."""
+
+    columns: list[str] = Field(
+        ..., min_length=1, description="Key column names (order-insensitive)"
+    )
+
+
 class AddColumnRequest(BaseModel):
     """Request to add a new column to a table."""
     name: str
@@ -689,6 +697,70 @@ async def rollback_table(namespace: str, table_name: str, request: RollbackReque
 # =========================================================================
 # Schema Evolution Endpoints
 # =========================================================================
+
+
+@router.get("/{namespace:path}/{table_name}/schema/identifier-fields")
+async def get_identifier_fields(namespace: str, table_name: str):
+    """Get the table's Iceberg identifier fields (upsert-key authority, D1)."""
+    catalog = get_catalog()
+    table_identifier = _resolve_table_id(namespace, table_name)
+    loop = asyncio.get_event_loop()
+
+    try:
+        fields = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.get_identifier_fields(table_identifier),
+        )
+        return {"identifier_fields": fields, "table": table_identifier}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{namespace:path}/{table_name}/schema/identifier-fields")
+async def set_identifier_fields(
+    namespace: str, table_name: str, request: SetIdentifierFieldsRequest
+):
+    """Set the table's identifier fields — the durable upsert-key authority.
+
+    mode=upsert with no per-request key_columns uses these. Optional key
+    columns are promoted to required automatically when their data is
+    provably NULL-free; otherwise the request fails with the NULL count.
+    """
+    catalog = get_catalog()
+    table_identifier = _resolve_table_id(namespace, table_name)
+    loop = asyncio.get_event_loop()
+
+    try:
+        fields = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.set_identifier_fields(
+                table_identifier, request.columns
+            ),
+        )
+        return {"identifier_fields": fields, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{namespace:path}/{table_name}/schema/identifier-fields")
+async def clear_identifier_fields(namespace: str, table_name: str):
+    """Clear the table's identifier fields (upsert then requires key_columns)."""
+    catalog = get_catalog()
+    table_identifier = _resolve_table_id(namespace, table_name)
+    loop = asyncio.get_event_loop()
+
+    try:
+        fields = await loop.run_in_executor(
+            _get_executor(),
+            lambda: catalog.set_identifier_fields(table_identifier, []),
+        )
+        return {"identifier_fields": fields, "table": table_identifier}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/{namespace:path}/{table_name}/schema/columns")

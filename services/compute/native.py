@@ -148,6 +148,7 @@ async def list_volumes(
             reap_at = _iso(w.terminated_at + timedelta(hours=retention_h))
         rows.append({
             "instance": w.slug, "status": w.status, "namespace": w.namespace,
+            "project_ref": getattr(w, "project_ref", None),
             "storage_gb": int(w.storage_gb),
             "orphaned": orphaned,
             "owner_name": w.owner_name,

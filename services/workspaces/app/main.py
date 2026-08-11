@@ -15,9 +15,10 @@ from .config import Settings, settings_from_env
 from .events import ForgeEventBus
 from .forgejo import ForgejoClient
 from .identity_db import IdentityDB
-from .routes import apps_launcher, clusters, env, favorites, identity, inspect, instances, metrics, models, projects, pypi, serving, serving_test, sse, terminal, webhooks, workspaces
+from .routes import apps_launcher, clusters, env, favorites, identity, inspect, instances, metrics, models, projects, pypi, serving, serving_test, session, sse, terminal, webhooks, workspaces
 from .routes import settings as settings_routes
 from .routes import compute_admin as compute_admin_routes
+from .routes import git_admin as git_admin_routes
 from .routes import instances_global as instances_global_routes
 from .routes import reactions_hub as reactions_hub_routes
 from .sync import ForgeSync
@@ -35,6 +36,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
 
     app = FastAPI(title="Catalyst Foundry BFF", docs_url=None, redoc_url=None)
     app.state.settings = settings
+    app.state.valkey = stream  # session revocation denylist (routes/session.py)
     app.state.forgejo = ForgejoClient(
         settings.forgejo_url, settings.forgejo_admin_token,
         admin_user=settings.forgejo_admin_user,
@@ -59,6 +61,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(webhooks.router)
     app.include_router(sse.router)
     app.include_router(identity.router)
+    app.include_router(session.router)
     app.include_router(clusters.router)
     app.include_router(instances.router)
     app.include_router(models.router)
@@ -67,6 +70,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(apps_launcher.router)
     app.include_router(settings_routes.router)
     app.include_router(compute_admin_routes.router)
+    app.include_router(git_admin_routes.router)
     app.include_router(instances_global_routes.router)
     app.include_router(reactions_hub_routes.router)
     app.include_router(metrics.router)

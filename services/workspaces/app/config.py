@@ -16,6 +16,15 @@ class Settings(BaseModel):
     app_db_dsn: str = ""
     # Cookie carrying the GoTrue JWT for forward-auth (set by the Catalyst UI)
     auth_cookie_name: str = "catalyst_token"
+    # Foundry session (BFF-issued refresh capability — see session_tokens.py)
+    session_cookie_name: str = "foundry_session"
+    session_ttl_seconds: int = 7 * 24 * 3600   # sliding: extended on refresh
+    session_max_lifetime_seconds: int = 30 * 24 * 3600  # absolute cap per login
+    access_ttl_seconds: int = 3600             # matches GOTRUE_JWT_EXP
+    # Parent domain for the refreshed catalyst_token cookie (forward-auth on
+    # sibling hosts reads it); empty = host-only (local dev).
+    cookie_domain: str = "atom.splittingatom.io"
+    cookie_secure: bool = True
     managed_pat_prefix: str = "catalyst-managed-"
     managed_pat_max_age_days: int = 30
     supabase_jwt_secret: str = ""
@@ -49,6 +58,15 @@ def settings_from_env() -> Settings:
         forgejo_admin_user=os.getenv("FORGEJO_ADMIN_USER", ""),
         forgejo_admin_password=os.getenv("FORGEJO_ADMIN_PASSWORD", ""),
         app_db_dsn=os.getenv("APP_DB_DSN", "") or _dsn_from_parts(),
+        session_ttl_seconds=int(
+            os.getenv("FOUNDRY_SESSION_TTL_SECONDS", Settings().session_ttl_seconds)),
+        session_max_lifetime_seconds=int(
+            os.getenv("FOUNDRY_SESSION_MAX_LIFETIME_SECONDS",
+                      Settings().session_max_lifetime_seconds)),
+        access_ttl_seconds=int(
+            os.getenv("FOUNDRY_ACCESS_TTL_SECONDS", Settings().access_ttl_seconds)),
+        cookie_domain=os.getenv("FOUNDRY_COOKIE_DOMAIN", Settings().cookie_domain),
+        cookie_secure=os.getenv("FOUNDRY_COOKIE_SECURE", "true").lower() != "false",
     )
     missing = [
         name for name, value in (

@@ -40,6 +40,42 @@ MEM_PERCENT_QUERY = (
 )
 
 
+async def fetch_instant(
+    query: str, *, url: Optional[str] = None,
+) -> list[dict]:
+    """Run a PromQL instant query. Returns ``[{"metric": {...labels...},
+    "value": float}, ...]`` — one entry per series.
+
+    Returns an empty list on any error, same fail-soft contract as
+    ``fetch_range`` — callers render "unavailable" rather than crashing.
+    """
+    base = url or DEFAULT_PROMETHEUS_URL
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await client.get(f"{base}/api/v1/query", params={"query": query})
+    except Exception as e:
+        logger.debug("prometheus fetch_instant failed: %s", e)
+        return []
+    if r.status_code != 200:
+        logger.debug("prometheus fetch_instant http %s", r.status_code)
+        return []
+    try:
+        data = r.json()
+    except Exception:
+        return []
+    if data.get("status") != "success":
+        return []
+    out: list[dict] = []
+    for series in data.get("data", {}).get("result", []):
+        value = series.get("value") or [None, None]
+        try:
+            out.append({"metric": series.get("metric", {}),
+                        "value": float(value[1])})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 async def fetch_range(
     query: str, *, window_seconds: int = 3600, step_seconds: int = 60,
     url: Optional[str] = None,

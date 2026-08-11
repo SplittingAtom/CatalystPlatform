@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.csv as pcsv
 import pyarrow.json as pjson
 import pyarrow.parquet as pq
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from config.settings import get_app_db_uri
@@ -43,10 +43,25 @@ from core.scheduler.executors import (
     ALLOWED_INGESTION_PATHS,
 )
 from core.ingestion import (
+    SchemaDriftError,
+    UpsertKeyError,
     arrow_to_iceberg_type,
-    ingest_dataframe,
     normalize_column_name,
+    write_dataframe,
 )
+from core.ingestion_rejects import (
+    RejectCapExceeded,
+    RejectCollector,
+    make_invalid_row_handler,
+)
+from core.ingestion_uploads import (
+    NON_STREAMABLE_MAX_MB,
+    UploadTooLargeError,
+    check_content_length,
+    read_spooled_table,
+    spool_upload,
+)
+from config.settings import get_ingestion_config
 from core.metrics import INGESTION_TOTAL, INGESTION_ROWS
 from core import event_types
 from core.query import sanitize_for_json
@@ -66,6 +81,131 @@ def _read_arrow_ipc(content: bytes) -> pa.Table:
     except pa.ArrowInvalid:
         buf.seek(0)
         return pa.ipc.open_stream(buf).read_all()
+
+_VALID_HTTP_MODES = ("append", "overwrite", "upsert")
+
+
+def _validate_mode(mode: str) -> str:
+    """Reject unknown write modes up front (they used to silently append)."""
+    if mode not in _VALID_HTTP_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid mode {mode!r}; expected one of {list(_VALID_HTTP_MODES)}",
+        )
+    return mode
+
+
+def _safe_table_name(filename: Optional[str]) -> str:
+    """Derive a table name from an uploaded filename (bulk import convention)."""
+    name = (filename or "unknown").rsplit(".", 1)[0].lower()
+    name = name.replace(" ", "_").replace("-", "_")
+    name = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
+    if not name:
+        return "unknown"
+    if name[0].isdigit():
+        name = "t_" + name
+    return name
+
+
+def _make_collector(source_file: Optional[str]) -> Optional[RejectCollector]:
+    """A reject collector when dead-letter capture is enabled (spec §2.3)."""
+    cfg = get_ingestion_config()
+    if not cfg.rejects_enabled:
+        return None
+    return RejectCollector(max_rows=cfg.rejects_max_rows, source_file=source_file)
+
+
+def _reject_cap_response(e: RejectCapExceeded) -> HTTPException:
+    return HTTPException(
+        status_code=422,
+        detail={
+            "message": str(e),
+            "rejected_rows": e.count,
+            "reject_cap": e.cap,
+            "reasons_sample": e.reasons_sample,
+        },
+    )
+
+
+async def _decode_upload(
+    file: UploadFile,
+    fmt_hint: Optional[str] = None,
+    *,
+    delimiter: str = ",",
+    sheet_name: Optional[str] = None,
+    rejects: Optional[RejectCollector] = None,
+) -> pa.Table:
+    """Spool an upload (hard size stop) and decode via the shared
+    detection + batched readers (magic-byte sniffing, gzip, Excel)."""
+    from core.ingestion_formats import read_stream_auto
+
+    cfg = get_ingestion_config()
+    spool = await spool_upload(file, cfg.max_upload_mb * 1024 * 1024)
+    try:
+        return read_stream_auto(
+            spool,
+            file.filename or (f"upload.{fmt_hint}" if fmt_hint else None),
+            delimiter=delimiter,
+            sheet_name=sheet_name,
+            invalid_row_handler=(
+                make_invalid_row_handler(rejects) if rejects is not None else None
+            ),
+        )
+    finally:
+        spool.close()
+
+
+def _parse_key_columns(key_columns: Optional[str]) -> Optional[list[str]]:
+    """Comma-separated query param -> list (None when absent/empty)."""
+    if not key_columns:
+        return None
+    cols = [c.strip() for c in key_columns.split(",") if c.strip()]
+    return cols or None
+
+
+def _write_response(result, table_identifier: str) -> dict:
+    """Standard ingest response from a WriteResult."""
+    response = {"rows_ingested": result.rows, "table": table_identifier}
+    if result.warnings:
+        response["warnings"] = result.warnings
+    if result.rows_updated is not None:
+        response["rows_updated"] = result.rows_updated
+    if result.rows_inserted is not None:
+        response["rows_inserted"] = result.rows_inserted
+    if result.rejected_rows is not None:
+        response["rejected_rows"] = result.rejected_rows
+        response["rejects_table"] = f"{table_identifier}__rejects"
+    if result.rejects_persist_failed:
+        response["rejects_persist_failed"] = True
+    return response
+
+
+def _record_ingestion_failure(
+    exc: Exception, table_identifier: str, source_type: str
+) -> None:
+    """Record metrics + a failed event for errors BEFORE the write stage.
+
+    Write-stage failures are already recorded at the write_dataframe()
+    choke point, which marks the exception to prevent double-publishing.
+    """
+    if getattr(exc, "_ingestion_event_published", False):
+        return
+    try:
+        INGESTION_TOTAL.labels(source_type=source_type, status="error").inc()
+    except Exception as metric_exc:
+        logger.warning("Ingestion metric error: %s", metric_exc)
+    try:
+        from core.event_publishers import publish_ingestion_event
+
+        publish_ingestion_event(
+            event_types.INGESTION_FAILED,
+            table_identifier,
+            source_type=source_type,
+            error=str(exc),
+        )
+    except Exception as event_exc:
+        logger.warning("Failed to publish ingestion event: %s", event_exc)
+
 
 _catalog: Optional[Catalog] = None
 
@@ -172,7 +312,9 @@ class APIIngestRequest(BaseModel):
     url: str
     headers: Optional[dict[str, str]] = None
     json_path: Optional[str] = None
-    mode: str = "append"
+    mode: Literal["append", "overwrite", "upsert"] = "append"
+    key_columns: Optional[list[str]] = None
+    evolve_schema: bool = False
     create_table: bool = False
 
 
@@ -212,9 +354,16 @@ class ServerSourceIngestRequest(BaseModel):
     json_path: Optional[str] = None
     timeout: int = Field(default=30, ge=5, le=300)
     # Target options
-    mode: Literal["append", "overwrite"] = "append"
+    mode: Literal["append", "overwrite", "upsert"] = "append"
+    key_columns: Optional[list[str]] = Field(
+        default=None,
+        description="Upsert key columns; defaults to the table's identifier fields",
+    )
     create_table: bool = False
     normalize_columns: bool = True
+    # Directory sources: combine mismatched schemas via diagonal concat
+    # instead of skip-and-report (Phase 1.2 extends this to table evolution)
+    evolve_schema: bool = False
     quality: Literal["bronze", "silver", "gold", "sandbox"] = Field(
         default="bronze",
         description="Data quality tier for new tables (determines S3 bucket)"
@@ -281,27 +430,30 @@ def _flatten_nested_values(records: list) -> list:
 
 @router.post("/preview")
 async def preview_file(
+    request: Request,
     file: UploadFile = File(...),
-    file_type: str = Query(..., description="csv, json, parquet, or arrow"),
+    file_type: str = Query(..., description="csv, json, parquet, arrow, or excel"),
     delimiter: str = ",",
     limit: int = 100,
+    sheet_name: Optional[str] = Query(None, description="Excel sheet (default: first)"),
 ):
     """Preview a file before ingesting."""
-    content = await file.read()
-
-    if file_type == "csv":
-        df = pcsv.read_csv(
-            io.BytesIO(content),
-            parse_options=pcsv.ParseOptions(delimiter=delimiter),
+    cfg = get_ingestion_config()
+    try:
+        check_content_length(
+            request.headers.get("content-length"), cfg.max_upload_mb * 1024 * 1024
         )
-    elif file_type == "json":
-        df = pjson.read_json(io.BytesIO(content))
-    elif file_type == "parquet":
-        df = pq.read_table(io.BytesIO(content))
-    elif file_type in ("arrow", "feather"):
-        df = _read_arrow_ipc(content)
-    else:
-        raise HTTPException(status_code=400, detail=f"Unsupported file type: {file_type}")
+        if file_type not in (
+            "csv", "json", "parquet", "arrow", "feather", "excel", "xlsx"
+        ):
+            raise HTTPException(
+                status_code=400, detail=f"Unsupported file type: {file_type}"
+            )
+        df = await _decode_upload(
+            file, file_type, delimiter=delimiter, sheet_name=sheet_name
+        )
+    except UploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
 
     if df.num_rows > limit:
         df = df.slice(0, limit)
@@ -319,117 +471,195 @@ async def preview_file(
 
 @router.post("/{namespace:path}/{table_name}/csv")
 async def ingest_csv(
+    request: Request,
     namespace: str,
     table_name: str,
     file: UploadFile = File(...),
     delimiter: str = ",",
     mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
 ):
     """Ingest a CSV file into an Iceberg table."""
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
 
     try:
-        content = await file.read()
-        parse_options = pcsv.ParseOptions(delimiter=delimiter)
-        df = pcsv.read_csv(io.BytesIO(content), parse_options=parse_options)
+        check_content_length(
+            request.headers.get("content-length"),
+            get_ingestion_config().max_upload_mb * 1024 * 1024,
+        )
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "csv", delimiter=delimiter, rejects=collector)
 
-        rows = ingest_dataframe(catalog, table_identifier, df, mode)
-        INGESTION_TOTAL.labels(source_type="csv", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="csv", rows=rows)
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
-        return {"rows_ingested": rows, "table": table_identifier}
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="csv",
+            key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
+            rejects=collector,
+        )
+        return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise _reject_cap_response(e)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise HTTPException(status_code=413, detail=str(e))
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "csv")
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type="csv", status="error").inc()
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="csv", error=str(e))
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        _record_ingestion_failure(e, table_identifier, "csv")
         raise
 
 
 @router.post("/{namespace:path}/{table_name}/json")
 async def ingest_json(
+    request: Request,
     namespace: str,
     table_name: str,
     file: UploadFile = File(...),
     mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
 ):
     """Ingest a JSON file into an Iceberg table."""
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
 
     try:
-        content = await file.read()
-        df = pjson.read_json(io.BytesIO(content))
+        check_content_length(
+            request.headers.get("content-length"),
+            get_ingestion_config().max_upload_mb * 1024 * 1024,
+        )
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "json", rejects=collector)
 
-        rows = ingest_dataframe(catalog, table_identifier, df, mode)
-        INGESTION_TOTAL.labels(source_type="json", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="json", rows=rows)
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
-        return {"rows_ingested": rows, "table": table_identifier}
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="json",
+            key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
+            rejects=collector,
+        )
+        return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise _reject_cap_response(e)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise HTTPException(status_code=413, detail=str(e))
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "json")
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type="json", status="error").inc()
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="json", error=str(e))
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
+        _record_ingestion_failure(e, table_identifier, "json")
         raise
 
 
 @router.post("/{namespace:path}/{table_name}/parquet")
 async def ingest_parquet(
+    request: Request,
     namespace: str,
     table_name: str,
     file: UploadFile = File(...),
     mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
 ):
     """Ingest a Parquet file into an Iceberg table."""
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
 
     try:
-        content = await file.read()
-        df = pq.read_table(io.BytesIO(content))
+        check_content_length(
+            request.headers.get("content-length"),
+            get_ingestion_config().max_upload_mb * 1024 * 1024,
+        )
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "parquet", rejects=collector)
 
-        rows = ingest_dataframe(catalog, table_identifier, df, mode)
-        INGESTION_TOTAL.labels(source_type="parquet", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_COMPLETED, table_identifier, source_type="parquet", rows=rows)
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
-
-        return {"rows_ingested": rows, "table": table_identifier}
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="parquet",
+            key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
+            rejects=collector,
+        )
+        return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise _reject_cap_response(e)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise HTTPException(status_code=413, detail=str(e))
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type="parquet", status="error").inc()
+        _record_ingestion_failure(e, table_identifier, "parquet")
+        raise
 
-        try:
-            from core.event_publishers import publish_ingestion_event
-            publish_ingestion_event(event_types.INGESTION_FAILED, table_identifier, source_type="parquet", error=str(e))
-        except Exception as e:
-            logger.warning("Failed to publish ingestion event: %s", e)
 
+@router.post("/{namespace:path}/{table_name}/excel")
+async def ingest_excel(
+    request: Request,
+    namespace: str,
+    table_name: str,
+    file: UploadFile = File(...),
+    mode: str = "append",
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
+    sheet_name: Optional[str] = Query(None, description="Sheet to ingest (default: first)"),
+):
+    """Ingest an Excel (.xlsx/.xls) file into an Iceberg table.
+
+    Whole-file decode is inherent to the format, so the 64 MB
+    non-streamable cap applies (D5) instead of the streaming limit.
+    """
+    catalog = get_catalog()
+    table_identifier = f"{namespace}.{table_name}"
+    _validate_mode(mode)
+
+    try:
+        check_content_length(
+            request.headers.get("content-length"),
+            NON_STREAMABLE_MAX_MB * 1024 * 1024,
+        )
+        collector = _make_collector(file.filename)
+        df = await _decode_upload(file, "xlsx", sheet_name=sheet_name, rejects=collector)
+
+        result = write_dataframe(
+            catalog, table_identifier, df, mode, source_type="excel",
+            key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
+            rejects=collector,
+        )
+        return _write_response(result, table_identifier)
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise _reject_cap_response(e)
+    except UploadTooLargeError as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise HTTPException(status_code=413, detail=str(e))
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        _record_ingestion_failure(e, table_identifier, "excel")
         raise
 
 
@@ -439,6 +669,9 @@ async def bulk_import(
     domain: str = Query(..., description="Domain name"),
     database: str = Query(..., description="Database name"),
     quality: str = Query("bronze", description="Quality tier"),
+    mode: str = Query("overwrite", description="Write mode: append, overwrite, or upsert"),
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to existing tables"),
 ):
     """Bulk import multiple files as tables in a database.
 
@@ -448,6 +681,10 @@ async def bulk_import(
     proceeding with ingestion.
     """
     catalog = get_catalog()
+    _validate_mode(mode)
+    parsed_keys = _parse_key_columns(key_columns)
+    _cfg = get_ingestion_config()
+    _aggregate_bytes = 0
     results = []
     errors = []
 
@@ -472,24 +709,26 @@ async def bulk_import(
         try:
             filename = file.filename or "unknown"
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-            table_name = filename.rsplit(".", 1)[0].lower().replace(" ", "_").replace("-", "_")
-            table_name = "".join(c if c.isalnum() or c == "_" else "_" for c in table_name)
-            if table_name[0].isdigit():
-                table_name = "t_" + table_name
+            table_name = _safe_table_name(filename)
 
-            content = await file.read()
+            spool = await spool_upload(file, _cfg.max_upload_mb * 1024 * 1024)
+            try:
+                spool.seek(0, 2)
+                _aggregate_bytes += spool.tell()
+                if _aggregate_bytes > _cfg.max_request_mb * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Combined upload size exceeds the "
+                            f"{_cfg.max_request_mb} MB request limit"
+                        ),
+                    )
+                from core.ingestion_formats import read_stream_auto
 
-            if ext == "csv":
-                df = pcsv.read_csv(io.BytesIO(content))
-            elif ext == "json":
-                df = pjson.read_json(io.BytesIO(content))
-            elif ext == "parquet":
-                df = pq.read_table(io.BytesIO(content))
-            elif ext in ("arrow", "feather"):
-                df = _read_arrow_ipc(content)
-            else:
-                errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
-                continue
+                spool.seek(0)
+                df = read_stream_auto(spool, filename)
+            finally:
+                spool.close()
 
             # Create table definition from schema
             table = Table(name=table_name)
@@ -504,18 +743,40 @@ async def bulk_import(
             if column_mapping:
                 df = df.rename_columns([column_mapping.get(c, c) for c in df.column_names])
 
-            table_id = catalog.create_table(catalog_obj, namespace_obj, table)
-            rows = ingest_dataframe(catalog, table_id, df, "overwrite")
+            table_id = f"{namespace}.{table_name}"
+            if mode == "upsert" and catalog.table_exists(table_id):
+                # merge into the existing table; keys from request or the
+                # table's identifier fields (D1)
+                pass
+            else:
+                table_id = catalog.create_table(catalog_obj, namespace_obj, table)
+            result = write_dataframe(
+                catalog, table_id, df, mode, source_type="bulk",
+                key_columns=parsed_keys,
+                evolve_schema=evolve_schema,
+            )
 
-            results.append({
+            entry = {
                 "file": filename,
                 "table": table_id,
-                "rows": rows,
+                "rows": result.rows,
                 "columns": len(df.schema),
-            })
+            }
+            if result.warnings:
+                entry["warnings"] = result.warnings
+            if result.rows_updated is not None:
+                entry["rows_updated"] = result.rows_updated
+                entry["rows_inserted"] = result.rows_inserted
+            results.append(entry)
 
+        except HTTPException:
+            # aggregate 413 aborts the whole request, not just this file
+            raise
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
+            _record_ingestion_failure(
+                e, f"{namespace}.{_safe_table_name(file.filename)}", "bulk"
+            )
 
     response = {
         "domain": domain,
@@ -540,7 +801,9 @@ async def bulk_merge_import(
     database: str = Query(..., description="Database name"),
     table_name: str = Query(..., description="Target table name"),
     quality: str = Query("bronze", description="Quality tier"),
-    mode: str = Query("overwrite", description="Write mode: append or overwrite"),
+    mode: str = Query("overwrite", description="Write mode: append, overwrite, or upsert"),
+    key_columns: Optional[str] = Query(None, description="Comma-separated upsert key columns (mode=upsert)"),
+    evolve_schema: bool = Query(False, description="Add unknown incoming columns to the table schema"),
     partition_by: Optional[str] = Query(
         None,
         description="JSON array of partition field definitions",
@@ -557,6 +820,7 @@ async def bulk_merge_import(
     [{"source_column": "year", "transform": "identity"}, {"source_column": "user_id", "transform": "bucket", "transform_arg": 16}]
     """
     catalog = get_catalog()
+    _validate_mode(mode)
 
     # Parse partition_by JSON if provided
     partition_fields: list[PartitionField] = []
@@ -609,37 +873,54 @@ async def bulk_merge_import(
     file_info = []
     errors = []
 
+    _cfg = get_ingestion_config()
+    _aggregate_bytes = 0
+
     for file in files:
         try:
             filename = file.filename or "unknown"
             ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-            content = await file.read()
+            spool = await spool_upload(file, _cfg.max_upload_mb * 1024 * 1024)
+            try:
+                spool.seek(0, 2)
+                _aggregate_bytes += spool.tell()
+                if _aggregate_bytes > _cfg.max_request_mb * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Combined upload size exceeds the "
+                            f"{_cfg.max_request_mb} MB request limit"
+                        ),
+                    )
+                from core.ingestion_formats import read_stream_auto
 
-            if ext == "csv":
-                df = pcsv.read_csv(io.BytesIO(content))
-            elif ext == "json":
-                df = pjson.read_json(io.BytesIO(content))
-            elif ext == "parquet":
-                df = pq.read_table(io.BytesIO(content))
-            elif ext in ("arrow", "feather"):
-                df = _read_arrow_ipc(content)
-            else:
-                errors.append({"file": filename, "error": f"Unsupported file type: {ext}"})
-                continue
+                spool.seek(0)
+                df = read_stream_auto(spool, filename)
+            finally:
+                spool.close()
 
             tables.append(df)
             file_info.append({"file": filename, "rows": df.num_rows})
 
+        except HTTPException:
+            # aggregate 413 aborts the whole request
+            raise
         except Exception as e:
             errors.append({"file": file.filename, "error": str(e)})
 
+    merge_target = f"{domain}.{database}.{table_name}"
+
     if not tables:
+        _record_ingestion_failure(
+            ValueError("No valid files to import"), merge_target, "bulk_merge"
+        )
         raise HTTPException(status_code=400, detail="No valid files to import")
 
     # Concatenate all tables
     try:
         combined = pa.concat_tables(tables, promote_options="default")
     except Exception as e:
+        _record_ingestion_failure(e, merge_target, "bulk_merge")
         raise HTTPException(
             status_code=400,
             detail=f"Failed to merge files - schemas may be incompatible: {str(e)}"
@@ -694,19 +975,40 @@ async def bulk_merge_import(
         )
 
     # Ingest the combined data (use append since we just created/recreated the table)
-    rows = ingest_dataframe(catalog, table_identifier, combined, "append" if mode == "overwrite" else mode)
+    try:
+        result = write_dataframe(
+            catalog,
+            table_identifier,
+            combined,
+            "append" if mode == "overwrite" else mode,
+            source_type="bulk_merge",
+            key_columns=_parse_key_columns(key_columns),
+            evolve_schema=evolve_schema,
+            files=len(file_info),
+        )
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, "bulk_merge")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, "bulk_merge")
+        raise HTTPException(status_code=422, detail=str(e))
 
     response = {
         "domain": domain,
         "database": database,
         "table": table_identifier,
         "quality": quality,
-        "total_rows": rows,
+        "total_rows": result.rows,
         "total_columns": len(combined.schema),
         "files_merged": len(file_info),
         "file_details": file_info,
         "errors": errors,
     }
+    if result.warnings:
+        response["warnings"] = result.warnings
+    if result.rows_updated is not None:
+        response["rows_updated"] = result.rows_updated
+        response["rows_inserted"] = result.rows_inserted
 
     if bucket_info:
         response["storage"] = bucket_info
@@ -728,20 +1030,15 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
             if table_name[0].isdigit():
                 table_name = "t_" + table_name
 
-            content = await file.read()
+            spool = await spool_upload(
+                file, get_ingestion_config().max_upload_mb * 1024 * 1024
+            )
+            try:
+                from core.ingestion_formats import read_stream_auto
 
-            if ext == "csv":
-                df = pcsv.read_csv(io.BytesIO(content))
-            elif ext == "json":
-                df = pjson.read_json(io.BytesIO(content))
-            elif ext == "parquet":
-                df = pq.read_table(io.BytesIO(content))
-            elif ext in ("arrow", "feather"):
-                df = _read_arrow_ipc(content)
-            else:
-                previews.append({"file": filename, "error": f"Unsupported file type: {ext}"})
-                continue
-
+                df = read_stream_auto(spool, filename)
+            finally:
+                spool.close()
             schema = [{"name": f.name, "type": str(f.type)} for f in df.schema]
             previews.append({
                 "file": filename,
@@ -769,6 +1066,14 @@ async def preview_api_endpoint(request: APIIngestPreviewRequest):
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(request.url, headers=request.headers or {})
             response.raise_for_status()
+            if len(response.content) > NON_STREAMABLE_MAX_MB * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"API response exceeds the {NON_STREAMABLE_MAX_MB} MB "
+                        "limit for single-document JSON (D5)"
+                    ),
+                )
             data = response.json()
     except httpx.HTTPStatusError as e:
         raise HTTPException(
@@ -817,18 +1122,41 @@ async def ingest_from_api(
     request: APIIngestRequest,
 ):
     """Ingest data from an external API endpoint into an Iceberg table."""
+    table_identifier = f"{namespace}.{table_name}"
+    try:
+        return await _ingest_from_api_impl(
+            namespace, table_name, request, table_identifier
+        )
+    except Exception as e:
+        _record_ingestion_failure(e, table_identifier, "api")
+        raise
+
+
+async def _ingest_from_api_impl(
+    namespace: str,
+    table_name: str,
+    request: APIIngestRequest,
+    table_identifier: str,
+):
     try:
         validate_source_url(request.url)
     except JobExecutionError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     catalog = get_catalog()
-    table_identifier = f"{namespace}.{table_name}"
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.get(request.url, headers=request.headers or {})
             response.raise_for_status()
+            if len(response.content) > NON_STREAMABLE_MAX_MB * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"API response exceeds the {NON_STREAMABLE_MAX_MB} MB "
+                        "limit for single-document JSON (D5)"
+                    ),
+                )
             data = response.json()
     except httpx.HTTPStatusError as e:
         raise HTTPException(
@@ -885,10 +1213,17 @@ async def ingest_from_api(
         new_names = [normalize_column_name(f.name) for f in df.schema]
         df = df.rename_columns(new_names)
 
-    rows = ingest_dataframe(catalog, table_identifier, df, request.mode)
-    INGESTION_TOTAL.labels(source_type="api", status="success").inc()
-    INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
-    return {"rows_ingested": rows, "table": table_identifier}
+    try:
+        result = write_dataframe(
+            catalog, table_identifier, df, request.mode, source_type="api",
+            key_columns=request.key_columns,
+            evolve_schema=request.evolve_schema,
+        )
+    except SchemaDriftError as e:
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return _write_response(result, table_identifier)
 
 
 # =============================================================================
@@ -943,7 +1278,7 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
         elif request.source_type == "directory":
             if not request.source_path:
                 raise HTTPException(status_code=400, detail="source_path required for directory source")
-            df, files_found = _read_directory_to_polars(
+            df, files_found, skipped_files = _read_directory_to_polars(
                 source_path=request.source_path,
                 file_pattern=request.file_pattern or "*",
                 recursive=request.recursive,
@@ -952,6 +1287,7 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
                 "path": request.source_path,
                 "file_pattern": request.file_pattern,
                 "files_found": files_found,
+                "skipped_files": skipped_files,
             }
         elif request.source_type == "application":
             if not request.app_url or not request.app_token:
@@ -1019,6 +1355,7 @@ async def ingest_from_server(
     """
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
+    skipped_files: list[dict[str, str]] = []
 
     try:
         if request.source_type == "api":
@@ -1036,10 +1373,11 @@ async def ingest_from_server(
         elif request.source_type == "directory":
             if not request.source_path:
                 raise HTTPException(status_code=400, detail="source_path required for directory source")
-            df, _ = _read_directory_to_polars(
+            df, _, skipped_files = _read_directory_to_polars(
                 source_path=request.source_path,
                 file_pattern=request.file_pattern or "*",
                 recursive=request.recursive,
+                evolve_schema=request.evolve_schema,
             )
         else:
             raise HTTPException(status_code=400, detail=f"Unknown source_type: {request.source_type}")
@@ -1086,21 +1424,37 @@ async def ingest_from_server(
 
             catalog.create_table(catalog_obj, namespace_obj, table)
 
-        rows = ingest_dataframe(catalog, table_identifier, arrow_table, request.mode)
-        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="success").inc()
-        INGESTION_ROWS.labels(namespace=namespace, table=table_name).inc(rows)
+        collector = _make_collector(request.source_path or request.source_url)
+        result = write_dataframe(
+            catalog,
+            table_identifier,
+            arrow_table,
+            request.mode,
+            source_type=f"server_{request.source_type}",
+            key_columns=request.key_columns,
+            evolve_schema=request.evolve_schema,
+            rejects=collector,
+        )
 
-        return {
-            "rows_ingested": rows,
-            "table": table_identifier,
-            "source_type": request.source_type,
-        }
+        response = _write_response(result, table_identifier)
+        response["source_type"] = request.source_type
+        response["skipped_files"] = skipped_files
+        return response
 
+    except RejectCapExceeded as e:
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
+        raise _reject_cap_response(e)
+    except SchemaDriftError as e:
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
+        raise HTTPException(status_code=422, detail=e.to_detail())
+    except UpsertKeyError as e:
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
+        raise HTTPException(status_code=422, detail=str(e))
     except JobExecutionError as e:
-        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="error").inc()
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        INGESTION_TOTAL.labels(source_type=f"server_{request.source_type}", status="error").inc()
+        _record_ingestion_failure(e, table_identifier, f"server_{request.source_type}")
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
 
 
@@ -1131,13 +1485,20 @@ def _read_directory_to_polars(
     source_path: str,
     file_pattern: str,
     recursive: bool,
-) -> tuple[pl.DataFrame, list[str]]:
+    evolve_schema: bool = False,
+) -> tuple[pl.DataFrame, list[str], list[dict[str, str]]]:
     """Read all matching files from a directory into a Polars DataFrame.
 
+    Unreadable and (by default) schema-mismatched files are skipped and
+    reported — never silently dropped (spec §0.3). Diagonal (null-filling)
+    concat only applies when evolve_schema=True.
+
     Returns:
-        Tuple of (DataFrame, list of matched file paths)
+        Tuple of (DataFrame, matched file paths, skipped [{path, reason}])
     """
     from pathlib import Path
+
+    from core.scheduler.executors import read_files_to_polars
 
     # Validate path
     validated_path = validate_source_path(source_path)
@@ -1158,23 +1519,8 @@ def _read_directory_to_polars(
             f"No files matching '{file_pattern}' found in {source_path}"
         )
 
-    # Read and concatenate all files
-    dataframes = []
-    for file_path in files:
-        try:
-            df = _read_single_file(file_path)
-            dataframes.append(df)
-        except Exception as e:
-            # Log warning but continue with other files
-            continue
-
-    if not dataframes:
-        raise JobExecutionError("No files could be read successfully")
-
-    # Use diagonal concat to handle schema differences
-    result = pl.concat(dataframes, how="diagonal")
-
-    return result, files
+    result, skipped = read_files_to_polars(files, evolve_schema=evolve_schema)
+    return result, files, skipped
 
 
 def _fetch_from_api_to_polars(
@@ -1414,7 +1760,7 @@ class QuickScheduleRequest(BaseModel):
     entity_filter: Optional[str] = None
     # Target
     target_table: str = Field(..., description="Target table (catalog.namespace.table)")
-    write_mode: Literal["append", "overwrite"] = "append"
+    write_mode: Literal["append", "overwrite", "upsert"]
     create_table: bool = False
     normalize_columns: bool = True
 

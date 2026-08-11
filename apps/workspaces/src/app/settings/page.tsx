@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Boxes, BrainCircuit, Container, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
+import { Boxes, BrainCircuit, Container, FolderGit2, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
 import { AppNav } from "@/components/app-nav";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
 import { VariablesPanel } from "@/components/variables-panel";
@@ -11,8 +11,9 @@ const AREAS = [
   { label: "Runtimes", href: "/runtimes", icon: Boxes, desc: "Every Runtime across users — lifecycle, sparklines, logs" },
   { label: "Containers", href: "/containers", icon: Container, desc: "Runtime images: import from a registry or build a Dockerfile" },
   { label: "Packages", href: "/packages", icon: Package, desc: "Python bundles installed into containers at provision" },
-  { label: "Models", href: "/models", icon: BrainCircuit, desc: "Model gateway: aliases, health, and per-editor snippets" },
+  { label: "AI Model Gateway", href: "/models", icon: BrainCircuit, desc: "Model gateway: aliases, health, and per-editor snippets" },
   { label: "Storage", href: "/storage", icon: HardDrive, desc: "Volumes, Longhorn capacity, per-user usage, orphaned-volume reaper" },
+  { label: "Git", href: "/git", icon: FolderGit2, desc: "Forgejo overview: Workspaces, Projects, activity, and disk usage" },
 ];
 
 /** Admin settings panel for Workspaces, linked from the user badge menu. */

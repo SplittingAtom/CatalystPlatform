@@ -1,4 +1,4 @@
-import { ApiError, BFF_BASE, bff, getSessionToken, SessionError } from "./session";
+import { ApiError, authedBffFetch, bff } from "./session";
 
 export interface Capacity {
   nodes: { ready: number; total: number };
@@ -61,6 +61,8 @@ export interface RuntimeDTO {
   name: string;
   status: string;
   type?: RuntimeType;
+  /** "{workspace}/{project}" — the Project this Runtime was provisioned from. */
+  project_ref?: string | null;
   subdomain?: string | null;
   access_tier?: string | null;
   container?: string;
@@ -169,7 +171,7 @@ export const removeCollaborator = (owner: string, repo: string, username: string
 
 // ── Compute settings: containers (images), packages, storage ──
 export interface Package { id: string; name: string; description?: string; requirements?: PackageReq[]; }
-export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; provisioned_at?: string | null; provisioned_by?: string | null; terminated_at?: string | null; reap_at?: string | null; locked?: boolean; }
+export interface Volume { instance: string; status: string; namespace: string; storage_gb: number; orphaned: boolean; owner_name?: string | null; mine?: boolean; id?: string; provisioned_at?: string | null; provisioned_by?: string | null; terminated_at?: string | null; reap_at?: string | null; locked?: boolean; project_ref?: string | null; }
 export interface RuntimeImage {
   id: string; slug: string; name: string; image: string; status: string;
   supported_types?: RuntimeType[];
@@ -225,6 +227,30 @@ export const putContainerDockerfile = (id: string, body: { dockerfile: string; r
   bff<RuntimeImage>(`${C(id)}/dockerfile`, { method: "PUT", body: JSON.stringify(body) });
 export const getContainerLogs = (id: string) =>
   bff<{ status: string; logs: string }>(`${C(id)}/logs`);
+
+// ── Admin: Git (Forgejo fleet overview) ──
+export interface GitProject {
+  name: string; full_name?: string | null; private: boolean; empty: boolean;
+  default_branch?: string | null;
+  /** Repo disk usage as Forgejo reports it (KiB). */
+  size_kb: number;
+  /** Last push / content change. */
+  updated_at?: string | null;
+  created_at?: string | null;
+  html_url?: string | null;
+}
+export interface GitWorkspace {
+  name: string; description: string; repo_count: number;
+  total_size_kb: number; projects: GitProject[];
+}
+export interface GitOverview {
+  forgejo: {
+    url: string; version?: string | null;
+    org_count: number; repo_count: number; total_size_kb: number;
+  };
+  workspaces: GitWorkspace[];
+}
+export const getGitOverview = () => bff<GitOverview>("/admin/git/overview");
 
 // ── Runtime metrics (named-query proxy) ──
 export type MetricQuery =
@@ -637,14 +663,7 @@ export const getModelsObserveLogs = (filters: {
  * multi-line), 502 means the validation sandbox itself failed (retryable).
  */
 export async function bffUpload<T>(path: string, form: FormData): Promise<T> {
-  const token = getSessionToken();
-  if (!token) throw new SessionError("no catalyst session");
-  const resp = await fetch(`${BFF_BASE}${path}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  if (resp.status === 401) throw new SessionError("session expired");
+  const resp = await authedBffFetch(path, { method: "POST", body: form });
   if (!resp.ok) {
     let detail = `upload failed (${resp.status})`;
     try {

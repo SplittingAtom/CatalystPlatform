@@ -93,6 +93,14 @@ def publish_ingestion_event(
     source_type: str = "",
     rows: Optional[int] = None,
     error: Optional[str] = None,
+    mode: Optional[str] = None,
+    duration_ms: Optional[float] = None,
+    job_id: Optional[str] = None,
+    files: Optional[int] = None,
+    rejected_rows: Optional[int] = None,
+    rows_updated: Optional[int] = None,
+    rows_inserted: Optional[int] = None,
+    rejects_persist_failed: Optional[bool] = None,
 ) -> None:
     """Publish to events:ingestion stream."""
     parts = table_identifier.split(".")
@@ -106,6 +114,22 @@ def publish_ingestion_event(
         data["rows"] = rows
     if error:
         data["error"] = error[:500]
+    if mode is not None:
+        data["mode"] = mode
+    if duration_ms is not None:
+        data["duration_ms"] = round(duration_ms, 2)
+    if job_id is not None:
+        data["job_id"] = job_id
+    if files is not None:
+        data["files"] = files
+    if rejected_rows is not None:
+        data["rejected_rows"] = rejected_rows
+    if rows_updated is not None:
+        data["rows_updated"] = rows_updated
+    if rows_inserted is not None:
+        data["rows_inserted"] = rows_inserted
+    if rejects_persist_failed is not None:
+        data["rejects_persist_failed"] = rejects_persist_failed
 
     event = _build_envelope(
         event_type=event_type,
@@ -120,6 +144,34 @@ def publish_ingestion_event(
         data=data,
     )
     _safe_publish("events:ingestion", event)
+
+
+def publish_schema_evolved(
+    table_identifier: str,
+    added_columns: list[str],
+    user_id: str = "system",
+    user_email: str = "system",
+) -> None:
+    """Publish schema.evolved to events:schema (opt-in ingest evolution)."""
+    from core import event_types
+
+    parts = table_identifier.split(".")
+    catalog = parts[0] if len(parts) >= 1 else ""
+    namespace = parts[1] if len(parts) >= 2 else ""
+
+    event = _build_envelope(
+        event_type=event_types.SCHEMA_EVOLVED,
+        source="ingestion-service",
+        subject_type="table",
+        subject_identifier=table_identifier,
+        user_id=user_id,
+        user_email=user_email,
+        module="ingestion",
+        subject_catalog=catalog,
+        subject_namespace=namespace,
+        data={"table_identifier": table_identifier, "added_columns": added_columns},
+    )
+    _safe_publish("events:schema", event)
 
 
 def publish_config_event(

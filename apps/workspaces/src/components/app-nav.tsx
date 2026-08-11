@@ -1,11 +1,13 @@
 "use client";
 
+import { useEffect } from "react";
 import { BookOpen, Boxes, Database, FolderGit2, LayoutGrid, Zap } from "lucide-react";
 import { AppShell, ThemeToggle } from "@catalyst/ui";
 import { CatalystLogo } from "@/components/catalyst-logo";
 import { UserMenu } from "@/components/user-menu";
+import { establishSession } from "@/lib/session";
 
-export type NavKey = "workspaces" | "apps" | "runtimes" | "containers" | "packages" | "models" | "storage" | "event-hub" | "docs";
+export type NavKey = "workspaces" | "apps" | "runtimes" | "containers" | "packages" | "models" | "storage" | "git" | "event-hub" | "docs";
 
 // Runtimes / Containers / Packages / Models / Storage are platform-wide admin
 // surfaces, not per-workspace — they live under Foundry Settings (the user-menu
@@ -23,6 +25,12 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; href: string; icon: typeof 
  * muted pill buttons + the Catalyst user badge + theme toggle. */
 export function AppNav({ active, children, wide = false }:
   { active?: NavKey; children: React.ReactNode; wide?: boolean }) {
+  // Every Foundry entry point arms the BFF refresh session while the shared
+  // 1-hour datalake token is still valid (idempotent per page load).
+  useEffect(() => {
+    void establishSession();
+  }, []);
+
   const header = (
     <div className="px-4 py-2 flex items-center justify-between gap-4 overflow-x-auto">
       {/* left: brand + tabs (Catalyst pattern) */}

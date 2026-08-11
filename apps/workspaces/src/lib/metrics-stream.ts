@@ -9,7 +9,7 @@
  * ever calls /bff; it never talks to Prometheus or Kubernetes directly.
  */
 
-import { BFF_BASE, getSessionToken } from "./session";
+import { BFF_BASE, getFreshToken } from "./session";
 
 export type MetricFrame = Record<string, unknown>;
 
@@ -53,7 +53,7 @@ export function streamSse(
     try {
       const target = typeof path === "function" ? path() : path;
       const resp = await fetch(`${BFF_BASE}${target}`, {
-        headers: { Authorization: `Bearer ${getSessionToken() ?? ""}` },
+        headers: { Authorization: `Bearer ${(await getFreshToken()) ?? ""}` },
         signal: attempt.signal,
       });
       if (!resp.ok || !resp.body) {

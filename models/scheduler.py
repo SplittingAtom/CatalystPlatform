@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator, field_serializer
 
 
 # ============================================================================
@@ -324,6 +324,9 @@ class Job(BaseModel):
     cron_expression: str
     timezone: str
     config: dict[str, Any]
+    # Incremental ingestion state (spec §3.1); CAS-guarded via state_version
+    state: dict[str, Any] = {}
+    state_version: int = 0
     status: JobStatus
     max_runtime_seconds: int
     retry_count: int
@@ -344,6 +347,17 @@ class Job(BaseModel):
     failure_count: int
     created_at: datetime
     updated_at: datetime
+
+    @field_serializer("config")
+    def _mask_config_secrets(self, config: dict[str, Any]) -> dict[str, Any]:
+        """API responses never leak tokens — plaintext OR ciphertext (D9).
+
+        Serialization-only: in-process consumers (executors, reactor
+        dispatch) read job.config directly and see real values.
+        """
+        from core.ingestion_secrets import mask_job_config
+
+        return mask_job_config(config)
 
     class Config:
         from_attributes = True
@@ -513,7 +527,7 @@ class IngestionJobConfig(BaseModel):
 
     # Target configuration
     target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
-    write_mode: Literal["append", "overwrite"] = Field(default="append", description="How to write to target table")
+    write_mode: Literal["append", "overwrite", "upsert"] = Field(..., description="How to write to target table (explicit — no implicit default, spec D4). Upsert keys come from the table's identifier fields (D1)")
     create_table: bool = Field(default=False, description="Create table if it doesn't exist")
     normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
 
@@ -617,7 +631,7 @@ class ScheduledIngestionCreate(BaseModel):
 
     # Target configuration
     target_table: str = Field(..., min_length=5, description="Target table in 'catalog.namespace.table' format")
-    write_mode: Literal["append", "overwrite"] = Field(default="append", description="How to write to target table")
+    write_mode: Literal["append", "overwrite", "upsert"] = Field(..., description="How to write to target table (explicit — no implicit default, spec D4). Upsert keys come from the table's identifier fields (D1)")
     create_table: bool = Field(default=False, description="Create table if it doesn't exist")
     normalize_columns: bool = Field(default=True, description="Normalize column names to snake_case")
 
@@ -713,7 +727,10 @@ class ScheduledIngestionCreate(BaseModel):
         elif self.source_type == "application":
             config["app_name"] = self.app_name
             config["app_url"] = self.app_url
-            config["app_token"] = self.app_token
+            # spec §3.2 (D9): ciphertext only — plaintext never persists
+            from core.ingestion_secrets import encrypt_token
+
+            config["app_token_enc"] = encrypt_token(self.app_token)
             config["app_endpoint"] = self.app_endpoint or "states"
             if self.entity_filter:
                 config["entity_filter"] = self.entity_filter

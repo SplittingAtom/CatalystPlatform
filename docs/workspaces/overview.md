@@ -46,6 +46,18 @@ Browser ── foundry.atom.splittingatom.io
    and performs git operations with admin-token + `Sudo:` headers.
 4. The compute service and Catalyst API enforce their own GBAC on the same
    JWT. Admin surfaces check `is_super_admin` (portal asks `GET /bff/me`).
+5. **Session refresh** — the shared cookie's JWT expires after 1 hour, but
+   working in Foundry doesn't require reopening the Data Lake: on page load
+   the portal trades the still-valid JWT for an httpOnly `foundry_session`
+   cookie (`POST /bff/auth/session`), and thereafter mints fresh access
+   tokens through `POST /bff/auth/refresh` (sliding 7-day session with a
+   30-day absolute cap; tokens are signed with the shared Supabase secret,
+   `iss: foundry-bff`, and a key-separated session audience — see
+   `services/workspaces/app/session_tokens.py`). Refresh requires the
+   `X-Foundry-Session` header (CSRF preflight barrier). Sign-out — from
+   Foundry or the Data Lake — calls `POST /bff/auth/logout`, which revokes
+   the session's `jti` in Valkey and clears both cookies. Only the *first*
+   sign-in still happens in the Data Lake.
 
 ## Instance model
 

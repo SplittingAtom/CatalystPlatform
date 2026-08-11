@@ -57,6 +57,24 @@ export interface K8sNodeListResponse {
   count: number;
 }
 
+/** One real filesystem on a node (node-exporter via Prometheus). */
+export interface NodeDrive {
+  device: string;
+  mountpoint: string;
+  fstype: string;
+  size_bytes: number;
+  used_bytes: number;
+  avail_bytes: number;
+  used_percent: number;
+}
+
+/** Per-node drive inventory keyed by node name; `available` is false when
+ * Prometheus/node-exporter is unreachable. */
+export interface NodeStorageResponse {
+  available: boolean;
+  nodes: Record<string, NodeDrive[]>;
+}
+
 export interface K8sDeployment {
   name: string;
   namespace: string;

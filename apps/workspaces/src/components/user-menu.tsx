@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Code, LogOut, Settings, SlidersHorizontal, User as UserIcon } from "lucide-react";
 import { getMe, type Me } from "@/lib/api";
-import { catalystLoginUrl } from "@/lib/session";
+import { catalystLoginUrl, endSession } from "@/lib/session";
 
 const CATALYST = "https://catalyst.atom.splittingatom.io";
 
-function signOut() {
+async function signOut() {
+  await endSession(); // clears the httpOnly BFF session cookie server-side
   document.cookie = "catalyst_token=; Max-Age=0; path=/; domain=.atom.splittingatom.io";
   document.cookie = "catalyst_token=; Max-Age=0; path=/";
   window.location.href = catalystLoginUrl();
