@@ -49,4 +49,7 @@ pytest-asyncio>=0.23.0
 pytest-cov>=4.1.0
 pytest-playwright>=0.7.0
 playwright>=1.50.0
+# Writes Excel fixtures for the ingestion-format tests (polars write_excel
+# backend). Read-path production code uses fastexcel, not this.
+xlsxwriter>=3.1.0
 redis>=5.0.0
