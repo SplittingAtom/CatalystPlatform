@@ -69,7 +69,7 @@ the viewer keeps the most recent 5,000 lines and tells you when it trims.`,
     body: `# Create a Foundry Container
 
 Containers are the images Runtimes launch from. Admins manage them at
-**Settings → Containers**. There are two ways to add one:
+**Settings → Containers**. There are three ways to add one:
 
 ## Import an existing image
 
@@ -96,6 +96,20 @@ Rules that matter for the Dockerfile:
   \`OPENAI_API_KEY\`, …) — read these at start rather than baking keys in.
   The key **rotates on resume**, so never cache it to disk.
 - 128 KB Dockerfile limit; one build per container at a time.
+
+## Fork an existing Container
+
+The fastest way to customize: open any container (builtins included) →
+**Overview → Fork**, name the copy, and **Create fork**. The fork copies the
+source's current Dockerfile, app port, and supported runtime types, then
+builds **v1** of the copy immediately. It is fully independent from that
+point — edit its Dockerfile and version it without ever touching the
+original.
+
+If the source's Dockerfile uses \`COPY\`/\`ADD\` (true of some builtins seeded
+from the platform repo), the fork's first build fails on the missing build
+context — open the fork's **Dockerfile tab**, inline those files with
+\`RUN printf\` (the build log names the missing file), and **Save & Build**.
 
 ## Edit & version
 
@@ -409,6 +423,51 @@ Work inside a container lives on its volume until committed.
 **From the portal (rescue path):** open **Storage** in the top nav, find the running Runtime's volume, click **Commit & push**, enter a message. Everything in the working tree is committed and pushed; you get the commit sha (or "nothing to commit").
 
 Do this before deleting an Runtime — deletes remove the volume. Auto-hibernation does NOT delete anything.`,
+  },
+  {
+    slug: "connect-with-vscode-ssh",
+    title: "Connect with SSH / VS Code Remote-SSH",
+    body: `# Connect with SSH / VS Code Remote-SSH
+
+Every running **development** Workload exposes an SSH endpoint, so you can use
+a real terminal or a full local editor against the container.
+
+## 1. Register a public key (once)
+
+Foundry → **Settings → SSH keys** (or the key icon on any running Workload
+tile) → **Add key**, then paste your public key:
+
+\`\`\`
+cat ~/.ssh/id_ed25519.pub     # or: ssh-keygen -t ed25519 to create one
+\`\`\`
+
+Keys reach **running** Workloads within seconds and are installed into new
+ones at start. Access is key-only: no passwords, no root login. Only the
+Workload **owner's** keys are authorized (shared editors: use the in-browser
+Terminal).
+
+## 2. Connect
+
+Click the **key icon** on a running Workload tile — it shows the exact
+command and a paste-ready \`~/.ssh/config\` block:
+
+\`\`\`
+Host foundry-<slug>
+  HostName <ssh host>
+  Port <port>
+  User workspace
+  StrictHostKeyChecking accept-new
+\`\`\`
+
+- Terminal: \`ssh -p <port> workspace@<host>\`
+- VS Code: install *Remote — SSH*, add the config block, then
+  *Remote-SSH: Connect to Host…* → \`foundry-<slug>\` and open
+  \`/home/workspace\` (the repo + your files, on the persistent volume).
+
+The port stays the same across hibernate/resume. After a platform image
+rebuild you may see a one-time host-key changed warning — the config block's
+\`accept-new\` handles first connects; remove the old \`known_hosts\` entry if
+ssh refuses.`,
   },
   {
     slug: "share-and-team",

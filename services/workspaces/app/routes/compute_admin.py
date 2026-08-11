@@ -207,6 +207,16 @@ async def build_container(request: Request, user: CatalystUser = Depends(require
     return await _proxy(request, "POST", "/compute/runtimes/build", json=body)
 
 
+@router.post("/admin/containers/{container_id}/fork", status_code=202)
+async def fork_container(container_id: str, request: Request,
+                         user: CatalystUser = Depends(require_user)):
+    """Fork a Container into a new one (copies Dockerfile + metadata, builds
+    v1 of the copy). Body: {name, slug?, description?, app_port?}."""
+    body = await request.json()
+    return await _proxy(request, "POST",
+                        f"/compute/runtimes/{container_id}/fork", json=body)
+
+
 @router.get("/admin/containers/{container_id}/build")
 async def build_status(container_id: str, request: Request,
                        user: CatalystUser = Depends(require_user)):

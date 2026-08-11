@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Boxes, BrainCircuit, Container, FolderGit2, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
 import { AppNav } from "@/components/app-nav";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
+import { SshKeysPanel } from "@/components/ssh-keys-panel";
 import { VariablesPanel } from "@/components/variables-panel";
 import { getMe } from "@/lib/api";
 
@@ -29,6 +30,9 @@ export default function WorkspacesSettingsPage() {
       <h1 className="text-2xl font-semibold flex items-center gap-2">
         <SettingsIcon className="h-6 w-6 text-primary" /> Foundry Settings
       </h1>
+
+      {/* Personal section — every user: SSH keys for their own Workloads. */}
+      <SshKeysPanel />
 
       {isAdmin === null ? (
         <p className="text-sm text-muted-foreground">Loading…</p>

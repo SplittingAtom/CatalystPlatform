@@ -21,6 +21,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 import httpx
+import psycopg2
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.middleware.auth import get_current_user
@@ -44,6 +45,7 @@ from models.compute import (
     PyPiLookupResponse,
     Runtime,
     RuntimeBuildRequest,
+    RuntimeForkRequest,
     RuntimeImportRequest,
     RuntimeUpdate,
     StorageContainer,
@@ -192,6 +194,50 @@ async def build_runtime_from_dockerfile(
         app_port=payload.app_port,
         started_by=user.id,
     )
+    return runtime
+
+
+@router.post("/runtimes/{runtime_id}/fork", response_model=Runtime, status_code=202)
+async def fork_runtime(
+    runtime_id: UUID,
+    payload: RuntimeForkRequest,
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_compute_enabled),
+):
+    """Fork an existing runtime into a new one and build it.
+
+    The fork starts from the source's current Dockerfile (or a
+    ``FROM <source image>`` wrapper when none is stored) and copies its app
+    port and supported types; name/description/slug come from the payload.
+    Works on builtins too — forking is the supported way to customize one.
+    """
+    _require_write(user)
+    repo = get_repository()
+    source = repo.get_runtime(runtime_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Runtime not found")
+    slug = payload.slug or generate_workspace_slug()
+    if not is_valid_slug(slug):
+        raise HTTPException(status_code=400, detail=f"Invalid slug '{slug}'")
+    builder = get_kaniko_builder()
+    try:
+        runtime, _build = await builder.fork_runtime(
+            source,
+            slug=slug,
+            name=payload.name,
+            description=(payload.description
+                         if payload.description is not None
+                         else source.description),
+            app_port=payload.app_port,
+            started_by=user.id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except psycopg2.errors.UniqueViolation as e:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A container with slug '{slug}' already exists",
+        ) from e
     return runtime
 
 

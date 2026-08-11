@@ -24,6 +24,19 @@ class ComputeSettings:
     image_registry: str
     build_registry: str
 
+    # Kaniko executor image the build Jobs run. Upstream
+    # gcr.io/kaniko-project is archived/unmaintained; deployments should pin
+    # a digest of a maintained build of the Chainguard fork (ours is
+    # mirrored into the in-cluster registry — see
+    # docs/workspaces/container-builds.md).
+    kaniko_image: str
+
+    # Registry-backed layer caching for RUN instructions: repeated builds of
+    # heavy layers (the AI images' pip installs) hit the cache repo instead
+    # of re-executing. Cache layers push with the same registry creds.
+    kaniko_cache_enabled: bool
+    kaniko_cache_repo: str
+
     # Kubernetes namespaces.
     workspace_namespace_prefix: str        # e.g. "catalyst-ws-" → catalyst-ws-<slug>
     build_namespace: str                   # Kaniko jobs live here
@@ -31,6 +44,11 @@ class ComputeSettings:
 
     # Traefik entrypoint used for workspace ingress.
     traefik_entrypoint: str
+
+    # Hostname users SSH to for workspace access. NodePorts answer on every
+    # cluster node, so any node's name works; advertised via the /ssh API,
+    # never hardcoded in the UI.
+    ssh_host: str
 
     # Name of the TLS secret (in ``system_namespace``) that covers
     # ``<anything>.<ingress_domain>``. The provisioner copies it into each
@@ -194,6 +212,12 @@ def _env_bool(key: str, default: bool) -> bool:
 @lru_cache(maxsize=1)
 def get_compute_settings() -> ComputeSettings:
     """Resolve compute settings from environment (cached)."""
+    build_registry = os.environ.get(
+        "COMPUTE_BUILD_REGISTRY",
+        # Where Kaniko pushes from inside a pod — uses cluster DNS since
+        # ``localhost`` from a pod refers to the pod itself.
+        "git.atom.splittingatom.io/catalyst-containers",
+    )
     return ComputeSettings(
         ingress_domain=os.environ.get(
             "COMPUTE_INGRESS_DOMAIN",
@@ -207,11 +231,19 @@ def get_compute_settings() -> ComputeSettings:
             # registry on every node (see /etc/rancher/k3s/registries.yaml).
             "git.atom.splittingatom.io/catalyst-containers",
         ),
-        build_registry=os.environ.get(
-            "COMPUTE_BUILD_REGISTRY",
-            # Where Kaniko pushes from inside a pod — uses cluster DNS since
-            # ``localhost`` from a pod refers to the pod itself.
-            "git.atom.splittingatom.io/catalyst-containers",
+        build_registry=build_registry,
+        kaniko_image=os.environ.get(
+            "COMPUTE_KANIKO_IMAGE",
+            # Maintained build of the Chainguard kaniko fork (entrypoint
+            # /kaniko/executor, same CLI as upstream). Fresh installs pull
+            # this directly; our k8s manifest overrides it with a
+            # digest-pinned in-cluster mirror.
+            "registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug",
+        ),
+        kaniko_cache_enabled=_env_bool("COMPUTE_KANIKO_CACHE", True),
+        kaniko_cache_repo=os.environ.get(
+            "COMPUTE_KANIKO_CACHE_REPO",
+            f"{build_registry}/kaniko-cache",
         ),
         workspace_namespace_prefix=os.environ.get(
             "COMPUTE_WORKSPACE_NS_PREFIX", "catalyst-ws-"
@@ -224,6 +256,9 @@ def get_compute_settings() -> ComputeSettings:
         ),
         traefik_entrypoint=os.environ.get(
             "COMPUTE_TRAEFIK_ENTRYPOINT", "websecure"
+        ),
+        ssh_host=os.environ.get(
+            "COMPUTE_SSH_HOST", "compute1.atom.splittingatom.io"
         ),
         tls_secret_name=os.environ.get(
             "COMPUTE_TLS_SECRET_NAME", "wildcard-atom-tls"

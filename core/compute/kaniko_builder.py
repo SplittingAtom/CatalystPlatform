@@ -16,9 +16,13 @@ Ported from CribPOC's ``start_build`` / ``get_build_status`` /
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from typing import Optional
 from uuid import UUID
+
+import httpx
 
 from core.compute import names
 from core.compute.admin_repository import ComputeAdminRepository
@@ -43,6 +47,16 @@ _JOB_STATUS_TO_BUILD: dict[str, ComputeBuildStatus] = {
     "complete": ComputeBuildStatus.COMPLETE,
     "failed": ComputeBuildStatus.FAILED,
 }
+
+# Same Secret the build Job mounts at /kaniko/.docker (k8s_client job spec).
+_REGISTRY_DOCKERCFG_SECRET = "forgejo-registry-dockercfg"
+
+_MANIFEST_ACCEPT = ", ".join([
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+])
 
 
 class KanikoBuilder:
@@ -203,6 +217,53 @@ class KanikoBuilder:
         )
         return runtime, build
 
+    async def fork_runtime(
+        self,
+        source: Runtime,
+        *,
+        slug: str,
+        name: str,
+        description: Optional[str],
+        app_port: Optional[int] = None,
+        started_by: Optional[UUID],
+    ) -> tuple[Runtime, ComputeBuild]:
+        """Create a new runtime seeded from ``source``'s Dockerfile.
+
+        The fork copies the source's current Dockerfile (falling back to a
+        ``FROM <source image>`` wrapper when none is stored — e.g. imported
+        images that predate the Dockerfile backfill), its app port, and its
+        supported runtime types, then builds v1 of the copy. The fork is an
+        independent runtime from that point on: edits and rebuilds never
+        touch the source.
+        """
+        dockerfile = self._repo.get_runtime_dockerfile(source.id)
+        if not dockerfile:
+            base = source.source_image or source.image
+            if not base:
+                raise ValueError(
+                    "Source runtime has no Dockerfile or image to fork from"
+                )
+            dockerfile = f"FROM {base}\n"
+        image_ref = names.runtime_image(slug, self._settings.image_registry)
+        runtime = self._repo.create_runtime(
+            slug=slug,
+            name=name,
+            description=description,
+            image=image_ref,
+            app_port=app_port if app_port is not None else source.app_port,
+            source_type=ComputeRuntimeSourceType.DOCKERFILE,
+            source_image=None,
+            dockerfile=dockerfile,
+            status=ComputeRuntimeStatus.BUILDING,
+            owner_id=started_by,
+            supported_types=source.supported_types,
+        )
+        build = await self.build_runtime(
+            runtime, dockerfile, started_by=started_by,
+            note=f"Forked from {source.name}",
+        )
+        return runtime, build
+
     # ------------------------------------------------------------------
     # Build status reconciliation
     # ------------------------------------------------------------------
@@ -236,12 +297,47 @@ class KanikoBuilder:
         job_state = await self._k8s.read_kaniko_build_status(runtime.slug)
         new_status = _JOB_STATUS_TO_BUILD.get(job_state)
 
-        # "unknown" (job was deleted) → treat as failed so we don't spin.
+        # "unknown": the Job is gone — usually TTL-cleaned after finishing
+        # while nobody was polling. The pushed image is the ground truth, so
+        # ask the registry before declaring anything. Either way the RUNTIME
+        # must leave `building` too, or the Container is stuck forever.
         if new_status is None:
-            return self._repo.update_build(
+            pushed = False
+            try:
+                pushed = await self._image_tag_pushed(runtime, build)
+            except Exception as e:
+                logger.warning(
+                    "Registry check for %s:%s failed (assuming not pushed): %s",
+                    runtime.slug, build.image_tag, e,
+                )
+            if pushed:
+                updated = self._repo.update_build(
+                    build_id, status=ComputeBuildStatus.COMPLETE,
+                    finished_now=True,
+                    logs=("Kaniko job was cleaned up before its completion "
+                          "was observed, but the built image exists in the "
+                          "registry — recorded as complete."),
+                )
+                self._repo.update_runtime(
+                    runtime.id, status=ComputeRuntimeStatus.READY,
+                )
+                try:
+                    self._repo.set_active_version(runtime.id, build_id)
+                except Exception as e:
+                    logger.warning(
+                        "Could not set active version after recovered build %s: %s",
+                        build_id, e,
+                    )
+                return updated
+            updated = self._repo.update_build(
                 build_id, status=ComputeBuildStatus.FAILED, finished_now=True,
-                logs="Kaniko job could not be found in the cluster.",
+                logs=("Kaniko job could not be found in the cluster and its "
+                      "image was never pushed to the registry."),
             )
+            self._repo.update_runtime(
+                runtime.id, status=ComputeRuntimeStatus.FAILED,
+            )
+            return updated
 
         if new_status == build.status:
             # Still in-flight; no DB change.
@@ -297,5 +393,93 @@ class KanikoBuilder:
         """Return the Kaniko pod's current tail without mutating DB state."""
         return await self._k8s.read_kaniko_logs(runtime_slug, tail_lines=200)
 
+    # ------------------------------------------------------------------
+    # Registry ground truth
+    # ------------------------------------------------------------------
 
-__all__ = ["KanikoBuilder"]
+    async def _image_tag_pushed(self, runtime: Runtime, build: ComputeBuild) -> bool:
+        """Does the registry hold the image this build was pushing?
+
+        Used when the Kaniko Job has vanished: Kaniko pushes as its last
+        act, so a present manifest means the build finished successfully.
+        Auth comes from the same dockercfg Secret the build Job mounts.
+        """
+        if not build.image_tag:
+            return False
+        ref = names.runtime_image(
+            runtime.slug, self._settings.build_registry, tag=build.image_tag,
+        )
+        host, _, remainder = ref.partition("/")
+        repo_path, _, tag = remainder.rpartition(":")
+        headers = {"Accept": _MANIFEST_ACCEPT}
+        try:
+            data = await self._k8s.read_secret_data(
+                self._settings.build_namespace, _REGISTRY_DOCKERCFG_SECRET,
+            )
+            cfg = data.get("config.json") or data.get(".dockerconfigjson")
+            if cfg:
+                auths = json.loads(cfg).get("auths", {})
+                entry = auths.get(host) or next(iter(auths.values()), None)
+                if entry and entry.get("auth"):
+                    headers["Authorization"] = f"Basic {entry['auth']}"
+        except Exception as e:
+            logger.warning("Could not load registry creds: %s", e)
+
+        async with httpx.AsyncClient(timeout=10) as client:
+            for scheme in ("https", "http"):
+                url = f"{scheme}://{host}/v2/{repo_path}/manifests/{tag}"
+                try:
+                    resp = await client.head(url, headers=headers)
+                except httpx.HTTPError:
+                    continue
+                if resp.status_code == 200:
+                    return True
+                if resp.status_code in (401, 403, 404):
+                    return False
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Background reconciliation — builds must resolve even when nobody polls.
+# The Job TTL (900s) can erase a finished Job before any client asks; the
+# sweep refreshes every in-flight build well inside that window.
+# ---------------------------------------------------------------------------
+
+_reconciler_task: Optional[asyncio.Task] = None
+
+
+async def reconcile_unfinished_builds(builder: KanikoBuilder) -> int:
+    """One sweep: refresh every pending/building row. Returns count swept."""
+    builds = builder._repo.list_unfinished_builds()  # noqa: SLF001
+    for b in builds:
+        try:
+            await builder.refresh_build(b.id)
+        except Exception:
+            logger.exception("Build reconcile failed for %s", b.id)
+    return len(builds)
+
+
+def start_build_reconciler(
+    builder: KanikoBuilder, interval_seconds: float = 60.0,
+) -> None:
+    """Start the periodic build sweep (idempotent per process)."""
+    global _reconciler_task
+    if _reconciler_task is not None and not _reconciler_task.done():
+        return
+
+    async def _loop() -> None:
+        while True:
+            try:
+                await reconcile_unfinished_builds(builder)
+            except Exception:
+                logger.exception("Build reconcile sweep failed")
+            await asyncio.sleep(interval_seconds)
+
+    _reconciler_task = asyncio.get_event_loop().create_task(_loop())
+
+
+__all__ = [
+    "KanikoBuilder",
+    "reconcile_unfinished_builds",
+    "start_build_reconciler",
+]

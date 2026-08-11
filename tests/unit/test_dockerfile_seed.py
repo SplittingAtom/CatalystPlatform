@@ -171,3 +171,53 @@ async def test_build_imported_runtime_persists_from_line(monkeypatch):
         started_by=None,
     )
     assert repo.create_kwargs["dockerfile"] == "FROM ghcr.io/acme/tool:1.2\n"
+
+
+# --------------------------------------------------------------------------- #
+# inline_copy_instructions — kaniko has no build context, so seeded
+# Dockerfiles must not contain context COPY lines.
+# --------------------------------------------------------------------------- #
+
+import base64
+
+from core.compute.dockerfile_seed import inline_copy_instructions
+
+
+def test_inline_rewrites_context_copy(tmp_path: Path):
+    (tmp_path / "entrypoint.sh").write_text("#!/bin/sh\nexec my-app\n")
+    df = "FROM python:3.12-slim\nCOPY entrypoint.sh /entrypoint.sh\nRUN chmod +x /entrypoint.sh\n"
+    out = inline_copy_instructions(df, tmp_path)
+    assert "COPY entrypoint.sh" not in [
+        line for line in out.splitlines() if not line.startswith("#")
+    ]
+    assert "base64 -d > /entrypoint.sh" in out
+    # The inlined payload round-trips to the original file content.
+    b64 = out.split("RUN printf '%s' '")[1].split("'")[0]
+    assert base64.b64decode(b64).decode() == "#!/bin/sh\nexec my-app\n"
+    # Surrounding lines untouched.
+    assert out.startswith("FROM python:3.12-slim\n")
+    assert "RUN chmod +x /entrypoint.sh" in out
+
+
+def test_inline_leaves_stage_copies_alone(tmp_path: Path):
+    df = ("FROM alpine AS tools\nRUN apk add su-exec\n"
+          "FROM node:20\nCOPY --from=tools /sbin/su-exec /usr/local/bin/su-exec\n")
+    assert inline_copy_instructions(df, tmp_path) == df
+
+
+def test_inline_leaves_missing_source_alone(tmp_path: Path):
+    df = "FROM x\nCOPY nope.txt /nope.txt\n"
+    assert inline_copy_instructions(df, tmp_path) == df
+
+
+def test_seed_inlines_copies(tmp_path: Path):
+    d = tmp_path / "code-server"
+    d.mkdir()
+    (d / "entrypoint.sh").write_text("#!/bin/bash\n/usr/sbin/sshd\n")
+    (d / "Dockerfile").write_text(
+        "FROM python:3.12-slim\nCOPY entrypoint.sh /entrypoint.sh\nCMD [\"/entrypoint.sh\"]\n")
+    repo = _FakeRepo([_runtime("code-server", ComputeRuntimeSourceType.BUILTIN)])
+    seed_builtin_dockerfiles(repo, runtimes_dir=tmp_path)
+    seeded = repo.updates["code-server"]
+    assert "base64 -d > /entrypoint.sh" in seeded
+    assert not any(line.startswith("COPY ") for line in seeded.splitlines())

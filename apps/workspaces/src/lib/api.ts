@@ -84,6 +84,8 @@ export interface RuntimeDTO {
   app_health_path?: string | null;
   /** Where the process config came from: foundry_yaml | panel | container. */
   config_source?: string | null;
+  /** NodePort exposing the Runtime's sshd (development type only). */
+  ssh_nodeport?: number | null;
 }
 
 const P = (owner: string, repo: string) =>
@@ -135,6 +137,41 @@ export const deleteWorkload = (owner: string, repo: string, id: string) =>
   bff<void>(`${P(owner, repo)}/runtimes/${id}`, { method: "DELETE" });
 export const connectUrl = (owner: string, repo: string, id: string) =>
   bff<{ url: string }>(`${P(owner, repo)}/runtimes/${id}/connect`);
+
+// ── SSH access (development Runtimes) ──
+
+/** Connection details for `ssh` / VS Code Remote-SSH, served by compute. */
+export interface RuntimeSshInfo {
+  host: string;
+  port: number;
+  user: string;
+  ssh_command: string;
+  /** Ready-to-paste ~/.ssh/config Host block. */
+  ssh_config: string;
+  /** Whether the CALLER has any registered workspace SSH keys. */
+  has_keys: boolean;
+  /** False for shared editors: only the owner's keys are authorized (v1). */
+  keys_injected_for_owner: boolean;
+}
+export const getRuntimeSsh = (id: string) =>
+  bff<RuntimeSshInfo>(`/runtimes/${id}/ssh`);
+
+export interface WorkspaceSshKey {
+  id: string;
+  name: string;
+  public_key: string;
+  fingerprint: string;
+  created_at: string | null;
+}
+export const listWorkspaceSshKeys = () =>
+  bff<WorkspaceSshKey[]>("/me/workspace-ssh-keys");
+export const addWorkspaceSshKey = (name: string, public_key: string) =>
+  bff<WorkspaceSshKey>("/me/workspace-ssh-keys", {
+    method: "POST",
+    body: JSON.stringify({ name, public_key }),
+  });
+export const deleteWorkspaceSshKey = (id: string) =>
+  bff<void>(`/me/workspace-ssh-keys/${id}`, { method: "DELETE" });
 
 // ── File browser ──
 export interface Branch { name: string; sha: string; }
@@ -227,6 +264,8 @@ export const putContainerDockerfile = (id: string, body: { dockerfile: string; r
   bff<RuntimeImage>(`${C(id)}/dockerfile`, { method: "PUT", body: JSON.stringify(body) });
 export const getContainerLogs = (id: string) =>
   bff<{ status: string; logs: string }>(`${C(id)}/logs`);
+export const forkContainer = (id: string, body: { name: string; slug?: string; description?: string; app_port?: number }) =>
+  bff<RuntimeImage>(`${C(id)}/fork`, { method: "POST", body: JSON.stringify(body) });
 
 // ── Admin: Git (Forgejo fleet overview) ──
 export interface GitProject {

@@ -85,6 +85,10 @@ app.include_router(reactions_router)
 # Per-user stars for Projects and Workloads (spec e9523fa8 D15).
 app.include_router(favorites_router)
 
+# Workspace SSH public keys (injected into development Runtimes).
+from services.compute.ssh_keys import router as ssh_keys_router  # noqa: E402
+app.include_router(ssh_keys_router)
+
 # Non-Runtime native nouns (Container/Packages/Storage/Capacity).
 app.include_router(native_router)
 
@@ -118,6 +122,19 @@ async def startup():
             logger.info("Compute reconciler started (owned by catalyst-compute)")
     except Exception as e:
         logger.warning(f"Failed to start compute reconciler: {e}")
+
+    # Build reconciler: resolves in-flight Container builds server-side.
+    # Without it, builds only reconcile when a client polls — a Job that
+    # finishes unobserved gets TTL-cleaned and the Container sticks in
+    # `building` forever (live specimen: JupyterLab AI fork, 2026-08-10).
+    try:
+        if is_feature_enabled("workspaces_enabled"):
+            from api.routes.compute_admin import get_kaniko_builder
+            from core.compute.kaniko_builder import start_build_reconciler
+            start_build_reconciler(get_kaniko_builder())
+            logger.info("Build reconciler started (owned by catalyst-compute)")
+    except Exception as e:
+        logger.warning(f"Failed to start build reconciler: {e}")
 
     # Seed stored Dockerfiles (WS spec bff58c60): builtins from the shipped
     # docker/compute-runtimes sources, imported rows from their source_image.

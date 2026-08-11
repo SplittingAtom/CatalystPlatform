@@ -17,6 +17,7 @@ Design choices:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -342,7 +343,7 @@ class K8sClient:
 
     async def apply_network_policy(
         self, namespace: str, *, ingress_namespace: str = "kube-system",
-        labels: dict[str, str] | None = None,
+        labels: dict[str, str] | None = None, allow_ssh: bool = False,
     ) -> None:
         """Namespace-boundary isolation: deny cross-WORKSPACE ingress while
         allowing (a) intra-namespace traffic and (b) the ingress controller
@@ -354,32 +355,43 @@ class K8sClient:
             logger.info("[dry-run] apply_network_policy(%s)", namespace)
             return
         await self.load()
+        ingress_rules = [k8s.V1NetworkPolicyIngressRule(
+            _from=[
+                # same workspace namespace
+                k8s.V1NetworkPolicyPeer(
+                    namespace_selector=k8s.V1LabelSelector(
+                        match_labels={"kubernetes.io/metadata.name": namespace}),
+                ),
+                # ingress controller + SSH LoadBalancer (kube-system)
+                k8s.V1NetworkPolicyPeer(
+                    namespace_selector=k8s.V1LabelSelector(
+                        match_labels={"kubernetes.io/metadata.name": ingress_namespace}),
+                ),
+                # the platform namespace — the Agent invocation choke
+                # point (compute) reaches headless agents here (v1.4 D14).
+                k8s.V1NetworkPolicyPeer(
+                    namespace_selector=k8s.V1LabelSelector(
+                        match_labels={"kubernetes.io/metadata.name":
+                                      self._settings.system_namespace}),
+                ),
+            ],
+        )]
+        if allow_ssh:
+            # Development runtimes: sshd on port 22 must be reachable from
+            # outside the cluster via the NodePort Service. NodePort traffic
+            # arrives with a non-namespace source (LAN client / SNAT'd node
+            # IP), which none of the namespace selectors above match — so
+            # open port 22 to all sources. Auth is sshd's job (pubkey-only,
+            # no root, no passwords); every other port stays isolated.
+            ingress_rules.append(k8s.V1NetworkPolicyIngressRule(
+                ports=[k8s.V1NetworkPolicyPort(port=22, protocol="TCP")],
+            ))
         body = k8s.V1NetworkPolicy(
             metadata=k8s.V1ObjectMeta(name="workspace-isolation", labels=labels or {}),
             spec=k8s.V1NetworkPolicySpec(
                 pod_selector=k8s.V1LabelSelector(),
                 policy_types=["Ingress"],
-                ingress=[k8s.V1NetworkPolicyIngressRule(
-                    _from=[
-                        # same workspace namespace
-                        k8s.V1NetworkPolicyPeer(
-                            namespace_selector=k8s.V1LabelSelector(
-                                match_labels={"kubernetes.io/metadata.name": namespace}),
-                        ),
-                        # ingress controller + SSH LoadBalancer (kube-system)
-                        k8s.V1NetworkPolicyPeer(
-                            namespace_selector=k8s.V1LabelSelector(
-                                match_labels={"kubernetes.io/metadata.name": ingress_namespace}),
-                        ),
-                        # the platform namespace — the Agent invocation choke
-                        # point (compute) reaches headless agents here (v1.4 D14).
-                        k8s.V1NetworkPolicyPeer(
-                            namespace_selector=k8s.V1LabelSelector(
-                                match_labels={"kubernetes.io/metadata.name":
-                                              self._settings.system_namespace}),
-                        ),
-                    ],
-                )],
+                ingress=ingress_rules,
             ),
         )
         try:
@@ -679,6 +691,24 @@ class K8sClient:
             if e.status != 404:
                 raise
 
+    async def read_secret_data(self, namespace: str, name: str) -> dict[str, str]:
+        """Base64-decoded ``data`` of a Secret; ``{}`` if it doesn't exist."""
+        if self._settings.dry_run:
+            return {}
+        await self.load()
+        try:
+            sec = await self._core().read_namespaced_secret(
+                name=name, namespace=namespace,
+            )
+        except ApiException as e:
+            if e.status == 404:
+                return {}
+            raise
+        return {
+            k: base64.b64decode(v).decode("utf-8", "replace")
+            for k, v in (sec.data or {}).items()
+        }
+
     async def copy_secret(
         self,
         *,
@@ -745,12 +775,20 @@ class K8sClient:
         labels: dict[str, str] | None = None,
         annotations: dict[str, str] | None = None,
         pvc_name: "str | None",
+        create_ssh_service: bool = True,
+        ssh_nodeport: "int | None" = None,
     ) -> None:
         """Create the Deployment + ClusterIP + SSH NodePort Service + Ingress.
 
         ``pvc_name=None`` mounts an ephemeral emptyDir as workspace-data
         instead of a PVC (model pods — the artifact is pulled at startup, so
         nothing needs to survive a restart).
+
+        ``create_ssh_service=False`` skips the SSH NodePort Service (app /
+        model / agent runtimes have no usable sshd). ``ssh_nodeport`` pins the
+        node port on resume so a workspace keeps its SSH endpoint across
+        hibernate cycles; if the pinned port is taken we fall back to
+        auto-allocation (the READY poll re-reads and persists the real port).
 
         Mirrors CribPOC's ``create_workspace`` but without the inline PVC/CM
         steps (those are handled separately by the provisioner so we can
@@ -950,7 +988,10 @@ class K8sClient:
             spec=k8s.V1ServiceSpec(
                 type="NodePort",
                 selector=selector_labels,
-                ports=[k8s.V1ServicePort(port=22, target_port=22, protocol="TCP", name="ssh")],
+                ports=[k8s.V1ServicePort(
+                    port=22, target_port=22, protocol="TCP", name="ssh",
+                    node_port=ssh_nodeport,
+                )],
             ),
         )
 
@@ -1017,7 +1058,24 @@ class K8sClient:
         await self.load()
         await self._apps().create_namespaced_deployment(namespace=namespace, body=deployment)
         await self._core().create_namespaced_service(namespace=namespace, body=http_service)
-        await self._core().create_namespaced_service(namespace=namespace, body=ssh_service)
+        if create_ssh_service:
+            try:
+                await self._core().create_namespaced_service(
+                    namespace=namespace, body=ssh_service)
+            except ApiException as e:
+                # 422 = pinned node port already allocated / out of range.
+                # Fall back to auto-allocation; the READY poll re-reads the
+                # real port and self-heals the persisted value.
+                if ssh_nodeport and e.status in (409, 422):
+                    logger.warning(
+                        "SSH node port %s unavailable for %s; falling back to "
+                        "auto-allocation", ssh_nodeport, spec.slug,
+                    )
+                    ssh_service.spec.ports[0].node_port = None
+                    await self._core().create_namespaced_service(
+                        namespace=namespace, body=ssh_service)
+                else:
+                    raise
         # Headless Agents skip the Ingress — only the ClusterIP Service is exposed.
         if spec.create_ingress:
             await self._net().create_namespaced_ingress(namespace=namespace, body=ingress)
@@ -1501,6 +1559,17 @@ class K8sClient:
             if e.status != 404:
                 raise
 
+        if self._settings.kaniko_cache_enabled:
+            # Registry-backed RUN-layer cache: repeat builds of heavy layers
+            # (e.g. the AI images' pip installs) pull cached layers instead
+            # of re-executing. Pushed with the same registry creds.
+            cache_args = [
+                "--cache=true",
+                f"--cache-repo={self._settings.kaniko_cache_repo}",
+            ]
+        else:
+            cache_args = ["--cache=false"]
+
         job = k8s.V1Job(
             metadata=k8s.V1ObjectMeta(name=job_name, namespace=ns),
             spec=k8s.V1JobSpec(
@@ -1512,7 +1581,7 @@ class K8sClient:
                         containers=[
                             k8s.V1Container(
                                 name="kaniko",
-                                image="gcr.io/kaniko-project/executor:latest",
+                                image=self._settings.kaniko_image,
                                 args=[
                                     "--dockerfile=/workspace/Dockerfile",
                                     f"--destination={build_destination}",
@@ -1520,7 +1589,7 @@ class K8sClient:
                                         f"--destination={d}"
                                         for d in (additional_destinations or [])
                                     ],
-                                    "--cache=false",
+                                    *cache_args,
                                 ],
                                 volume_mounts=[
                                     k8s.V1VolumeMount(

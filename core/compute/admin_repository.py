@@ -63,22 +63,32 @@ class ComputeAdminRepository(ComputeRepository):
         dockerfile: Optional[str],
         status: ComputeRuntimeStatus,
         owner_id: Optional[UUID],
+        supported_types: Optional[list] = None,
     ) -> Runtime:
+        # supported_types: None keeps the column default (['development']);
+        # forks pass the source's list so the copy is provisionable the same.
+        columns = ["slug", "name", "description", "image", "app_port",
+                   "source_type", "source_image", "dockerfile", "status",
+                   "owner_id"]
+        values: list[Any] = [
+            slug, name, description, image, app_port,
+            source_type.value,
+            source_image, dockerfile, status.value,
+            str(owner_id) if owner_id else None,
+        ]
+        placeholders = ["%s"] * len(columns)
+        if supported_types is not None:
+            columns.append("supported_types")
+            placeholders.append("%s::runtime_type[]")
+            values.append([getattr(t, "value", t) for t in supported_types])
         with self._get_cursor() as cursor:
             cursor.execute(
-                """
-                INSERT INTO compute_runtimes
-                    (slug, name, description, image, app_port,
-                     source_type, source_image, dockerfile, status, owner_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                f"""
+                INSERT INTO compute_runtimes ({', '.join(columns)})
+                VALUES ({', '.join(placeholders)})
                 RETURNING id
                 """,
-                (
-                    slug, name, description, image, app_port,
-                    source_type.value,
-                    source_image, dockerfile, status.value,
-                    str(owner_id) if owner_id else None,
-                ),
+                values,
             )
             runtime_id = cursor.fetchone()["id"]
         runtime = self.get_runtime(runtime_id)
@@ -525,6 +535,19 @@ class ComputeAdminRepository(ComputeRepository):
                 LIMIT %s
                 """,
                 (str(runtime_id), limit),
+            )
+            return [_row_to_build(r) for r in cursor.fetchall()]
+
+    def list_unfinished_builds(self) -> list[ComputeBuild]:
+        """Builds still pending/building — the background reconciler's
+        worklist, so builds resolve even when no client is polling."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT * FROM compute_builds
+                WHERE status IN ('pending', 'building')
+                ORDER BY started_at
+                """,
             )
             return [_row_to_build(r) for r in cursor.fetchall()]
 

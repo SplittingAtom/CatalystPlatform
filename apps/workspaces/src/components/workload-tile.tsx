@@ -2,8 +2,9 @@
 
 import { type ReactNode } from "react";
 import {
-  Activity, Bot, Braces, Database, ExternalLink, FileText, Play, Rocket,
-  Share2, Square, SquareTerminal, Trash2, UploadCloud, User as UserIcon,
+  Activity, Bot, Braces, Database, ExternalLink, FileText, KeyRound, Play,
+  Rocket, Share2, Square, SquareTerminal, Trash2, UploadCloud,
+  User as UserIcon,
 } from "lucide-react";
 import { StatusDot, Tooltip } from "@catalyst/ui";
 import { GitBadge } from "@/components/git-badge";
@@ -25,6 +26,8 @@ export interface WorkloadActions {
   stop: (w: Workload) => void;
   /** Shell session in the Workload's pod (running only). */
   terminal: (w: Workload) => void;
+  /** SSH / VS Code Remote-SSH connect info (running development only). */
+  ssh: (w: Workload) => void;
   logs: (w: Workload) => void;
   metrics: (w: Workload) => void;
   env: (w: Workload) => void;
@@ -177,6 +180,10 @@ function TileActionIcons({ workload: w, actions: a, shared, sharedNote }: {
     { key: "terminal", label: "Terminal", icon: <SquareTerminal className="h-4 w-4" />,
       onClick: () => a.terminal(w), show: running,
       disabled: shared, note: sharedNote },
+    // Not disabled for shared editors — the modal explains that only the
+    // owner's keys are authorized (compute enforces editor access).
+    { key: "ssh", label: "SSH / VS Code", icon: <KeyRound className="h-4 w-4" />,
+      onClick: () => a.ssh(w), show: running && w.type === "development" },
     { key: "env", label: "Environment variables", icon: <Braces className="h-4 w-4" />,
       onClick: () => a.env(w), show: running },
     { key: "lake", label: "Lake access", icon: <Database className="h-4 w-4" />,

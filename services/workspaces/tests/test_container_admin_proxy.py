@@ -120,3 +120,25 @@ def test_requires_authentication(app, compute_spy):
     compute_spy()
     r = TestClient(app).get(f"/admin/containers/{CID}/versions")
     assert r.status_code == 401
+
+
+def test_fork_posts_body_and_returns_202(app, auth_headers, compute_spy):
+    calls = compute_spy(status=202, body={"id": "new-id", "slug": "my-fork"})
+    r = TestClient(app).post(
+        f"/admin/containers/{CID}/fork",
+        json={"name": "My fork", "slug": "my-fork"}, headers=auth_headers)
+    assert r.status_code == 202
+    assert r.json()["slug"] == "my-fork"
+    (call,) = calls
+    assert call["method"] == "POST"
+    assert call["url"].endswith(f"/compute/runtimes/{CID}/fork")
+    assert call["json"] == {"name": "My fork", "slug": "my-fork"}
+
+
+def test_fork_relays_duplicate_slug_409(app, auth_headers, compute_spy):
+    compute_spy(status=409, body={"detail": "A container with slug 'x' already exists"})
+    r = TestClient(app).post(
+        f"/admin/containers/{CID}/fork", json={"name": "F", "slug": "x"},
+        headers=auth_headers)
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]

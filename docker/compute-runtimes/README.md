@@ -9,13 +9,28 @@ Each image:
 - Provides a non-root `workspace` user (UID 1000) and `/home/workspace` as the working directory (mounted from the workspace's PVC at runtime).
 - Runs unprivileged — all Catalyst-specific configuration (SSH password, user tokens) is injected at pod-creation time by the provisioner via environment variables loaded from a per-workspace Kubernetes Secret.
 
-## Difference from CribPOC
+## SSH access contract
 
-CribPOC hardcoded `workspace:0310` as the SSH password in every image. That's replaced here with **runtime injection**:
+Images ship with SSH password auth disabled (`PasswordAuthentication no`)
+and `PermitRootLogin no` — access is **pubkey-only**:
 
-- The image ships with SSH password auth disabled (`PasswordAuthentication no`).
-- The entrypoint reads `$WORKSPACE_SSH_PASSWORD` (provided via a mounted k8s Secret) and sets the password, then enables password auth.
-- If no password is provided, only SSH key auth works (keys must be added via `/home/workspace/.ssh/authorized_keys`).
+- The provisioner writes the workspace owner's registered public keys
+  (Foundry → Settings → SSH keys) to `/home/workspace/.ssh/authorized_keys`
+  via pod exec on every READY transition and whenever keys change. The home
+  dir is the PVC, so keys survive restarts and resumes.
+- The same exec pass fixes `StrictModes` hazards (fsGroup leaves the home dir
+  group-writable) and normalizes a `!`-locked shadow entry to `*` so pubkey
+  auth works on PAM-less (Alpine) images.
+- The entrypoints still honor `$WORKSPACE_SSH_PASSWORD` (sets the password
+  and re-enables password auth) as a legacy/dev hook, but the platform never
+  injects it.
+- **Dockerfile-managed platform containers** (built via the Foundry
+  Containers admin API, not from this directory) must follow the same
+  contract when they can run as development Runtimes: install
+  `openssh-server` + `gosu`, bake host keys (`ssh-keygen -A`), and start
+  sshd from a root entrypoint before dropping to the app user. Precedents:
+  `workspace-jupyterlab-ai:v9`, `workspace-marimo-ai:v5` (their Dockerfiles
+  live on `compute_builds.dockerfile`).
 
 ## Build & publish
 

@@ -161,6 +161,40 @@ The project repo is cloned to `/home/workspace` with a push-capable remote
 3. **Storage → Commit & push** — checkpoint a running container from the
    portal (reports the commit sha, or nothing-to-commit).
 
+## SSH & VS Code Remote-SSH
+
+Full guide: [ssh-access.md](ssh-access.md).
+
+Every **running development Runtime** exposes sshd on a per-Runtime NodePort,
+so you can attach a real terminal or a full local editor:
+
+1. **Register a public key** (once): Foundry → Settings → **SSH keys**, or the
+   key icon on a running Workload tile. Paste the output of
+   `cat ~/.ssh/id_ed25519.pub`. Keys are written to your running development
+   Runtimes within seconds and installed into new ones at start.
+2. **Connect**: the tile's key icon shows the exact command and a paste-ready
+   `~/.ssh/config` block (`Host foundry-<slug>`). For VS Code, install
+   *Remote — SSH*, add the block, then *Connect to Host…* → `foundry-<slug>`
+   and open `/home/workspace`.
+
+Programmatic discovery: `GET /bff/runtimes/{id}/ssh` returns
+`{host, port, user, ssh_command, ssh_config}` (editor access required; 409
+unless the Runtime is a ready development type). Key management:
+`GET/POST /bff/me/workspace-ssh-keys`, `DELETE /bff/me/workspace-ssh-keys/{id}`.
+
+Notes:
+
+- Auth is **pubkey-only** — no passwords, `PermitRootLogin no`. Only the
+  Runtime **owner's** keys are authorized (shared editors: use the in-browser
+  Terminal). Removing a key revokes access on running Runtimes within seconds.
+- The port stays **stable across hibernate/resume** (the provisioner re-pins
+  the NodePort; if it was taken while hibernated a new one is allocated and
+  the UI/API always show the current value).
+- Host keys are baked into the runtime image, so a platform image rebuild
+  triggers a one-time `REMOTE HOST IDENTIFICATION HAS CHANGED` warning —
+  drop the stale `known_hosts` entry and reconnect.
+- These keys are separate from your Forgejo **git** SSH keys.
+
 ## Telemetry & logs while you work
 
 The embedded view's top bar shows **live CPU/RAM sparklines** for your

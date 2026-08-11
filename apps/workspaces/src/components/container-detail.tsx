@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Boxes, FileCode2, History, Hammer, Loader2, Power, RefreshCw, Save,
-  Trash2, Undo2, X,
+  Boxes, FileCode2, GitFork, History, Hammer, Loader2, Power, RefreshCw,
+  Save, Trash2, Undo2, X,
 } from "lucide-react";
 import { CodeEditor, StatusDot } from "@catalyst/ui";
 import {
-  deleteContainer, getBuildStatus, getContainerDockerfile, getContainerLogs,
-  patchContainer, putContainerDockerfile,
+  deleteContainer, forkContainer, getBuildStatus, getContainerDockerfile,
+  getContainerLogs, patchContainer, putContainerDockerfile,
   type RuntimeImage,
 } from "@/lib/api";
 import { ContainerVersionsTab } from "./container-versions-tab";
@@ -18,11 +18,12 @@ export type DetailTab = "overview" | "dockerfile" | "versions";
 const BUILDING_STATES = ["pending", "building"];
 
 /** Container detail modal: Overview / Dockerfile / Versions (WS spec bff58c60). */
-export function ContainerDetail({ container, initialTab = "overview", onClose, onChanged }: {
+export function ContainerDetail({ container, initialTab = "overview", onClose, onChanged, onForked }: {
   container: RuntimeImage;
   initialTab?: DetailTab;
   onClose: () => void;
   onChanged: () => void;
+  onForked?: (fork: RuntimeImage) => void;
 }) {
   const [rt, setRt] = useState<RuntimeImage>(container);
   const [tab, setTab] = useState<DetailTab>(initialTab);
@@ -94,7 +95,7 @@ export function ContainerDetail({ container, initialTab = "overview", onClose, o
           {error && <p className="text-sm text-status-error mb-3">{error}</p>}
           {tab === "overview" && (
             <OverviewTab rt={rt} onError={setError} onUpdated={applyUpdated}
-              onDeleted={() => { onChanged(); onClose(); }} />
+              onDeleted={() => { onChanged(); onClose(); }} onForked={onForked} />
           )}
           {tab === "dockerfile" && (
             <DockerfileTab rt={rt} building={building} onError={setError}
@@ -110,14 +111,16 @@ export function ContainerDetail({ container, initialTab = "overview", onClose, o
   );
 }
 
-function OverviewTab({ rt, onError, onUpdated, onDeleted }: {
+function OverviewTab({ rt, onError, onUpdated, onDeleted, onForked }: {
   rt: RuntimeImage;
   onError: (e: string | null) => void;
   onUpdated: (r: RuntimeImage) => void;
   onDeleted: () => void;
+  onForked?: (fork: RuntimeImage) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [forkName, setForkName] = useState<string | null>(null);
   const disabled = rt.status === "disabled";
 
   const toggleStatus = async () => {
@@ -135,6 +138,17 @@ function OverviewTab({ rt, onError, onUpdated, onDeleted }: {
       await deleteContainer(rt.id);
       onDeleted();
     } catch (e) { onError((e as Error).message); setBusy(false); }
+  };
+
+  const doFork = async () => {
+    if (forkName == null || !forkName.trim()) { onError("Fork name is required"); return; }
+    setBusy(true); onError(null);
+    try {
+      const fork = await forkContainer(rt.id, { name: forkName.trim() });
+      setForkName(null);
+      onForked?.(fork);
+    } catch (e) { onError((e as Error).message); }
+    setBusy(false);
   };
 
   const facts: [string, React.ReactNode][] = [
@@ -168,6 +182,29 @@ function OverviewTab({ rt, onError, onUpdated, onDeleted }: {
           className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
           <Power className="h-4 w-4" /> {disabled ? "Enable" : "Disable"}
         </button>
+        {forkName != null ? (
+          <span className="inline-flex items-center gap-2 text-sm">
+            <input value={forkName} onChange={(e) => setForkName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") doFork(); if (e.key === "Escape") setForkName(null); }}
+              autoFocus placeholder="New container name"
+              aria-label="Fork name"
+              className="w-56 rounded-md border bg-background px-2 py-1.5 text-sm" />
+            <button onClick={doFork} disabled={busy || !forkName.trim()}
+              className="rounded-md bg-primary text-primary-foreground px-2 py-1 text-xs font-medium disabled:opacity-50">
+              {busy ? "Forking…" : "Create fork"}
+            </button>
+            <button onClick={() => setForkName(null)} disabled={busy}
+              className="rounded-md border px-2 py-1 text-xs">
+              Cancel
+            </button>
+          </span>
+        ) : (
+          <button onClick={() => setForkName(`${rt.name} (fork)`)} disabled={busy}
+            title="Copy this Container's Dockerfile and settings into a new, independent Container"
+            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
+            <GitFork className="h-4 w-4" /> Fork
+          </button>
+        )}
         {rt.source_type !== "builtin" && (
           confirmDelete ? (
             <span className="inline-flex items-center gap-2 text-sm">

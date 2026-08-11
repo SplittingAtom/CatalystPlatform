@@ -27,6 +27,7 @@ import { usePersistentState } from "@/lib/use-persistent-state";
 import { NewWorkloadDialog, type NewWorkloadPrefill } from "@/components/new-workload-dialog";
 import { AppManageModal } from "@/components/app-manage-modal";
 import { WorkloadTerminalModal } from "@/components/workload-terminal-modal";
+import { SshConnectModal } from "@/components/ssh-connect-modal";
 
 /** Publish suggests a subdomain from the Workload name. */
 const slugify = (s: string) =>
@@ -227,6 +228,7 @@ export function WorkloadsSection({ owner, repo, onError }:
   }, []);
   const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
   const [terminalFor, setTerminalFor] = useState<Workload | null>(null);
+  const [sshFor, setSshFor] = useState<Workload | null>(null);
   const [logsFor, setLogsFor] = useState<Workload | null>(null);
   const [lakeFor, setLakeFor] = useState<Workload | null>(null);
   const [envFor, setEnvFor] = useState<Workload | null>(null);
@@ -314,6 +316,7 @@ export function WorkloadsSection({ owner, repo, onError }:
     pause: (w) => act(pauseWorkload(w.id)),
     unpause: (w) => act(unpauseWorkload(w.id)),
     terminal: setTerminalFor,
+    ssh: setSshFor,
     logs: setLogsFor,
     metrics: setMetricsFor,
     env: setEnvFor,
@@ -379,6 +382,7 @@ export function WorkloadsSection({ owner, repo, onError }:
         )}
       </div>
       {terminalFor && <WorkloadTerminalModal workload={terminalFor} onClose={() => setTerminalFor(null)} />}
+      {sshFor && <SshConnectModal workload={sshFor} onClose={() => setSshFor(null)} />}
       {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
       {lakeFor && <LakeAccessModal workload={lakeFor} onClose={() => setLakeFor(null)} />}
       {envFor && <EnvInjectedModal owner={owner} repo={repo} workload={envFor} onClose={() => setEnvFor(null)} />}
