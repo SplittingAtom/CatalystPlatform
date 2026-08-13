@@ -6,6 +6,7 @@ import {
   BookOpen, FileCode2, FileJson, Database, Image as ImageIcon, FileTerminal,
 } from "lucide-react";
 import { getBranches, getFile, getTreeMeta, type Branch, type TreeMetaEntry } from "@/lib/api";
+import { ApiError } from "@/lib/session";
 import { FileEditor } from "@/components/file-editor";
 import { ageFrom } from "@/lib/age";
 
@@ -94,7 +95,12 @@ export function FileBrowser({ owner, repo, onError }:
     setTree(null); setDir(""); setOpenFile(null);
     getTreeMeta(owner, repo, ref)
       .then((t) => { setTree(t.tree); setMetaTruncated(t.truncated); })
-      .catch((e) => onError((e as Error).message));
+      .catch((e) => {
+        // A brand-new/uninitialized repo has no tree yet (404) — that's an
+        // empty state, not a page error.
+        if (e instanceof ApiError && e.status === 404) { setTree([]); setMetaTruncated(false); }
+        else onError((e as Error).message);
+      });
   }, [owner, repo, ref, onError]);
   useEffect(loadTree, [loadTree]);
 
@@ -165,7 +171,9 @@ export function FileBrowser({ owner, repo, onError }:
       ) : tree === null ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Empty.</p>
+        <p className="text-sm text-muted-foreground">
+          {dir ? "Empty folder." : "No files yet — provision a Workload and commit to populate this repo."}
+        </p>
       ) : (
         <>
         {metaTruncated && (
