@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { FileCode, GitCommit } from "lucide-react";
 import { getCommits, getReadme } from "@/lib/api";
+import { ApiError } from "@/lib/session";
 import { renderMarkdown } from "@/lib/markdown";
 
 function decodeBase64(s: string): string {
@@ -18,7 +19,12 @@ export function RepoView({ owner, repo, onError }:
   useEffect(() => {
     getReadme(owner, repo).then((r) => setReadme(decodeBase64(r.content || "")))
       .catch(() => setReadme(null));
-    getCommits(owner, repo).then(setCommits).catch((e) => onError((e as Error).message));
+    getCommits(owner, repo).then(setCommits)
+      .catch((e) => {
+        // Uninitialized repo (404): no commits yet — empty state, not error.
+        if (e instanceof ApiError && e.status === 404) setCommits([]);
+        else onError((e as Error).message);
+      });
   }, [owner, repo, onError]);
 
   return (
@@ -29,7 +35,8 @@ export function RepoView({ owner, repo, onError }:
       <div className="grid md:grid-cols-2 gap-6">
         <div>
           <h3 className="text-xs uppercase tracking-wide text-muted-foreground mb-2">Recent commits</h3>
-          {commits === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
+          {commits === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+            : commits.length === 0 ? <p className="text-sm text-muted-foreground">No commits yet.</p> : (
             <ul className="text-sm space-y-1 max-h-48 overflow-auto">
               {commits.slice(0, 10).map((c) => (
                 <li key={c.sha} className="flex items-start gap-2">
