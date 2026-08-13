@@ -22,9 +22,16 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; href: string; icon: typeof 
 
 /** Top navigation styled to match the Catalyst Data Lake UI: logo + title
  * on the left, underline tabs with active glow, and a right-side cluster of
- * muted pill buttons + the Catalyst user badge + theme toggle. */
-export function AppNav({ active, children, wide = false }:
-  { active?: NavKey; children: React.ReactNode; wide?: boolean }) {
+ * muted pill buttons + the Catalyst user badge + theme toggle.
+ *
+ * Layout modes:
+ *  - default: content centered at `max-w-6xl` (settings, docs, admin pages).
+ *  - `wide`: content fills the width (uncapped), single column.
+ *  - `sidebar`: full-width 2-column — a narrow sticky left rail (info,
+ *    navigation, observability) beside a growing main column. This is the
+ *    Foundry landing/workspace/project layout. */
+export function AppNav({ active, children, sidebar, wide = false }:
+  { active?: NavKey; children: React.ReactNode; sidebar?: React.ReactNode; wide?: boolean }) {
   // Every Foundry entry point arms the BFF refresh session while the shared
   // 1-hour datalake token is still valid (idempotent per page load).
   useEffect(() => {
@@ -77,6 +84,17 @@ export function AppNav({ active, children, wide = false }:
       </div>
     </div>
   );
+
+  if (sidebar) {
+    return (
+      <AppShell header={header} mainClassName="px-6 py-6 flex-1 overflow-auto">
+        <div className="w-full flex flex-col gap-6 lg:grid lg:grid-cols-[minmax(230px,264px)_minmax(0,1fr)] lg:gap-8 lg:items-start">
+          <aside className="lg:sticky lg:top-0 lg:self-start space-y-6">{sidebar}</aside>
+          <div className="min-w-0 space-y-8">{children}</div>
+        </div>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell header={header} mainClassName="px-6 py-6 flex-1 overflow-auto">
