@@ -52,14 +52,20 @@ async def get_tree_meta(owner: str, repo: str, request: Request, ref: str = "mai
                 commits = await fj.list_commits(owner, repo, sudo, limit=1, path=path)
                 if commits:
                     c = commits[0]
+                    # Prefer the Forgejo account login; fall back to the git
+                    # author identity for commits not linked to an account.
+                    author = ((c.get("author") or {}).get("login")
+                              or (c.get("commit", {}).get("author") or {}).get("name")
+                              or None)
                     return {
                         "message": (c.get("commit", {}).get("message") or "").split("\n")[0][:120],
                         "date": (c.get("commit", {}).get("committer") or {}).get("date")
                                  or c.get("created"),
+                        "author": author,
                     }
             except Exception:
                 pass
-            return {"message": "", "date": None}
+            return {"message": "", "date": None, "author": None}
 
     metas = await _asyncio.gather(*(newest(e["path"]) for e in entries))
     out = {"sha": sha, "tree": [
@@ -67,6 +73,7 @@ async def get_tree_meta(owner: str, repo: str, request: Request, ref: str = "mai
             "path": e["path"], "type": e.get("type", "blob"),
             "size": e.get("size"),
             "last_commit_message": m["message"], "last_commit_at": m["date"],
+            "last_commit_by": m.get("author"),
         }
         for e, m in zip(entries, metas)
     ], "truncated": len(tree) > len(entries)}
