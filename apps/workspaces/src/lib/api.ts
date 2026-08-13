@@ -454,6 +454,7 @@ export const getLakeSchema = (ns: string, table: string) =>
 export interface TreeMetaEntry {
   path: string; type: string; size?: number | null;
   last_commit_message: string; last_commit_at?: string | null;
+  last_commit_by?: string | null;
 }
 export const getTreeMeta = (owner: string, repo: string, ref = "main") =>
   bff<{ sha: string; tree: TreeMetaEntry[]; truncated: boolean }>(`${P(owner, repo)}/tree-meta?ref=${ref}`);

@@ -181,30 +181,48 @@ export function FileBrowser({ owner, repo, onError }:
             Large repo — commit details shown for the first 100 entries only.
           </p>
         )}
-        <ul className="text-sm divide-y divide-border/50">
-          {items.map((n) => {
-            const meta = tree?.find((e) => e.path === n.path);
-            return (
-              <li key={n.path}>
-                <button onClick={() => open(n)}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-secondary/50 text-left">
-                  {n.type === "dir"
-                    ? <Folder className="h-4 w-4 text-primary shrink-0" />
-                    : <span className="shrink-0"><FileIcon name={n.name} /></span>}
-                  <span className={`${n.type === "dir" ? "font-medium" : "font-mono"} shrink-0`}>{n.name}</span>
-                  {meta?.last_commit_message && (
-                    <span className="text-xs text-muted-foreground truncate min-w-0 flex-1"
-                      title={meta.last_commit_message}>{meta.last_commit_message}</span>
-                  )}
-                  <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground shrink-0">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-muted-foreground border-b">
+              <th className="py-1.5 px-2 font-medium">Name</th>
+              <th className="py-1.5 pr-2 font-medium">Last commit</th>
+              <th className="py-1.5 pr-2 font-medium">By</th>
+              <th className="py-1.5 pr-2 font-medium">Updated</th>
+              <th className="py-1.5 pr-2 font-medium text-right">Size</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/50">
+            {items.map((n) => {
+              const meta = tree?.find((e) => e.path === n.path);
+              return (
+                <tr key={n.path} onClick={() => open(n)}
+                  className="cursor-pointer hover:bg-secondary/50">
+                  <td className="py-1.5 px-2 whitespace-nowrap">
+                    <span className="flex items-center gap-2">
+                      {n.type === "dir"
+                        ? <Folder className="h-4 w-4 text-primary shrink-0" />
+                        : <span className="shrink-0"><FileIcon name={n.name} /></span>}
+                      <span className={n.type === "dir" ? "font-medium" : "font-mono"}>{n.name}</span>
+                    </span>
+                  </td>
+                  <td className="py-1.5 pr-2 w-full max-w-0">
+                    <span className="block text-xs text-muted-foreground truncate"
+                      title={meta?.last_commit_message || undefined}>{meta?.last_commit_message}</span>
+                  </td>
+                  <td className="py-1.5 pr-2 whitespace-nowrap text-xs text-muted-foreground">
+                    {meta?.last_commit_by}
+                  </td>
+                  <td className="py-1.5 pr-2 whitespace-nowrap text-xs text-muted-foreground">
                     {meta?.last_commit_at && <span title={meta.last_commit_at}>{ageFrom(meta.last_commit_at)}</span>}
-                    {n.type === "file" && <span className="w-14 text-right">{fmtSize(meta?.size)}</span>}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+                  </td>
+                  <td className="py-1.5 pr-2 whitespace-nowrap text-xs text-muted-foreground text-right">
+                    {n.type === "file" ? fmtSize(meta?.size) : ""}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
         </>
       )}
 

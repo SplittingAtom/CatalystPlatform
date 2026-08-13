@@ -34,6 +34,17 @@ async def test_tree_is_cached_by_commit_sha(app, auth_headers, fake_forgejo):
     assert fake_forgejo.tree_serves == first == 1
 
 
+async def test_tree_meta_includes_last_commit_author(app, auth_headers):
+    async with await client_for(app) as client:
+        resp = await client.get("/projects/alice/proj1/tree-meta?ref=main", headers=auth_headers)
+    assert resp.status_code == 200
+    entry = resp.json()["tree"][0]
+    assert entry["path"] == "hello.txt"
+    assert entry["last_commit_message"] == "init"
+    assert entry["last_commit_at"] == "2026-08-01T00:00:00Z"
+    assert entry["last_commit_by"] == "alice"
+
+
 async def test_readme_served_and_cached(app, auth_headers, fake_forgejo):
     async with await client_for(app) as client:
         r1 = await client.get("/projects/alice/proj1/readme?ref=main", headers=auth_headers)

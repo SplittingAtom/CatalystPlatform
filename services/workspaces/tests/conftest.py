@@ -49,7 +49,10 @@ class FakeForgejoAPI:
         if path.endswith("/contents/README.md"):
             return 200, {"content": "aGVsbG8=", "encoding": "base64", "sha": "r1"}
         if path.endswith("/commits") or "/commits?" in path:
-            return 200, [{"sha": "abc123", "commit": {"message": "init"}}]
+            return 200, [{"sha": "abc123", "author": {"login": "alice"},
+                          "commit": {"message": "init",
+                                     "author": {"name": "Alice Git"},
+                                     "committer": {"date": "2026-08-01T00:00:00Z"}}}]
         if path.endswith(".diff"):
             return 200, "diff --git a/hello.txt b/hello.txt"
         if "/raw/" in path:
