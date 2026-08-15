@@ -52,6 +52,9 @@ interface DatasetWizardDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess: () => void;
+  /** View names preselected on open (e.g. an entity's views from its detail
+   * panel). Pass a stable reference — a new array identity refetches. */
+  initialViews?: string[];
 }
 
 interface ViewSelection {
@@ -64,6 +67,7 @@ export function DatasetWizardDialog({
   open,
   onOpenChange,
   onSuccess,
+  initialViews,
 }: DatasetWizardDialogProps) {
   const [step, setStep] = useState(0);
 
@@ -113,10 +117,23 @@ export function DatasetWizardDialog({
     listFeatureViews().then((result) => {
       if (result.data) {
         setViews(result.data.views);
+        if (initialViews && initialViews.length > 0) {
+          const known = new Set(result.data.views.map((view) => view.name));
+          setSelections(
+            Object.fromEntries(
+              initialViews
+                .filter((viewName) => known.has(viewName))
+                .map((viewName) => [
+                  viewName,
+                  { selected: true, columns: new Set<string>() },
+                ])
+            )
+          );
+        }
       }
       setViewsLoading(false);
     });
-  }, [open]);
+  }, [open, initialViews]);
 
   const spine: Spine = useMemo(
     () =>
