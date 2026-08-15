@@ -568,6 +568,16 @@ VALUES
         3000, 'builtin', 'ready', ARRAY['application']::runtime_type[])
 ON CONFLICT (slug) DO NOTHING;
 
+-- AutoML Studio (mirror of docker/supabase/migrations/automl_studio_container.sql
+-- for fresh installs). supports_pause = false: uvicorn runs as pid 1.
+INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types, supports_pause)
+VALUES
+    ('automl-studio', 'AutoML Studio',
+        'No-code model building for this project — drop in a CSV or pick a Feature Store dataset, train an XGBoost model in the workload, save artifacts to the repo /models folder, and deploy to Model Serving',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-automl-studio:latest',
+        8000, 'builtin', 'ready', ARRAY['application']::runtime_type[], FALSE)
+ON CONFLICT (slug) DO NOTHING;
+
 -- ============================================================================
 -- COMMENTS
 -- ============================================================================
