@@ -48,10 +48,20 @@ def _state(request: Request):
 
 
 def _auth_header(request: Request) -> str:
+    """The caller's credential, forwarded to compute for the pod lifecycle.
+
+    Browser sessions arrive as an Authorization bearer JWT; programmatic
+    callers (workspace pods, agents) authenticate with X-API-Key — both are
+    valid principals for AuthMiddleware, so accept either. The orchestrator
+    routes each form to the header compute reads (see _compute_auth_headers).
+    """
     jwt = request.headers.get("Authorization", "")
-    if not jwt:
-        raise HTTPException(status_code=401, detail="missing Authorization")
-    return jwt
+    if jwt:
+        return jwt
+    api_key = request.headers.get("X-API-Key", "")
+    if api_key:
+        return api_key
+    raise HTTPException(status_code=401, detail="missing Authorization")
 
 
 def _deployment_or_404(state, model: dict) -> dict:

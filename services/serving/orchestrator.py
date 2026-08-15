@@ -96,6 +96,15 @@ class DeployOrchestrator:
             "model_version_label": f"v{version['version']}",
         }
 
+    @staticmethod
+    def _compute_auth_headers(credential: str) -> dict[str, str]:
+        """Compute-call headers for the caller's credential. JWTs travel as
+        an Authorization value; API keys (pk_live_/sk_live_) must go in
+        X-API-Key — compute's AuthMiddleware only reads keys from there."""
+        if credential.startswith(("pk_live_", "sk_live_")):
+            return {"X-API-Key": credential}
+        return {"Authorization": credential}
+
     async def _provision_runtime(
         self, *, model: dict, version: dict, resource_profile: str, jwt: str,
     ) -> dict[str, Any]:
@@ -115,7 +124,7 @@ class DeployOrchestrator:
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
                 f"{self._config.compute_url}/runtimes",
-                json=payload, headers={"Authorization": jwt})
+                json=payload, headers=self._compute_auth_headers(jwt))
         if resp.status_code not in (200, 201):
             raise OrchestrationError(
                 f"compute refused the model pod ({resp.status_code}): "
@@ -131,7 +140,7 @@ class DeployOrchestrator:
             while True:
                 resp = await client.get(
                     f"{self._config.compute_url}/runtimes/{runtime_id}",
-                    headers={"Authorization": jwt})
+                    headers=self._compute_auth_headers(jwt))
                 runtime = resp.json() if resp.status_code == 200 else {}
                 status = runtime.get("status", "")
                 if status == "ready":
@@ -154,7 +163,7 @@ class DeployOrchestrator:
         behind protects nothing — purge the namespace right away."""
         try:
             async with httpx.AsyncClient(timeout=60) as client:
-                headers = {"Authorization": jwt}
+                headers = self._compute_auth_headers(jwt)
                 namespace = None
                 got = await client.get(
                     f"{self._config.compute_url}/runtimes/{runtime_id}",
