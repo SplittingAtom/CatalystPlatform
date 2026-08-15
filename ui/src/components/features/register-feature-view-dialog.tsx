@@ -52,6 +52,8 @@ interface RegisterFeatureViewDialogProps {
   /** Full "catalog.namespace.table" identifier. */
   tablePath: string;
   columns: SchemaColumn[];
+  /** Preselects the entity (e.g. when launched from an entity detail panel). */
+  defaultEntity?: string;
   onSuccess?: () => void;
 }
 
@@ -67,6 +69,7 @@ export function RegisterFeatureViewDialog({
   onOpenChange,
   tablePath,
   columns,
+  defaultEntity,
   onSuccess,
 }: RegisterFeatureViewDialogProps) {
   const [name, setName] = useState("");
@@ -87,7 +90,7 @@ export function RegisterFeatureViewDialog({
   useEffect(() => {
     if (!open) return;
     setName("");
-    setEntityName("");
+    setEntityName(defaultEntity ?? "");
     setEventTimeColumn("");
     setSelectedColumns([]);
     setColumnDescriptions({});
@@ -105,7 +108,7 @@ export function RegisterFeatureViewDialog({
         setEntities(result.data.entities);
       }
     });
-  }, [open]);
+  }, [open, defaultEntity]);
 
   // Derived table reference: namespace is the dotted catalog-qualified prefix
   const pathParts = tablePath.split(".");

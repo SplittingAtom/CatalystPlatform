@@ -38,8 +38,10 @@ import {
   parseFeatureApiError,
 } from "@/lib/api/features";
 import type { Entity, EntityDetail } from "@/types/features";
+import { DatasetWizardDialog } from "./dataset-wizard-dialog";
 import { EntityCreateDialog } from "./entity-create-dialog";
 import { formatTtl } from "./format";
+import { RegisterViewForEntityDialog } from "./register-view-for-entity";
 import { TrainingDatasetsPanel } from "./training-datasets-panel";
 
 export function FeaturesTab() {
@@ -98,6 +100,12 @@ function EntitiesSection() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Register-feature-view / new-training-dataset flows for the selected entity
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [registerTable, setRegisterTable] = useState<string | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardViews, setWizardViews] = useState<string[]>([]);
 
   /** Fetch fast detail + candidates for one entity, updating cache and —
    * when it is still the selection — the visible panel. */
@@ -220,6 +228,25 @@ function EntitiesSection() {
 
   function handleCreated() {
     fetchEntities();
+  }
+
+  function handleRegisterView(tablePath?: string) {
+    setRegisterTable(tablePath ?? null);
+    setRegisterOpen(true);
+  }
+
+  function handleNewDataset() {
+    setWizardViews(detail?.feature_views.map((view) => view.name) ?? []);
+    setWizardOpen(true);
+  }
+
+  function handleViewRegistered() {
+    if (selectedName) loadEntity(selectedName);
+    fetchEntities(); // refresh per-entity view counts in the list
+  }
+
+  function handleDatasetStarted() {
+    if (selectedName) loadEntity(selectedName);
   }
 
   return (
@@ -353,7 +380,12 @@ function EntitiesSection() {
               <AlertDescription className="text-xs">{detailError}</AlertDescription>
             </Alert>
           ) : detail ? (
-            <EntityDetailPanel detail={detail} candidatesLoading={candidatesLoading} />
+            <EntityDetailPanel
+              detail={detail}
+              candidatesLoading={candidatesLoading}
+              onRegisterView={handleRegisterView}
+              onNewDataset={handleNewDataset}
+            />
           ) : null}
         </CardContent>
       </Card>
@@ -362,6 +394,24 @@ function EntitiesSection() {
         open={createOpen}
         onOpenChange={setCreateOpen}
         onSuccess={handleCreated}
+      />
+
+      {selectedName && detail && (
+        <RegisterViewForEntityDialog
+          open={registerOpen}
+          onOpenChange={setRegisterOpen}
+          entityName={selectedName}
+          candidateTables={detail.candidate_tables}
+          initialTable={registerTable}
+          onSuccess={handleViewRegistered}
+        />
+      )}
+
+      <DatasetWizardDialog
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        onSuccess={handleDatasetStarted}
+        initialViews={wizardViews}
       />
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
@@ -392,9 +442,14 @@ function EntitiesSection() {
 function EntityDetailPanel({
   detail,
   candidatesLoading = false,
+  onRegisterView,
+  onNewDataset,
 }: {
   detail: EntityDetail;
   candidatesLoading?: boolean;
+  /** Opens the register-feature-view flow, optionally with a table preselected. */
+  onRegisterView: (tablePath?: string) => void;
+  onNewDataset: () => void;
 }) {
   return (
     <div className="space-y-6">
@@ -428,14 +483,20 @@ function EntityDetailPanel({
       </div>
 
       <div>
-        <h4 className="font-medium mb-3 flex items-center gap-2">
-          <Boxes className="h-4 w-4" />
-          Feature Views ({detail.feature_views.length})
-        </h4>
+        <div className="flex items-center justify-between mb-3">
+          <h4 className="font-medium flex items-center gap-2">
+            <Boxes className="h-4 w-4" />
+            Feature Views ({detail.feature_views.length})
+          </h4>
+          <Button size="sm" variant="outline" onClick={() => onRegisterView()}>
+            <Plus className="h-4 w-4 mr-1" />
+            Register Feature View
+          </Button>
+        </div>
         {detail.feature_views.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No feature views reference this entity yet. Register one from a
-            table&apos;s Features tab in the Neutron catalog.
+            No feature views reference this entity yet. Register one here, or
+            from a table&apos;s Features tab in the Neutron catalog.
           </p>
         ) : (
           <div className="border rounded-md overflow-hidden">
@@ -474,11 +535,33 @@ function EntityDetailPanel({
         )}
       </div>
 
-      {detail.training_datasets.length > 0 && (
-        <div>
-          <h4 className="font-medium mb-3">
+      <div>
+        <div className="flex items-center justify-between mb-3">
+          <h4 className="font-medium">
             Training Datasets ({detail.training_datasets.length})
           </h4>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onNewDataset}
+            disabled={detail.feature_views.length === 0}
+            title={
+              detail.feature_views.length === 0
+                ? "Register a feature view first — datasets join feature views onto a spine."
+                : undefined
+            }
+          >
+            <Plus className="h-4 w-4 mr-1" />
+            New Training Dataset
+          </Button>
+        </div>
+        {detail.training_datasets.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No training datasets use this entity&apos;s feature views yet.
+            {detail.feature_views.length > 0 &&
+              " Build one — the wizard preselects this entity's views."}
+          </p>
+        ) : (
           <div className="border rounded-md overflow-hidden">
             <table className="w-full text-sm">
               <thead className="bg-muted">
@@ -513,8 +596,8 @@ function EntityDetailPanel({
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {candidatesLoading && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -531,15 +614,25 @@ function EntityDetailPanel({
           </h4>
           <p className="text-xs text-muted-foreground mb-2">
             These tables share every key column of this entity but aren&apos;t
-            registered as feature views yet — register them from their Features
-            tab in the catalog.
+            registered as feature views yet — click one to register it.
           </p>
           <div className="flex flex-wrap gap-1.5">
             {detail.candidate_tables.map((table) => (
-              <Badge key={table} variant="outline" className="text-xs font-mono">
-                <Table2 className="h-3 w-3 mr-1" />
-                {table}
-              </Badge>
+              <button
+                key={table}
+                type="button"
+                onClick={() => onRegisterView(table)}
+                className="cursor-pointer"
+                aria-label={`Register ${table} as a feature view`}
+              >
+                <Badge
+                  variant="outline"
+                  className="text-xs font-mono hover:bg-accent hover:border-primary/50"
+                >
+                  <Table2 className="h-3 w-3 mr-1" />
+                  {table}
+                </Badge>
+              </button>
             ))}
           </div>
         </div>
