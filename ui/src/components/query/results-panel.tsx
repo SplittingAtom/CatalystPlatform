@@ -26,6 +26,7 @@ import {
   Group,
   Filter,
   ArrowDownUp,
+  Layers,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -71,6 +72,9 @@ interface ResultsPanelProps {
   queryBackend?: string;
   onCreateTable?: () => void;
   onCreateView?: () => void;
+  /** Feature Store hand-off: open the training-dataset wizard with this
+   * query as the SQL spine. */
+  onCreateDataset?: () => void;
   viewMode?: ResultViewMode;
   chartConfig?: InlineChartConfig;
   onViewModeChange?: (mode: ResultViewMode) => void;
@@ -99,6 +103,7 @@ export function ResultsPanel({
   queryBackend,
   onCreateTable,
   onCreateView,
+  onCreateDataset,
   viewMode = "table",
   chartConfig,
   onViewModeChange,
@@ -470,6 +475,14 @@ export function ResultsPanel({
                 <Button variant="outline" size="sm" onClick={onCreateView}>
                   <Eye className="h-4 w-4 mr-1 text-purple-500" />
                   Create View
+                </Button>
+              )}
+
+              {/* Training-dataset button (query becomes the SQL spine) */}
+              {onCreateDataset && (
+                <Button variant="outline" size="sm" onClick={onCreateDataset}>
+                  <Layers className="h-4 w-4 mr-1 text-emerald-500" />
+                  Training Dataset
                 </Button>
               )}
 

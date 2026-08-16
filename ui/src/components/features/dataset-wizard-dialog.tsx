@@ -55,6 +55,12 @@ interface DatasetWizardDialogProps {
   /** View names preselected on open (e.g. an entity's views from its detail
    * panel). Pass a stable reference — a new array identity refetches. */
   initialViews?: string[];
+  /** Prefill the spine as a SQL spine (e.g. "use this query as the spine"
+   * from the Query tool). When set, the wizard opens on a SQL spine. */
+  initialSpineSql?: string;
+  /** Prefill the spine timestamp column (e.g. guessed from the query's
+   * result schema). */
+  initialTimestampColumn?: string;
 }
 
 interface ViewSelection {
@@ -68,6 +74,8 @@ export function DatasetWizardDialog({
   onOpenChange,
   onSuccess,
   initialViews,
+  initialSpineSql,
+  initialTimestampColumn,
 }: DatasetWizardDialogProps) {
   const [step, setStep] = useState(0);
 
@@ -95,7 +103,15 @@ export function DatasetWizardDialog({
   const [buildErrors, setBuildErrors] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      // Prefill (Query tool hand-off) — applied on every open so a changed
+      // query re-seeds the spine.
+      if (initialSpineSql) {
+        setSpineType("sql");
+        setSpineSql(initialSpineSql);
+      }
+      if (initialTimestampColumn) setTimestampColumn(initialTimestampColumn);
+    } else {
       setStep(0);
       setSpineType("table");
       setSpineTable("");
@@ -109,7 +125,7 @@ export function DatasetWizardDialog({
       setOutputTable("");
       setBuildErrors([]);
     }
-  }, [open]);
+  }, [open, initialSpineSql, initialTimestampColumn]);
 
   useEffect(() => {
     if (!open) return;
