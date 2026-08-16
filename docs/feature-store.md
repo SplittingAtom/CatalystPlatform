@@ -60,6 +60,74 @@ Everything else is a structured warning in the response
 (`static_event_time`, `ttl_on_static_table`, `feature_overlaps_key`,
 `future_spine_rows` with counts, `feature_name_collision`), never a block.
 
+## Building a training dataset (walkthrough)
+
+A training dataset answers: *for each labeled example, what did the features
+look like at that moment?* Three ingredients:
+
+1. **The spine** — your label rows: entity key(s), an observation timestamp,
+   and any label columns. It defines *what* you're predicting and *as of when*.
+2. **Feature views** — registered feature sets supplying the inputs.
+3. **The point-in-time join** — for every spine row, each view contributes
+   the latest feature values *at or before that row's timestamp*. Generated,
+   never hand-written; this is what prevents label leakage. Sources are
+   snapshot-pinned so the dataset is reproducible.
+
+### Where to start
+
+- **Query tool** — run a query that produces your spine (keys + timestamp +
+  labels), then click **Training Dataset** in the results toolbar. The
+  wizard opens with the query prefilled as a SQL spine and the timestamp
+  column guessed from the result schema. Best when labels need logic.
+- **Entity detail** (Features tab → entity → **New Training Dataset**) —
+  the entity's views come preselected. Best when starting from "train on
+  this entity."
+- **Features tab → Training Datasets → New** — the blank wizard; the spine
+  can be an existing table or SQL.
+
+All three land in the same wizard: **Spine → Feature Views → Preview →
+Output**.
+
+### The wizard
+
+- **Spine**: an existing table + its timestamp column, or a SQL query. Keep
+  it to *keys + timestamp + labels* — don't select columns a feature view
+  already provides (a spine/view name collision currently passes preview but
+  fails the build's Iceberg write — CAT-182).
+- **Feature Views**: check the views to join, optionally a per-view column
+  subset (unchecked = all). Each view's entity key columns must exist in the
+  spine.
+- **Preview**: the same generated SQL as the real build, capped at 500 rows,
+  plus validation warnings. NULL spine timestamps are rejected here.
+- **Output**: dataset name (`^[a-z][a-z0-9_]*$`) and the output
+  namespace.table — always an Iceberg table (convention: `ml.training.*`).
+  409 = that table already exists.
+
+### After Create
+
+The POST returns **202** — builds are asynchronous (`feature_dataset_build`
+scheduler job). Status walks `pending → building → ready` (or `failed` with
+a message); the UI polls, and the detail view shows the generated SQL, build
+report, row count, and pin health. `Regenerate` re-runs; `Cancel` interrupts
+a running build.
+
+### Consuming it
+
+A ready dataset is a normal lake table plus a registry entry:
+
+- SQL anywhere: `SELECT * FROM ml.training.<name>` (Query tool, notebooks
+  via `catalyst_lake.df(...)`).
+- API: `GET /features/training-datasets/{id}/download` (JSON columnar,
+  ≤10k rows/page) or `GET /arrow` for up to 1M rows in one shot.
+- **AutoML**: ready datasets appear automatically in a Foundry project's
+  [AutoML studio](workspaces/automl.md) picker for no-code training.
+
+Access: reading/previewing needs `features: reader`; creating needs
+`features: contributor`; Shield table policies apply to every referenced
+table. Worked example: `ml.training.pima_from_query_demo` — a two-column
+spine (`SELECT row_id, as_of FROM kaggle.datasets.pima_diabetes`) joined
+with `pima_diabetes_features`, 768 rows.
+
 ## Training-dataset builds
 
 The build path (`core/feature_dataset_builder.py`) composes:
