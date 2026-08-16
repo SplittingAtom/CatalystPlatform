@@ -2,10 +2,10 @@
 
 import { use, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ChevronRight, FolderGit2, Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, BrainCircuit, ChevronRight, FolderGit2, Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
 import { useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
-import { RailSection } from "@/components/left-rail";
+import { RailNav, RailSection } from "@/components/left-rail";
 import { WorkloadsSection } from "@/components/workloads-section";
 import { FileBrowser } from "@/components/file-browser";
 import { RepoView } from "@/components/repo-view";
@@ -49,6 +49,18 @@ export default function ProjectPage({ params }:
           </div>
           <div className="text-xs text-muted-foreground truncate">{owner}/{repo}</div>
         </div>
+      </RailSection>
+
+      <RailSection title="Build">
+        <RailNav
+          items={[
+            {
+              label: "AutoML",
+              href: `/projects/${owner}/${repo}/automl`,
+              icon: <BrainCircuit className="h-4 w-4" />,
+            },
+          ]}
+        />
       </RailSection>
 
       <RailSection title="Actions">
