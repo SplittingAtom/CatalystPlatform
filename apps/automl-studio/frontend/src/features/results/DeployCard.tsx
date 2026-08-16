@@ -133,7 +133,7 @@ function DeploymentStatus({ info }: { info: DeploymentInfo }) {
       )}
       {info.endpoint_url && (
         <pre className="code-block" style={{ whiteSpace: 'pre-wrap' }}>
-          {`curl -X POST "${info.endpoint_url}/infer?proba=true" \\\n  -H "X-API-Key: ${info.api_key ?? '<your-key>'}" \\\n  -H "Content-Type: application/json" \\\n  -d '[{"feature": 1.0}]'`}
+          {`curl -X POST "${info.endpoint_url}/infer" \\\n  -H "X-API-Key: ${info.api_key ?? '<your-key>'}" \\\n  -H "Content-Type: application/json" \\\n  -d '[{"column": value, ...}]'  # one object per row, all model inputs`}
         </pre>
       )}
     </div>

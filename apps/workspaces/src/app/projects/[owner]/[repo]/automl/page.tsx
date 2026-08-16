@@ -74,6 +74,12 @@ export default function AutomlPage({ params }:
   // Poll faster only while the studio is coming up.
   usePolling(refreshStudio, studio && !isRunning(studio) ? POLL_MS : POLL_MS * 5);
 
+  // The first poll can fire before the container list resolves (matching by
+  // slug only) — re-check as soon as the container id is known.
+  useEffect(() => {
+    if (container) refreshStudio();
+  }, [container, refreshStudio]);
+
   const refreshModels = useCallback(() => {
     getTree(owner, repo)
       .then(async ({ tree }) => {
