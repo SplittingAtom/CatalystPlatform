@@ -6,6 +6,10 @@ Registry over Iceberg Tables" (Hadron 3f95f4fa, v0.2). All three phases are
 live: P1 registry, P2 training datasets (point-in-time ASOF joins with
 snapshot pinning), P3 discovery + MCP agent surface.
 
+Feature views and ready training datasets are also importable with one click
+into a Foundry project's [AutoML studio](workspaces/automl.md) for no-code
+model building.
+
 ## Concepts
 
 - **Entity** — a named join key with a description. Composite (multi-column,

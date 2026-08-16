@@ -7,6 +7,9 @@ no git push required, no YAML.
 
 **Spec:** WS `fb278c86` · **UI:** Models tab inside Workloads → the model page
 
+> Prefer not to write any code at all? The project's [AutoML studio](automl.md)
+> trains a model and deploys it here with one click.
+
 ---
 
 ## The nouns

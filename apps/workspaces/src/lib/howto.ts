@@ -291,6 +291,77 @@ WHERE model = 'my-model' GROUP BY 1, 2;
 `,
   },
   {
+    slug: "build-a-model-with-automl",
+    title: "Build a model with AutoML",
+    body: `# Build a model with AutoML
+
+Go from a spreadsheet or Feature Store dataset to a live prediction endpoint
+without writing code. Project page → **Build → AutoML** in the left rail.
+
+## Launch the studio
+
+Click **Launch AutoML Studio**. It provisions a normal Application Workload
+in your project (first launch ≈ a minute); after that the page shows
+**Open Studio**. The studio is workspace-visible — teammates can open it too.
+
+## Get data in
+
+- **Drop a CSV or Excel file** on the studio home page. It's profiled
+  automatically, and a copy is committed to the project repo under \`/data\`.
+- **Or pick from the Feature Store** — the studio lists every feature view
+  and ready training dataset *your account* can read (data policies apply).
+  One click imports it as a dataset.
+
+## Train
+
+Pick the column to predict (the studio ranks the promising ones), choose
+Standard or Thorough effort, and train — it runs inside the studio's own
+container. The results page shows honest held-out scores with baseline
+context, what-if sliders, importance, calibration, and the raw proof rows.
+The studio's **Help** link covers every card in plain English.
+
+## Save and deploy
+
+On the results page:
+
+- **Save to project repo** commits a portable scoring kit to
+  \`/models/<slug>/\` — model, input contract, metrics, and a standalone
+  \`predict.py\` anyone can run with just \`pip install pandas xgboost\`.
+  Saved models appear as tiles on the project's AutoML page.
+- **Deploy as endpoint** publishes to Model Serving and mints an API key.
+  Requirements: all model inputs must be **numbers** (the studio tells you
+  when they aren't). For a yes/no model the endpoint returns the
+  probability directly on plain \`/infer\` — no \`?proba\` needed:
+
+\`\`\`bash
+curl -s -X POST "https://serve.foundry.atom.splittingatom.io/{ws}/{project}/{model}/infer" \\
+  -H "X-API-Key: csk_..." -H "Content-Type: application/json" \\
+  -d '[{"glucose": 148, "bmi": 33.6, "age": 50}]'
+\`\`\`
+
+The deployed model shows up in the project's **Models** tab with the test
+console, versions, promote/rollback, and metrics — see
+[Deploy a model as an endpoint](/docs/deploy-a-model). Apps in the same
+Workspace can call it keylessly via the injected \`CATALYST_SERVING_URL\` +
+\`CATALYST_SERVING_TOKEN\`.
+
+## Worked example
+
+Project \`ml-lab/diabetes-automl\`: the \`pima_diabetes_features\` Feature
+Store view → trained diabetes-risk model → endpoint \`…/diabetes-risk\` → a
+Streamlit "Diabetes Risk Explorer" Application workload consuming it with
+zero secrets in the repo (\`apps/diabetes-risk/app.py\`).
+
+## If something 403s
+
+The studio acts with your user-bound workload credential, which needs
+\`features: reader\` (Feature Store) and \`workspaces: contributor\`
+(deploys). Ask an admin to add you to the **automl-runtime-access** group.
+One more caveat: don't add a \`foundry.yaml\` to a project running AutoML —
+it overrides every Application workload's start command, including the
+studio's. Full doc: \`docs/workspaces/automl.md\` in the platform repo.`,
+  },
+  {
     slug: "query-the-lake",
     title: "Query Catalyst data",
     body: `# Query Catalyst data from a container

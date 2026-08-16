@@ -14,7 +14,9 @@ export const FEATURE_SECTIONS: HelpSection[] = [
     body: (
       <>
         <p>
-          Upload a CSV or Excel file, or start from one of the bundled sample datasets.
+          Upload a CSV or Excel file, start from one of the bundled sample datasets, or
+          — when running inside a Catalyst Foundry project — import a Feature Store
+          dataset (see <em>Working inside Catalyst Foundry</em>).
           Every column is automatically classified as a <strong>Number</strong>,{' '}
           <strong>Category</strong>, <strong>Date</strong>, <strong>ID</strong>, or{' '}
           <strong>Empty</strong> — the type decides how the column is used: numbers get
@@ -245,6 +247,35 @@ export const FEATURE_SECTIONS: HelpSection[] = [
       </>
     ),
   },
+  {
+    id: 'foundry-integration',
+    title: 'Working inside Catalyst Foundry',
+    body: (
+      <>
+        <p>
+          When this studio runs as a workload in a Catalyst Foundry project, it plugs
+          into the platform. The home page gains a <strong>Feature Store</strong>{' '}
+          section listing every feature view and ready training dataset your account can
+          read — one click imports it as a dataset, with your data permissions applied.
+          Files you drag in are also committed to the project's git repository under{' '}
+          <code>/data</code>, so your team can see exactly what a model was trained on.
+        </p>
+        <p>
+          Finished models get two extra buttons on the results page.{' '}
+          <strong>Save to project repo</strong> commits the scoring kit to{' '}
+          <code>/models</code> in the project — model, input contract, metrics, and the
+          standalone <code>predict.py</code>. <strong>Deploy as endpoint</strong>{' '}
+          publishes the model to Catalyst Model Serving as a live REST API and shows you
+          the URL and API key. Deployed models appear in the project's Models tab, where
+          you can test, promote, and roll back versions.
+        </p>
+        <p>
+          Outside Foundry (for example running locally), these sections simply don't
+          appear — everything else works the same.
+        </p>
+      </>
+    ),
+  },
 ]
 
 /** Task-oriented walkthroughs. */
@@ -373,6 +404,35 @@ export const HOWTO_SECTIONS: HelpSection[] = [
         <li>
           Send <strong>Download report</strong> to stakeholders instead — it's the
           plain-English summary of what the model is and how good it is.
+        </li>
+      </ol>
+    ),
+  },
+  {
+    id: 'howto-publish',
+    title: 'Publish a model to your Foundry project',
+    body: (
+      <ol>
+        <li>
+          Train a model and open its results page, then press{' '}
+          <strong>Save to project repo</strong> — the scoring kit is committed to{' '}
+          <code>/models</code> in your project's git repository and appears on the
+          project's AutoML page.
+        </li>
+        <li>
+          Press <strong>Deploy as endpoint</strong> to publish it as a live prediction
+          API. This works when every model input is a number — for models with category
+          or date columns, use the scoring kit instead.
+        </li>
+        <li>
+          When the deployment turns healthy you get the endpoint URL, an API key (also
+          kept with the model here), and a ready-to-run <code>curl</code> example. For a
+          yes/no model the response's <code>predictions</code> value is the probability
+          itself.
+        </li>
+        <li>
+          Manage the endpoint — test console, new versions, promote, roll back — from
+          the <strong>Models</strong> tab on your Foundry project page.
         </li>
       </ol>
     ),
