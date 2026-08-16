@@ -1204,6 +1204,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         onOpenChange={setDatasetWizardOpen}
         initialSpineSql={currentSql || sqlValue}
         initialTimestampColumn={guessTimestampColumn(result?.schema)}
+        initialSpineColumns={result?.schema}
         onSuccess={() => {
           toast.success(
             "Training dataset build started — track it under Features → Training Datasets"

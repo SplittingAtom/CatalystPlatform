@@ -40,6 +40,7 @@ import {
 } from "@/lib/api/features";
 import { FEATURE_NAME_PATTERN } from "@/types/features";
 import type { Entity, ValidationWarning } from "@/types/features";
+import { EntityCreateDialog } from "./entity-create-dialog";
 
 interface SchemaColumn {
   name: string;
@@ -54,7 +55,8 @@ interface RegisterFeatureViewDialogProps {
   columns: SchemaColumn[];
   /** Preselects the entity (e.g. when launched from an entity detail panel). */
   defaultEntity?: string;
-  onSuccess?: () => void;
+  /** Called with the created view's name (callers may ignore it). */
+  onSuccess?: (viewName: string) => void;
 }
 
 const TEMPORAL_TYPES = ["timestamp", "timestamptz", "date"];
@@ -82,6 +84,7 @@ export function RegisterFeatureViewDialog({
 
   const [entities, setEntities] = useState<Entity[]>([]);
   const [entitiesError, setEntitiesError] = useState<string | null>(null);
+  const [entityDialogOpen, setEntityDialogOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [warnings, setWarnings] = useState<ValidationWarning[] | null>(null);
@@ -186,7 +189,7 @@ export function RegisterFeatureViewDialog({
         setErrors(parseFeatureApiError(response.error));
       } else if (response.data) {
         toast.success(`Feature view "${name}" registered`);
-        onSuccess?.();
+        onSuccess?.(name);
         if (response.data.warnings.length > 0) {
           // Keep the dialog open so the user sees the warnings
           setWarnings(response.data.warnings);
@@ -270,7 +273,19 @@ export function RegisterFeatureViewDialog({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Entity</Label>
+                <div className="flex items-center justify-between">
+                  <Label>Entity</Label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => setEntityDialogOpen(true)}
+                  >
+                    <Plus className="h-3 w-3 mr-1" />
+                    New entity
+                  </Button>
+                </div>
                 <Select value={entityName} onValueChange={setEntityName}>
                   <SelectTrigger>
                     <SelectValue
@@ -293,8 +308,9 @@ export function RegisterFeatureViewDialog({
 
             {entities.length === 0 && !entitiesError && (
               <p className="text-xs text-muted-foreground">
-                No entities exist yet. Create one in the Features tab first — an
-                entity names the join key this view is keyed by.
+                No entities exist yet — use <span className="font-medium">New entity</span>{" "}
+                above to create one. An entity names the join key this view is
+                keyed by.
               </p>
             )}
 
@@ -450,6 +466,18 @@ export function RegisterFeatureViewDialog({
           )}
         </div>
       </DialogContent>
+
+      {/* Inline entity creation: on success, refresh the list and select it. */}
+      <EntityCreateDialog
+        open={entityDialogOpen}
+        onOpenChange={setEntityDialogOpen}
+        onSuccess={(createdName) => {
+          listFeatureEntities().then((result) => {
+            if (result.data) setEntities(result.data.entities);
+            setEntityName(createdName);
+          });
+        }}
+      />
     </Dialog>
   );
 }

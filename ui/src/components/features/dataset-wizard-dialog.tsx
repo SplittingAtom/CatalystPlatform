@@ -12,6 +12,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight, Database, Loader2, Rocket } from "lucide-react";
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -30,12 +39,14 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { toast } from "sonner";
 import { CatalogPickerPopover } from "@/components/shared/catalog-picker-popover";
+import { executeSqlPaginated, getFullTableInfo } from "@/lib/api";
 import {
   createTrainingDataset,
   listFeatureViews,
   parseFeatureApiError,
   previewTrainingDataset,
 } from "@/lib/api/features";
+import { RegisterFeatureViewDialog } from "./register-feature-view-dialog";
 import type {
   DatasetViewRef,
   FeatureViewSummary,
@@ -61,6 +72,25 @@ interface DatasetWizardDialogProps {
   /** Prefill the spine timestamp column (e.g. guessed from the query's
    * result schema). */
   initialTimestampColumn?: string;
+  /** Known spine columns (the Query tool passes its result schema) — saves
+   * re-running the query to populate the timestamp dropdown. */
+  initialSpineColumns?: SchemaColumn[];
+}
+
+interface SchemaColumn {
+  name: string;
+  type: string;
+}
+
+const isTemporal = (type: string) => /timestamp|date/i.test(type);
+
+/** Best-guess timestamp column: conventional names first, then the first
+ * timestamp/date-typed column. */
+function guessTimestamp(columns: SchemaColumn[]): string | undefined {
+  const hints = ["as_of", "event_time", "event_ts", "ts", "timestamp", "date"];
+  const byName = columns.find((c) => hints.includes(c.name.toLowerCase()));
+  const byType = columns.find((c) => isTemporal(c.type));
+  return (byName ?? byType)?.name;
 }
 
 interface ViewSelection {
@@ -76,6 +106,7 @@ export function DatasetWizardDialog({
   initialViews,
   initialSpineSql,
   initialTimestampColumn,
+  initialSpineColumns,
 }: DatasetWizardDialogProps) {
   const [step, setStep] = useState(0);
 
@@ -84,6 +115,14 @@ export function DatasetWizardDialog({
   const [spineTable, setSpineTable] = useState("");
   const [spineSql, setSpineSql] = useState("");
   const [timestampColumn, setTimestampColumn] = useState("");
+  // Resolved spine columns (drive the timestamp dropdown); null = unknown,
+  // which falls back to a free-text input.
+  const [spineColumns, setSpineColumns] = useState<SchemaColumn[] | null>(null);
+  const [spineColumnsLoading, setSpineColumnsLoading] = useState(false);
+  // "New feature view" hand-off (Views step)
+  const [nfvTablePath, setNfvTablePath] = useState("");
+  const [nfvColumns, setNfvColumns] = useState<SchemaColumn[]>([]);
+  const [nfvOpen, setNfvOpen] = useState(false);
 
   // Step 2 — views
   const [views, setViews] = useState<FeatureViewSummary[]>([]);
@@ -111,12 +150,17 @@ export function DatasetWizardDialog({
         setSpineSql(initialSpineSql);
       }
       if (initialTimestampColumn) setTimestampColumn(initialTimestampColumn);
+      if (initialSpineColumns?.length) setSpineColumns(initialSpineColumns);
     } else {
       setStep(0);
       setSpineType("table");
       setSpineTable("");
       setSpineSql("");
       setTimestampColumn("");
+      setSpineColumns(null);
+      setNfvOpen(false);
+      setNfvTablePath("");
+      setNfvColumns([]);
       setSelections({});
       setPreview(null);
       setPreviewErrors([]);
@@ -125,7 +169,77 @@ export function DatasetWizardDialog({
       setOutputTable("");
       setBuildErrors([]);
     }
-  }, [open, initialSpineSql, initialTimestampColumn]);
+  }, [open, initialSpineSql, initialTimestampColumn, initialSpineColumns]);
+
+  // ── Spine column resolution (feeds the timestamp dropdown) ──────────────
+
+  // Table spine: read the table's schema once a full identifier is set.
+  useEffect(() => {
+    if (!open || spineType !== "table") return;
+    const parts = spineTable.split(".");
+    if (parts.length < 3 || parts.some((p) => !p.trim())) {
+      setSpineColumns(null);
+      return;
+    }
+    let stale = false;
+    setSpineColumnsLoading(true);
+    getFullTableInfo(parts[0], parts.slice(1, -1).join("."), parts[parts.length - 1])
+      .then((result) => {
+        if (stale) return;
+        setSpineColumns(
+          result.data
+            ? result.data.schema.map(({ name, type }) => ({ name, type }))
+            : null
+        );
+      })
+      .finally(() => {
+        if (!stale) setSpineColumnsLoading(false);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [open, spineType, spineTable]);
+
+  // SQL spine: detect the result columns by running the query for one row
+  // (debounced). Skipped when the Query tool already handed us the schema.
+  useEffect(() => {
+    if (!open || spineType !== "sql") return;
+    const sql = spineSql.trim();
+    if (!sql) {
+      setSpineColumns(null);
+      return;
+    }
+    if (sql === initialSpineSql?.trim() && initialSpineColumns?.length) {
+      setSpineColumns(initialSpineColumns);
+      return;
+    }
+    let stale = false;
+    const handle = setTimeout(() => {
+      setSpineColumnsLoading(true);
+      executeSqlPaginated(sql, 1, 0)
+        .then((result) => {
+          if (!stale) setSpineColumns(result.data?.schema ?? null);
+        })
+        .finally(() => {
+          if (!stale) setSpineColumnsLoading(false);
+        });
+    }, 900);
+    return () => {
+      stale = true;
+      clearTimeout(handle);
+    };
+  }, [open, spineType, spineSql, initialSpineSql, initialSpineColumns]);
+
+  // Preselect a timestamp-typed column whenever the resolved columns no
+  // longer contain the current choice (or none is chosen yet).
+  useEffect(() => {
+    if (!spineColumns?.length) return;
+    if (timestampColumn && spineColumns.some((c) => c.name === timestampColumn)) {
+      return;
+    }
+    const guess = guessTimestamp(spineColumns);
+    if (guess) setTimestampColumn(guess);
+  }, [spineColumns, timestampColumn]);
 
   useEffect(() => {
     if (!open) return;
@@ -227,6 +341,35 @@ export function DatasetWizardDialog({
     setPreview(null);
   }
 
+  /** Views step "New feature view": pick a source table, read its schema,
+   * then open the register dialog (which can also create a new entity). */
+  async function handleNewViewFromTable(tablePath: string) {
+    const result = await getFullTableInfo(
+      tablePath.split(".")[0],
+      tablePath.split(".").slice(1, -1).join("."),
+      tablePath.split(".").pop() ?? ""
+    );
+    if (result.error || !result.data) {
+      toast.error(`Couldn't read the schema of ${tablePath}`);
+      return;
+    }
+    setNfvTablePath(tablePath);
+    setNfvColumns(result.data.schema.map(({ name, type }) => ({ name, type })));
+    setNfvOpen(true);
+  }
+
+  /** After an inline registration: refresh the list and select the view. */
+  function handleViewRegistered(viewName: string) {
+    listFeatureViews().then((result) => {
+      if (result.data) setViews(result.data.views);
+      setSelections((previous) => ({
+        ...previous,
+        [viewName]: { selected: true, columns: new Set<string>() },
+      }));
+      setPreview(null);
+    });
+  }
+
   async function handleBuild() {
     setBuilding(true);
     setBuildErrors([]);
@@ -287,6 +430,8 @@ export function DatasetWizardDialog({
                 setTimestampColumn(value);
                 setPreview(null);
               }}
+              columns={spineColumns}
+              columnsLoading={spineColumnsLoading}
             />
           )}
 
@@ -297,6 +442,7 @@ export function DatasetWizardDialog({
               selections={selections}
               onToggleView={toggleView}
               onToggleColumn={toggleColumn}
+              onNewViewFromTable={handleNewViewFromTable}
             />
           )}
 
@@ -346,6 +492,18 @@ export function DatasetWizardDialog({
           )}
         </DialogFooter>
       </DialogContent>
+
+      {/* Inline feature-view registration (Views step). The register dialog
+          itself supports creating a new entity inline. */}
+      {nfvTablePath && (
+        <RegisterFeatureViewDialog
+          open={nfvOpen}
+          onOpenChange={setNfvOpen}
+          tablePath={nfvTablePath}
+          columns={nfvColumns}
+          onSuccess={handleViewRegistered}
+        />
+      )}
     </Dialog>
   );
 }
@@ -395,6 +553,8 @@ function SpineStep(props: {
   onSpineSqlChange: (value: string) => void;
   timestampColumn: string;
   onTimestampColumnChange: (value: string) => void;
+  columns: SchemaColumn[] | null;
+  columnsLoading: boolean;
 }) {
   return (
     <div className="space-y-4">
@@ -446,15 +606,55 @@ function SpineStep(props: {
 
       <div className="space-y-2">
         <Label>Timestamp column</Label>
-        <Input
-          value={props.timestampColumn}
-          onChange={(event) => props.onTimestampColumnChange(event.target.value)}
-          placeholder="e.g. label_ts"
-          className="font-mono w-64"
-        />
+        {props.columns?.length ? (
+          <Select
+            value={props.timestampColumn || undefined}
+            onValueChange={props.onTimestampColumnChange}
+          >
+            <SelectTrigger className="w-72 font-mono">
+              <SelectValue placeholder="Select timestamp column" />
+            </SelectTrigger>
+            <SelectContent>
+              {props.columns.some((c) => isTemporal(c.type)) && (
+                <SelectGroup>
+                  <SelectLabel>Time columns</SelectLabel>
+                  {props.columns
+                    .filter((c) => isTemporal(c.type))
+                    .map((c) => (
+                      <SelectItem key={c.name} value={c.name}>
+                        <span className="font-mono text-sm">{c.name}</span>
+                        <span className="ml-2 text-xs text-muted-foreground">{c.type}</span>
+                      </SelectItem>
+                    ))}
+                </SelectGroup>
+              )}
+              {props.columns.some((c) => !isTemporal(c.type)) && (
+                <SelectGroup>
+                  <SelectLabel>Other columns</SelectLabel>
+                  {props.columns
+                    .filter((c) => !isTemporal(c.type))
+                    .map((c) => (
+                      <SelectItem key={c.name} value={c.name}>
+                        <span className="font-mono text-sm">{c.name}</span>
+                        <span className="ml-2 text-xs text-muted-foreground">{c.type}</span>
+                      </SelectItem>
+                    ))}
+                </SelectGroup>
+              )}
+            </SelectContent>
+          </Select>
+        ) : (
+          <Input
+            value={props.timestampColumn}
+            onChange={(event) => props.onTimestampColumnChange(event.target.value)}
+            placeholder={props.columnsLoading ? "Reading columns…" : "e.g. label_ts"}
+            className="font-mono w-64"
+          />
+        )}
         <p className="text-xs text-muted-foreground">
-          Must be a timestamp or date column of the spine. NULL timestamps are
-          rejected at preview.
+          {props.columnsLoading
+            ? "Reading the spine's columns…"
+            : "Must be a timestamp or date column of the spine. NULL timestamps are rejected at preview."}
         </p>
       </div>
     </div>
@@ -467,6 +667,8 @@ function ViewsStep(props: {
   selections: Record<string, ViewSelection>;
   onToggleView: (view: FeatureViewSummary, selected: boolean) => void;
   onToggleColumn: (viewName: string, column: string, checked: boolean) => void;
+  /** Register a new feature view on the picked source table. */
+  onNewViewFromTable: (tablePath: string) => void;
 }) {
   if (props.loading) {
     return (
@@ -478,21 +680,38 @@ function ViewsStep(props: {
   }
   if (props.views.length === 0) {
     return (
-      <Alert>
-        <AlertCircle className="h-4 w-4" />
-        <AlertDescription>
-          No feature views registered yet. Register one from a table&apos;s
-          Features tab in the catalog first.
-        </AlertDescription>
-      </Alert>
+      <div className="space-y-3">
+        <Alert>
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>
+            No feature views registered yet — pick the table holding your
+            features to register one (you can create its entity along the way).
+          </AlertDescription>
+        </Alert>
+        <CatalogPickerPopover
+          onSelect={props.onNewViewFromTable}
+          includeViews={false}
+          placeholder="New feature view from table…"
+        />
+      </div>
     );
   }
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        Pick the feature views to join. Leave all columns unchecked to include
-        every column of a view, or check a subset.
-      </p>
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          Pick the feature views to join. Leave all columns unchecked to include
+          every column of a view, or check a subset. Missing one? Register a new
+          view from its source table — a new entity can be created along the way.
+        </p>
+        <div className="shrink-0">
+          <CatalogPickerPopover
+            onSelect={props.onNewViewFromTable}
+            includeViews={false}
+            placeholder="New feature view…"
+          />
+        </div>
+      </div>
       <ScrollArea className="max-h-[340px]">
         <div className="space-y-2 pr-2">
           {props.views.map((view) => {
