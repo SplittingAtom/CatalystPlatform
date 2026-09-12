@@ -12,6 +12,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { useCatalogData } from "@/hooks/use-catalog-data";
 import { ResultsPanel } from "./results-panel";
 import { CreateTableDialog } from "./create-table-dialog";
+import { DatasetWizardDialog } from "@/components/features";
 import { CreateViewDialog } from "./create-view-dialog";
 import { SelectFieldsDialog } from "./select-fields-dialog";
 import { ExplainDialog } from "./explain-dialog";
@@ -165,6 +166,18 @@ function isCursorInSelectClause(doc: string, cursorPos: number): { inSelect: boo
 }
 
 // SQL keywords for autocomplete
+/** Best-guess spine timestamp column from a result schema: prefer
+ * conventional names, fall back to the first timestamp/date-typed column. */
+function guessTimestampColumn(
+  schema?: Array<{ name: string; type: string }>
+): string | undefined {
+  if (!schema?.length) return undefined;
+  const names = ["as_of", "event_time", "event_ts", "ts", "timestamp", "date"];
+  const byName = schema.find((c) => names.includes(c.name.toLowerCase()));
+  const byType = schema.find((c) => /timestamp|date/i.test(c.type));
+  return (byName ?? byType)?.name;
+}
+
 const SQL_KEYWORDS = [
   "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL",
   "ON", "AND", "OR", "NOT", "IN", "LIKE", "BETWEEN", "IS", "NULL", "AS",
@@ -207,6 +220,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
   const [elapsedTime, setElapsedTime] = useState<number>(0);
   const [ctasDialogOpen, setCtasDialogOpen] = useState(false);
   const [createViewDialogOpen, setCreateViewDialogOpen] = useState(false);
+  const [datasetWizardOpen, setDatasetWizardOpen] = useState(false);
   const [explainDialogOpen, setExplainDialogOpen] = useState(false);
   const [queryBackend, setQueryBackendState] = useState<"rest" | "rust">(initialQueryBackend ?? "rest");
   const [viewMode, setViewModeState] = useState<ResultViewMode>(initialViewMode ?? "table");
@@ -1158,6 +1172,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
         emptyMessage="Enter a SQL query and click Execute to see results"
         onCreateTable={result ? () => setCtasDialogOpen(true) : undefined}
         onCreateView={result ? () => setCreateViewDialogOpen(true) : undefined}
+        onCreateDataset={result ? () => setDatasetWizardOpen(true) : undefined}
         viewMode={viewMode}
         chartConfig={chartConfig}
         onViewModeChange={setViewMode}
@@ -1178,6 +1193,24 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
             sql: (currentSql || sqlValue).substring(0, 100),
             target_table: tableName,
             rows: rowCount,
+          });
+        }}
+      />
+
+      {/* Training-dataset wizard: this query becomes the SQL spine; feature
+          views are ASOF-joined onto it by the Feature Store build. */}
+      <DatasetWizardDialog
+        open={datasetWizardOpen}
+        onOpenChange={setDatasetWizardOpen}
+        initialSpineSql={currentSql || sqlValue}
+        initialTimestampColumn={guessTimestampColumn(result?.schema)}
+        initialSpineColumns={result?.schema}
+        onSuccess={() => {
+          toast.success(
+            "Training dataset build started — track it under Features → Training Datasets"
+          );
+          logWorkload("query", "training_dataset_created", {
+            sql: (currentSql || sqlValue).substring(0, 100),
           });
         }}
       />

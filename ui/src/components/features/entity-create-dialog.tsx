@@ -44,7 +44,8 @@ interface SourceColumn {
 interface EntityCreateDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSuccess?: () => void;
+  /** Called with the created entity's name (callers may ignore it). */
+  onSuccess?: (entityName: string) => void;
 }
 
 export function EntityCreateDialog({ open, onOpenChange, onSuccess }: EntityCreateDialogProps) {
@@ -192,7 +193,7 @@ export function EntityCreateDialog({ open, onOpenChange, onSuccess }: EntityCrea
         setError(parseFeatureApiError(response.error).join("\n"));
       } else {
         toast.success(`Entity "${name}" created`);
-        onSuccess?.();
+        onSuccess?.(name);
         onOpenChange(false);
       }
     } catch (err) {
