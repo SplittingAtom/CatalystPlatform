@@ -482,6 +482,7 @@ All data endpoints return JSON with columnar data:
 | [docs/iceberg.md](docs/iceberg.md) | Apache Iceberg features: partitioning, time travel, schema evolution |
 | [docs/iceberg-table-discovery.md](docs/iceberg-table-discovery.md) | Scan S3 buckets for existing Iceberg tables and adopt them into the catalog |
 | [docs/api-reference.md](docs/api-reference.md) | REST API endpoints |
+| [docs/hadron.md](docs/hadron.md) | Hadron work management: API connection, agent workflow, ticket lifecycle |
 | [docs/architecture.md](docs/architecture.md) | System architecture overview |
 | [docs/databases.md](docs/databases.md) | PostgreSQL database architecture and monitoring |
 | [docs/datalake-storage.md](docs/datalake-storage.md) | Multi-bucket S3 storage and file browser |
