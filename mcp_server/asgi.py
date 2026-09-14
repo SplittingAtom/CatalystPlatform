@@ -33,11 +33,17 @@ def get_mcp_app() -> Any:
     """Lazily build the streamable-HTTP ASGI app (single instance)."""
     global _mcp_app
     if _mcp_app is None:
+        from mcp_server.server import _transport_security
+
         mcp = get_mcp()
-        # The app is mounted at /mcp by the API, so the internal route
-        # lives at the mount root.
-        mcp.settings.streamable_http_path = "/"
-        _mcp_app = mcp.streamable_http_app()
+        # mcp 2.x: transport settings live on streamable_http_app(), not
+        # the server. The app is mounted at /mcp by the API, so the
+        # internal route lives at the mount root.
+        _mcp_app = mcp.streamable_http_app(
+            streamable_http_path="/",
+            stateless_http=True,
+            transport_security=_transport_security(),
+        )
     return _mcp_app
 
 
