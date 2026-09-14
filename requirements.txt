@@ -2,7 +2,7 @@
 # pyiceberg: newest stable line (no 1.x exists on PyPI — the ">=1.8" in
 # docs/iceberg-v3-upgrade-spec.md refers to Apache Iceberg Java versions).
 # Resolved set is locked in constraints.txt, which the Docker build uses.
-pyiceberg[s3fs,sql-sqlite,sql-postgres,pyarrow]>=0.11.1,<0.12.0
+pyiceberg[s3fs,sql-sqlite,sql-postgres,pyarrow]>=0.12.0,<0.13.0
 pyarrow>=14.0.0
 duckdb>=0.9.0
 polars>=1.0.0
