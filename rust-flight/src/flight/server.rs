@@ -317,27 +317,23 @@ impl FlightService for FlightServiceImpl {
                 batches, &masking_directives,
             );
 
-            // Stream schema first
+            // Encode schema + dictionaries + batches to wire FlightData.
+            // (arrow-flight 54+ removed flight_data_from_arrow_batch; the
+            // batches_to_flight_data helper emits the schema message first,
+            // then dictionaries, then data — same wire order as before.)
             if let Some(first_batch) = batches.first() {
                 let schema = first_batch.schema();
-                let options = arrow_ipc::writer::IpcWriteOptions::default();
-                let schema_flight_data = arrow_flight::SchemaAsIpc::new(&schema, &options);
-
-                let flight_data: FlightData = schema_flight_data.into();
-                yield flight_data;
-            }
-
-            // Stream data batches
-            for batch in batches {
-                let options = arrow_ipc::writer::IpcWriteOptions::default();
-                let (dicts, data) = arrow_flight::utils::flight_data_from_arrow_batch(&batch, &options);
-
-                // Yield dictionaries first
-                for dict in dicts {
-                    yield dict;
+                let flight_frames = arrow_flight::utils::batches_to_flight_data(
+                    schema.as_ref(),
+                    batches,
+                )
+                .map_err(|e| {
+                    error!("Failed to encode Flight data: {}", e);
+                    Status::internal(format!("Failed to encode Flight data: {}", e))
+                })?;
+                for frame in flight_frames {
+                    yield frame;
                 }
-
-                yield data;
             }
         };
 

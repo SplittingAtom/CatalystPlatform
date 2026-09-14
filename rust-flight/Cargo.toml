@@ -8,22 +8,24 @@ license = "Apache-2.0"
 
 [dependencies]
 # Arrow and Flight
-arrow = { version = "53", features = ["prettyprint"] }
-arrow-flight = { version = "53", features = ["flight-sql-experimental"] }
-arrow-schema = "53"
-arrow-array = "53"
-arrow-ipc = "53"
+arrow = { version = "58", features = ["prettyprint"] }
+arrow-flight = { version = "58", features = ["flight-sql-experimental"] }
+arrow-schema = "58"
+arrow-array = "58"
+arrow-ipc = "58"
 
-# DataFusion query engine
-datafusion = "43"
-datafusion-common = "43"
+# DataFusion query engine (53 is the ceiling set by iceberg-datafusion 0.10)
+datafusion = "53"
+datafusion-common = "53"
 
-# Iceberg support
-iceberg = { version = "0.4", features = ["storage-s3"] }
-iceberg-datafusion = "0.4"
+# Iceberg support (0.10 moved storage backends out of the core crate;
+# S3 FileIO comes from iceberg-storage-opendal)
+iceberg = "0.10"
+iceberg-storage-opendal = { version = "0.10", features = ["opendal-s3"] }
+iceberg-datafusion = "0.10"
 
 # Object store for S3 access
-object_store = { version = "0.11", features = ["aws"] }
+object_store = { version = "0.13", features = ["aws"] }
 url = "2"
 
 # Async runtime
@@ -33,12 +35,12 @@ futures = "0.3"
 async-stream = "0.3"
 
 # gRPC/Tonic
-tonic = { version = "0.12", features = ["tls"] }
-prost = "0.13"
+tonic = { version = "0.14", features = ["tls-aws-lc"] }
+prost = "0.14"
 
 # HTTP server (for browser access)
-axum = "0.7"
-tower-http = { version = "0.5", features = ["cors"] }
+axum = "0.8"
+tower-http = { version = "0.7", features = ["cors"] }
 
 # HTTP client for REST catalog
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
@@ -51,7 +53,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Configuration
-config = "0.14"
+config = "0.15"
 dotenvy = "0.15"
 
 # Logging
@@ -60,13 +62,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Error handling
 anyhow = "1"
-thiserror = "1"
+thiserror = "2"
 
 # Hashing (for column masking)
 sha2 = "0.10"
 
-# SQL parsing (for table reference extraction)
-sqlparser = "0.53"
+# SQL parsing (for table reference extraction; matches DataFusion 53's version
+# so the build carries a single sqlparser copy)
+sqlparser = "0.61"
 
 # Regex (for row-filter SQL rewriting)
 regex = "1"

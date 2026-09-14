@@ -41,7 +41,7 @@ fn visit_statement(statement: &Statement, tables: &mut Vec<String>) {
         Statement::Explain { statement, .. } => visit_statement(statement, tables),
         Statement::Insert(insert) => {
             // Table being inserted into
-            let name = insert.table_name.to_string();
+            let name = insert.table.to_string();
             if !name.is_empty() {
                 tables.push(name);
             }
@@ -147,15 +147,13 @@ fn visit_expr(expr: &Expr, tables: &mut Vec<String>) {
                 visit_expr(item, tables);
             }
         }
-        Expr::Case { operand, conditions, results, else_result, .. } => {
+        Expr::Case { operand, conditions, else_result, .. } => {
             if let Some(op) = operand {
                 visit_expr(op, tables);
             }
-            for cond in conditions {
-                visit_expr(cond, tables);
-            }
-            for result in results {
-                visit_expr(result, tables);
+            for when in conditions {
+                visit_expr(&when.condition, tables);
+                visit_expr(&when.result, tables);
             }
             if let Some(el) = else_result {
                 visit_expr(el, tables);

@@ -14,10 +14,11 @@ use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::datasource::listing::ListingOptions;
 use datafusion::datasource::memory::MemTable;
 use iceberg::arrow::schema_to_arrow_schema;
-use iceberg::io::FileIO;
+use iceberg::io::{FileIO, FileIOBuilder};
 use iceberg::table::Table as IcebergTable;
 use iceberg::{NamespaceIdent, TableIdent};
-use iceberg_datafusion::IcebergTableProvider;
+use iceberg_datafusion::IcebergStaticTableProvider;
+use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
 use object_store::aws::AmazonS3Builder;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -89,6 +90,23 @@ fn build_spill_session_context() -> SessionContext {
         .expect("failed to build DataFusion RuntimeEnv with spill pool");
 
     SessionContext::new_with_config_rt(session_config, runtime)
+}
+
+/// Build a FileIO for the catalog-provided S3 properties.
+///
+/// iceberg 0.10 moved storage backends out of the core crate; the opendal
+/// resolving factory picks the backend from the path scheme. opendal defaults
+/// to virtual-host-style S3 addressing, but MinIO requires path-style and the
+/// REST catalog config doesn't carry the key — default it on unless the
+/// catalog explicitly set one.
+fn build_file_io(props: &HashMap<String, String>) -> FileIO {
+    let mut props = props.clone();
+    props
+        .entry("s3.path-style-access".to_string())
+        .or_insert_with(|| "true".to_string());
+    FileIOBuilder::new(Arc::new(OpenDalResolvingStorageFactory::new()))
+        .with_props(props)
+        .build()
 }
 
 /// Detect a metadata-only `SELECT count(*) [AS <alias>] FROM <table>` (C0-F2).
@@ -326,11 +344,7 @@ impl QueryExecutor {
             .context("Failed to load table from catalog")?;
 
         let metadata_location = &table_response.metadata_location;
-        let file_io = FileIO::from_path(metadata_location)
-            .context("Failed to create FileIO builder from metadata location")?
-            .with_props(table_response.config.clone())
-            .build()
-            .context("Failed to build FileIO with S3 credentials")?;
+        let file_io = build_file_io(&table_response.config);
         let metadata_input = file_io
             .new_input(metadata_location)
             .context("Failed to create input for metadata file")?;
@@ -449,12 +463,8 @@ impl QueryExecutor {
 
         // Build FileIO with S3 credentials from the REST catalog response.
         // The catalog config uses standard Iceberg S3 property keys that
-        // iceberg-rust's FileIO understands natively.
-        let file_io = FileIO::from_path(metadata_location)
-            .context("Failed to create FileIO builder from metadata location")?
-            .with_props(catalog_config.clone())
-            .build()
-            .context("Failed to build FileIO with S3 credentials")?;
+        // the opendal storage backend understands natively.
+        let file_io = build_file_io(catalog_config);
 
         // Read metadata JSON from the metadata location
         let metadata_input = file_io
@@ -510,10 +520,12 @@ impl QueryExecutor {
             .build()
             .context("Failed to build Iceberg Table")?;
 
-        // Create the DataFusion table provider from the Iceberg table
-        let provider = IcebergTableProvider::try_new_from_table(table)
+        // Create the DataFusion table provider from the Iceberg table.
+        // (iceberg-datafusion 0.10 moved the catalog-less constructor to
+        // IcebergStaticTableProvider; read path is identical.)
+        let provider = IcebergStaticTableProvider::try_new_from_table(table)
             .await
-            .context("Failed to create IcebergTableProvider")?;
+            .context("Failed to create IcebergStaticTableProvider")?;
 
         // Register with DataFusion using safe name (dots -> underscores)
         let safe_table_id = table_id.replace('.', "_");
