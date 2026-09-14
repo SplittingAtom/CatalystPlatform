@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Catalyst shared component library — identity-carrying primitives (AppShell, TopNav, PageHeader, EmptyState, StatusDot, Tile, DataTable) styled by @catalyst/tokens semantic utilities",
+  "description": "Catalyst shared component library \u2014 identity-carrying primitives (AppShell, TopNav, PageHeader, EmptyState, StatusDot, Tile, DataTable) styled by @catalyst/tokens semantic utilities",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -31,8 +31,8 @@
   "devDependencies": {
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
     "typescript": "^5",
     "vitest": "^4.0.18"
   }

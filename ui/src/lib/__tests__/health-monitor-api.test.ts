@@ -187,7 +187,7 @@ describe("health-monitor-api client", () => {
 
   it("listMonitors calls GET /health-monitor", async () => {
     const mockResp: MonitorListResponse = { monitors: [], summary: {} };
-    mockFetchApi.mockResolvedValue(mockResp);
+    mockFetchApi.mockResolvedValue(mockResp as never);
 
     const result = await listMonitors();
     expect(mockFetchApi).toHaveBeenCalledWith("/health-monitor");
@@ -196,7 +196,7 @@ describe("health-monitor-api client", () => {
 
   it("getMonitor calls GET /health-monitor/:id", async () => {
     const mockResp = { monitor: {}, sparkline: [], uptime_percentage: null };
-    mockFetchApi.mockResolvedValue(mockResp);
+    mockFetchApi.mockResolvedValue(mockResp as never);
 
     await getMonitor(42);
     expect(mockFetchApi).toHaveBeenCalledWith("/health-monitor/42");
@@ -222,7 +222,7 @@ describe("health-monitor-api client", () => {
   });
 
   it("getHealLog calls GET with default limit", async () => {
-    mockFetchApi.mockResolvedValue({ entries: [], total_count: 0 });
+    mockFetchApi.mockResolvedValue({ entries: [], total_count: 0 } as never);
 
     await getHealLog(1);
     expect(mockFetchApi).toHaveBeenCalledWith(
@@ -231,7 +231,7 @@ describe("health-monitor-api client", () => {
   });
 
   it("getHealLog calls GET with custom limit", async () => {
-    mockFetchApi.mockResolvedValue({ entries: [], total_count: 0 });
+    mockFetchApi.mockResolvedValue({ entries: [], total_count: 0 } as never);
 
     await getHealLog(1, 50);
     expect(mockFetchApi).toHaveBeenCalledWith(
@@ -245,7 +245,7 @@ describe("health-monitor-api client", () => {
       database: "connected",
       scheduler: { running: true },
     };
-    mockFetchApi.mockResolvedValue(mockResp);
+    mockFetchApi.mockResolvedValue(mockResp as never);
 
     const result = await getModuleHealth();
     expect(mockFetchApi).toHaveBeenCalledWith(
