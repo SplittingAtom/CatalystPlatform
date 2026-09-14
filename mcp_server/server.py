@@ -15,7 +15,7 @@ import os
 from typing import Any, Optional
 
 import httpx
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 # The API this server proxies to. In-process mounting targets localhost;
@@ -104,9 +104,14 @@ async def _proxy(
     return body if isinstance(body, dict) else {"result": body}
 
 
-def build_mcp() -> FastMCP:
-    """Build the FastMCP instance with all Catalyst tools registered."""
-    mcp = FastMCP(
+def build_mcp() -> MCPServer:
+    """Build the MCPServer instance with all Catalyst tools registered.
+
+    mcp 2.x moved the transport-specific settings (stateless_http,
+    transport_security, path) off the server constructor and onto
+    streamable_http_app() — see mcp_server/asgi.py.
+    """
+    mcp = MCPServer(
         "catalyst",
         instructions=(
             "Catalyst AI Datalake. Authenticate every call by sending your "
@@ -114,8 +119,6 @@ def build_mcp() -> FastMCP:
             "connection; your key's permissions bound what each tool can "
             "touch. Table identifiers are catalog.namespace.table."
         ),
-        stateless_http=True,
-        transport_security=_transport_security(),
     )
 
     # -- eventing ----------------------------------------------------------
