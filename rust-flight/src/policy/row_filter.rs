@@ -1,6 +1,7 @@
 //! Row-level filtering: inject WHERE clauses into SQL before execution.
 
 use regex::Regex;
+use tracing::error;
 
 use super::models::RowFilterDirective;
 
@@ -24,16 +25,30 @@ pub fn apply_row_filters(sql: &str, directives: &[RowFilterDirective]) -> String
             directive.table, directive.expression, alias
         );
 
-        // Build a regex that matches the table identifier after FROM/JOIN keywords.
+        // Build a regex that matches the table identifier after FROM/JOIN
+        // keywords. The regex crate has no look-ahead, so the trailing
+        // delimiter is captured and re-emitted (the original `(?=...)` form
+        // failed to compile, silently skipping the filter — fail-open).
         let escaped_table = regex::escape(&directive.table);
         let pattern = format!(
-            r"(?i)(\bFROM\s+|\bJOIN\s+)({})(?=\s|$|,|\))",
+            r"(?i)(\bFROM\s+|\bJOIN\s+)({})($|[\s,)])",
             escaped_table
         );
 
-        if let Ok(re) = Regex::new(&pattern) {
-            let replacement = format!("${{1}}{}", subquery);
-            result = re.replace_all(&result, replacement.as_str()).to_string();
+        match Regex::new(&pattern) {
+            Ok(re) => {
+                let replacement = format!("${{1}}{}${{3}}", subquery);
+                result = re.replace_all(&result, replacement.as_str()).to_string();
+            }
+            Err(e) => {
+                // Must never happen (pattern is built from an escaped
+                // identifier); surface loudly rather than dropping a
+                // security filter on the floor.
+                error!(
+                    "row-filter regex failed to compile for table {}: {} — filter NOT applied",
+                    directive.table, e
+                );
+            }
         }
     }
 
