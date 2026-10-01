@@ -127,6 +127,21 @@ export function sessionLabel(s: Pick<AgentSession, "id" | "title" | "created_at"
   return `Session · ${when}`;
 }
 
+const SCOPE_RANK: Record<AgentDefinition["scope"], number> = { personal: 0, workspace: 1, gallery: 2 };
+
+/** The rail shows the effective set: latest live version per (scope, slug), finest scope first, then by name. */
+export function effectiveDefinitions(rows: readonly AgentDefinition[]): AgentDefinition[] {
+  const latest = new Map<string, AgentDefinition>();
+  for (const d of rows) {
+    if (d.deprecated_at) continue;
+    const key = `${d.scope}/${d.slug}`;
+    const current = latest.get(key);
+    if (!current || d.version > current.version) latest.set(key, d);
+  }
+  return [...latest.values()].sort((x, y) =>
+    definitionName(x).localeCompare(definitionName(y)) || SCOPE_RANK[x.scope] - SCOPE_RANK[y.scope]);
+}
+
 export function definitionName(d: AgentDefinition): string {
   return (typeof d.frontmatter?.name === "string" && d.frontmatter.name) || d.slug;
 }

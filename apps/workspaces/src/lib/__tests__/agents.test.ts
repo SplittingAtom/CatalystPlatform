@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { agentPresence, isSessionId, matchSessions, sessionLabel, turnPath } from "@/lib/agents";
+import { agentPresence, effectiveDefinitions, isSessionId, matchSessions, sessionLabel, turnPath } from "@/lib/agents";
 
 describe("agentPresence", () => {
   test("maps runtime status onto the rail indicator", () => {
@@ -41,5 +41,20 @@ describe("matchSessions", () => {
   });
   test("no hits → empty list (never the full list)", () => {
     expect(matchSessions(sessions, [])).toEqual([]);
+  });
+});
+
+describe("effectiveDefinitions", () => {
+  test("keeps the latest version per (scope, slug), drops deprecated rows, sorts by name", () => {
+    const d = (scope: "personal" | "workspace" | "gallery", slug: string, version: number, extra: Record<string, unknown> = {}) =>
+      ({ id: `${scope}-${slug}-${version}`, scope, slug, version, frontmatter: { name: slug.replace("-", " ") }, ...extra });
+    const rows = [
+      d("workspace", "narwhal-helper", 1), d("workspace", "narwhal-helper", 4), d("workspace", "narwhal-helper", 3),
+      d("gallery", "lake-analyst", 1), d("personal", "lake-analyst", 2),
+      d("gallery", "old-one", 1, { deprecated_at: "2026-01-01T00:00:00Z" }),
+    ];
+    expect(effectiveDefinitions(rows).map((x) => `${x.scope}/${x.slug}@${x.version}`)).toEqual([
+      "personal/lake-analyst@2", "gallery/lake-analyst@1", "workspace/narwhal-helper@4",
+    ]);
   });
 });

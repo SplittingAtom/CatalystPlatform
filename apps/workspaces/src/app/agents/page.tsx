@@ -7,7 +7,7 @@ import { AgentsRail } from "@/components/agents/agents-rail";
 import { ArtifactPanel } from "@/components/agents/artifact-panel";
 import { SessionView } from "@/components/agents/session-view";
 import {
-  createSession, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, matchSessions, searchSessions, turnPath,
+  createSession, effectiveDefinitions, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, matchSessions, searchSessions, turnPath,
   type AgentDefinition, type AgentRuntime, type AgentSession, type SearchHit,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -82,7 +82,7 @@ function AgentsSection() {
         if (cancelled) return;
         setAgent(rt);
         setAgentStatus(rt?.status);
-        setDefinitions(defs.definitions);
+        setDefinitions(effectiveDefinitions(defs.definitions));
       })
       .catch((e) => { if (!cancelled) fail(e); })
       .finally(() => { if (!cancelled) setLoading(false); });
