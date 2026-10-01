@@ -26,6 +26,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .history import HistoryError, find_session_file, write_session_file
 from .pi_config import PiConfigReport, write_pi_config
 from .pi_rpc import PiProcessError, PiRpcError
 from .pi_version import PiVersion, probe_pi_version
@@ -62,6 +63,9 @@ class SessionCreate(BaseModel):
     id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
     agent: dict[str, Any] = Field(default_factory=dict)
     headless: bool = False
+    # Control-plane record in Pi AgentMessage shape; written as the session
+    # file when the PV has none (D4 rebuild). Ignored when a file exists.
+    history: Optional[list[dict[str, Any]]] = Field(default=None, max_length=20_000)
 
 
 class TurnIn(BaseModel):
@@ -76,12 +80,14 @@ class InvokeIn(BaseModel):
     input: str = Field(..., min_length=1, max_length=200_000)
 
 
-def _session_view(sessions: SessionManager, session_id: str) -> dict[str, Any]:
+def _session_view(sessions: SessionManager, session_id: str, *, session_file: Optional[str] = None) -> dict[str, Any]:
     s = sessions.get(session_id)
+    present = find_session_file(sessions.settings.session_dir, session_id) is not None
     return {
         "id": s.id, "created_at": s.created_at, "headless": s.headless, "parent_id": s.parent_id,
         "agent": s.agent, "turns": s.turns, "busy": s.busy,
         "process": "live" if (s.process is not None and s.process.alive) else "cold",
+        "session_file": session_file or ("present" if present else "absent"),
     }
 
 
@@ -154,7 +160,19 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(e))
         if existed:
             response.status_code = 200
-        return _session_view(sessions, s.id)
+        state: Optional[str] = None
+        if body.history and find_session_file(sessions.settings.session_dir, s.id) is None:
+            if s.process is not None and s.process.alive:
+                raise HTTPException(status_code=409, detail="session process is live; cannot rebuild its file")
+            try:
+                path = write_session_file(sessions.settings.session_dir, s.id, sessions.settings.workspace_dir, body.history)
+            except HistoryError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            except OSError as e:
+                raise HTTPException(status_code=503, detail=f"cannot write session file: {e}")
+            logger.info("rebuilt Pi session file for %s from control-plane history (%d messages) at %s", s.id, len(body.history), path.name)
+            state = "rebuilt"
+        return _session_view(sessions, s.id, session_file=state)
 
     @app.get("/sessions/{session_id}")
     async def get_session(session_id: str, request: Request) -> dict[str, Any]:

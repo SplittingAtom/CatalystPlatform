@@ -137,3 +137,18 @@ def test_create_session_with_client_id_is_idempotent(client):
     # a turn on the client id drives pi with --session-id <id> (resumable from the PV)
     events = _sse_events(client.post("/sessions/sess-abc.1/turns", json={"message": "hello"}).text)
     assert "".join(d["delta"] for k, d in events if k == "text.delta") == "echo from sess-abc.1: hello"
+
+
+def test_create_session_rebuilds_file_from_history_once(client, base_env):
+    from foundry_agent_adapter.history import find_session_file
+    sd = Path(base_env["PI_CODING_AGENT_SESSION_DIR"])
+    hist = [{"role": "user", "content": "remember pelican"}, {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}]
+    r1 = client.post("/sessions", json={"id": "rebuild-1", "history": hist})
+    assert r1.status_code == 201 and r1.json()["session_file"] == "rebuilt"
+    assert find_session_file(sd, "rebuild-1") is not None
+    # second call: file present → not rewritten
+    r2 = client.post("/sessions", json={"id": "rebuild-1", "history": [{"role": "user", "content": "other"}]})
+    assert r2.status_code == 200 and r2.json()["session_file"] == "present"
+    assert "pelican" in find_session_file(sd, "rebuild-1").read_text()
+    assert client.post("/sessions", json={"id": "rebuild-2", "history": [{"role": "nope", "content": "x"}]}).status_code == 422
+    assert client.post("/sessions", json={"id": "rebuild-3"}).json()["session_file"] == "absent"
