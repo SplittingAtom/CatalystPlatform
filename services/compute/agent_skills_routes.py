@@ -97,7 +97,8 @@ def seed_catalog_skills(repo, store: Optional[BlobStore], root: Path = CATALOG_S
             scope = Scope(workspace_ref="catalog", principal=Principal(user_id=UUID(int=0)))
             try:
                 existing = repo.create_skill(scope, skill_scope=SkillScope.CATALOG, slug=slug,
-                                             frontmatter={"name": meta.name, "description": meta.description, "files": sorted(clean)},
+                                             frontmatter={"name": meta.name, "description": meta.description, "files": sorted(clean),
+                                                          "default_enabled": meta.default_enabled},
                                              bundle_ref=None, version=1, source="seed")
             except VersionConflict:  # another replica won the race; it will upload
                 counts["skipped"] += 1

@@ -147,12 +147,19 @@ def test_catalog_seed_is_idempotent_and_uses_the_shipped_bundle(harness, tmp_pat
     (root / "lake-recipes" / "SKILL.md").write_text(MD)
     (root / "lake-recipes" / "scripts" / "lake_hello.sh").write_text("#!/bin/sh\necho LAKE-SKILL-OK\n")
     (root / "broken").mkdir(); (root / "broken" / "SKILL.md").write_text("no frontmatter")
+    # a default-on catalog skill in Anthropic's layout (nested dirs, root LICENSE)
+    (root / "creator" / "references").mkdir(parents=True)
+    (root / "creator" / "SKILL.md").write_text("---\nname: creator\ndescription: d\nmetadata:\n  catalyst:\n    default_enabled: true\n---\nbody\n")
+    (root / "creator" / "references" / "schemas.md").write_text("#"); (root / "creator" / "LICENSE.txt").write_text("Apache")
     counts = routes.seed_catalog_skills(harness.record, harness.store, root)
-    assert counts == {"seeded": 1, "skipped": 0, "invalid": 1}
+    assert counts == {"seeded": 2, "skipped": 0, "invalid": 1}
+    creator = next(r for r in harness.record.rows.values() if r.slug == "creator")
+    assert creator.frontmatter["default_enabled"] is True and "references/schemas.md" in creator.frontmatter["files"]
     row = next(r for r in harness.record.rows.values() if r.slug == "lake-recipes")
+    assert row.frontmatter["default_enabled"] is False
     assert row.scope == SkillScope.CATALOG and row.source == "seed" and row.bundle_ref.endswith("/v1.tar.gz")
     assert sk.unpack_bundle(harness.store.objects[f"{row.id}/v1.tar.gz"])["scripts/lake_hello.sh"].startswith("#!/bin/sh")
-    assert routes.seed_catalog_skills(harness.record, harness.store, root) == {"seeded": 0, "skipped": 1, "invalid": 1}
+    assert routes.seed_catalog_skills(harness.record, harness.store, root) == {"seeded": 0, "skipped": 2, "invalid": 1}
     assert routes.seed_catalog_skills(harness.record, None, root) == {"seeded": 0, "skipped": 0, "invalid": 0}
 
 
