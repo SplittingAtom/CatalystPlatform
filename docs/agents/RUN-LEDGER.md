@@ -4,18 +4,22 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 1 (Substrate)
-- **Active ticket:** none (e6cf22fd complete → in_review)
-- **NEXT ACTION:** claim `751b402f` (Agent Runtime type): light up the `agent` enum for the Pi runtime — no editor/ingress, 30-min idle hibernate, `always_on`, `agent.runtime.woke|hibernated` events; drop the Project requirement for persistent Pi agents (D2: pod per (user, workspace)); api image rebuild + digest-pin api/compute/scheduler-worker.
+- **Active ticket:** `1b39b744` Pi RPC driver (claimed 2026-10-01)
+- **NEXT ACTION:** build the Pi RPC driver in the adapter: `pi_rpc.py` (one `pi --mode rpc` subprocess per session, JSONL, id-correlated responses, extension_ui bridge), `sessions.py` (manager: spawn with `--session-id`, idle reap, resume via `--session`, fork via `--fork`), `turns.py` (Pi events → SSE turn.started/text.delta/tool.call/tool.result/approval.requested/turn.end{usage}), routes `/sessions*` + `/invoke` + `/chat` on the same driver, extension `pi-config/extensions/catalyst-approval.ts` (tool_call hook: non-readOnlyHint → ctx.ui.confirm → approval.requested; /invoke auto-denies). Test with a fake-pi RPC script; rebuild image (Kaniko via PUT dockerfile); verify ac-1..3 in-cluster against the live gateway.
 
 ## Phase 1 tickets
 | id | title | status |
 |---|---|---|
 | e6cf22fd | image + Container | in_review |
-| 751b402f | Agent Runtime type | ready |
-| 1b39b744 | Pi RPC driver | ready |
+| 751b402f | Agent Runtime type | in_review |
+| 1b39b744 | Pi RPC driver | in_progress |
 | cc1ee5af | protocol + BFF proxy | ready |
 
 ## Decisions taken unattended
+- 2026-10-01 1b39b744: Pi RPC mode is single-active-session per process (prompt/switch_session), so "one Pi process hosts many sessions" cannot interleave turns concurrently. Driver runs ONE `pi --mode rpc` subprocess PER ACTIVE SESSION inside the one per-user pod (lazily spawned, idle-reaped, bounded by FOUNDRY_PI_MAX_PROCESSES); sessions resume via `--session <id>` from the PV. Satisfies ac-3 (true interleaving, no cross-talk) within the per-(user, workspace) pod topology (D1/D2). Flagged on the ticket.
+- 2026-10-01 751b402f: agents idle on RUNS not CPU (long turns are network-bound; CPU-idle would hibernate mid-turn). Development keeps the CPU reaper.
+- 2026-10-01 751b402f: persistent agents accept `workspace_ref` instead of a Project (D2 pod per (user, workspace)); Applications/Models unchanged. Deterministic pod name `agent--<ws>--<principal>`; `POST /agents/ensure` is the find-or-create primitive the session routes will use.
+- 2026-10-01: `tests/unit/test_auth_cache.py` (8 tests) fails only when run after other files (asyncio event-loop ordering) — pre-existing, passes alone; not touched.
 - 2026-10-01 e6cf22fd: Container is a seeded builtin row (API cannot set supported_types); migration needs `SET search_path TO compute, public;`.
 - 2026-10-01 e6cf22fd: adapter shipped as single-file COPY lines (Kaniko has no context; seed inliner rewrites them). Keep every COPY single-file.
 - 2026-10-01 e6cf22fd: Pi config rendered at boot into ephemeral `/opt/pi/agent` with `$VAR` credential refs; sessions on PV at `/home/workspace/.pi/sessions`; `defaultProjectTrust: always` (RPC can't prompt; skills/memory are trust-gated project resources).
@@ -25,5 +29,6 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 751b402f: commits a014680 + 5bed8a9; api@sha256:ff2b0fdc deployed; live pod 0f7830f4 (`agent--foundry-demo--admin-splittingatom-com--41859be7`, ns catalyst-ws-4255d26561) — ensure idempotent, no Ingress, 1-min idle hibernate (PVC kept) → agent.runtime.hibernated, /agents/{id}/chat woke it in 21s → agent.runtime.woke{wake_ms:20849}. Pod kept for driver testing (idle reset to 30).
 - e6cf22fd: Kaniko build v1 → `workspace-catalyst-agent-pi@sha256:3e55e49f…` (v1 active); compute1 `docker inspect`/`history` clean; live pod `ws-3ee4a47057` /healthz ok pi 0.99.2, in-cluster svc reachable from api pod, no Ingress, external 404; no plaintext key in /opt/pi/agent. Smoke instance deleted.
 - e6cf22fd: commit bfe268e; adapter tests 37 pass / 96% cov (`.venv/bin/python -m pytest docker/compute-runtimes/catalyst-agent-pi/adapter/tests --rootdir=docker/compute-runtimes/catalyst-agent-pi/adapter -c /dev/null -o asyncio_mode=auto`); root `tests/unit/test_catalyst_agent_pi_image.py` 8 pass; migration applied live → row fdd4c924 `{agent}`.
