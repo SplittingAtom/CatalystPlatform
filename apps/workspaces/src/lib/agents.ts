@@ -21,9 +21,56 @@ export interface AgentDefinition {
   slug: string;
   version: number;
   frontmatter: { name?: string; description?: string; model?: string; icon?: string; approval?: string } & Record<string, unknown>;
+  system_prompt?: string;
+  markdown?: string;
   source?: string;
+  user_id?: string | null;
+  owner_ref?: string | null;
   deprecated_at?: string | null;
+  lineage?: Record<string, unknown>;
 }
+
+export interface DefinitionBody {
+  slug?: string;
+  frontmatter: Record<string, unknown>;
+  system_prompt: string;
+}
+
+export const getDefinition = (id: string, workspaceRef: string, version?: number) =>
+  bff<AgentDefinition>(`/agents/definitions/${enc(id)}?workspace_ref=${enc(workspaceRef)}${version ? `&version=${version}` : ""}`);
+
+export const createDefinition = (workspaceRef: string, body: DefinitionBody, scope: "personal" | "workspace" = "personal") =>
+  bff<AgentDefinition>("/agents/definitions", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, scope, ...body }) });
+
+export const newDefinitionVersion = (id: string, workspaceRef: string, body: Omit<DefinitionBody, "slug">) =>
+  bff<AgentDefinition>(`/agents/definitions/${enc(id)}?workspace_ref=${enc(workspaceRef)}`, { method: "PUT", body: JSON.stringify(body) });
+
+export const publishDefinition = (id: string, workspaceRef: string) =>
+  bff<AgentDefinition>(`/agents/definitions/${enc(id)}/publish`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+
+// ── settings (D8) ──────────────────────────────────────────────────────────
+export type SettingsSource = "platform" | "workspace" | "user_global" | "user_workspace";
+export interface EffectiveField { value: unknown; source: SettingsSource }
+export interface EffectiveSettings {
+  workspace_ref: string;
+  fields: Record<string, EffectiveField>;
+  precedence: SettingsSource[];
+}
+export interface SettingsPatch {
+  default_agent_id?: string | null;
+  default_model?: string | null;
+  approval_mode?: "ask-on-write" | "ask-all" | "auto" | null;
+}
+
+export const getEffectiveSettings = (workspaceRef: string) =>
+  bff<EffectiveSettings>(`/agents/settings/effective?workspace_ref=${enc(workspaceRef)}`);
+
+/** User-level settings: `workspaceRef` null = the user-global level, else the per-workspace override. */
+export const putUserSettings = (workspaceRef: string | null, patch: SettingsPatch) =>
+  bff<Record<string, unknown>>(`/agents/settings/user${workspaceRef ? `?workspace_ref=${enc(workspaceRef)}` : ""}`, { method: "PUT", body: JSON.stringify(patch) });
+
+export const getUserSettings = (workspaceRef: string | null) =>
+  bff<Record<string, unknown> | null>(`/agents/settings/user${workspaceRef ? `?workspace_ref=${enc(workspaceRef)}` : ""}`);
 
 export interface AgentSession {
   id: string;

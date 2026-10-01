@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, MessageSquarePlus, Search, Sparkles } from "lucide-react";
+import { Bot, MessageSquarePlus, Pencil, Play, Search, Settings as SettingsIcon, Sparkles } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { RailSection } from "@/components/left-rail";
 import { agentPresence, definitionName, sessionLabel, type AgentDefinition, type AgentRuntime, type AgentSession } from "@/lib/agents";
@@ -16,6 +16,8 @@ export interface AgentsRailProps {
   selectedSessionId: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
+  /** Start a session pinned to a definition (D5: the session keeps that version). */
+  onUseDefinition?: (definition: AgentDefinition) => void;
   /** A workspace is selected, so a session can be started (the pod is created on demand). */
   canStart: boolean;
   query: string;
@@ -53,16 +55,29 @@ export function AgentsRail(p: AgentsRailProps) {
         </div>
       </RailSection>
 
-      <RailSection title="Agents" icon={<Bot />}>
+      <RailSection
+        title="Agents"
+        icon={<Bot />}
+        action={
+          <span className="inline-flex gap-1">
+            <a href="/agents/editor" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Agent editor"><Pencil className="h-3.5 w-3.5" /> Edit</a>
+            <a href="/agents/settings" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Agent settings"><SettingsIcon className="h-3.5 w-3.5" /></a>
+          </span>
+        }
+      >
         {p.definitions.length === 0 ? (
           <p className="px-1 text-xs text-muted-foreground">{p.loading ? "Loading…" : "No agents yet — the gallery seeds Lake Analyst and Data Steward."}</p>
         ) : (
           <ul className="space-y-0.5">
             {p.definitions.map((d) => (
-              <li key={d.id} className="flex items-center gap-2 rounded-md px-2 py-1 text-sm">
+              <li key={d.id} className="group flex items-center gap-2 rounded-md px-2 py-1 text-sm" data-testid={`agent-${d.scope}`} data-slug={d.slug}>
                 <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
                 <span className="truncate">{definitionName(d)}</span>
                 <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground">{SCOPE_LABEL[d.scope]} · v{d.version}</span>
+                {p.onUseDefinition && (
+                  <button type="button" onClick={() => p.onUseDefinition?.(d)} disabled={!p.canStart} aria-label={`Use ${definitionName(d)}`} title="New session with this agent"
+                    className="rounded p-0.5 text-primary opacity-60 hover:opacity-100 disabled:opacity-30"><Play className="h-3.5 w-3.5" /></button>
+                )}
               </li>
             ))}
           </ul>

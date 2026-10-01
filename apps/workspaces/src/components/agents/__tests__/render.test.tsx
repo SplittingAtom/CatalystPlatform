@@ -106,3 +106,60 @@ describe("ArtifactPanel", () => {
     expect(html).toMatch(/download="query\.sql"/);
   });
 });
+
+import { AgentForm } from "@/components/agents/agent-form";
+import { SettingsFields } from "@/components/agents/settings-fields";
+import { emptyDraft, validateDraft } from "@/lib/agent-editor";
+
+describe("AgentForm", () => {
+  test("renders inline errors next to the fields they belong to", () => {
+    const draft = { ...emptyDraft(), slug: "Bad!", name: "", model: "catalyst/nope" };
+    const html = renderToStaticMarkup(<AgentForm draft={draft} errors={validateDraft(draft, ["catalyst/code"])} aliases={["catalyst/code"]} onChange={noop} slugLocked={false} />);
+    expect(html).toMatch(/data-error-for="slug"[^>]*>slug must be lowercase/);
+    expect(html).toMatch(/data-error-for="name"[^>]*>name is required/);
+    expect(html).toMatch(/data-error-for="model"[^>]*>model alias &#x27;catalyst\/nope&#x27; is not in the gateway catalog/);
+    expect(html).toContain('<option value="catalyst/code"');
+  });
+  test("the slug is locked when editing an existing definition", () => {
+    const html = renderToStaticMarkup(<AgentForm draft={{ ...emptyDraft(), slug: "x", name: "X" }} errors={{}} aliases={null} onChange={noop} slugLocked />);
+    expect(html).toMatch(/<input id="slug"[^>]*disabled/);
+    expect(html).toContain("catalog unavailable");
+  });
+});
+
+describe("SettingsFields", () => {
+  const effective = {
+    workspace_ref: "foundry-demo",
+    precedence: ["user_workspace", "user_global", "workspace", "platform"] as Array<"user_workspace" | "user_global" | "workspace" | "platform">,
+    fields: {
+      default_agent_id: { value: null, source: "platform" as const },
+      default_model: { value: "catalyst/reasoning", source: "workspace" as const },
+      approval_mode: { value: "ask-all", source: "user_workspace" as const },
+      enabled_skills: { value: [], source: "platform" as const },
+      enabled_connections: { value: ["c1"], source: "user_global" as const },
+      ui_prefs: { value: {}, source: "platform" as const },
+    },
+  };
+  test("every field shows its provenance badge; the toggle reflects an existing override", () => {
+    const html = renderToStaticMarkup(<SettingsFields workspaceRef="foundry-demo" effective={effective} override={{ approval_mode: "ask-all" }} aliases={["catalyst/code"]} onWrite={async () => {}} />);
+    expect(html).toMatch(/data-field="default_model"[\s\S]*?data-source="workspace"[^>]*>inherited from workspace/);
+    expect(html).toMatch(/data-field="approval_mode"[\s\S]*?data-source="user_workspace"[^>]*>your override for this workspace/);
+    expect(html).toMatch(/data-field="enabled_connections"[\s\S]*?data-source="user_global"/);
+    expect(html).toMatch(/data-testid="per-workspace-toggle"[^>]*checked/);
+    expect(html).toContain("c1");
+  });
+  test("without an override the toggle is off and edits target the user defaults", () => {
+    const html = renderToStaticMarkup(<SettingsFields workspaceRef="foundry-demo" effective={effective} override={null} aliases={[]} onWrite={async () => {}} />);
+    expect(html).not.toMatch(/data-testid="per-workspace-toggle"[^>]*checked/);
+    expect(html).toContain("edits write your defaults for every workspace");
+  });
+});
+
+describe("AgentsRail actions", () => {
+  test("definitions get a Use button and the section links to the editor and settings", () => {
+    const html = renderToStaticMarkup(<AgentsRail {...railProps} onUseDefinition={noop} />);
+    expect(html).toContain('aria-label="Use Lake Analyst"');
+    expect(html).toContain('href="/agents/editor"');
+    expect(html).toContain('href="/agents/settings"');
+  });
+});

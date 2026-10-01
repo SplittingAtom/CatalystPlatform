@@ -196,17 +196,19 @@ function AgentsSection() {
     router.replace(`/agents?session=${encodeURIComponent(id)}`);
   }, [router]);
 
-  const newSession = useCallback(async () => {
+  const startSession = useCallback(async (agentSpec: Record<string, unknown> = {}) => {
     try {
       const rt = await agentForAction();
       if (!rt) return;
-      const s = await createSession(rt.id);
+      const s = await createSession(rt.id, agentSpec);
       setSessions((prev) => [s, ...prev]);
       openSession(s.id);
     } catch (e) {
       fail(e);
     }
   }, [agentForAction, openSession, fail]);
+  const newSession = useCallback(() => startSession(), [startSession]);
+  const useDefinition = useCallback((d: AgentDefinition) => startSession({ definition_id: d.id }), [startSession]);
 
   // titles, last_turn_at and the pod status (awake now) come from the record after each turn
   const onTurnEnd = useCallback(() => refreshSessions(), [refreshSessions]);
@@ -234,6 +236,7 @@ function AgentsSection() {
       selectedSessionId={selectedSessionId}
       onSelectSession={openSession}
       onNewSession={newSession}
+      onUseDefinition={useDefinition}
       canStart={Boolean(workspaceRef)}
       query={query}
       onQuery={setQuery}
