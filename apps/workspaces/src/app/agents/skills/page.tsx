@@ -8,7 +8,7 @@ import { AppNav } from "@/components/app-nav";
 import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
 import { SkillList } from "@/components/agents/skill-list";
 import {
-  createSkill, deprecateSkill, effectiveSkills, getEffectiveSettings, getSkill, listSkills, newSkillVersion, putUserSettings, toggleSkillIds,
+  createSkill, deprecateSkill, effectiveSkills, forkSkillSlug, getEffectiveSettings, getSkill, listSkills, newSkillVersion, putUserSettings, toggleSkillIds,
   type SkillRow,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -88,6 +88,19 @@ export default function AgentSkillsPage() {
     }
   }, [workspaceRef, fail]);
 
+  // a read-only skill (catalog/repo) becomes an editable personal copy: same files, a fresh slug, created on save
+  const openFork = useCallback(async (skill: SkillRow) => {
+    if (!workspaceRef) return;
+    try {
+      const full = await getSkill(skill.id, workspaceRef);
+      setEditing(null);
+      setDraft({ slug: forkSkillSlug(skill.slug), files: full.files });
+      toast.success(`Forking ${skill.name}: edit the copy and save to create your own skill`);
+    } catch (e) {
+      fail(e);
+    }
+  }, [workspaceRef, fail, toast]);
+
   const save = useCallback(async (d: SkillDraft) => {
     if (!workspaceRef) return;
     setBusy(true);
@@ -147,11 +160,11 @@ export default function AgentSkillsPage() {
       />
       {error && <p className="mb-3 rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error" data-testid="skills-error">{error}</p>}
       <div className="grid gap-4 lg:grid-cols-[24rem_1fr]">
-        <SkillList skills={skills} enabledIds={enabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} />
+        <SkillList skills={skills} enabledIds={enabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} onFork={(s) => void openFork(s)} />
         {draft ? (
           <SkillEditor draft={draft} slugLocked={Boolean(editing)} busy={busy} onChange={setDraft} onSave={save} onCancel={() => { setDraft(null); setEditing(null); }} />
         ) : (
-          <p className="text-sm text-muted-foreground">Pick a skill to edit, or create a new one.</p>
+          <p className="text-sm text-muted-foreground">Edit one of your skills, fork a catalog skill into a copy you can change, or create a new one.</p>
         )}
       </div>
     </AppNav>

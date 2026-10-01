@@ -171,7 +171,7 @@ describe("AgentsRail actions", () => {
 
 import { SkillList } from "@/components/agents/skill-list";
 import { SkillEditor, validateSkillDraft } from "@/components/agents/skill-editor";
-import { effectiveSkills } from "@/lib/agents";
+import { effectiveSkills, forkSkillSlug } from "@/lib/agents";
 
 describe("skills", () => {
   const rows = [
@@ -184,12 +184,18 @@ describe("skills", () => {
     expect(effectiveSkills(rows).map((s) => `${s.slug}@${s.version}`)).toEqual(["lake-recipes@1", "mine@2"]);
   });
   test("the list shows toggles, scope badges, and edit/deprecate only for editable scopes", () => {
-    const html = renderToStaticMarkup(<SkillList skills={effectiveSkills(rows)} enabledIds={["c1"]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} />);
+    const html = renderToStaticMarkup(<SkillList skills={effectiveSkills(rows)} enabledIds={["c1"]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} onFork={noop} />);
     expect(html).toMatch(/aria-label="Enable Lake recipes"[^>]*checked/);
     expect(html).not.toMatch(/aria-label="Enable Mine"[^>]*checked/);
     expect(html).toContain("catalog · v1");
+    // read-only catalog skill: no Edit, but a labeled Fork; the user's own skill: labeled Edit + Deprecate
     expect(html).not.toContain('aria-label="Edit Lake recipes"');
+    expect(html).toContain('aria-label="Fork Lake recipes"');
     expect(html).toContain('aria-label="Edit Mine"');
+    expect(html).toContain('aria-label="Deprecate Mine"');
+    expect(html).not.toContain('aria-label="Fork Mine"');
+    expect(html).toContain("</svg> Edit</button>");
+    expect(forkSkillSlug("lake-recipes")).toBe("lake-recipes-copy");
     expect(html).toContain("scripts/lake_hello.sh");
   });
   test("validateSkillDraft mirrors the bundle rules", () => {

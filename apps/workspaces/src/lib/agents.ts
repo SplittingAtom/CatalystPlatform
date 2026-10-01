@@ -90,6 +90,11 @@ export const deprecateSkill = (id: string, workspaceRef: string) =>
   bff<SkillRow>(`/agents/skills/${enc(id)}/deprecate`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
 
 /** The latest live version per (scope, slug), finest scope first within a slug. */
+/** The slug a forked copy starts with: a personal/workspace slug may not shadow a catalog one (compute 409s). */
+export function forkSkillSlug(slug: string): string {
+  return `${slug}-copy`.slice(0, 64);
+}
+
 export function effectiveSkills(rows: readonly SkillRow[]): SkillRow[] {
   const rank = { personal: 0, workspace: 1, catalog: 2 } as const;
   const latest = new Map<string, SkillRow>();
