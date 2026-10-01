@@ -64,7 +64,8 @@ def test_every_context_copy_is_a_single_existing_file(dockerfile):
 def test_seeded_dockerfile_has_no_remaining_copy(dockerfile):
     seeded = inline_copy_instructions(dockerfile, IMAGE_DIR)
     assert not re.search(r"^COPY ", seeded, flags=re.M)
-    assert "base64 -d > /entrypoint.sh" in seeded
+    assert re.search(r"base64 -d( \| gzip -dc)? > /entrypoint.sh", seeded)
+    assert "| gzip -dc > /opt/foundry-agent-adapter/foundry_agent_adapter/turns.py" in seeded
     assert len(seeded.encode()) < 128 * 1024, "seeded Dockerfile must fit the admin API cap"
 
 

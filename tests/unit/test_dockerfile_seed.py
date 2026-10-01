@@ -222,3 +222,18 @@ def test_seed_inlines_copies(tmp_path: Path):
     seeded = repo.updates["code-server"]
     assert "base64 -d > /entrypoint.sh" in seeded
     assert not any(line.startswith("COPY ") for line in seeded.splitlines())
+
+
+def test_inline_run_gzips_large_compressible_files_and_round_trips(tmp_path):
+    """Large text payloads are gzip+base64 inlined; the RUN line reproduces the bytes."""
+    import gzip as _gz
+    import re as _re
+    import subprocess as _sp
+    from core.compute.dockerfile_seed import _inline_run
+    payload = ("# comment line\n" * 400).encode()
+    run = _inline_run(payload, "/opt/x.py")
+    assert "| gzip -dc > /opt/x.py" in run
+    b64 = _re.search(r"printf '%s' '([A-Za-z0-9+/=]+)'", run).group(1)
+    assert _gz.decompress(base64.b64decode(b64)) == payload
+    small = _inline_run(b"#!/bin/sh\necho hi\n", "/e.sh")
+    assert small == "RUN printf '%s' 'IyEvYmluL3NoCmVjaG8gaGkK' | base64 -d > /e.sh"

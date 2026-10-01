@@ -13,6 +13,7 @@ Two idempotent backfills, run at compute-service startup:
 from __future__ import annotations
 
 import base64
+import gzip
 import logging
 import re
 from pathlib import Path
@@ -37,6 +38,23 @@ SLUG_TO_DIR: dict[str, str] = {
 
 DEFAULT_RUNTIMES_DIR = Path(__file__).resolve().parents[2] / "docker" / "compute-runtimes"
 
+# Inlined payloads above this size are gzip-compressed before base64 when
+# that saves at least GZIP_MIN_SAVING of the encoded bytes, keeping seeded
+# Dockerfiles (admin API cap 128 KB) small as adapters grow. Small files stay
+# plain so the common case is still readable.
+GZIP_MIN_BYTES = 1024
+GZIP_MIN_SAVING = 0.2
+
+
+def _inline_run(payload: bytes, dst: str) -> str:
+    """One self-contained ``RUN`` that recreates ``payload`` at ``dst``."""
+    plain = base64.b64encode(payload).decode("ascii")
+    if len(payload) >= GZIP_MIN_BYTES:
+        packed = base64.b64encode(gzip.compress(payload, mtime=0)).decode("ascii")
+        if len(packed) <= len(plain) * (1 - GZIP_MIN_SAVING):
+            return f"RUN printf '%s' '{packed}' | base64 -d | gzip -dc > {dst}"
+    return f"RUN printf '%s' '{plain}' | base64 -d > {dst}"
+
 
 def inline_copy_instructions(dockerfile: str, context_dir: Path) -> str:
     """Rewrite context ``COPY`` lines into self-contained ``RUN`` writes.
@@ -56,9 +74,8 @@ def inline_copy_instructions(dockerfile: str, context_dir: Path) -> str:
             src, dst = m.groups()
             src_path = context_dir / src
             if src_path.is_file():
-                b64 = base64.b64encode(src_path.read_bytes()).decode("ascii")
                 out.append(f"# {line.strip()} — inlined: kaniko builds have no context")
-                out.append(f"RUN printf '%s' '{b64}' | base64 -d > {dst}")
+                out.append(_inline_run(src_path.read_bytes(), dst))
                 continue
             logger.warning(
                 "COPY source '%s' not found under %s; leaving line as-is "
