@@ -1575,6 +1575,17 @@ class WorkspaceProvisioner:
                 ingress_middlewares=(self._app_middleware(cfg.access_tier)
                                      if _resume_is_app else None),
                 create_ingress=(_wtype != "agent"))
+            # The PV is a working copy (Catalyst Agents D4): a PVC lost while
+            # hibernated (deleted, reclaimed) is recreated empty so the resume
+            # cannot wedge on "persistentvolumeclaim not found"; the control
+            # plane rebuilds what the pod needs from its records. Idempotent
+            # (an existing claim is left untouched).
+            await self._k8s.create_pvc(
+                namespace=workspace.namespace,
+                name=names.workspace_app_name(workspace.slug),
+                storage_gb=int(workspace.storage_gb),
+                labels=labels,
+            )
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,

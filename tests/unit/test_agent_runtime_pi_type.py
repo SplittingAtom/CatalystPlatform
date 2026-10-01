@@ -332,3 +332,12 @@ def test_workspace_create_accepts_workspace_ref():
     assert wc.workspace_ref == "acme"
     with pytest.raises(ValueError):
         WorkspaceCreate(name="n", type=RuntimeType.AGENT, workspace_ref="Not Valid!")
+
+
+def test_resume_recreates_a_missing_pvc_before_the_workload():
+    """D4: a PV lost while hibernated must not wedge the resume (PVC not found).
+    The idempotent create_pvc call precedes the workload creation in start_workspace."""
+    import inspect
+    from core.compute.provisioner import WorkspaceProvisioner
+    src = inspect.getsource(WorkspaceProvisioner.start_workspace)
+    assert src.index("self._k8s.create_pvc(") < src.index("self._k8s.create_workload") if "create_workload(" in src else src.index("self._k8s.create_pvc(") < src.index("self._k8s.create_workspace_workload(")
