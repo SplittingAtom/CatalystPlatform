@@ -20,6 +20,7 @@ from .routes import settings as settings_routes
 from .routes import compute_admin as compute_admin_routes
 from .routes import git_admin as git_admin_routes
 from .routes import instances_global as instances_global_routes
+from .routes import agents as agents_routes
 from .routes import reactions_hub as reactions_hub_routes
 from .sync import ForgeSync
 
@@ -72,6 +73,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(compute_admin_routes.router)
     app.include_router(git_admin_routes.router)
     app.include_router(instances_global_routes.router)
+    app.include_router(agents_routes.router)
     app.include_router(reactions_hub_routes.router)
     app.include_router(metrics.router)
     app.include_router(env.router)

@@ -1,0 +1,97 @@
+"""BFF /agents/* proxy (Catalyst Agents fc2ee8af, ticket cc1ee5af).
+
+The BFF forwards the user's JWT and relays compute's JSON, status codes with
+detail, and the turn SSE stream byte-for-byte. No business logic.
+"""
+
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import http_client
+from app.routes import agents as agents_routes
+
+RID = "0f7830f4-b26b-41fe-9363-00d2daa3d52c"
+
+
+@pytest.fixture
+def compute(monkeypatch):
+    """A fake compute behind the shared pooled client."""
+    calls = []
+    state = {"status": 200, "turn_status": 200}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append({"method": request.method, "path": request.url.path,
+                      "auth": request.headers.get("authorization"),
+                      "json": json.loads(request.content) if request.content else None})
+        if request.url.path.endswith("/turns"):
+            if state["turn_status"] != 200:
+                return httpx.Response(state["turn_status"], json={"detail": "agent queue full"})
+            body = (b"event: runtime.waking\ndata: {\"status\": \"stopped\"}\n\n"
+                    b"event: text.delta\ndata: {\"delta\": \"hi\"}\n\n"
+                    b"event: turn.end\ndata: {\"status\": \"completed\"}\n\n")
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+        if state["status"] != 200:
+            return httpx.Response(state["status"], json={"detail": "nope"})
+        return httpx.Response(200, json={"ok": True, "path": request.url.path, "echo": calls[-1]["json"]})
+
+    monkeypatch.setattr(http_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    return {"calls": calls, "state": state}
+
+
+def test_requires_auth(app):
+    c = TestClient(app)
+    assert c.post(f"/agents/{RID}/sessions", json={}).status_code == 401
+
+
+def test_json_routes_forward_jwt_and_body(app, auth_headers, compute):
+    c = TestClient(app)
+    r = c.post(f"/agents/{RID}/sessions", json={"agent": {"name": "x"}}, headers=auth_headers)
+    assert r.status_code == 201 and r.json()["ok"] is True
+    call = compute["calls"][-1]
+    assert call["path"] == f"/agents/{RID}/sessions" and call["auth"] == auth_headers["Authorization"]
+    assert call["json"] == {"agent": {"name": "x"}}
+    assert c.get(f"/agents/{RID}/sessions/s1", headers=auth_headers).json()["path"] == f"/agents/{RID}/sessions/s1"
+    assert c.post(f"/agents/{RID}/sessions/s1/responses", json={"type": "abort"}, headers=auth_headers).status_code == 200
+    assert compute["calls"][-1]["json"] == {"type": "abort"}
+    assert c.post(f"/agents/{RID}/sessions/s1/fork", headers=auth_headers).status_code == 201
+    assert c.post("/agents/ensure", json={"workspace_ref": "acme"}, headers=auth_headers).json()["echo"] == {"workspace_ref": "acme"}
+
+
+def test_compute_errors_are_relayed_with_detail(app, auth_headers, compute):
+    compute["state"]["status"] = 409
+    r = TestClient(app).post(f"/agents/{RID}/sessions/s1/responses", json={"type": "abort"}, headers=auth_headers)
+    assert r.status_code == 409 and r.json()["detail"] == "nope"
+
+
+def test_compute_unreachable_is_502(app, auth_headers, monkeypatch):
+    def boom(request):
+        raise httpx.ConnectError("refused")
+    monkeypatch.setattr(http_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(boom)))
+    c = TestClient(app)
+    assert c.post(f"/agents/{RID}/sessions", json={}, headers=auth_headers).status_code == 502
+    assert c.post(f"/agents/{RID}/sessions/s1/turns", json={"message": "hi"}, headers=auth_headers).status_code == 502
+
+
+def test_turn_stream_is_relayed_verbatim(app, auth_headers, compute):
+    c = TestClient(app)
+    with c.stream("POST", f"/agents/{RID}/sessions/s1/turns", json={"message": "hello"}, headers=auth_headers) as r:
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+        body = b"".join(r.iter_bytes())
+    assert body.startswith(b"event: runtime.waking\n") and b"event: turn.end" in body
+    call = compute["calls"][-1]
+    assert call["path"].endswith("/sessions/s1/turns") and call["json"] == {"message": "hello"}
+    assert call["auth"] == auth_headers["Authorization"]
+
+
+def test_turn_non_200_from_compute_is_not_a_stream(app, auth_headers, compute):
+    compute["state"]["turn_status"] = 429
+    r = TestClient(app).post(f"/agents/{RID}/sessions/s1/turns", json={"message": "hello"}, headers=auth_headers)
+    assert r.status_code == 429 and r.json()["detail"] == "agent queue full"
+
+
+def test_bad_json_body_is_422(app, auth_headers, compute):
+    r = TestClient(app).post(f"/agents/{RID}/sessions", content=b"{not json", headers={**auth_headers, "Content-Type": "application/json"})
+    assert r.status_code == 422
