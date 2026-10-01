@@ -104,3 +104,15 @@ def test_list_and_search_forward_query_strings(app, auth_headers, compute):
     assert compute["calls"][-1]["path"] == f"/agents/{RID}/sessions"
     r = c.get(f"/agents/{RID}/sessions/search?q=walrus&limit=3", headers=auth_headers)
     assert r.status_code == 200 and compute["calls"][-1]["path"] == f"/agents/{RID}/sessions/search"
+
+
+def test_definition_routes_forward(app, auth_headers, compute):
+    c = TestClient(app)
+    assert c.get("/agents/definitions?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/definitions"
+    r = c.post("/agents/definitions", json={"workspace_ref": "acme", "slug": "x", "markdown": "---\nname: X\n---\nhi"}, headers=auth_headers)
+    assert r.status_code == 201 and compute["calls"][-1]["json"]["slug"] == "x"
+    assert c.get("/agents/definitions/abc?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/definitions/abc"
+    assert c.put("/agents/definitions/abc?workspace_ref=acme", json={"frontmatter": {"name": "Y"}}, headers=auth_headers).status_code == 200
+    assert compute["calls"][-1]["method"] == "PUT"
+    assert c.post("/agents/definitions/abc/publish", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 201
+    assert c.post("/agents/definitions/abc/deprecate", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 200

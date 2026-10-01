@@ -401,3 +401,36 @@ def test_missing_bearer_is_401_at_compute(harness, ws):
 def test_non_agent_runtime_is_409(harness, ws):
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "type": RuntimeType.DEVELOPMENT})
     assert harness.client.post(f"/agents/{ws.id}/sessions", json={}).status_code == 409
+
+
+def _definition(harness, ws, **fm):
+    from models.agents import AgentDefinition, DefinitionScope
+    from datetime import datetime, timezone
+    scope_uid = harness.user.id
+    d = AgentDefinition(id=uuid4(), scope=DefinitionScope.PERSONAL, owner_ref=str(scope_uid), workspace_ref="acme", user_id=scope_uid,
+                        service_account_id=None, slug="helper", version=1, frontmatter={"name": "Helper", "model": "catalyst/fast", **fm},
+                        system_prompt="Be terse.", source="db", created_by=scope_uid, created_at=datetime.now(timezone.utc), deprecated_at=None)
+    harness.record.definitions = {d.id: d}
+    harness.record.get_definition = lambda scope, did: harness.record.definitions.get(did)
+    harness.record.latest_definition = lambda s, o, slug: max(harness.record.definitions.values(), key=lambda x: x.version)
+    harness.record.get_definition_version = lambda scope, did, v: next((x for x in harness.record.definitions.values() if x.version == v), None)
+    return d
+
+
+def test_session_pins_definition_version_and_hands_spec_to_pod(harness, ws):
+    d = _definition(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}})
+    assert r.status_code == 201 and r.json()["agent_definition_id"] == str(d.id) and r.json()["agent_version"] == 1
+    sid = r.json()["id"]
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"}).read()
+    ensure = json.loads(next(c for c in harness.state["calls"] if c[1] == "/sessions")[2])
+    assert ensure["agent"]["system_prompt"] == "Be terse." and ensure["agent"]["model"] == "catalyst/fast" and ensure["agent"]["version"] == 1
+    # the author publishes v2: the existing session keeps v1
+    d2 = d.model_copy(update={"id": uuid4(), "version": 2, "system_prompt": "Be verbose."}); harness.record.definitions[d2.id] = d2
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "again"}).read()
+    ensure2 = json.loads([c for c in harness.state["calls"] if c[1] == "/sessions"][-1][2])
+    assert ensure2["agent"]["version"] == 1 and ensure2["agent"]["system_prompt"] == "Be terse."
+    # a new session pins the latest
+    r2 = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}})
+    assert r2.json()["agent_version"] == 2
+    assert harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(uuid4())}}).status_code == 404

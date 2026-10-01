@@ -54,6 +54,41 @@ async def _json_body(request: Request) -> Any:
         raise HTTPException(status_code=422, detail="body must be JSON")
 
 
+# ── Agent definitions (D5): pure proxy, compute owns validation + authz ───────
+
+@router.get("/definitions")
+async def list_definitions(request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/definitions{qs}")
+
+
+@router.post("/definitions", status_code=201)
+async def create_definition(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", "/agents/definitions", await _json_body(request))
+
+
+@router.get("/definitions/{definition_id}")
+async def get_definition(definition_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/definitions/{definition_id}{qs}")
+
+
+@router.put("/definitions/{definition_id}")
+async def new_definition_version(definition_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "PUT", f"/agents/definitions/{definition_id}{qs}", await _json_body(request))
+
+
+@router.post("/definitions/{definition_id}/publish", status_code=201)
+async def publish_definition(definition_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", f"/agents/definitions/{definition_id}/publish", await _json_body(request))
+
+
+@router.post("/definitions/{definition_id}/deprecate")
+async def deprecate_definition(definition_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", f"/agents/definitions/{definition_id}/deprecate", await _json_body(request))
+
+
 @router.post("/ensure")
 async def ensure(request: Request, user: CatalystUser = Depends(require_user)):
     return await _forward(request, "POST", "/agents/ensure", await _json_body(request))

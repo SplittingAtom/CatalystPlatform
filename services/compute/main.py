@@ -29,6 +29,7 @@ from core.compute.env_errors import EnvVarError
 from services.compute.env_routes import router as env_router
 from services.compute.favorites import router as favorites_router
 from services.compute.agents import router as agents_router
+from services.compute.agent_definitions_routes import router as agent_definitions_router
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
 from services.compute.reactions import router as reactions_router
@@ -77,6 +78,7 @@ app.include_router(pv_files_router)
 app.include_router(metrics_proxy_router)
 
 # Agent invocation choke point (v1.4): the only path to an agent.
+app.include_router(agent_definitions_router)
 app.include_router(agents_router)
 
 # Reactions — event→agent wire (spec 0caa3c5e P2). CRUD + arm/disarm + dry-run.

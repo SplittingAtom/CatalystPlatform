@@ -96,7 +96,10 @@ class SessionManager:
             raise ValueError("session_id must match [a-z0-9][a-z0-9._-]{0,63} and end with a letter or digit")
         async with self._lock:
             if session_id is not None and session_id in self._sessions:
-                return self._sessions[session_id]
+                existing = self._sessions[session_id]
+                if agent and existing.agent != dict(agent) and existing.process is None:
+                    return self._put(replace(existing, agent=dict(agent)))
+                return existing
             session = Session(id=session_id or uuid.uuid4().hex, created_at=time.time(), headless=headless,
                               parent_id=parent_id, agent=dict(agent or {}))
             return self._put(session)
@@ -124,6 +127,17 @@ class SessionManager:
                 "--extension", str(self._settings.extension_path), "--session-id", session.id]
         if session.parent_id and not session.spawned:
             args = [*args, "--fork", session.parent_id]
+        # Realize the pinned agent definition (D5): its body is appended to
+        # Pi's system prompt (keeps Pi's tool instructions); its model alias
+        # selects the gateway model. Tool allow/deny and approval mode are
+        # enforced by the approval extension (D9), not by the CLI.
+        agent = session.agent or {}
+        prompt = str(agent.get("system_prompt") or "").strip()
+        if prompt:
+            args = [*args, "--append-system-prompt", prompt]
+        model = str(agent.get("model") or "").strip()
+        if model:
+            args = [*args, "--model", model]
         return args
 
     def _spawn_env(self, session: Session) -> dict[str, str]:

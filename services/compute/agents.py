@@ -330,10 +330,22 @@ async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=Se
     """Create the session record. The pod learns the id on the first turn (never wakes here)."""
     ws = _own_agent_or_403(agent_id, user)
     scope = _scope_for(ws, user)
-    row = get_agents_repository().create_session(
+    record = get_agents_repository()
+    definition_id = _uuid_or_none(body.agent.get("definition_id"))
+    pinned_version = None
+    if definition_id is not None:
+        # Pin the definition version at session start (D5); the author's later
+        # edits create new versions that this session never sees.
+        definition = await asyncio.to_thread(record.get_definition, scope, definition_id)
+        if definition is None or definition.deprecated_at is not None:
+            raise HTTPException(status_code=404, detail="agent definition not found (or deprecated)")
+        latest = await asyncio.to_thread(record.latest_definition, definition.scope, definition.owner_ref, definition.slug)
+        pinned_version = int(body.agent.get("version") or (latest.version if latest else definition.version))
+    row = await asyncio.to_thread(
+        record.create_session,
         scope, session_id=UUID(sess.new_session_id()), runtime_id=ws.id, project_ref=getattr(ws, "project_ref", None),
         title=str(body.agent.get("title") or "") or None,
-        agent_definition_id=_uuid_or_none(body.agent.get("definition_id")), agent_version=body.agent.get("version"),
+        agent_definition_id=definition_id, agent_version=pinned_version,
     )
     _emit("agent.session.created", ws, row.id, {"session_id": str(row.id)})
     return {**row.model_dump(mode="json"), "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status)}
@@ -423,8 +435,9 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
     scope = _scope_for(ws, user)
     sid = _session_uuid(session_id)
     record = get_agents_repository()
-    _session_on_agent_or_404(record, scope, ws, sid)
+    session_row = _session_on_agent_or_404(record, scope, ws, sid)
     _guard_budget(repo, ws)
+    agent_spec = await _pinned_agent_spec(record, scope, session_row)
     turn_id = uuid4()
     if not await asyncio.to_thread(record.claim_turn, scope, sid, turn_id, stale_after_seconds=RUN_WALL_CLOCK_S):
         raise HTTPException(status_code=409, detail="a turn is already running on this session")
@@ -479,12 +492,12 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
             base = sess.pod_base_url(current)
             async with _http_client() as client:
                 try:
-                    view = await sess.ensure_pod_session(client, base, session_id)
+                    view = await sess.ensure_pod_session(client, base, session_id, agent=agent_spec)
                     if isinstance(view, dict) and view.get("session_file") == "absent":
                         prior = await asyncio.to_thread(record.list_messages, scope, sid, limit=MESSAGE_PAGE_MAX * 100)
                         history = to_pi_history(prior)
                         if history:
-                            await sess.ensure_pod_session(client, base, session_id, history=history)
+                            await sess.ensure_pod_session(client, base, session_id, history=history, agent=agent_spec)
                             logger.info("rebuilt pod session %s from the record (%d messages)", sid, len(history))
                 except sess.PodError as e:
                     await finish("error", {})
@@ -560,6 +573,24 @@ async def session_fork(agent_id: UUID, session_id: str, body: ForkIn = Body(defa
         raise HTTPException(status_code=404, detail=str(e))
     _emit("agent.session.created", ws, child.id, {"session_id": str(child.id), "forked_from": str(parent.id)})
     return {**child.model_dump(mode="json"), "agent_id": str(ws.id)}
+
+
+async def _pinned_agent_spec(record, scope: Scope, session_row) -> dict:
+    """What the pod realizes for this session: the pinned definition's system
+    prompt + model (D5). An unpinned session runs the plain Pi defaults."""
+    if session_row.agent_definition_id is None:
+        return {}
+    version = session_row.agent_version
+    definition = await asyncio.to_thread(record.get_definition_version, scope, session_row.agent_definition_id, version) if version else None
+    if definition is None:
+        definition = await asyncio.to_thread(record.get_definition, scope, session_row.agent_definition_id)
+    if definition is None:
+        logger.warning("session %s pins a definition that is no longer visible; running unpinned", session_row.id)
+        return {}
+    fm = definition.frontmatter
+    return {"definition_id": str(definition.id), "version": definition.version, "name": fm.get("name") or definition.slug,
+            "model": fm.get("model"), "system_prompt": definition.system_prompt,
+            "tools": fm.get("tools") or {}, "approval": fm.get("approval")}
 
 
 def _session_uuid(session_id: str) -> UUID:

@@ -142,3 +142,22 @@ async def test_spawn_failure_leaves_session_free_and_no_live_process(settings, b
         await m.acquire(s.id)
     assert m.get(s.id).busy is False and m.get(s.id).process is None
     await m.close_all()
+
+
+async def test_agent_definition_is_realized_in_spawn_args(mgr):
+    s = await mgr.create(agent={"system_prompt": "You are terse.", "model": "catalyst/fast", "name": "Helper"})
+    proc = await mgr.acquire(s.id)
+    args = proc.args
+    assert args[args.index("--append-system-prompt") + 1] == "You are terse."
+    assert args[args.index("--model") + 1] == "catalyst/fast"
+    mgr.release(s.id)
+    plain = await mgr.create()
+    p2 = await mgr.acquire(plain.id)
+    assert "--append-system-prompt" not in p2.args and "--model" not in p2.args
+    mgr.release(plain.id)
+
+
+async def test_cold_session_refreshes_agent_spec_on_recreate(mgr):
+    s = await mgr.create(session_id="pinned-1", agent={"system_prompt": "v1"})
+    again = await mgr.create(session_id="pinned-1", agent={"system_prompt": "v1-rebuilt", "model": "catalyst/code"})
+    assert again.agent["system_prompt"] == "v1-rebuilt"

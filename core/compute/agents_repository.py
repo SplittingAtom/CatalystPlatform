@@ -52,9 +52,10 @@ class AgentsRepository(BaseRepository):
     # ------------------------------------------------------------------ definitions
     def create_definition(self, scope: Scope, *, definition_scope: DefinitionScope, slug: str, frontmatter: dict,
                           system_prompt: str, version: int = 1, source: str = "db",
-                          created_by: Optional[UUID] = None) -> AgentDefinition:
+                          created_by: Optional[UUID] = None, owner_ref: Optional[str] = None) -> AgentDefinition:
         gallery = definition_scope == DefinitionScope.GALLERY
-        owner_ref = None if gallery else (str(scope.principal.id) if definition_scope == DefinitionScope.PERSONAL else scope.workspace_ref)
+        if owner_ref is None:
+            owner_ref = None if gallery else (str(scope.principal.id) if definition_scope == DefinitionScope.PERSONAL else scope.workspace_ref)
         uid, said = (None, None) if gallery else _principal_cols(scope)
         with self._get_cursor() as cur:
             cur.execute(
@@ -75,6 +76,43 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(sql + " ORDER BY scope, slug, version DESC", (scope.workspace_ref, *_tenant_params(scope)))
             return [AgentDefinition(**r) for r in cur.fetchall()]
+
+    def latest_definition(self, definition_scope: DefinitionScope, owner_ref: Optional[str], slug: str) -> Optional[AgentDefinition]:
+        """Newest version of (scope, owner_ref, slug), deprecated or not (no tenant: owner_ref IS the key)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "SELECT * FROM agent_definitions WHERE scope = %s AND COALESCE(owner_ref, '') = %s AND slug = %s "
+                "ORDER BY version DESC LIMIT 1",
+                (definition_scope.value, owner_ref or "", slug),
+            )
+            row = cur.fetchone()
+            return AgentDefinition(**row) if row else None
+
+    def get_definition_version(self, scope: Scope, definition_id: UUID, version: int) -> Optional[AgentDefinition]:
+        """The pinned (slug, version) row of the definition family ``definition_id`` belongs to."""
+        base = self.get_definition(scope, definition_id)
+        if base is None:
+            return None
+        if base.version == version:
+            return base
+        with self._get_cursor() as cur:
+            cur.execute(
+                "SELECT * FROM agent_definitions WHERE scope = %s AND COALESCE(owner_ref, '') = %s AND slug = %s AND version = %s",
+                (base.scope.value, base.owner_ref or "", base.slug, version),
+            )
+            row = cur.fetchone()
+            return AgentDefinition(**row) if row else None
+
+    def deprecate_definition(self, scope: Scope, definition_id: UUID) -> Optional[AgentDefinition]:
+        """Mark one version deprecated; only the owner (personal) or a workspace member (workspace) may — enforced by the visibility predicate."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "UPDATE agent_definitions SET deprecated_at = COALESCE(deprecated_at, NOW()) WHERE id = %s AND scope <> 'gallery' AND source = 'db' AND ("
+                f"(scope = 'workspace' AND workspace_ref = %s) OR (scope = 'personal' AND {_TENANT})) RETURNING *",
+                (str(definition_id), scope.workspace_ref, *_tenant_params(scope)),
+            )
+            row = cur.fetchone()
+            return AgentDefinition(**row) if row else None
 
     def get_definition(self, scope: Scope, definition_id: UUID) -> Optional[AgentDefinition]:
         with self._get_cursor() as cur:
