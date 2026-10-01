@@ -23,7 +23,7 @@ import logging
 import os
 import socket
 from typing import Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from core.reactions import guardrails
 from core.reactions.matcher import matches
@@ -202,6 +202,8 @@ class ReactionDispatcher:
     async def _spawn(self, reaction: Reaction, env: EventEnvelope):
         prompt, _missing = render(reaction.dispatch.prompt_template, env)
         rt = reaction.dispatch.runtime
+        if getattr(rt, "agent_definition_id", None) is not None:
+            return await self._invoke_definition(reaction, env, prompt)
         container = await asyncio.to_thread(self._compute.get_runtime_by_slug, rt.container_slug)
         if container is None:
             raise RuntimeError(f"Container '{rt.container_slug}' not found")
@@ -229,6 +231,23 @@ class ReactionDispatcher:
                       "timeout_seconds": rt.timeout_seconds})
         except Exception:
             pass
+        return ws
+
+    async def _invoke_definition(self, reaction: Reaction, env: EventEnvelope, prompt: str):
+        """Catalyst Agents D12: the Reaction's template is a published agent definition. The rendered
+        prompt is the headless /invoke input; the run executes under the Workspace service account on
+        the Workspace's shared headless Pi pod (auto mode). Returns the pod row (for record_spawn/events)."""
+        from types import SimpleNamespace
+        from services.compute.agent_headless import invoke_definition_headless
+        rt = reaction.dispatch.runtime
+        actor = SimpleNamespace(id=reaction.owner_id, email=f"reaction-{reaction.id}@catalyst.local", is_super_admin=False)
+        result = await invoke_definition_headless(definition_id=rt.agent_definition_id, workspace_ref=rt.workspace_ref,
+                                                  input_text=prompt, user=actor, correlation_id=env.correlation_id, source="reaction")
+        ws = await asyncio.to_thread(self._compute.get_workspace, UUID(result["runtime_id"]))
+        if ws is None:
+            raise RuntimeError("headless pod vanished after the run")
+        logger.info("reaction %s ran definition %s headlessly: run %s %s (denials=%d)", reaction.id, rt.agent_definition_id,
+                    result["run_id"], result["status"], len(result.get("denials") or []))
         return ws
 
     def _emit_reaction(self, verb: str, reaction: Reaction, env: EventEnvelope,
