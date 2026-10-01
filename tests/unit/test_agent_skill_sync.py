@@ -109,3 +109,16 @@ async def test_unreachable_pod_raises_and_missing_store_skips(env):
     report = await sync.sync_pod_skills(env.record, None, SCOPE, USER, object(), "http://pod")
     assert report.created == () and dict(report.skipped)["x"] == "skill bundle store is not configured"
     assert sync.SyncReport().notice() is None and sync.SyncReport(created=("a",)).as_dict()["created"] == ["a"]
+
+
+async def test_a_slug_whose_family_was_deprecated_is_recreated_as_the_next_version(env):
+    pod, _ = _pod({"row-counter": {"SKILL.md": MD}})
+    env.monkeypatch.setattr(sess, "pod_request", pod)
+    await sync.sync_pod_skills(env.record, env.store, SCOPE, USER, object(), "http://pod")
+    v1 = next(r for r in env.record.rows.values() if r.slug == "row-counter")
+    env.record.deprecate_skill(SCOPE, v1.id)
+    report = await sync.sync_pod_skills(env.record, env.store, SCOPE, USER, object(), "http://pod")
+    assert report.created == ("row-counter",)
+    live = [r for r in env.record.rows.values() if r.slug == "row-counter" and r.deprecated_at is None]
+    assert [r.version for r in live] == [2]
+

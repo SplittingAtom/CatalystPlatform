@@ -122,7 +122,9 @@ async def sync_pod_skills(record, store, scope: Scope, user_id: UUID, client, ba
             meta, files = sk.validate_bundle(detail.get("files") if isinstance(detail, dict) else None)
             if store is None:
                 skipped.append((slug, "skill bundle store is not configured")); continue
-            version = (existing.version + 1) if existing is not None else 1
+            # versions are immutable and unique per family, deprecated ones included: continue after the newest
+            latest = await asyncio.to_thread(record.latest_skill, SkillScope.PERSONAL, str(scope.principal.id), slug)
+            version = (latest.version + 1) if latest is not None else 1
             row = await asyncio.to_thread(_insert, record, scope, skill_scope=SkillScope.PERSONAL, slug=slug, meta=meta, files=files,
                                           version=version, created_by=user_id, source=SOURCE_AGENT)
             row = await _store_bundle(record, row, files)
