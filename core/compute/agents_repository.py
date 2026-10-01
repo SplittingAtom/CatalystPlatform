@@ -415,7 +415,7 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(
                 "INSERT INTO agent_user_settings (user_id, workspace_ref, default_agent_id, default_model, approval_mode, "
-                "enabled_skills, enabled_connections, ui_prefs) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+                "enabled_skills, enabled_connections, ui_prefs) VALUES (%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s) "
                 "ON CONFLICT (user_id, COALESCE(workspace_ref, '')) DO UPDATE SET default_agent_id = EXCLUDED.default_agent_id, "
                 "default_model = EXCLUDED.default_model, approval_mode = EXCLUDED.approval_mode, enabled_skills = EXCLUDED.enabled_skills, "
                 f"enabled_connections = EXCLUDED.enabled_connections, ui_prefs = EXCLUDED.ui_prefs RETURNING {self._SETTINGS_COLS}",
@@ -433,7 +433,7 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(
                 "INSERT INTO agent_workspace_defaults (workspace_ref, default_agent_id, default_model, approval_mode, enabled_skills, "
-                "enabled_connections, ui_prefs, set_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+                "enabled_connections, ui_prefs, set_by) VALUES (%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s) "
                 "ON CONFLICT (workspace_ref) DO UPDATE SET default_agent_id = EXCLUDED.default_agent_id, default_model = EXCLUDED.default_model, "
                 "approval_mode = EXCLUDED.approval_mode, enabled_skills = EXCLUDED.enabled_skills, enabled_connections = EXCLUDED.enabled_connections, "
                 f"ui_prefs = EXCLUDED.ui_prefs, set_by = EXCLUDED.set_by RETURNING {self._SETTINGS_COLS}",

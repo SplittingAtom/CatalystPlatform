@@ -172,3 +172,28 @@ def test_settings_params_serialize(monkeypatch):
     s = AgentSettings(default_model="catalyst/code", approval_mode=ApprovalMode.ASK_ALL, enabled_skills=[uuid4()], ui_prefs={"a": 1})
     p = ar._settings_params(s)
     assert p[1] == "catalyst/code" and p[2] == "ask-all" and isinstance(p[3], list) and p[3] and isinstance(p[3][0], str)
+
+
+# ---------------------------------------------------------------- settings array columns (6c6717c5)
+# psycopg2 adapts a Python list of str to text[]; enabled_skills / enabled_connections are uuid[]
+# in Postgres, so the upserts must cast or the write 500s ("column is of type uuid[] but expression is of type text[]").
+
+def _settings_with_ids():
+    return AgentSettings(enabled_skills=[uuid4()], enabled_connections=[uuid4()])
+
+
+def test_upsert_user_settings_casts_uuid_arrays(repo):
+    repo.cur.fetchone = lambda: dict(default_agent_id=None, default_model=None, approval_mode=None,
+                                     enabled_skills=[], enabled_connections=[], ui_prefs={})
+    repo.upsert_user_settings(uuid4(), "acme", _settings_with_ids())
+    sql, params = repo.cur.calls[-1]
+    assert sql.count("%s::uuid[]") == 2
+    assert all(isinstance(x, str) for x in params[5]) and all(isinstance(x, str) for x in params[6])
+
+
+def test_upsert_workspace_defaults_casts_uuid_arrays(repo):
+    repo.cur.fetchone = lambda: dict(default_agent_id=None, default_model=None, approval_mode=None,
+                                     enabled_skills=[], enabled_connections=[], ui_prefs={})
+    repo.upsert_workspace_defaults("acme", _settings_with_ids(), set_by=uuid4())
+    sql, _ = repo.cur.calls[-1]
+    assert sql.count("%s::uuid[]") == 2
