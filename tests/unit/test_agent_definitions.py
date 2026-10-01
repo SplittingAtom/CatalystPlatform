@@ -67,7 +67,7 @@ async def test_model_catalog_reads_available_aliases_and_caches(monkeypatch):
     cat = ad.ModelCatalog("http://models:8000")
     assert await cat.aliases("Bearer t") == ["catalyst/code"]
     assert await cat.aliases("Bearer t") == ["catalyst/code"] and calls == ["Bearer t"]  # cached
-    with pytest.raises(ad.DefinitionError, match="not configured"):
+    with pytest.raises(ad.CatalogUnavailable, match="not configured"):
         await ad.ModelCatalog("").aliases("Bearer t")
 
 
@@ -76,7 +76,7 @@ async def test_model_catalog_unavailable_is_explicit(monkeypatch):
         raise httpx.ConnectError("down")
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    with pytest.raises(ad.DefinitionError, match="unavailable"):
+    with pytest.raises(ad.CatalogUnavailable, match="unavailable"):
         await ad.ModelCatalog("http://models:8000").aliases("Bearer t")
 
 
@@ -117,7 +117,7 @@ class _Record:
     def _mk(self, scope, definition_scope, slug, frontmatter, system_prompt, version, source, created_by, owner_ref):
         gallery = definition_scope == DefinitionScope.GALLERY
         if owner_ref is None:
-            owner_ref = None if gallery else (str(scope.principal.id) if definition_scope == DefinitionScope.PERSONAL else scope.workspace_ref)
+            owner_ref = None if gallery else (f"{scope.workspace_ref}/{scope.principal.id}" if definition_scope == DefinitionScope.PERSONAL else scope.workspace_ref)
         row = AgentDefinition(id=uuid4(), scope=definition_scope, owner_ref=owner_ref, workspace_ref=None if gallery else scope.workspace_ref,
                               user_id=None if gallery else scope.principal.user_id, service_account_id=None, slug=slug, version=version,
                               frontmatter=frontmatter, system_prompt=system_prompt, source=source, created_by=created_by, created_at=NOW, deprecated_at=None)
