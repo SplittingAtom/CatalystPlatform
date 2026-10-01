@@ -171,7 +171,7 @@ describe("AgentsRail actions", () => {
 
 import { SkillList } from "@/components/agents/skill-list";
 import { SkillEditor, validateSkillDraft } from "@/components/agents/skill-editor";
-import { SkillViewer, orderSkillFiles } from "@/components/agents/skill-viewer";
+import { SkillViewer, orderSkillFiles, splitFrontmatter } from "@/components/agents/skill-viewer";
 import { effectiveSkills, forkSkillSlug, isSkillEnabled, toggleDisabledSkillIds } from "@/lib/agents";
 
 describe("skills", () => {
@@ -275,6 +275,11 @@ describe("SkillViewer", () => {
     for (const p of Object.keys(files)) expect(html).toContain(p);
     expect(html).toContain('data-testid="skill-rendered"');
     expect(html).toContain("Skill Creator");
+    // the YAML block is metadata, not prose
+    expect(html).toContain('data-testid="skill-frontmatter"');
+    expect(html).toMatch(/skill-frontmatter[^>]*>name: skill-creator/);
+    expect(splitFrontmatter("plain")).toEqual({ frontmatter: null, body: "plain" });
+    expect(splitFrontmatter("---\na: 1\n---\nbody")).toEqual({ frontmatter: "a: 1", body: "body" });
     expect(html).toContain("4 files");
     expect(html).toContain("</svg> Fork</button>");
     expect(html).not.toContain("</svg> Edit</button>");

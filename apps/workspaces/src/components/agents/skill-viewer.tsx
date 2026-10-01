@@ -22,6 +22,12 @@ export function orderSkillFiles(files: SkillFiles): string[] {
   return Object.keys(files).sort((a, b) => (a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a.localeCompare(b)));
 }
 
+/** A markdown file's leading `---` YAML block and the body after it (frontmatter is shown as metadata, not prose). */
+export function splitFrontmatter(md: string): { frontmatter: string | null; body: string } {
+  const m = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/.exec(md.replace(/^\uFEFF/, ""));
+  return m ? { frontmatter: m[1], body: m[2] } : { frontmatter: null, body: md };
+}
+
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
 
@@ -33,6 +39,7 @@ export function SkillViewer({ skill, files, onClose, onEdit, onFork }: SkillView
   const path = files[selected] !== undefined ? selected : paths[0];
   const content = files[path] ?? "";
   const isMd = path.endsWith(".md") || path.endsWith(".markdown");
+  const { frontmatter, body } = useMemo(() => (isMd ? splitFrontmatter(content) : { frontmatter: null, body: content }), [isMd, content]);
   const total = paths.reduce((n, p) => n + bytes(files[p] ?? ""), 0);
   return (
     <section className="space-y-3" data-testid="skill-viewer" data-slug={skill.slug}>
@@ -74,7 +81,12 @@ export function SkillViewer({ skill, files, onClose, onEdit, onFork }: SkillView
             )}
           </div>
           {isMd && rendered ? (
-            <div className="prose prose-sm max-w-none rounded-md border bg-card p-4 dark:prose-invert" data-testid="skill-rendered" dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }} />
+            <div className="space-y-2">
+              {frontmatter && (
+                <pre className="overflow-auto rounded-md border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground" data-testid="skill-frontmatter" aria-label="Frontmatter">{frontmatter}</pre>
+              )}
+              <div className="prose prose-sm max-w-none rounded-md border bg-card p-4 dark:prose-invert" data-testid="skill-rendered" dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} />
+            </div>
           ) : (
             <CodeEditor value={content} filename={path} readOnly height="70vh" />
           )}
