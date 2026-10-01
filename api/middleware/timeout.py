@@ -39,9 +39,13 @@ class TimeoutConfig:
         # Path suffixes (endpoint last segments) that need extended timeouts.
         # Streaming endpoints are exempt — they return a StreamingResponse
         # almost immediately and stream the body afterwards.
+        # Catalyst Agents one-shot invocations (/agents/{id}/invoke, /agents/definitions/{id}/invoke):
+        # a cold pod wake (tens of seconds) plus a whole model turn — bounded by the run wall clock.
+        self.agent_invoke_timeout = float(os.getenv("AGENTS_INVOKE_TIMEOUT", "1800.0"))
         self.suffix_timeouts: dict[str, float] = {
             "/scan-iceberg": self.storage_scan_timeout,
             "/adopt-iceberg": self.storage_scan_timeout,
+            "/invoke": self.agent_invoke_timeout,
         }
         # Path suffixes that should never be wrapped in wait_for (streaming
         # responses or long-lived connections).
