@@ -5,16 +5,18 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AppNav } from "@/components/app-nav";
 import { AgentsRail } from "@/components/agents/agents-rail";
 import { ArtifactPanel } from "@/components/agents/artifact-panel";
+import { AgentThread } from "@/components/agents/thread";
 import { SessionView } from "@/components/agents/session-view";
+import type { ApprovalArgs } from "@/lib/thread-model";
+import { recordToThreadMessages } from "@/lib/thread-model";
+import type { ThreadMessageLike } from "@assistant-ui/react";
 import {
-  createSession, effectiveDefinitions, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, matchSessions, searchSessions, turnPath,
+  createSession, effectiveDefinitions, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, matchSessions, respond, searchSessions, turnPath,
   type AgentDefinition, type AgentRuntime, type AgentSession, type SearchHit,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
 import { SessionError, catalystLoginUrl } from "@/lib/session";
-import { historyToEntries } from "@/lib/turn-reducer";
 import { usePersistentState } from "@/lib/use-persistent-state";
-import { useTurnStream } from "@/lib/use-turn-stream";
 
 const WORKSPACE_KEY = "foundry.agents.workspace";
 const SEARCH_DEBOUNCE_MS = 250;
@@ -48,7 +50,7 @@ function AgentsSection() {
   const [authed, setAuthed] = useState(true);
 
   const path = useMemo(() => (agent && selectedSessionId ? turnPath(agent.id, selectedSessionId) : null), [agent, selectedSessionId]);
-  const { state, send, reset } = useTurnStream(path);
+  const [initialMessages, setInitialMessages] = useState<ThreadMessageLike[] | null>(null);
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof SessionError) setAuthed(false);
@@ -130,17 +132,33 @@ function AgentsSection() {
     return rt;
   }, [agent, workspaceRef]);
 
-  // 4. opening a session seeds the transcript from the record
+  // 4. opening a session seeds the thread from the record (the pod is never asked)
   useEffect(() => {
-    if (!agent || !selectedSessionId) { reset([]); return; }
+    if (!agent || !selectedSessionId) { setInitialMessages(null); return; }
     let cancelled = false;
     setSessionLoading(true);
+    setInitialMessages(null);
     getSession(agent.id, selectedSessionId)
-      .then((d) => { if (!cancelled) reset(historyToEntries(d.messages)); })
+      .then((d) => { if (!cancelled) setInitialMessages(recordToThreadMessages(d.messages)); })
       .catch((e) => { if (!cancelled) fail(e); })
       .finally(() => { if (!cancelled) setSessionLoading(false); });
     return () => { cancelled = true; };
-  }, [agent, selectedSessionId, reset, fail]);
+  }, [agent, selectedSessionId, fail]);
+
+  const pollSession = useCallback(async () => {
+    if (!agent || !selectedSessionId) return [];
+    return (await getSession(agent.id, selectedSessionId)).messages;
+  }, [agent, selectedSessionId]);
+
+  const respondApproval = useCallback(async (a: ApprovalArgs, d: { decision: "allow" | "deny"; remember?: { scope: "user" } }) => {
+    if (!agent || !selectedSessionId) return;
+    await respond(agent.id, selectedSessionId, { type: "approval", approval_id: a.approval_id, decision: d.decision, args_hash: a.args_hash, ...(d.remember ? { remember: d.remember } : {}) });
+  }, [agent, selectedSessionId]);
+
+  const steer = useCallback(async (message: string) => {
+    if (!agent || !selectedSessionId) return;
+    await respond(agent.id, selectedSessionId, { type: "steer", message });
+  }, [agent, selectedSessionId]);
 
   const openSession = useCallback((id: string) => {
     router.replace(`/agents?session=${encodeURIComponent(id)}`);
@@ -158,11 +176,8 @@ function AgentsSection() {
     }
   }, [agentForAction, openSession, fail]);
 
-  const onSend = useCallback(async (message: string) => {
-    setError(null);
-    await send(message);
-    refreshSessions(); // titles, last_turn_at and the pod status (awake now) come from the record
-  }, [send, refreshSessions]);
+  // titles, last_turn_at and the pod status (awake now) come from the record after each turn
+  const onTurnEnd = useCallback(() => refreshSessions(), [refreshSessions]);
 
   if (!authed) {
     return (
@@ -199,7 +214,12 @@ function AgentsSection() {
     <AppNav active="agents" sidebar={rail}>
       <div className="flex h-[calc(100vh-7rem)] gap-4">
         <section className="min-w-0 flex-1">
-          <SessionView agent={agent} agentStatus={agentStatus} sessionId={selectedSessionId} state={state} loading={sessionLoading} onSend={onSend} />
+          {path && initialMessages ? (
+            <AgentThread key={path} turnPath={path} initialMessages={initialMessages} agentStatus={agentStatus}
+                         pollSession={pollSession} respondApproval={respondApproval} steer={steer} onTurnEnd={onTurnEnd} />
+          ) : (
+            <SessionView agent={agent} sessionId={selectedSessionId} loading={sessionLoading} />
+          )}
         </section>
         <ArtifactPanel />
       </div>

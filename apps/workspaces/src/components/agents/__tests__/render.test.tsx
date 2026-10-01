@@ -2,8 +2,9 @@ import { describe, expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentsRail } from "@/components/agents/agents-rail";
 import { SessionView } from "@/components/agents/session-view";
-import { Transcript } from "@/components/agents/transcript";
-import { initialTurnState } from "@/lib/turn-reducer";
+import { makeApprovalCard } from "@/components/agents/approval-card";
+import { ToolCard, toolRisk } from "@/components/agents/tool-card";
+import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 
 const noop = () => {};
 const railProps = {
@@ -34,39 +35,47 @@ describe("AgentsRail", () => {
   });
 });
 
-describe("SessionView", () => {
-  test("renders the waking banner while runtime.waking is in flight", () => {
-    const state = { ...initialTurnState(), waking: true, running: true };
-    const html = renderToStaticMarkup(<SessionView agent={railProps.agent} agentStatus="stopped" sessionId="s1" state={state} loading={false} onSend={noop} />);
-    expect(html).toContain("Waking your agent");
-    expect(html).not.toContain('data-testid="hibernated"');
-  });
-
-  test("the composer is disabled while the session record is still loading", () => {
-    const html = renderToStaticMarkup(<SessionView agent={railProps.agent} agentStatus="ready" sessionId="s1" state={initialTurnState()} loading={true} onSend={noop} />);
-    expect(html).toMatch(/<textarea[^>]*disabled/);
-  });
-
-  test("renders the hibernated hint when idle on a stopped pod, and the empty state without a session", () => {
-    const idle = renderToStaticMarkup(<SessionView agent={railProps.agent} agentStatus="stopped" sessionId="s1" state={initialTurnState()} loading={false} onSend={noop} />);
-    expect(idle).toContain("Your agent is hibernated");
-    const none = renderToStaticMarkup(<SessionView agent={railProps.agent} agentStatus="ready" sessionId={null} state={initialTurnState()} loading={false} onSend={noop} />);
+describe("SessionView shell", () => {
+  test("empty state without a session, loading text while the record loads", () => {
+    const none = renderToStaticMarkup(<SessionView agent={railProps.agent} sessionId={null} loading={false} />);
     expect(none).toContain("Pick a session or start a new one");
+    const loading = renderToStaticMarkup(<SessionView agent={railProps.agent} sessionId="s1" loading={true} />);
+    expect(loading).toContain("Loading session…");
   });
 });
 
-describe("Transcript", () => {
-  test("renders every entry kind", () => {
-    const html = renderToStaticMarkup(
-      <Transcript entries={[
-        { kind: "user", id: "u", text: "hi" },
-        { kind: "assistant", id: "a", text: "hello" },
-        { kind: "tool", id: "c1", tool: "bash", args: { command: "ls" }, result: "a.txt", isError: false, done: true },
-        { kind: "approval", id: "p1", tool: "write", args: { path: "/x" }, status: "pending", expiresAt: "2026-10-01T06:00:00Z" },
-        { kind: "system", id: "n1", level: "error", text: "stream interrupted" },
-        { kind: "turn", id: "t1", status: "completed", usage: { tokens_in: 10, tokens_out: 2 } },
-      ]} />,
-    );
-    for (const s of ["hi", "hello", "bash", "awaiting approval", "Expires 2026-10-01T06:00:00Z", "stream interrupted", "turn completed · 10→2 tokens"]) expect(html).toContain(s);
+const partProps = (over: Partial<ToolCallMessagePartProps>): ToolCallMessagePartProps =>
+  ({ type: "tool-call", toolCallId: "c1", toolName: "bash", args: { command: "ls" }, argsText: '{"command":"ls"}', status: { type: "complete" },
+     addResult: () => {}, resume: () => {}, respondToApproval: async () => {}, ...over }) as unknown as ToolCallMessagePartProps;
+
+describe("ToolCard", () => {
+  test("risk badges: read-only MCP reads, lake SQL, allow-listed writes", () => {
+    expect(toolRisk("mcp__catalyst__list_namespaces").label).toBe("read-only");
+    expect(toolRisk("mcp__catalyst__query_sql").label).toBe("lake SQL");
+    expect(toolRisk("bash").label).toBe("write · allow-listed");
+    expect(toolRisk("something_else").label).toBe("allowed");
+  });
+  test("renders name, args and result; running state has no result", () => {
+    const done = renderToStaticMarkup(<ToolCard {...partProps({ result: "a.txt" })} />);
+    expect(done).toContain("bash");
+    expect(done).toContain("a.txt");
+    expect(done).toContain("done");
+    const running = renderToStaticMarkup(<ToolCard {...partProps({ status: { type: "running" } })} />);
+    expect(running).toContain("running…");
+  });
+});
+
+describe("ApprovalCard", () => {
+  const Card = makeApprovalCard(async () => {});
+  const args = { approval_id: "ui-1", tool: "write", args: { path: "/x" }, status: "pending", args_hash: "h", expires_at: "2026-10-01T06:00:00Z", reason: "mode ask-on-write", risk: { readOnlyHint: false, destructiveHint: true } };
+  test("pending: Allow / Deny / remember controls, reason, risk and expiry", () => {
+    const html = renderToStaticMarkup(<Card {...partProps({ toolName: "catalyst.approval", args })} />);
+    for (const s of ["Allow", "Deny", "approve and remember", "mode ask-on-write", "destructive", "expires 2026-10-01T06:00:00Z", 'data-status="pending"']) expect(html).toContain(s);
+  });
+  test("settled: no buttons, outcome badge", () => {
+    const html = renderToStaticMarkup(<Card {...partProps({ toolName: "catalyst.approval", args: { ...args, status: "expired", message: "expired after 3600000 ms" } })} />);
+    expect(html).not.toContain(">Allow<");
+    expect(html).toContain("expired · denied");
+    expect(html).toContain("expired after 3600000 ms");
   });
 });
