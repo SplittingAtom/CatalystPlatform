@@ -16,7 +16,11 @@ import time
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from core.compute import agent_sessions as sess
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import (get_provisioner, get_repository,
@@ -32,6 +36,12 @@ RUN_WALL_CLOCK_S = 1800          # 30-min per-run guard (D15)
 MAX_CONCURRENT = 1               # 1 concurrent run + queue
 QUEUE_DEPTH = 10
 WAKE_TIMEOUT_S = 90
+TURN_TIMEOUT = httpx.Timeout(RUN_WALL_CLOCK_S, connect=sess.CONNECT_TIMEOUT_S)
+_transport: "httpx.AsyncBaseTransport | None" = None  # tests inject a MockTransport
+
+
+def _http_client(timeout: httpx.Timeout = TURN_TIMEOUT) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeout, transport=_transport)
 
 
 def _agent_or_403(agent_id: UUID, user: CurrentUser):
@@ -224,6 +234,158 @@ async def ensure_agent_runtime(body: dict = Body(default={}),
 
     result = await ensure_agent_runtime(repo, user.id, workspace_ref, principal, _create)
     return {"runtime": result.runtime, "created": result.created}
+
+
+# ── Conversational sessions (Catalyst Agents fc2ee8af, D3) ─────────────────────
+# browser → BFF → here → pod. Compute mints session ids; the pod resumes them
+# from its PV. Browse never wakes a pod; a turn does (runtime.waking first).
+
+class SessionCreateIn(BaseModel):
+    agent: dict = Field(default_factory=dict)
+
+
+class TurnIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=200_000)
+
+
+def _guard_budget(repo, ws):
+    active = repo.count_active_agent_runs(ws.id)
+    if active >= MAX_CONCURRENT + QUEUE_DEPTH:
+        raise HTTPException(status_code=429, detail="agent queue full — try again shortly")
+    quota = getattr(ws, "token_quota_monthly", None)
+    if quota:
+        used = repo.agent_month_tokens(ws.id)
+        if used >= quota:
+            _emit("agent.budget.exceeded", ws, "-", {"used": used, "quota": quota})
+            raise HTTPException(status_code=429, detail=f"monthly token quota exceeded ({used} of {quota} tokens).")
+
+
+def _require_running(ws):
+    if ws.status != WorkspaceStatus.READY:
+        raise HTTPException(status_code=409, detail=f"agent is not running (status: {getattr(ws.status, 'value', ws.status)}); send a turn to wake it")
+
+
+@router.post("/{agent_id}/sessions", status_code=201)
+async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=SessionCreateIn()),
+                         user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    """Mint a session id. The pod learns it on the first turn (never wakes here)."""
+    ws = _agent_or_403(agent_id, user)
+    return {"id": sess.new_session_id(), "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status),
+            "agent": body.agent, "created_by": str(user.id)}
+
+
+@router.get("/{agent_id}/sessions/{session_id}")
+async def get_session(agent_id: UUID, session_id: str, user: CurrentUser = Depends(get_current_user),
+                      _: None = Depends(require_workspaces_enabled)):
+    ws = _agent_or_403(agent_id, user)
+    cold = {"id": session_id, "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status),
+            "process": "hibernated", "messages": [], "pending_approvals": []}
+    if ws.status != WorkspaceStatus.READY:
+        return cold
+    async with _http_client() as client:
+        try:
+            view = await sess.pod_request(client, "GET", f"{sess.pod_base_url(ws)}/sessions/{session_id}")
+        except sess.PodError as e:
+            if e.status == 404:
+                return {**cold, "process": "cold"}
+            raise HTTPException(status_code=502, detail=e.detail)
+    return {**view, "agent_id": str(ws.id), "agent_status": "ready"}
+
+
+@router.post("/{agent_id}/sessions/{session_id}/turns")
+async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: Request,
+                       user: CurrentUser = Depends(get_current_user),
+                       _: None = Depends(require_workspaces_enabled)):
+    """SSE: wakes a hibernated pod first (client sees ``runtime.waking``), then relays the pod's turn."""
+    import re as _re
+    if not _re.match(sess.SESSION_ID_RE, session_id):
+        raise HTTPException(status_code=422, detail="invalid session id")
+    repo = get_repository()
+    ws = _agent_or_403(agent_id, user)
+    _guard_budget(repo, ws)
+    run_id = repo.create_agent_run(ws.id, ws.slug, user.id, "turn")
+    _emit("agent.run.started", ws, run_id, {"kind": "turn", "session_id": session_id})
+    started = time.time()
+    finished = {"done": False}
+
+    async def finish(status: str, usage: dict):
+        if finished["done"]:
+            return
+        finished["done"] = True
+        ti, to = int(usage.get("tokens_in", 0) or 0), int(usage.get("tokens_out", 0) or 0)
+        dur = int((time.time() - started) * 1000)
+        ok = status == "completed"
+        repo.finish_agent_run(run_id, "completed" if ok else "failed", tokens_in=ti, tokens_out=to,
+                              duration_ms=dur, error=None if ok else f"turn {status}")
+        _emit("agent.run.completed" if ok else "agent.run.failed", ws, run_id,
+              {"kind": "turn", "session_id": session_id, "tokens_in": ti, "tokens_out": to, "duration_ms": dur, "status": status})
+
+    async def stream():
+        current = ws
+        try:
+            if current.status != WorkspaceStatus.READY:
+                yield sess.sse_event("runtime.waking", {"agent_id": str(ws.id), "session_id": session_id,
+                                                        "status": getattr(current.status, "value", current.status)})
+                from core.compute.agent_wake import AgentWakeError, wake_agent
+                try:
+                    result = await wake_agent(repo, get_provisioner(), current, ws.owner_id,
+                                              timeout_s=WAKE_TIMEOUT_S, reason="turn")
+                except AgentWakeError as e:
+                    await finish("error", {})
+                    yield sess.sse_event("error", {"session_id": session_id, "message": str(e)})
+                    return
+                current = result.workspace
+            base = sess.pod_base_url(current)
+            async with _http_client() as client:
+                try:
+                    await sess.ensure_pod_session(client, base, session_id)
+                except sess.PodError as e:
+                    await finish("error", {})
+                    yield sess.sse_event("error", {"session_id": session_id, "message": f"agent pod rejected the session: {e.detail}"})
+                    return
+                try:
+                    async for chunk in sess.relay_turn(client, base, session_id, body.message, on_turn_end=finish):
+                        yield chunk
+                except sess.PodError as e:
+                    await finish("error", {})
+                    yield sess.sse_event("error", {"session_id": session_id, "message": e.detail, "status": e.status})
+        finally:
+            await finish("error", {})  # no-op when turn.end already recorded
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@router.post("/{agent_id}/sessions/{session_id}/responses")
+async def session_response(agent_id: UUID, session_id: str, body: dict = Body(default={}),
+                           user: CurrentUser = Depends(get_current_user),
+                           _: None = Depends(require_workspaces_enabled)):
+    """Approval decisions, steer, abort — forwarded to the running pod only."""
+    ws = _agent_or_403(agent_id, user)
+    _require_running(ws)
+    async with _http_client() as client:
+        try:
+            return await sess.pod_request(client, "POST", f"{sess.pod_base_url(ws)}/sessions/{session_id}/responses", json_body=body)
+        except sess.PodError as e:
+            raise HTTPException(status_code=e.status if e.status in (404, 409, 422) else 502, detail=e.detail)
+
+
+@router.post("/{agent_id}/sessions/{session_id}/fork", status_code=201)
+async def session_fork(agent_id: UUID, session_id: str, user: CurrentUser = Depends(get_current_user),
+                       _: None = Depends(require_workspaces_enabled)):
+    """Fork a session (wakes the pod: the fork needs the parent's PV file)."""
+    repo = get_repository()
+    ws = _agent_or_403(agent_id, user)
+    ws = await _wake(ws, ws.owner_id, reason="fork")
+    base = sess.pod_base_url(ws)
+    async with _http_client() as client:
+        try:
+            await sess.ensure_pod_session(client, base, session_id)
+            child = await sess.pod_request(client, "POST", f"{base}/sessions/{session_id}/fork", json_body={})
+        except sess.PodError as e:
+            raise HTTPException(status_code=e.status if e.status == 404 else 502, detail=e.detail)
+    return {**child, "agent_id": str(ws.id)}
 
 
 @router.post("/{agent_id}/invoke")
