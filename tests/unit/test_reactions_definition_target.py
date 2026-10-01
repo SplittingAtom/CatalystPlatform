@@ -45,3 +45,11 @@ async def test_dispatcher_routes_a_definition_target_to_the_headless_invoke(monk
     kw = calls[0]
     assert kw["definition_id"] == did and kw["workspace_ref"] == "acme" and kw["source"] == "reaction" and kw["correlation_id"] == "corr-1"
     assert kw["user"].id == reaction.owner_id and "sales.raw.orders" in kw["input_text"]
+
+
+def test_dispatch_with_a_definition_id_serializes_to_json_for_the_record():
+    import json
+    d = ReactionDispatch(prompt_template="x", runtime=ReactionRuntime(agent_definition_id=uuid4(), workspace_ref="acme"))
+    stored = json.dumps(d.model_dump(mode="json"))  # the repository stores dispatch as JSON (UUID must be a string)
+    assert json.loads(stored)["runtime"]["agent_definition_id"] == str(d.runtime.agent_definition_id)
+    assert ReactionDispatch(**json.loads(stored)).runtime.agent_definition_id == d.runtime.agent_definition_id

@@ -61,9 +61,9 @@ class ReactionRepository(BaseRepository):
                     RETURNING {_COLS}""",
                 (
                     body.name, body.description, body.status.value,
-                    json.dumps(body.match.model_dump()),
-                    json.dumps(body.dispatch.model_dump()),
-                    json.dumps(body.guardrails.model_dump()),
+                    json.dumps(body.match.model_dump(mode="json")),
+                    json.dumps(body.dispatch.model_dump(mode="json")),
+                    json.dumps(body.guardrails.model_dump(mode="json")),
                     str(owner_id),
                 ),
             )
@@ -98,11 +98,11 @@ class ReactionRepository(BaseRepository):
         if body.description is not None:
             sets.append("description = %s"); params.append(body.description)
         if body.match is not None:
-            sets.append("match = %s"); params.append(json.dumps(body.match.model_dump()))
+            sets.append("match = %s"); params.append(json.dumps(body.match.model_dump(mode="json")))
         if body.dispatch is not None:
-            sets.append("dispatch = %s"); params.append(json.dumps(body.dispatch.model_dump()))
+            sets.append("dispatch = %s"); params.append(json.dumps(body.dispatch.model_dump(mode="json")))
         if body.guardrails is not None:
-            sets.append("guardrails = %s"); params.append(json.dumps(body.guardrails.model_dump()))
+            sets.append("guardrails = %s"); params.append(json.dumps(body.guardrails.model_dump(mode="json")))
         if not sets:
             return self.get(reaction_id)
         params.append(str(reaction_id))
