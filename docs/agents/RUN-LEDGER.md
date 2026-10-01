@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
-- **Active ticket:** `45224610` wake-time materializer (claiming 2026-10-01)
-- **NEXT ACTION:** 45224610 — wake-time materializer: adapter `POST /materialize {agents:[{slug,content}], settings}` writes `/home/workspace/.pi/agents/<slug>.md` + `/home/workspace/.pi/settings.json` atomically/idempotently (DONE in adapter, 107 tests); compute `core/compute/agent_materialize.py` resolves the effective agent set (gallery ∪ workspace ∪ personal, latest non-deprecated per family, finest scope wins per slug) + effective settings and pushes them on wake or when the pod reports `materialized:false` (boot-scoped flag); one `agent.runtime.materialized` event per wake listing agent slugs, settings keys, system env NAMES (no values); ac-2 = reserved-registry test for every agent system var + live 422 probe on POST /api/v1/env with a CATALYST_* key; ac-3 = second wake reports all unchanged. Then Gate 2 (Critical Mass 1,2,3,6 via API) and promote Phase 3 tickets.
+- **Active ticket:** (none) — Gate 2 in progress
+- **NEXT ACTION:** Gate 2 — Critical Mass items 1, 2, 3, 6 via API. Items 2 (record.md: hibernated list/search, resume, fork, PV-delete rebuild), 3 (definitions.md: personal from Lake Analyst → publish → another member uses it → pinned version) and 6 (approvals.md) already have live evidence; item 1 needs **10 users across 2 workspaces** (foundry-demo + analytics-team) chatting concurrently on their own pods + cross-tenant probe = 0 rows. Recipe: GoTrue admin create (service key inside the api pod) → /auth/login → POST /auth/sync → POST /groups/7ac68a30…/members/{uid} (agents-e2e) → Forgejo membership (BFF `PUT /bff/workspaces/{org}/members {email, role:Member}` needs a `members` team and an Owners caller: analytics-team has `members`; foundry-demo only `agents-members`(30) — add via Forgejo admin API from the bff pod, admin@'s shadow user is `admin-cat`) → `POST /bff/agents/ensure {workspace_ref}` → concurrent turns → each `GET sessions` sees only its own; cross-tenant GET → 404; SQL probe 0 rows. Write docs/agents/evidence/gate2.md, Hadron note on 45224610, then promote Phase 3 (aec79f83, 0c3c9b67, 6a7a0021, 5afdf9e0) to ready and claim aec79f83.
 
 ## Phase 1 tickets
 | id | title | status |
@@ -23,7 +23,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 | 2d1c96e0 | agent definitions | in_review |
 | cd20ee52 | settings | in_review |
 | 7c0c73f9 | approval pipeline | in_review |
-| 45224610 | wake-time materializer | in_progress |
+| 45224610 | wake-time materializer | in_review |
 | 45224610 | materializer | ready |
 
 ## Decisions taken unattended
@@ -43,10 +43,13 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 - 2026-10-01 7c0c73f9: approval TTL is enforced twice on purpose — the pod's dialog timeout (policy `ttl_ms`) and the compute sweep (60 s cadence); whichever settles the row first emits the single `agent.tool.expired`. Precedence across settings levels for approval_mode is stricter-wins (`strictest_mode`), not finest-wins, so a workspace `ask-all` cannot be relaxed by a user.
 
+- 2026-10-01 45224610: the pod's `materialized` flag is boot-scoped; compute pushes on wake OR when `POST /sessions` reports `materialized:false`, scoped to the pod owner. Removal is manifest-driven so hand-made files under `.pi/agents/` survive. System env is injected by the provisioner (reserved registry); the materializer only reports which names are present.
+
 ## Blocked items
 (none)
 
 ## Evidence log
+- 45224610: commits a82f489/857fbbe; agent image v12; live ac-1..3 via BFF — docs/agents/evidence/materializer.md (PVC-delete rebuild, reserved-env 422s, idempotent re-wake).
 - 7c0c73f9: commits 24e9f57/ff043cd/ae0c6fd; live ac-1..4 via BFF — docs/agents/evidence/approvals.md. Found+fixed: platform MCP tools lacked annotations (every tool prompted), `agent.tool.*` published under the generic runtime prefix, SSE cut during silent approval waits (15 s keepalives), TTL sweep expired rows without an event.
 - cd20ee52: commit 08fe510; live ac-1..3 via BFF — docs/agents/evidence/settings.md (test settings levels reset to null afterwards).
 - 2d1c96e0: commits e2b81b4/c827095; live ac-1..3 via BFF — docs/agents/evidence/definitions.md. Test fixtures kept for later gates: Forgejo team foundry-demo/agents-members (claude), GBAC group agents-e2e (workspaces:contributor, claude); claude's pod 3dc2bf53.
