@@ -69,8 +69,10 @@ export const getEffectiveSettings = (workspaceRef: string) =>
 export const putUserSettings = (workspaceRef: string | null, patch: SettingsPatch) =>
   bff<Record<string, unknown>>(`/agents/settings/user${workspaceRef ? `?workspace_ref=${enc(workspaceRef)}` : ""}`, { method: "PUT", body: JSON.stringify(patch) });
 
+/** One user level as stored (`{level, workspace_ref, settings}` on the wire); the settings map, or null when nothing is set there. */
 export const getUserSettings = (workspaceRef: string | null) =>
-  bff<Record<string, unknown> | null>(`/agents/settings/user${workspaceRef ? `?workspace_ref=${enc(workspaceRef)}` : ""}`);
+  bff<{ level: string; workspace_ref: string | null; settings: Record<string, unknown> }>(`/agents/settings/user${workspaceRef ? `?workspace_ref=${enc(workspaceRef)}` : ""}`)
+    .then((r) => (r.settings && Object.values(r.settings).some((v) => v != null) ? r.settings : null));
 
 export interface AgentSession {
   id: string;
