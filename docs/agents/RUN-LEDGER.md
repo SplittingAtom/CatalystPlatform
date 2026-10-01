@@ -5,7 +5,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 ## Status
 - **Phase:** 1 (Substrate)
 - **Active ticket:** `cc1ee5af` protocol + BFF proxy (claimed 2026-10-01)
-- **NEXT ACTION:** compute session routes in services/compute/agents.py (+ core/compute/agent_sessions.py SSE relay: compute mints session ids, ensures them on the pod via idempotent POST /sessions {id}, prepends runtime.waking on cold start, records runs from turn.end usage, budget guards) and BFF /agents/* thin proxy with SSE relay; tests (httpx.MockTransport); deploy api image (digest-pin api/compute/scheduler-worker) + BFF image; rebuild agent image v4 (adapter accepts ids); verify ac-1..3 via curl through BFF; then Gate 1 evidence + promote phase 2.
+- **NEXT ACTION:** deploys in flight (api@new digest → api/compute/scheduler-worker; workspaces-bff; agent image v4). Then run scratchpad `verify-bff.sh` on compute1: ac-1 curl through BFF → compute → pod streams a turn + direct pod not routable; ac-2 stop pod, turn via BFF → runtime.waking then turn; ac-3 bogus JWT → 401 at compute (and BFF). Complete cc1ee5af, post Gate 1 evidence note on cc1ee5af, promote phase-2 tickets (518a13c8, 6ab42b01, 2d1c96e0, cd20ee52, 7c0c73f9, 45224610) backlog→ready, claim next.
 
 ## Phase 1 tickets
 | id | title | status |
