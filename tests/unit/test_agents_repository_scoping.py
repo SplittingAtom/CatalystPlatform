@@ -90,6 +90,7 @@ READS = {
     "decide_approval": lambda r, s: r.decide_approval(s, uuid4(), "req", status=ApprovalStatus.ALLOWED, decided_by=None),
     "list_memory_files": lambda r, s: r.list_memory_files(s),
     "get_memory_file": lambda r, s: r.get_memory_file(s, "MEMORY.md"),
+    "deprecate_definition": lambda r, s: r.deprecate_definition(s, uuid4()),
 }
 
 
@@ -107,7 +108,10 @@ def test_all_public_read_methods_are_covered():
     writes = {"create_definition", "create_session", "append_message", "create_skill", "create_registration",
               "upsert_connection", "get_user_settings", "upsert_user_settings", "get_workspace_defaults",
               "upsert_workspace_defaults", "create_rule", "create_approval", "expire_pending_approvals",
-              "upsert_memory_file"}
+              "upsert_memory_file",
+              # family-keyed lookups: (scope, owner_ref, slug[, version]) of a definition the
+              # caller already resolved through the tenant-scoped get_definition
+              "latest_definition", "get_definition_version"}
     assert public - writes == set(READS), "new repository method without a tenancy guard test"
 
 
