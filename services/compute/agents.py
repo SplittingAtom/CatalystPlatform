@@ -198,7 +198,7 @@ async def ensure_agent_runtime(body: dict = Body(default={}),
     existing live pod (any status — the next turn wakes it) or creates one
     from the configured agent Container. Never wakes here."""
     from api.routes.workspaces import create_workspace
-    from core.compute.agent_pods import agent_pod_name, find_agent_runtime
+    from core.compute.agent_pods import ensure_agent_runtime
     from models.compute import RuntimeType, WorkspaceCreate
 
     workspace_ref = str(body.get("workspace_ref") or "").strip().lower()
@@ -206,23 +206,24 @@ async def ensure_agent_runtime(body: dict = Body(default={}),
         raise HTTPException(status_code=400, detail="workspace_ref is required")
     repo = get_repository()
     principal = getattr(user, "email", None) or str(user.id)
-    existing = find_agent_runtime(repo, user.id, workspace_ref, principal)
-    if existing is not None:
-        return {"runtime": existing, "created": False}
     slug = os.getenv("COMPUTE_AGENT_CONTAINER_SLUG", "catalyst-agent-pi")
     runtime = repo.get_runtime_by_slug(slug)
     if runtime is None:
         raise HTTPException(status_code=503, detail=f"agent Container '{slug}' is not registered")
-    try:
-        payload = WorkspaceCreate(
-            name=agent_pod_name(workspace_ref, principal), type=RuntimeType.AGENT,
-            runtime_id=runtime.id, workspace_ref=workspace_ref,
-            storage_gb=int(os.getenv("COMPUTE_AGENT_STORAGE_GB", "2")),
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    created = await create_workspace(payload, user)
-    return {"runtime": created, "created": True}
+
+    async def _create(name: str):
+        try:
+            payload = WorkspaceCreate(
+                name=name, type=RuntimeType.AGENT, runtime_id=runtime.id,
+                workspace_ref=workspace_ref,
+                storage_gb=int(os.getenv("COMPUTE_AGENT_STORAGE_GB", "2")),
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return await create_workspace(payload, user)
+
+    result = await ensure_agent_runtime(repo, user.id, workspace_ref, principal, _create)
+    return {"runtime": result.runtime, "created": result.created}
 
 
 @router.post("/{agent_id}/invoke")

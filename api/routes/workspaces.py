@@ -450,7 +450,6 @@ async def list_workspaces(
     return WorkspaceListResponse(workspaces=hydrated, total=len(hydrated))
 
 
-@router.post("", response_model=Workspace, status_code=201)
 def _missing_scope_detail(
     effective_type: str,
     batch_agent: bool,
@@ -472,6 +471,7 @@ def _missing_scope_detail(
     return None
 
 
+@router.post("", response_model=Workspace, status_code=201)
 async def create_workspace(
     payload: WorkspaceCreate,
     user: CurrentUser = Depends(get_current_user),

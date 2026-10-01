@@ -9,6 +9,7 @@ persistent agents, and ``workspace_ref`` threading through ``resolve_config``.
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -192,8 +193,59 @@ async def test_wake_start_failure_is_surfaced():
 def test_agent_pod_name_is_deterministic_and_slug_safe():
     a = agent_pods.agent_pod_name("Data-Team", "chris@example.com")
     b = agent_pods.agent_pod_name("data-team", "chris@example.com")
-    assert a == b == "agent--data-team--chris-example-com"
+    assert a == b
+    assert re.fullmatch(r"agent--data-team--chris-example-com--[0-9a-f]{8}", a)
     assert len(agent_pods.agent_pod_name("x" * 300, "y" * 300)) <= 200
+
+
+def test_agent_pod_name_does_not_collide_on_slug_collapse_or_truncation():
+    assert agent_pods.agent_pod_name("acme", "a.b@x") != agent_pods.agent_pod_name("acme", "a-b-x")
+    long_a, long_b = "w" * 150 + "a", "w" * 150 + "b"
+    assert agent_pods.agent_pod_name(long_a, "u") != agent_pods.agent_pod_name(long_b, "u")
+
+
+class _EnsureRepo(_PodRepo if False else object):
+    def __init__(self): self.rows = []
+    def list_workspaces_for_user(self, owner_id, include_terminated=False):
+        return [r for r in self.rows if r.owner_id == owner_id]
+
+
+async def test_ensure_creates_when_absent_then_finds():
+    owner = uuid4(); repo = _EnsureRepo(); made = []
+
+    async def create(name):
+        ws = _ws(name=name, owner_id=owner, workspace_ref="acme"); repo.rows.append(ws); made.append(name); return ws
+
+    first = await agent_pods.ensure_agent_runtime(repo, owner, "acme", "u1", create)
+    second = await agent_pods.ensure_agent_runtime(repo, owner, "acme", "u1", create)
+    assert first.created is True and second.created is False
+    assert second.runtime is first.runtime and len(made) == 1
+
+
+async def test_ensure_returns_winner_when_create_loses_race():
+    owner = uuid4(); repo = _EnsureRepo()
+    winner = _ws(name=agent_pods.agent_pod_name("acme", "u1"), owner_id=owner, workspace_ref="acme")
+
+    async def create(name):
+        repo.rows.append(winner)  # the concurrent call landed first
+        raise RuntimeError("duplicate key value violates unique constraint")
+
+    res = await agent_pods.ensure_agent_runtime(repo, owner, "acme", "u1", create)
+    assert res.created is False and res.runtime is winner
+
+
+async def test_ensure_reraises_genuine_create_failure():
+    async def create(name):
+        raise RuntimeError("provisioning failed")
+    with pytest.raises(RuntimeError, match="provisioning failed"):
+        await agent_pods.ensure_agent_runtime(_EnsureRepo(), uuid4(), "acme", "u1", create)
+
+
+def test_create_workspace_route_is_still_registered():
+    """Regression guard: the scope helper must not sit between the decorator and the handler."""
+    from api.routes.workspaces import router
+    posts = [r for r in router.routes if getattr(r, "path", "") == "/workspaces" and "POST" in getattr(r, "methods", set())]
+    assert posts and posts[0].endpoint.__name__ == "create_workspace"
 
 
 def test_agent_pod_name_rejects_blank():

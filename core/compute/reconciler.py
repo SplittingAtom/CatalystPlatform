@@ -234,8 +234,10 @@ async def reconcile_once(
         if idle_seconds and refreshed.status == WorkspaceStatus.READY:
             try:
                 if _rt == "agent":
+                    # Blocking DB reads stay off the event loop (C0-F4 lesson).
                     from core.compute.agent_idle import agent_is_idle
-                    _idle = agent_is_idle(repository, refreshed, idle_seconds)
+                    _idle = await asyncio.get_running_loop().run_in_executor(
+                        None, agent_is_idle, repository, refreshed, idle_seconds)
                 else:
                     _idle = await _is_idle(k8s, refreshed, idle_seconds)
                 if _idle:
@@ -253,10 +255,14 @@ async def reconcile_once(
                         data={"reason": "idle", "idle_seconds": idle_seconds},
                     )
                     if _rt == "agent":
-                        from core.event_publishers import publish_agent_runtime_event
-                        publish_agent_runtime_event(
-                            "hibernated", refreshed.slug, refreshed.id,
-                            data={"reason": "idle", "idle_seconds": idle_seconds})
+                        try:
+                            from core.event_publishers import publish_agent_runtime_event
+                            publish_agent_runtime_event(
+                                "hibernated", refreshed.slug, refreshed.id,
+                                data={"reason": "idle", "idle_seconds": idle_seconds})
+                        except Exception as e:  # already hibernated; event is best-effort
+                            logger.warning("agent.runtime.hibernated publish failed for %s: %s",
+                                           refreshed.slug, e)
             except Exception as e:
                 logger.debug("idle check/hibernate(%s): %s", refreshed.slug, e)
                 stats["errors"] += 1

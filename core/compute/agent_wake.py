@@ -59,9 +59,13 @@ async def wake_agent(
         except Exception as e:
             raise AgentWakeError(f"agent {ws.slug} failed to start: {e}") from e
     if on_waking is not None:
-        result = on_waking()
-        if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
-            await result
+        # A client-side notification must never abort the wake itself.
+        try:
+            result = on_waking()
+            if isinstance(result, Awaitable):
+                await result
+        except Exception as e:
+            logger.warning("agent %s: on_waking callback failed: %s", ws.slug, e)
 
     deadline = started + timeout_s
     current = ws
