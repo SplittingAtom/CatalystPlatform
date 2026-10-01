@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
-- **Active ticket:** `7c0c73f9` approval pipeline (claimed 2026-10-01)
-- **NEXT ACTION:** 7c0c73f9 — D9 pipeline: compute assembles a per-session policy (mode from effective settings, tool_rules platform→workspace→user, ask floor, TTL) into the turn spec; adapter writes `<agent_dir>/policy/<session>.json` before each turn; extension `catalyst-approval.ts` evaluates platform deny → workspace deny/ask → annotation risk → user allow → ask (modes ask-on-write/ask-all/auto; lake DDL/DML via query_sql always asks; headless auto denies); compute records approval_requests (HMAC(args) with AGENTS_APPROVAL_HMAC_KEY, TTL AGENTS_APPROVAL_TTL_SECONDS=3600) on approval.requested, verifies the hash on POST /responses (mismatch → 409), approve-and-remember writes a tool_rules allow row + updates the pod policy, expiry → denied + visible turn end + agent.tool.expired; events agent.tool.approved|denied|expired on events:compute; compute sweep expires orphans. Then 45224610 materializer.
+- **Active ticket:** `45224610` wake-time materializer (claiming 2026-10-01)
+- **NEXT ACTION:** 45224610 — wake-time materializer: adapter `POST /materialize {agents:[{slug,content}], settings}` writes `/home/workspace/.pi/agents/<slug>.md` + `/home/workspace/.pi/settings.json` atomically/idempotently (DONE in adapter, 107 tests); compute `core/compute/agent_materialize.py` resolves the effective agent set (gallery ∪ workspace ∪ personal, latest non-deprecated per family, finest scope wins per slug) + effective settings and pushes them on wake or when the pod reports `materialized:false` (boot-scoped flag); one `agent.runtime.materialized` event per wake listing agent slugs, settings keys, system env NAMES (no values); ac-2 = reserved-registry test for every agent system var + live 422 probe on POST /api/v1/env with a CATALYST_* key; ac-3 = second wake reports all unchanged. Then Gate 2 (Critical Mass 1,2,3,6 via API) and promote Phase 3 tickets.
 
 ## Phase 1 tickets
 | id | title | status |
@@ -22,7 +22,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 | 6ab42b01 | session record | in_review |
 | 2d1c96e0 | agent definitions | in_review |
 | cd20ee52 | settings | in_review |
-| 7c0c73f9 | approval pipeline | in_progress |
+| 7c0c73f9 | approval pipeline | in_review |
+| 45224610 | wake-time materializer | in_progress |
 | 45224610 | materializer | ready |
 
 ## Decisions taken unattended
@@ -40,10 +41,13 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 - 2026-10-01 e6cf22fd: Pi config rendered at boot into ephemeral `/opt/pi/agent` with `$VAR` credential refs; sessions on PV at `/home/workspace/.pi/sessions`; `defaultProjectTrust: always` (RPC can't prompt; skills/memory are trust-gated project resources).
 - 2026-10-01 e6cf22fd: Pi pinned 0.99.2; GET /compute/runtimes* through catalyst-api returns 200 with an EMPTY body (proxy quirk) — read the DB or hit compute in-cluster for status.
 
+- 2026-10-01 7c0c73f9: approval TTL is enforced twice on purpose — the pod's dialog timeout (policy `ttl_ms`) and the compute sweep (60 s cadence); whichever settles the row first emits the single `agent.tool.expired`. Precedence across settings levels for approval_mode is stricter-wins (`strictest_mode`), not finest-wins, so a workspace `ask-all` cannot be relaxed by a user.
+
 ## Blocked items
 (none)
 
 ## Evidence log
+- 7c0c73f9: commits 24e9f57/ff043cd/ae0c6fd; live ac-1..4 via BFF — docs/agents/evidence/approvals.md. Found+fixed: platform MCP tools lacked annotations (every tool prompted), `agent.tool.*` published under the generic runtime prefix, SSE cut during silent approval waits (15 s keepalives), TTL sweep expired rows without an event.
 - cd20ee52: commit 08fe510; live ac-1..3 via BFF — docs/agents/evidence/settings.md (test settings levels reset to null afterwards).
 - 2d1c96e0: commits e2b81b4/c827095; live ac-1..3 via BFF — docs/agents/evidence/definitions.md. Test fixtures kept for later gates: Forgejo team foundry-demo/agents-members (claude), GBAC group agents-e2e (workspaces:contributor, claude); claude's pod 3dc2bf53.
 - 6ab42b01: commits d0e1ef3/81fa2f6/77bf368; live ac-1..3 via BFF — docs/agents/evidence/record.md. Found+fixed: resume wedged on a deleted PVC (now recreated idempotently).
