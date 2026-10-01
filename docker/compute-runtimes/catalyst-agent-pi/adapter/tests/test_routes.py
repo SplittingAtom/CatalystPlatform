@@ -135,5 +135,5 @@ def test_create_session_with_client_id_is_idempotent(client):
     assert client.post("/sessions", json={"id": "Bad Id!"}).status_code == 422
     assert client.post("/sessions", json={"id": "-leading"}).status_code == 422
     # a turn on the client id drives pi with --session-id <id> (resumable from the PV)
-    body = client.post("/sessions/sess-abc.1/turns", json={"message": "hello"}).text
-    assert "echo from sess-abc.1: hello" in body
+    events = _sse_events(client.post("/sessions/sess-abc.1/turns", json={"message": "hello"}).text)
+    assert "".join(d["delta"] for k, d in events if k == "text.delta") == "echo from sess-abc.1: hello"
