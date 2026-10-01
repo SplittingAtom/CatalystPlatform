@@ -31,6 +31,8 @@ export interface AdapterOptions {
   /** All messages of the session from the record (used only after a dropped stream). */
   pollSession: () => Promise<RecordMessage[]>;
   onMeta: (meta: TurnMeta) => void;
+  /** Every artifact the turn produced (live event, or found in the record while resuming). */
+  onArtifact?: (artifact: Extract<Entry, { kind: "artifact" }>) => void;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
   /** Consecutive record failures tolerated while resuming before the turn is reported as lost. */
@@ -133,6 +135,8 @@ export function createCatalystAdapter(opts: AdapterOptions): ChatModelAdapter {
         const mine = turnId ? rows.filter((r) => r.turn_id === turnId && r.role !== "user") : [];
         const entries = historyToEntries(mine);
         const end = entries.find((e): e is Extract<Entry, { kind: "turn" }> => e.kind === "turn");
+        const known = new Set(state.entries.filter((e) => e.kind === "artifact").map((e) => e.id));
+        for (const e of entries) if (e.kind === "artifact" && !known.has(e.id)) opts.onArtifact?.(e);
         state = { ...state, turnId, entries: entries.length > 0 ? entries : state.entries };
         if (end) {
           yield finish(state, { status: end.status, usage: end.usage, error: end.error });
@@ -184,6 +188,10 @@ export function createCatalystAdapter(opts: AdapterOptions): ChatModelAdapter {
         }
         state = applyTurnEvent(state, item.event, item.data);
         opts.onMeta(meta(state));
+        if (item.event === "artifact") {
+          const made = state.entries[state.entries.length - 1];
+          if (made?.kind === "artifact") opts.onArtifact?.(made);
+        }
         if (item.event === "turn.end") {
           yield result(state, finalStatus(state.lastTurn ?? { status: "completed" }));
           return;

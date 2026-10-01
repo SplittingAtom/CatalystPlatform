@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { agentPresence, effectiveDefinitions, isSessionId, matchSessions, sessionLabel, turnPath } from "@/lib/agents";
+import { agentPresence, artifactBlobPath, effectiveDefinitions, isSessionId, matchSessions, sessionLabel, turnPath } from "@/lib/agents";
 
 describe("agentPresence", () => {
   test("maps runtime status onto the rail indicator", () => {
@@ -19,6 +19,7 @@ describe("ids", () => {
     expect(isSessionId("../definitions")).toBe(false);
     expect(isSessionId("")).toBe(false);
     expect(turnPath("a b", "x/y")).toBe("/agents/a%20b/sessions/x%2Fy/turns");
+    expect(artifactBlobPath("a", "s", "m/1")).toBe("/agents/a/sessions/s/messages/m%2F1/blob");
   });
 });
 

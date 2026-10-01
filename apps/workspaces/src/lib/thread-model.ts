@@ -13,6 +13,8 @@ import type { ReadonlyJSONObject } from "assistant-stream/utils";
 import { historyToEntries, type Entry, type RecordMessage } from "./turn-reducer";
 
 export const APPROVAL_TOOL = "catalyst.approval";
+/** Artifact chips in the thread; the body lives in the panel, never in the message. */
+export const ARTIFACT_PART = "catalyst.artifact";
 
 export type TextPart = { type: "text"; text: string };
 export type ToolCallPart = {
@@ -74,6 +76,10 @@ export function entriesToParts(entries: readonly Entry[]): AssistantPart[] {
       case "approval": {
         const args = approvalArgs(e);
         return [{ type: "tool-call", toolCallId: e.id, toolName: APPROVAL_TOOL, args: asObject(args), argsText: argsText(args) }];
+      }
+      case "artifact": {
+        const args = { message_id: e.id, kind: e.artifactKind, title: e.title, bytes: e.bytes, language: e.language ?? null };
+        return [{ type: "tool-call", toolCallId: e.id, toolName: ARTIFACT_PART, args, argsText: argsText(args) }];
       }
       case "system":
         return [{ type: "text", text: `${e.level === "error" ? "⚠︎" : "ℹ︎"} ${e.text}` }];

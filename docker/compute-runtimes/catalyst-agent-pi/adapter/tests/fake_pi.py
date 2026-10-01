@@ -108,6 +108,16 @@ def run_turn(message):
             emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "bash",
                   "result": {"content": [{"type": "text", "text": "bash was not approved"}], "details": {}}, "isError": True})
             stream_text("tool blocked for " + SESSION_ID)
+    elif message.startswith("artifact"):
+        call_id = "call_art_" + SESSION_ID[:4]
+        html = "<html><body><h1>chart</h1></body></html>"
+        emit({"type": "tool_execution_start", "toolCallId": call_id, "toolName": "create_artifact",
+              "args": {"kind": "html", "title": "Chart", "content": html}})
+        emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "create_artifact",
+              "result": {"content": [{"type": "text", "text": "Artifact 'Chart' (html, 41 bytes) created"}],
+                         "details": {"artifact": {"kind": "html", "title": "Chart", "content": html, "bytes": 41, "language": None}}},
+              "isError": False})
+        stream_text("made a chart for " + SESSION_ID)
     elif message.startswith("dialog"):
         # a foreign extension dialog the adapter must cancel rather than leave hanging
         ui_id = "ui-sel-" + SESSION_ID[:4]

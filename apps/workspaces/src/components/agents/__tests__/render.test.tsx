@@ -4,6 +4,7 @@ import { AgentsRail } from "@/components/agents/agents-rail";
 import { SessionView } from "@/components/agents/session-view";
 import { makeApprovalCard } from "@/components/agents/approval-card";
 import { ToolCard, toolRisk } from "@/components/agents/tool-card";
+import { ArtifactPanel } from "@/components/agents/artifact-panel";
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 
 const noop = () => {};
@@ -77,5 +78,31 @@ describe("ApprovalCard", () => {
     expect(html).not.toContain(">Allow<");
     expect(html).toContain("expired · denied");
     expect(html).toContain("expired after 3600000 ms");
+  });
+});
+
+
+describe("ArtifactPanel", () => {
+  const items = [
+    { id: "m1", kind: "html" as const, title: "Chart", bytes: 27, language: undefined, content: "<html><body>hi</body></html>", createdAt: "2026-10-01T05:00:00Z" },
+    { id: "m2", kind: "code" as const, title: "query", bytes: 8, language: "sql", content: "select 1", createdAt: "2026-10-01T05:01:00Z" },
+  ];
+  test("empty state without artifacts", () => {
+    const html = renderToStaticMarkup(<ArtifactPanel artifacts={[]} selectedId={null} onSelect={noop} loadBody={async () => ""} />);
+    expect(html).toContain("Charts, pages and code your agent creates will open here.");
+  });
+  test("html artifact renders in a sandboxed srcdoc iframe without allow-same-origin", () => {
+    const html = renderToStaticMarkup(<ArtifactPanel artifacts={items} selectedId="m1" onSelect={noop} loadBody={async () => ""} />);
+    expect(html).toMatch(/<iframe[^>]*sandbox="allow-scripts allow-forms"/);
+    expect(html).not.toContain("allow-same-origin");
+    expect(html).toMatch(/<iframe[^>]*srcdoc="[^"]*Content-Security-Policy/i); // React emits srcDoc; browsers match case-insensitively
+    expect(html).toContain("Chart");
+    expect(html).toContain("query");
+  });
+  test("code artifact shows highlighted tokens with copy and download", () => {
+    const html = renderToStaticMarkup(<ArtifactPanel artifacts={items} selectedId="m2" onSelect={noop} loadBody={async () => ""} />);
+    expect(html).toMatch(/data-token="keyword"[^>]*>select</);
+    expect(html).toContain("Copy");
+    expect(html).toMatch(/download="query\.sql"/);
   });
 });

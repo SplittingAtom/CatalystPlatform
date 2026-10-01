@@ -133,8 +133,10 @@ class SessionManager:
 
     # ---- process pool -----------------------------------------------------
     def _spawn_args(self, session: Session) -> list[str]:
-        args = ["--mode", "rpc", "--session-dir", str(self._settings.session_dir),
-                "--extension", str(self._settings.extension_path), "--session-id", session.id]
+        args = ["--mode", "rpc", "--session-dir", str(self._settings.session_dir)]
+        for ext in self._settings.extension_paths:
+            args = [*args, "--extension", str(ext)]
+        args = [*args, "--session-id", session.id]
         if session.parent_id and not session.spawned:
             args = [*args, "--fork", session.parent_id]
         # Realize the pinned agent definition (D5): its body is appended to

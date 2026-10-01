@@ -11,8 +11,10 @@ import { SteerBox } from "@/components/agents/steer-box";
 import { ToolCard } from "@/components/agents/tool-card";
 import { authedBffFetch } from "@/lib/session";
 import { createCatalystAdapter, type TurnMeta } from "@/lib/thread-adapter";
-import { APPROVAL_TOOL } from "@/lib/thread-model";
-import type { RecordMessage } from "@/lib/turn-reducer";
+import { APPROVAL_TOOL, ARTIFACT_PART } from "@/lib/thread-model";
+import type { Entry, RecordMessage } from "@/lib/turn-reducer";
+import { Paperclip } from "lucide-react";
+import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 
 export interface AgentThreadProps {
   /** BFF path of the session's turn relay. */
@@ -23,6 +25,10 @@ export interface AgentThreadProps {
   respondApproval: ApprovalResponder;
   steer: (message: string) => Promise<void>;
   onTurnEnd?: () => void;
+  /** A new artifact arrived (live or resumed): the page adds it to the panel. */
+  onArtifact?: (artifact: Extract<Entry, { kind: "artifact" }>) => void;
+  /** The user clicked an artifact chip in the thread. */
+  onOpenArtifact?: (messageId: string) => void;
 }
 
 const IDLE_META: TurnMeta = { running: false, waking: false, turnId: null, lastTurn: null, thinkingChars: 0 };
@@ -59,11 +65,16 @@ export function AgentThread(p: AgentThreadProps) {
   onTurnEnd.current = p.onTurnEnd;
   const pollSession = useRef(p.pollSession);
   pollSession.current = p.pollSession;
+  const onArtifact = useRef(p.onArtifact);
+  onArtifact.current = p.onArtifact;
+  const onOpenArtifact = useRef(p.onOpenArtifact);
+  onOpenArtifact.current = p.onOpenArtifact;
 
   const adapter = useMemo(() => createCatalystAdapter({
     path: p.turnPath,
     fetcher: authedBffFetch,
     pollSession: () => pollSession.current(),
+    onArtifact: (a) => onArtifact.current?.(a),
     onMeta: (m) => {
       setMeta(m);
       if (!m.running && m.lastTurn) onTurnEnd.current?.();
@@ -72,14 +83,24 @@ export function AgentThread(p: AgentThreadProps) {
   const runtime = useLocalRuntime(adapter, { initialMessages: p.initialMessages, maxSteps: 1 });
   const ApprovalCard = useMemo(() => makeApprovalCard(p.respondApproval), [p.respondApproval]);
 
+  const ArtifactChip = useMemo(() => function ArtifactChip({ args }: ToolCallMessagePartProps<{ message_id: string; kind: string; title: string; bytes: number }>) {
+    return (
+      <button type="button" onClick={() => onOpenArtifact.current?.(args.message_id)} data-role="artifact-chip" data-message-id={args.message_id}
+        className="my-1 inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/5 px-2 py-1 text-xs hover:bg-primary/10">
+        <Paperclip className="h-3.5 w-3.5 text-primary" /> <span className="font-medium">{args.title}</span>
+        <span className="text-muted-foreground">{args.kind} · {args.bytes} bytes · open in panel</span>
+      </button>
+    );
+  }, []);
+
   const AssistantMessage = useMemo(() => function AssistantMessage() {
     return (
       <MessagePrimitive.Root className="max-w-[92%] rounded-lg border bg-card px-3 py-2 text-sm" data-role="assistant">
-        <MessagePrimitive.Parts components={{ Text, tools: { by_name: { [APPROVAL_TOOL]: ApprovalCard }, Fallback: ToolCard } }} />
+        <MessagePrimitive.Parts components={{ Text, tools: { by_name: { [APPROVAL_TOOL]: ApprovalCard, [ARTIFACT_PART]: ArtifactChip }, Fallback: ToolCard } }} />
         <UsageFooter />
       </MessagePrimitive.Root>
     );
-  }, [ApprovalCard]);
+  }, [ApprovalCard, ArtifactChip]);
 
   const hibernated = p.agentStatus === "stopped" && !meta.running;
 

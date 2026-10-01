@@ -4,14 +4,15 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useRouter, useSearchParams } from "next/navigation";
 import { AppNav } from "@/components/app-nav";
 import { AgentsRail } from "@/components/agents/agents-rail";
-import { ArtifactPanel } from "@/components/agents/artifact-panel";
+import { ArtifactPanel, type ArtifactItem } from "@/components/agents/artifact-panel";
 import { AgentThread } from "@/components/agents/thread";
 import { SessionView } from "@/components/agents/session-view";
 import type { ApprovalArgs } from "@/lib/thread-model";
 import { recordToThreadMessages } from "@/lib/thread-model";
 import type { ThreadMessageLike } from "@assistant-ui/react";
+import type { ArtifactKind, Entry } from "@/lib/turn-reducer";
 import {
-  createSession, effectiveDefinitions, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, matchSessions, respond, searchSessions, turnPath,
+  createSession, effectiveDefinitions, ensureAgent, fetchArtifactBody, getSession, isSessionId, listArtifacts, listDefinitions, listSessions, lookupAgent, matchSessions, respond, searchSessions, turnPath,
   type AgentDefinition, type AgentRuntime, type AgentSession, type SearchHit,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -54,6 +55,8 @@ function AgentsSection() {
   // mounts the thread with the previous session's messages
   const [loaded, setLoaded] = useState<{ path: string; messages: ThreadMessageLike[] } | null>(null);
   const initialMessages = loaded && loaded.path === path ? loaded.messages : null;
+  const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
+  const [selectedArtifact, setSelectedArtifact] = useState<string | null>(null);
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof SessionError) setAuthed(false);
@@ -148,6 +151,31 @@ function AgentsSection() {
     return () => { cancelled = true; };
   }, [agent, selectedSessionId, path, fail]);
 
+  // 4b. the session's artifacts (metadata from the record; bodies fetched on demand)
+  useEffect(() => {
+    setArtifacts([]);
+    setSelectedArtifact(null);
+    if (!agent || !selectedSessionId) return;
+    let cancelled = false;
+    listArtifacts(agent.id, selectedSessionId)
+      .then((rows) => {
+        if (cancelled) return;
+        setArtifacts(rows.map((r) => ({ id: r.message_id, kind: r.kind as ArtifactKind, title: r.title, bytes: r.bytes, language: r.language ?? undefined, createdAt: r.created_at })));
+      })
+      .catch((e) => { if (!cancelled) fail(e); });
+    return () => { cancelled = true; };
+  }, [agent, selectedSessionId, fail]);
+
+  const onArtifact = useCallback((a: Extract<Entry, { kind: "artifact" }>) => {
+    setArtifacts((prev) => prev.some((x) => x.id === a.id) ? prev : [...prev, { id: a.id, kind: a.artifactKind, title: a.title, bytes: a.bytes, language: a.language, content: a.content }]);
+    setSelectedArtifact(a.id); // a fresh artifact opens itself
+  }, []);
+
+  const loadArtifactBody = useCallback(async (id: string) => {
+    if (!agent || !selectedSessionId) throw new Error("no open session");
+    return fetchArtifactBody(agent.id, selectedSessionId, id);
+  }, [agent, selectedSessionId]);
+
   const pollSession = useCallback(async () => {
     if (!agent || !selectedSessionId) return [];
     return (await getSession(agent.id, selectedSessionId)).messages;
@@ -220,12 +248,13 @@ function AgentsSection() {
         <section className="min-w-0 flex-1">
           {path && initialMessages ? (
             <AgentThread key={path} turnPath={path} initialMessages={initialMessages} agentStatus={agentStatus}
-                         pollSession={pollSession} respondApproval={respondApproval} steer={steer} onTurnEnd={onTurnEnd} />
+                         pollSession={pollSession} respondApproval={respondApproval} steer={steer} onTurnEnd={onTurnEnd}
+                         onArtifact={onArtifact} onOpenArtifact={setSelectedArtifact} />
           ) : (
             <SessionView agent={agent} sessionId={selectedSessionId} loading={sessionLoading} />
           )}
         </section>
-        <ArtifactPanel />
+        <ArtifactPanel artifacts={artifacts} selectedId={selectedArtifact} onSelect={setSelectedArtifact} loadBody={loadArtifactBody} />
       </div>
     </AppNav>
   );

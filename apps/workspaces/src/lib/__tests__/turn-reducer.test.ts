@@ -122,6 +122,16 @@ describe("applyTurnEvent", () => {
   });
 });
 
+describe("artifacts", () => {
+  test("a live artifact event becomes an artifact entry carrying its body and record ids", () => {
+    const s = run([
+      ["turn.started", { turn_id: "t" }],
+      ["artifact", { tool_call_id: "c9", kind: "html", title: "Chart", bytes: 27, language: null, content: "<html>x</html>", message_id: "m-1", blob_ref: "agents-artifacts/s/m-1.html" }],
+    ]);
+    expect(s.entries).toEqual([{ kind: "artifact", id: "m-1", toolCallId: "c9", artifactKind: "html", title: "Chart", bytes: 27, language: undefined, content: "<html>x</html>", blobRef: "agents-artifacts/s/m-1.html" }]);
+  });
+});
+
 describe("historyToEntries", () => {
   test("maps record rows (text, tool_call/result, approval, event) onto the same entry shape", () => {
     const rows = [
@@ -135,9 +145,13 @@ describe("historyToEntries", () => {
       { id: "m8", seq: 8, role: "assistant", kind: "text", content: { blob: true, preview: "big…", bytes: 99999 }, blob_ref: "agents-blobs/x" },
       { id: "m9", seq: 9, role: "system", kind: "approval", content: { event: "approval.recorded", approval_id: "ui-1", args_hash: "h" } }, // not a decision
       { id: "m10", seq: 10, role: "tool", kind: "tool_result", content: { tool_call_id: "orphan", tool: "read", result: "r" } },
+      { id: "m11", seq: 11, role: "assistant", kind: "artifact", content: { tool_call_id: "c9", kind: "code", title: "query.sql", bytes: 8, language: "sql" }, blob_ref: "agents-artifacts/s/m11.txt" },
+      { id: "m12", seq: 12, role: "assistant", kind: "artifact", content: { tool_call_id: "c10", kind: "svg", title: "Logo", bytes: 6, language: null, content: "<svg/>" }, blob_ref: null },
     ];
     const entries = historyToEntries(rows);
-    expect(entries.map((e) => e.kind)).toEqual(["user", "tool", "approval", "assistant", "turn", "assistant", "tool"]);
+    expect(entries.map((e) => e.kind)).toEqual(["user", "tool", "approval", "assistant", "turn", "assistant", "tool", "artifact", "artifact"]);
+    expect(entries[7]).toEqual({ kind: "artifact", id: "m11", toolCallId: "c9", artifactKind: "code", title: "query.sql", bytes: 8, language: "sql", content: undefined, blobRef: "agents-artifacts/s/m11.txt" });
+    expect(entries[8]).toMatchObject({ id: "m12", artifactKind: "svg", content: "<svg/>", blobRef: undefined });
     expect(entries[6]).toMatchObject({ id: "orphan", tool: "read", result: "r", done: true });
     expect(entries[1]).toMatchObject({ id: "c1", tool: "bash", result: "x", done: true });
     expect(entries[2]).toMatchObject({ id: "ui-1", status: "allowed" });

@@ -5,7 +5,7 @@
  * "not your pod / not your session" (tenancy is enforced server-side).
  */
 
-import { bff } from "./session";
+import { ApiError, authedBffFetch, bff } from "./session";
 import type { RecordMessage } from "./turn-reducer";
 
 export interface AgentRuntime {
@@ -90,6 +90,24 @@ export const createSession = (agentId: string, agent: Record<string, unknown> = 
 
 export const respond = (agentId: string, sessionId: string, body: Record<string, unknown>) =>
   bff<Record<string, unknown>>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}/responses`, { method: "POST", body: JSON.stringify(body) });
+
+export interface ArtifactRow {
+  message_id: string; seq: number; created_at: string; blob_ref: string | null;
+  tool_call_id?: string | null; kind: string; title: string; bytes: number; language?: string | null;
+}
+
+export const listArtifacts = (agentId: string, sessionId: string) =>
+  bff<{ session_id: string; artifacts: ArtifactRow[] }>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}/artifacts`).then((r) => r.artifacts);
+
+export const artifactBlobPath = (agentId: string, sessionId: string, messageId: string) =>
+  `/agents/${enc(agentId)}/sessions/${enc(sessionId)}/messages/${enc(messageId)}/blob`;
+
+/** The artifact body (served as text by the API; rendered only inside the sandboxed frame). */
+export async function fetchArtifactBody(agentId: string, sessionId: string, messageId: string): Promise<string> {
+  const resp = await authedBffFetch(artifactBlobPath(agentId, sessionId, messageId));
+  if (!resp.ok) throw new ApiError(`artifact body unavailable (${resp.status})`, resp.status);
+  return resp.text();
+}
 
 export const turnPath = (agentId: string, sessionId: string) => `/agents/${enc(agentId)}/sessions/${enc(sessionId)}/turns`;
 

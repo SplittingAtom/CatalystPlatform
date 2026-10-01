@@ -60,13 +60,13 @@ class SessionRecorder:
             self._seq, self._parent = last.seq, last.id
         self._primed = True
 
-    def _append(self, *, role: str, kind: MessageKind, content: dict[str, Any], usage: Optional[dict] = None) -> AgentMessage:
+    def _append(self, *, role: str, kind: MessageKind, content: dict[str, Any], usage: Optional[dict] = None,
+                blob_ref: Optional[str] = None, message_id: Optional[uuid.UUID] = None) -> AgentMessage:
         self._prime()
         self._seq += 1
-        message_id = uuid.uuid4()
-        blob_ref = None
+        message_id = message_id or uuid.uuid4()
         stored = content
-        if self.blobs is not None and _size(content) > self.blobs.threshold_bytes:
+        if blob_ref is None and self.blobs is not None and _size(content) > self.blobs.threshold_bytes:
             key = f"{self.session_id}/{message_id}.json"
             try:
                 blob_ref = self.blobs.put(key, json.dumps(content, default=str).encode("utf-8"))
@@ -97,8 +97,9 @@ class SessionRecorder:
         self._flush_text()
         self._append(role="system", kind=MessageKind.EVENT, content={"event": "error", "message": message})
 
-    def event(self, event: str, data: dict[str, Any]) -> None:
-        """Map one protocol event onto the record."""
+    def event(self, event: str, data: dict[str, Any]) -> Optional[AgentMessage]:
+        """Map one protocol event onto the record. Returns the row for events that
+        produce exactly one (artifacts need their id for later blob fetches)."""
         if event == "turn.started":
             self.turn_id = _uuid_or_none(data.get("turn_id")) or self.turn_id
         elif event == "text.delta":
@@ -117,8 +118,14 @@ class SessionRecorder:
                          content={"event": event, **{k: v for k, v in data.items() if k not in ("session_id", "turn_id")}})
         elif event == "artifact":
             self._flush_text()
-            self._append(role="assistant", kind=MessageKind.ARTIFACT,
-                         content={k: v for k, v in data.items() if k not in ("session_id", "turn_id")})
+            # The body lives in MinIO when the control plane stored it (blob_ref); the
+            # row then carries metadata only. Without a reference the body stays inline
+            # so the artifact can still be reopened from history.
+            meta = {k: v for k, v in data.items() if k not in ("session_id", "turn_id", "blob_ref", "message_id", "content")}
+            blob_ref = data.get("blob_ref") or None
+            content = meta if blob_ref else {**meta, "content": data.get("content")}
+            return self._append(role="assistant", kind=MessageKind.ARTIFACT, content=content, blob_ref=blob_ref,
+                                message_id=_uuid_or_none(data.get("message_id")))
         elif event == "turn.end":
             self._flush_text()
             self._append(role="system", kind=MessageKind.EVENT,
@@ -128,6 +135,7 @@ class SessionRecorder:
             self._flush_text()
             self._append(role="system", kind=MessageKind.EVENT, content={"event": "error", "message": data.get("message")})
         # thinking.delta / runtime.waking are not part of the record
+        return None
 
 
 def _uuid_or_none(value: Any) -> Optional[UUID]:

@@ -183,3 +183,16 @@ async def test_policy_file_is_written_per_turn_and_extended_by_remember(mgr):
     assert mgr.write_policy_file(mgr.get(s.id)) is not None and json.loads(path.read_text())["mode"] == "ask-all"
     headless = await mgr.create(session_id="pol-2", headless=True, agent={"policy": pol})
     mgr.write_policy_file(headless); assert json.loads(mgr.policy_path("pol-2").read_text())["headless"] is True
+
+
+async def test_spawn_loads_every_configured_extension(base_env):
+    settings = AdapterSettings.from_env({**base_env, "FOUNDRY_PI_BIN": FAKE,
+                                         "FOUNDRY_PI_EXTENSIONS": "/opt/pi/template/extensions/catalyst-approval.ts, /opt/pi/template/extensions/catalyst-artifacts.ts"})
+    m = SessionManager(settings)
+    try:
+        s = await m.create()
+        args = m._spawn_args(s)
+        exts = [args[i + 1] for i, a in enumerate(args) if a == "--extension"]
+        assert exts == ["/opt/pi/template/extensions/catalyst-approval.ts", "/opt/pi/template/extensions/catalyst-artifacts.ts"]
+    finally:
+        await m.close_all()

@@ -19,11 +19,24 @@ DEFAULT_TEMPLATE_DIR = "/opt/pi/template"
 DEFAULT_WORKSPACE_DIR = "/home/workspace"
 DEFAULT_SESSION_SUBDIR = ".pi/sessions"
 DEFAULT_EXTENSION_SUBPATH = "extensions/catalyst-approval.ts"
+DEFAULT_EXTENSION_SUBPATHS = ("extensions/catalyst-approval.ts", "extensions/catalyst-artifacts.ts")
 DEFAULT_MAX_PROCESSES = 8
 DEFAULT_SESSION_IDLE_SECONDS = 600
 DEFAULT_APPROVAL_TIMEOUT_MS = 3_600_000
 DEFAULT_TURN_TIMEOUT_SECONDS = 1800
 DEFAULT_SPAWN_TIMEOUT_SECONDS = 30
+
+
+def _extension_paths(env: Mapping[str, str], template_dir: Path) -> tuple[Path, ...]:
+    """FOUNDRY_PI_EXTENSIONS (comma-separated) wins; FOUNDRY_PI_EXTENSION keeps the
+    single-file form; otherwise every shipped extension loads."""
+    listed = [p.strip() for p in _clean(env.get("FOUNDRY_PI_EXTENSIONS")).split(",") if p.strip()]
+    if listed:
+        return tuple(Path(p) for p in listed)
+    single = _clean(env.get("FOUNDRY_PI_EXTENSION"))
+    if single:
+        return (Path(single),)
+    return tuple(template_dir / sub for sub in DEFAULT_EXTENSION_SUBPATHS)
 
 
 class ConfigError(ValueError):
@@ -64,6 +77,7 @@ class AdapterSettings:
     workspace_dir: Path
     session_dir: Path
     extension_path: Path
+    extension_paths: tuple[Path, ...]
     max_processes: int
     session_idle_seconds: int
     approval_timeout_ms: int
@@ -78,6 +92,7 @@ class AdapterSettings:
             or str(workspace_dir / DEFAULT_SESSION_SUBDIR)
         )
         template_dir = Path(_clean(env.get("FOUNDRY_PI_TEMPLATE_DIR")) or DEFAULT_TEMPLATE_DIR)
+        extension_paths = _extension_paths(env, template_dir)
         return cls(
             openai_base_url=_clean(env.get("OPENAI_BASE_URL")).rstrip("/"),
             anthropic_base_url=_clean(env.get("ANTHROPIC_BASE_URL")).rstrip("/"),
@@ -93,7 +108,8 @@ class AdapterSettings:
             template_dir=template_dir,
             workspace_dir=workspace_dir,
             session_dir=session_dir,
-            extension_path=Path(_clean(env.get("FOUNDRY_PI_EXTENSION")) or str(template_dir / DEFAULT_EXTENSION_SUBPATH)),
+            extension_path=extension_paths[0],
+            extension_paths=extension_paths,
             max_processes=_int(env.get("FOUNDRY_PI_MAX_PROCESSES"), DEFAULT_MAX_PROCESSES),
             session_idle_seconds=_int(env.get("FOUNDRY_PI_SESSION_IDLE_SECONDS"), DEFAULT_SESSION_IDLE_SECONDS),
             approval_timeout_ms=_int(env.get("FOUNDRY_APPROVAL_TIMEOUT_MS"), DEFAULT_APPROVAL_TIMEOUT_MS),

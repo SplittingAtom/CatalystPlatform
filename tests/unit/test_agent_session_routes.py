@@ -80,6 +80,15 @@ def _pod_handler(state):
                 return httpx.Response(409, json={"detail": "a turn is already running on this session"})
             msg = json.loads(request.content).get("message", "")
             chunks = [b"event: turn.started\ndata: {\"session_id\": \"" + sid.encode() + b"\"}\n\n"]
+            if "artifact" in msg:
+                chunks += [
+                    b"event: tool.call\ndata: {\"tool_call_id\": \"c9\", \"tool\": \"create_artifact\", \"args\": {\"kind\": \"html\", \"title\": \"Chart\"}}\n\n",
+                    b"event: tool.result\ndata: {\"tool_call_id\": \"c9\", \"tool\": \"create_artifact\", \"result\": {\"details\": {\"artifact\": {\"kind\": \"html\", \"title\": \"Chart\", \"bytes\": 27}}}, \"is_error\": false}\n\n",
+                    b"event: artifact\ndata: {\"tool_call_id\": \"c9\", \"kind\": \"html\", \"title\": \"Chart\", \"bytes\": 27, \"language\": null, \"content\": \"<html><body>hi</body></html>\"}\n\n",
+                    b"event: text.delta\ndata: {\"delta\": \"made it\"}\n\n",
+                    b"event: turn.end\ndata: {\"status\": \"completed\", \"usage\": {\"tokens_in\": 3, \"tokens_out\": 1}}\n\n",
+                ]
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
             if "approve" in msg:
                 chunks.append(b"event: approval.requested\ndata: {\"approval_id\": \"ui-1\", \"tool\": \"bash\", \"args\": {\"command\": \"touch x\"}, \"risk\": {\"readOnly\": false}, \"tool_call_id\": \"c1\"}\n\n")
                 if "expire" in msg:
@@ -723,3 +732,52 @@ def test_lookup_is_read_only_and_finds_only_the_callers_pod(harness, ws):
     found = harness.client.get("/agents/lookup?workspace_ref=ACME").json()["runtime"]
     assert found["id"] == str(ws.id)
     assert harness.client.get("/agents/lookup?workspace_ref=%20").status_code == 400
+
+
+class _Blobs:
+    threshold_bytes = 10_000_000
+
+    def __init__(self):
+        self.objects = {}
+
+    def put(self, key, body, *, content_type="application/json"):
+        self.objects[key] = (body, content_type); return f"agents-artifacts/{key}"
+
+    def get(self, blob_ref):
+        return self.objects[blob_ref.split("/", 1)[1]][0]
+
+
+def test_artifact_event_is_stored_in_minio_recorded_by_reference_and_forwarded_with_its_body(harness, ws, monkeypatch):
+    blobs = _Blobs()
+    monkeypatch.setattr(agents, "get_artifact_store", lambda: blobs)
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "make an artifact"})
+    ev = _events(r.text)
+    art = next(d for k, d in ev if k == "artifact")
+    assert art["content"].startswith("<html>") and art["kind"] == "html" and art["title"] == "Chart"
+    assert art["message_id"] and art["blob_ref"].startswith("agents-artifacts/")
+    # one object, keyed by session + message, with the artifact's own media type
+    (key, (body, ctype)), = blobs.objects.items()
+    assert key.startswith(f"{sid}/") and key.endswith(".html") and body == b"<html><body>hi</body></html>" and ctype == "text/html; charset=utf-8"
+    row = next(m for m in harness.record.messages[UUID(sid)] if m.kind.value == "artifact")
+    assert row.blob_ref == art["blob_ref"] and "content" not in row.content
+    assert row.content == {"tool_call_id": "c9", "kind": "html", "title": "Chart", "bytes": 27, "language": None}
+    # the session's artifacts list and the blob come from the record, never the pod
+    lst = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/artifacts").json()
+    assert [a["title"] for a in lst["artifacts"]] == ["Chart"] and lst["artifacts"][0]["message_id"] == art["message_id"]
+    blob = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/messages/{art['message_id']}/blob")
+    assert blob.status_code == 200 and blob.text == "<html><body>hi</body></html>"
+    assert blob.headers["content-type"].startswith("text/plain")  # never served as html from the API origin
+    assert "nosniff" in blob.headers.get("x-content-type-options", "")
+
+
+def test_artifact_without_a_store_is_still_recorded_and_forwarded(harness, ws, monkeypatch):
+    monkeypatch.setattr(agents, "get_artifact_store", lambda: None)
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "make an artifact"})
+    art = next(d for k, d in _events(r.text) if k == "artifact")
+    assert art["content"].startswith("<html>") and art["blob_ref"] is None and art["message_id"]
+    row = next(m for m in harness.record.messages[UUID(sid)] if m.kind.value == "artifact")
+    assert row.blob_ref is None and row.content["content"].startswith("<html>")  # inline fallback keeps it reopenable
+    blob = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/messages/{art['message_id']}/blob")
+    assert blob.status_code == 200 and blob.text == "<html><body>hi</body></html>"

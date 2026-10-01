@@ -216,3 +216,15 @@ def test_flush_and_note_error(scope):
     r.note_error("wake failed")
     rows = repo.rows[sid]
     assert rows[0].content == {"text": "partial"} and rows[1].content == {"event": "error", "message": "wake failed"}
+
+
+def test_artifact_rows_keep_only_the_reference_and_return_the_row(scope):
+    repo = _Repo()
+    r = rec.SessionRecorder(repo, scope, uuid4(), blobs=None)
+    row = r.event("artifact", {"tool_call_id": "c9", "kind": "svg", "title": "Logo", "bytes": 12, "language": None,
+                               "blob_ref": "agents-artifacts/s/m.svg", "content": "<svg/>"})
+    assert row is not None and row.kind == MessageKind.ARTIFACT and row.blob_ref == "agents-artifacts/s/m.svg"
+    assert "content" not in row.content and row.content["title"] == "Logo"
+    # no reference → the body stays inline so the artifact can still be reopened
+    inline = r.event("artifact", {"tool_call_id": "c10", "kind": "code", "title": "q", "bytes": 8, "language": "sql", "content": "select 1"})
+    assert inline.blob_ref is None and inline.content["content"] == "select 1"

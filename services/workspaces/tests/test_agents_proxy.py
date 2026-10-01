@@ -26,6 +26,8 @@ def compute(monkeypatch):
         calls.append({"method": request.method, "path": request.url.path,
                       "auth": request.headers.get("authorization"),
                       "json": json.loads(request.content) if request.content else None})
+        if request.url.path.endswith("/blob"):
+            return httpx.Response(200, content=b"<html>hi</html>", headers={"content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff"})
         if request.url.path.endswith("/turns"):
             if state["turn_status"] != 200:
                 return httpx.Response(state["turn_status"], json={"detail": "agent queue full"})
@@ -118,3 +120,13 @@ def test_definition_routes_forward(app, auth_headers, compute):
     assert compute["calls"][-1]["method"] == "PUT"
     assert c.post("/agents/definitions/abc/publish", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 201
     assert c.post("/agents/definitions/abc/deprecate", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 200
+
+
+def test_artifacts_list_and_blob_are_relayed_with_safe_headers(app, auth_headers, compute):
+    c = TestClient(app)
+    lst = c.get("/agents/r1/sessions/s1/artifacts", headers=auth_headers)
+    assert lst.status_code == 200 and lst.json()["path"] == "/agents/r1/sessions/s1/artifacts"
+    blob = c.get("/agents/r1/sessions/s1/messages/m1/blob", headers=auth_headers)
+    assert blob.status_code == 200 and blob.content == b"<html>hi</html>"
+    assert blob.headers["content-type"].startswith("text/plain") and blob.headers["x-content-type-options"] == "nosniff"
+    assert c.get("/agents/r1/sessions/s1/messages/m1/blob").status_code == 401

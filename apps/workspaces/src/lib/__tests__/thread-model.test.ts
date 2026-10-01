@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { APPROVAL_TOOL, entriesToParts, recordToThreadMessages } from "@/lib/thread-model";
+import { APPROVAL_TOOL, ARTIFACT_PART, entriesToParts, recordToThreadMessages } from "@/lib/thread-model";
 import type { Entry } from "@/lib/turn-reducer";
 
 describe("entriesToParts", () => {
@@ -22,6 +22,12 @@ describe("entriesToParts", () => {
       { type: "text", text: "ℹ︎ model switched" },
       { type: "text", text: "Done." },
     ]);
+  });
+
+  test("artifacts become chip tool-call parts (no body in the thread)", () => {
+    const parts = entriesToParts([{ kind: "artifact", id: "m-1", toolCallId: "c9", artifactKind: "html", title: "Chart", bytes: 27, language: undefined, content: "<html>secret</html>", blobRef: "r" }]);
+    expect(parts).toEqual([{ type: "tool-call", toolCallId: "m-1", toolName: ARTIFACT_PART, args: { message_id: "m-1", kind: "html", title: "Chart", bytes: 27, language: null }, argsText: expect.any(String) }]);
+    expect(JSON.stringify(parts)).not.toContain("secret");
   });
 
   test("a running tool has no result and a non-object args still stringifies", () => {

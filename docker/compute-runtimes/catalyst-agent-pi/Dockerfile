@@ -50,6 +50,7 @@ COPY adapter/foundry_agent_adapter/history.py /opt/foundry-agent-adapter/foundry
 COPY adapter/foundry_agent_adapter/materialize.py /opt/foundry-agent-adapter/foundry_agent_adapter/materialize.py
 COPY pi-config/extensions/catalyst-approval.ts /opt/pi/template/extensions/catalyst-approval.ts
 COPY pi-config/extensions/catalyst-policy.ts /opt/pi/template/extensions/catalyst-policy.ts
+COPY pi-config/extensions/catalyst-artifacts.ts /opt/pi/template/extensions/catalyst-artifacts.ts
 COPY pi-config/models.template.json /opt/pi/template/models.template.json
 COPY pi-config/mcp.template.json /opt/pi/template/mcp.template.json
 COPY pi-config/AGENTS.md /opt/pi/template/AGENTS.md
@@ -64,7 +65,7 @@ RUN chmod -R a+rX /opt/foundry-agent-adapter /opt/pi/template \
 ENV PI_CODING_AGENT_DIR=/opt/pi/agent \
     PI_CODING_AGENT_SESSION_DIR=/home/workspace/.pi/sessions \
     FOUNDRY_PI_TEMPLATE_DIR=/opt/pi/template \
-    FOUNDRY_PI_EXTENSION=/opt/pi/template/extensions/catalyst-approval.ts \
+    FOUNDRY_PI_EXTENSIONS=/opt/pi/template/extensions/catalyst-approval.ts,/opt/pi/template/extensions/catalyst-artifacts.ts \
     FOUNDRY_WORKSPACE_DIR=/home/workspace \
     PI_OFFLINE=1 \
     PI_SKIP_VERSION_CHECK=1 \

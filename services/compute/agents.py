@@ -92,6 +92,43 @@ def get_blob_store() -> "BlobStore | None":
     return _blob_store or None
 
 
+_artifact_store: "BlobStore | None | bool" = None
+ARTIFACTS_BUCKET = os.getenv("AGENTS_ARTIFACTS_BUCKET", "agents-artifacts")
+# kind → (object suffix, stored media type). Served back by the API as text/plain regardless.
+ARTIFACT_MEDIA = {"html": (".html", "text/html; charset=utf-8"), "svg": (".svg", "image/svg+xml"),
+                  "markdown": (".md", "text/markdown; charset=utf-8"), "code": (".txt", "text/plain; charset=utf-8")}
+
+
+def get_artifact_store() -> "BlobStore | None":
+    """MinIO store for artifacts (D10): same credentials as the blob store, its own bucket."""
+    global _artifact_store
+    if _artifact_store is None:
+        cfg = BlobConfig.from_env()
+        if cfg is None:
+            logger.warning("agents artifact store disabled: no S3/MinIO credentials in the environment")
+            _artifact_store = False
+        else:
+            from dataclasses import replace
+            _artifact_store = BlobStore(replace(cfg, bucket=ARTIFACTS_BUCKET))
+    return _artifact_store or None
+
+
+async def _store_artifact(sid: UUID, payload: dict) -> tuple[UUID, Optional[str]]:
+    """Upload the artifact body to MinIO under the session; returns (message_id, blob_ref or None)."""
+    message_id = uuid4()
+    store = get_artifact_store()
+    content = payload.get("content")
+    if store is None or not isinstance(content, str):
+        return message_id, None
+    suffix, media = ARTIFACT_MEDIA.get(str(payload.get("kind")), (".txt", "text/plain; charset=utf-8"))
+    try:
+        ref = await asyncio.to_thread(store.put, f"{sid}/{message_id}{suffix}", content.encode("utf-8"), content_type=media)
+    except Exception as e:  # keep the artifact (inline) rather than lose it
+        logger.error("artifact upload failed for session %s: %s", sid, e)
+        return message_id, None
+    return message_id, ref
+
+
 def _own_agent_or_403(agent_id: UUID, user: CurrentUser):
     """Session routes run on the caller's OWN pod (D2: one pod per user and
     workspace); workspace members never reach another user's pod."""
@@ -503,6 +540,22 @@ async def get_session(agent_id: UUID, session_id: str, since_seq: int = 0, limit
             "has_more": has_more, "next_seq": messages[-1].seq if messages else since_seq}
 
 
+@router.get("/{agent_id}/sessions/{session_id}/artifacts")
+async def list_artifacts(agent_id: UUID, session_id: str, user: CurrentUser = Depends(get_current_user),
+                         _: None = Depends(require_workspaces_enabled)):
+    """The session's artifacts from the record (metadata; bodies via the message blob route)."""
+    ws = _own_agent_or_403(agent_id, user)
+    scope = _scope_for(ws, user)
+    sid = _session_uuid(session_id)
+    repo = get_agents_repository()
+    _session_on_agent_or_404(repo, scope, ws, sid)
+    rows = await asyncio.to_thread(repo.list_messages, scope, sid, limit=MESSAGE_PAGE_MAX * 100)
+    items = [{"message_id": str(m.id), "seq": m.seq, "created_at": m.created_at, "blob_ref": m.blob_ref,
+              **{k: m.content.get(k) for k in ("tool_call_id", "kind", "title", "bytes", "language")}}
+             for m in rows if getattr(m.kind, "value", m.kind) == "artifact"]
+    return {"session_id": str(sid), "artifacts": items}
+
+
 @router.get("/{agent_id}/sessions/{session_id}/messages/{message_id}/blob")
 async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
                            user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
@@ -517,9 +570,14 @@ async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
     row = next((m for m in rows if m.id == message_id), None)
     if row is None:
         raise HTTPException(status_code=404, detail="message not found")
+    # Never served as html/svg from the API origin: the UI renders bodies in a sandboxed frame.
+    safe = {"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
+    is_artifact = getattr(row.kind, "value", row.kind) == "artifact"
     if not row.blob_ref:
-        return Response(content=json.dumps(row.content, default=str), media_type="application/json")
-    store = get_blob_store()
+        if is_artifact:
+            return Response(content=str(row.content.get("content") or ""), media_type="text/plain; charset=utf-8", headers=safe)
+        return Response(content=json.dumps(row.content, default=str), media_type="application/json", headers=safe)
+    store = get_artifact_store() if is_artifact else get_blob_store()
     if store is None:
         raise HTTPException(status_code=503, detail="blob store not configured")
     from core.compute.agent_blobs import BlobStoreError
@@ -527,7 +585,7 @@ async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
         body = await asyncio.to_thread(store.get, row.blob_ref)
     except BlobStoreError as e:
         raise HTTPException(status_code=502, detail=str(e))
-    return Response(content=body, media_type="application/json")
+    return Response(content=body, media_type="text/plain; charset=utf-8" if is_artifact else "application/json", headers=safe)
 
 
 async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id: UUID, *, reason: str,
@@ -615,6 +673,11 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         out: list[bytes] = []
         for event, data in parser.feed(raw):
             payload = data if isinstance(data, dict) else {}
+            if event == "artifact":
+                # D10: the body goes to MinIO, the row keeps a reference, the client gets both
+                message_id, blob_ref = await _store_artifact(sid, payload)
+                payload = {**payload, "message_id": str(message_id), "blob_ref": blob_ref}
+                data = payload
             try:
                 await asyncio.to_thread(recorder.event, event, payload)
             except Exception as e:  # the record must never break the live stream

@@ -34,6 +34,30 @@ NO_USAGE = {"tokens_in": 0, "tokens_out": 0}
 ABORT_TIMEOUT_S = 30.0
 
 
+ARTIFACT_TOOL = "create_artifact"
+
+
+def _summarize_artifact_args(tool: Any, args: Any) -> Any:
+    """The artifact body travels once (in the ``artifact`` event), never in tool.call args."""
+    if tool != ARTIFACT_TOOL or not isinstance(args, dict):
+        return args
+    return {k: v for k, v in args.items() if k != "content"}
+
+
+def _lift_artifact(tool: Any, result: Any) -> tuple[Any, Optional[dict[str, Any]]]:
+    """Split a ``create_artifact`` result into (result-with-summary-details, artifact payload)."""
+    if tool != ARTIFACT_TOOL or not isinstance(result, dict):
+        return result, None
+    details = result.get("details") if isinstance(result.get("details"), dict) else {}
+    art = details.get("artifact") if isinstance(details.get("artifact"), dict) else None
+    if art is None or not isinstance(art.get("content"), str):
+        return result, None
+    summary = {"kind": art.get("kind"), "title": art.get("title"), "bytes": int(art.get("bytes") or len(art["content"].encode("utf-8")))}
+    slim = {**result, "details": {**details, "artifact": summary}}
+    payload = {**summary, "language": art.get("language"), "content": art["content"]}
+    return slim, payload
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -272,9 +296,13 @@ class TurnRunner:
                         await self._abort_quietly(process)
                         yield ProtocolEvent("turn.end", {**base, "status": "expired", "error": "an approval expired; the turn was stopped", "usage": NO_USAGE})
                         return
-                    yield ProtocolEvent("tool.call", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "args": rec.get("args")})
+                    yield ProtocolEvent("tool.call", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"),
+                                                      "args": _summarize_artifact_args(rec.get("toolName"), rec.get("args"))})
                 elif kind == "tool_execution_end":
-                    yield ProtocolEvent("tool.result", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "result": rec.get("result"), "is_error": bool(rec.get("isError"))})
+                    result, artifact = _lift_artifact(rec.get("toolName"), rec.get("result"))
+                    yield ProtocolEvent("tool.result", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "result": result, "is_error": bool(rec.get("isError"))})
+                    if artifact is not None:
+                        yield ProtocolEvent("artifact", {**base, "tool_call_id": rec.get("toolCallId"), **artifact})
                 elif kind == "agent_settled":
                     for ev in expire_pending():
                         yield ev

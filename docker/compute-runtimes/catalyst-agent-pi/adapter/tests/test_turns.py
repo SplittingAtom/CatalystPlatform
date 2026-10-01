@@ -246,3 +246,20 @@ async def test_headless_session_denies_approvals_immediately(mgr):
     assert resolved.data["decision"] == "deny" and "headless" in resolved.data["reason"]
     assert next(e for e in seen if e.event == "tool.result").data["is_error"] is True
     assert seen[-1].data["status"] == "completed" and runner.pending_for(s.id) == []
+
+
+async def test_create_artifact_result_becomes_an_artifact_event_and_is_not_duplicated_in_tool_result(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    events = await _collect(runner.run(s.id, "artifact please"))
+    kinds = [e.event for e in events]
+    assert kinds.index("tool.call") < kinds.index("tool.result") < kinds.index("artifact") < kinds.index("turn.end")
+    art = next(e for e in events if e.event == "artifact")
+    assert art.data["tool_call_id"] == "call_art_" + s.id[:4]
+    assert art.data["kind"] == "html" and art.data["title"] == "Chart" and art.data["bytes"] == 41
+    assert art.data["content"].startswith("<html>") and art.data["language"] is None
+    res = next(e for e in events if e.event == "tool.result")
+    assert "content" not in json.dumps(res.data["result"]["details"])  # the body travels once, in the artifact event
+    assert res.data["result"]["details"]["artifact"] == {"kind": "html", "title": "Chart", "bytes": 41}
+    call = next(e for e in events if e.event == "tool.call")
+    assert "content" not in call.data["args"] and call.data["args"]["title"] == "Chart"  # args summarized too

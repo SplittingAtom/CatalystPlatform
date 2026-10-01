@@ -9,6 +9,9 @@
  */
 
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "expired";
+export type ArtifactKind = "html" | "svg" | "code" | "markdown";
+const ARTIFACT_KINDS: readonly ArtifactKind[] = ["html", "svg", "code", "markdown"];
+const artifactKind = (v: unknown): ArtifactKind => (ARTIFACT_KINDS.includes(v as ArtifactKind) ? (v as ArtifactKind) : "code");
 
 export type Entry =
   | { kind: "user"; id: string; text: string }
@@ -19,6 +22,10 @@ export type Entry =
       status: ApprovalStatus; argsHash?: string; expiresAt?: string; ttlSeconds?: number; decision?: string; message?: string;
     }
   | { kind: "system"; id: string; level: "info" | "error"; text: string }
+  | {
+      kind: "artifact"; id: string; toolCallId?: string; artifactKind: ArtifactKind; title: string; bytes: number;
+      language?: string; content?: string; blobRef?: string;
+    }
   | { kind: "turn"; id: string; status: string; error?: string; usage?: Record<string, unknown> };
 
 export interface TurnSummary {
@@ -81,6 +88,14 @@ function appendSystem(state: TurnState, level: "info" | "error", text: string): 
 /** Tool ids are scoped by turn: providers reuse short call ids across turns. */
 const toolId = (turnId: string | null, callId: unknown, fallback: string): string =>
   turnId ? `${turnId}:${str(callId, fallback)}` : str(callId, fallback);
+
+function artifactEntry(id: string, c: Record<string, unknown>): Extract<Entry, { kind: "artifact" }> {
+  return {
+    kind: "artifact", id, toolCallId: c.tool_call_id == null ? undefined : str(c.tool_call_id), artifactKind: artifactKind(c.kind),
+    title: str(c.title, "Untitled"), bytes: Number(c.bytes) || 0, language: typeof c.language === "string" && c.language ? c.language : undefined,
+    content: typeof c.content === "string" ? c.content : undefined, blobRef: typeof c.blob_ref === "string" && c.blob_ref ? c.blob_ref : undefined,
+  };
+}
 
 function endTurn(state: TurnState, summary: TurnSummary): TurnState {
   // A turn that ended (completed, error, dropped) cannot still be running tools.
@@ -153,6 +168,8 @@ export function applyTurnEvent(state: TurnState, event: string, data: Record<str
         entries: updateById(state.entries, str(data.approval_id), "approval", (e) =>
           e.kind === "approval" ? { ...e, status: "expired", message: str(data.message) } : e),
       };
+    case "artifact":
+      return { ...state, entries: [...state.entries, artifactEntry(str(data.message_id, str(data.tool_call_id, `artifact-${state.entries.length}`)), data)] };
     case "notice":
       return appendSystem(state, "info", str(data.message));
     case "error":
@@ -208,8 +225,10 @@ export function historyToEntries(rows: RecordMessage[]): Entry[] {
         if (c.event === "turn.end") return [...entries, { kind: "turn", id: row.id, status: str(c.status, "completed"), error: c.error == null ? undefined : str(c.error), usage: row.usage ?? undefined }];
         if (c.event === "error") return [...entries, { kind: "system", id: row.id, level: "error", text: str(c.message, "error") }];
         return entries;
+      case "artifact":
+        return [...entries, artifactEntry(row.id, { ...c, blob_ref: row.blob_ref ?? undefined })];
       default:
-        return entries; // artifact / compaction rows render in later tickets
+        return entries; // compaction rows are not rendered
     }
   }, []);
 }

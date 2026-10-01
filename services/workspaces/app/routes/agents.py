@@ -146,6 +146,34 @@ async def get_session(runtime_id: str, session_id: str, request: Request, user: 
     return await _forward(request, "GET", f"/agents/{runtime_id}/sessions/{session_id}")
 
 
+@router.get("/{runtime_id}/sessions/{session_id}/artifacts")
+async def list_artifacts(runtime_id: str, session_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "GET", f"/agents/{runtime_id}/sessions/{session_id}/artifacts")
+
+
+@router.get("/{runtime_id}/sessions/{session_id}/messages/{message_id}/blob")
+async def message_blob(runtime_id: str, session_id: str, message_id: str, request: Request,
+                       user: CatalystUser = Depends(require_user)):
+    """An artifact body / offloaded payload, relayed byte-for-byte. Compute serves
+    artifacts as text/plain with nosniff; those headers are kept."""
+    token = request.headers.get("Authorization", "")
+    url = f"{COMPUTE_SERVICE_URL}/agents/{runtime_id}/sessions/{session_id}/messages/{message_id}/blob"
+    try:
+        resp = await get_client().get(url, headers={"Authorization": token}, timeout=JSON_TIMEOUT_S)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"compute service unavailable: {e.__class__.__name__}")
+    if resp.status_code >= 400:
+        detail = f"compute returned {resp.status_code}"
+        try:
+            detail = resp.json().get("detail", detail)
+        except ValueError:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    from fastapi.responses import Response
+    headers = {k: v for k, v in resp.headers.items() if k.lower() in ("x-content-type-options", "content-disposition")}
+    return Response(content=resp.content, media_type=resp.headers.get("content-type", "text/plain; charset=utf-8"), headers=headers)
+
+
 @router.post("/{runtime_id}/sessions/{session_id}/responses")
 async def respond(runtime_id: str, session_id: str, request: Request, user: CatalystUser = Depends(require_user)):
     return await _forward(request, "POST", f"/agents/{runtime_id}/sessions/{session_id}/responses", await _json_body(request))
