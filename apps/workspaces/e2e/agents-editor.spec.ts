@@ -39,7 +39,7 @@ test("ac-1: fork the gallery Lake Analyst, publish it, and a colleague uses it i
   const p = author.page;
   await p.goto("/agents/editor");
   await expect(p.getByTestId("def-gallery").first()).toBeVisible({ timeout: 60_000 });
-  await p.getByRole("link", { name: "Fork Lake Analyst" }).click();
+  await p.getByRole("link", { name: "Fork Lake Analyst", exact: true }).click();
   await expect(p.locator("#slug")).toHaveValue(/^lake-analyst-/, { timeout: 30_000 });
   await p.locator("#slug").fill(`lake-analyst-${tag}`);
   await p.locator("#name").fill(`Lake Analyst ${tag}`);
