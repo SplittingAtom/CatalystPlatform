@@ -1,0 +1,318 @@
+-- Catalyst Agents — control-plane schema (spec fc2ee8af §3, ticket 518a13c8).
+--
+-- Postgres (compute schema) + MinIO are the record; the pod's PV is only Pi's
+-- working copy (D4). Every row carries its tenancy: `workspace_ref` (the
+-- Foundry Workspace = Forgejo org slug, same identifier compute_workspaces /
+-- compute_env_vars use) plus exactly one principal (`user_id` or
+-- `service_account_id`), except platform/gallery rows which belong to no
+-- tenant. Scoping is enforced in compute's authz layer
+-- (core/compute/agents_repository.py); these constraints make a row without
+-- tenancy impossible to write.
+--
+-- Credentials (mcp_connections.*_enc) are AES-256-GCM envelope ciphertext —
+-- the same pattern as compute.compute_env_var_secrets — never plaintext.
+--
+-- Idempotent; applied by hand to the live App DB:
+--   kubectl exec -i -n catalyst supabase-db-0 -- \
+--     psql -U supabase -d supabase -v ON_ERROR_STOP=1 -f - < catalyst_agents_schema.sql
+-- Mirrored verbatim as docker/supabase/init/22-catalyst-agents.sql for fresh installs.
+BEGIN;
+SET search_path TO compute, public;
+
+-- ---------------------------------------------------------------------------
+-- agent_definitions (D5): markdown + YAML frontmatter agents, versioned.
+-- scope personal → owner_ref = user id; workspace → owner_ref = workspace_ref;
+-- gallery → owner_ref NULL, no tenant. Sessions pin (id, version).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.agent_definitions (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    scope               VARCHAR(16) NOT NULL CHECK (scope IN ('personal', 'workspace', 'gallery')),
+    owner_ref           VARCHAR(512),
+    workspace_ref       VARCHAR(512),
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    slug                VARCHAR(128) NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9_-]{0,127}$'),
+    version             INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    frontmatter         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    system_prompt       TEXT NOT NULL DEFAULT '',
+    source              VARCHAR(16) NOT NULL DEFAULT 'db' CHECK (source IN ('db', 'repo', 'seed')),
+    created_by          UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deprecated_at       TIMESTAMPTZ,
+    CONSTRAINT agent_definitions_tenancy CHECK (
+        (scope = 'gallery' AND workspace_ref IS NULL AND user_id IS NULL AND service_account_id IS NULL)
+        OR (scope IN ('personal', 'workspace') AND workspace_ref IS NOT NULL
+            AND num_nonnulls(user_id, service_account_id) = 1)
+    ),
+    CONSTRAINT agent_definitions_owner_ref CHECK (
+        (scope = 'gallery' AND owner_ref IS NULL) OR (scope <> 'gallery' AND owner_ref IS NOT NULL)
+    )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_definitions_scope_slug_version
+    ON compute.agent_definitions (scope, COALESCE(owner_ref, ''), slug, version);
+CREATE INDEX IF NOT EXISTS idx_agent_definitions_tenant
+    ON compute.agent_definitions (workspace_ref, user_id, service_account_id);
+
+-- ---------------------------------------------------------------------------
+-- agent_sessions (D4): one per conversation; id is minted by compute and
+-- handed to the pod (Pi --session-id).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.agent_sessions (
+    id                      UUID PRIMARY KEY,
+    runtime_id              UUID REFERENCES compute.compute_workspaces(id) ON DELETE SET NULL,
+    workspace_ref           VARCHAR(512) NOT NULL,
+    user_id                 UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id      UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    agent_definition_id     UUID REFERENCES compute.agent_definitions(id) ON DELETE SET NULL,
+    agent_version           INTEGER,
+    project_ref             VARCHAR(512),
+    title                   VARCHAR(500),
+    status                  VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'deleted')),
+    forked_from_message_id  UUID,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_turn_at            TIMESTAMPTZ,
+    CONSTRAINT agent_sessions_principal CHECK (num_nonnulls(user_id, service_account_id) = 1)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_tenant
+    ON compute.agent_sessions (workspace_ref, user_id, service_account_id, last_turn_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_runtime ON compute.agent_sessions (runtime_id);
+
+-- ---------------------------------------------------------------------------
+-- agent_messages (D4/D11): every protocol event of a session, appended by
+-- compute. `parent_message_id` keeps Pi's session tree (fork). Large payloads
+-- go to MinIO (`blob_ref`); `tsv` is the full-text index (layer 2 search).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.agent_messages (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id          UUID NOT NULL REFERENCES compute.agent_sessions(id) ON DELETE CASCADE,
+    workspace_ref       VARCHAR(512) NOT NULL,
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    parent_message_id   UUID REFERENCES compute.agent_messages(id) ON DELETE SET NULL,
+    turn_id             UUID,
+    seq                 BIGINT NOT NULL,
+    role                VARCHAR(16) NOT NULL CHECK (role IN ('user', 'assistant', 'tool', 'system')),
+    kind                VARCHAR(16) NOT NULL CHECK (kind IN ('text', 'tool_call', 'tool_result', 'approval', 'artifact', 'compaction', 'event')),
+    content             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    blob_ref            VARCHAR(1024),
+    usage               JSONB,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    tsv                 TSVECTOR GENERATED ALWAYS AS (
+                            to_tsvector('english', COALESCE(content->>'text', '') || ' ' || COALESCE(content->>'title', ''))
+                        ) STORED,
+    CONSTRAINT agent_messages_principal CHECK (num_nonnulls(user_id, service_account_id) = 1),
+    CONSTRAINT uq_agent_messages_session_seq UNIQUE (session_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_tsv ON compute.agent_messages USING GIN (tsv);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_tenant
+    ON compute.agent_messages (workspace_ref, user_id, service_account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_turn ON compute.agent_messages (session_id, turn_id);
+
+-- ---------------------------------------------------------------------------
+-- skills (D6): Agent Skills bundles (SKILL.md + scripts + resources) in MinIO.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.skills (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    scope               VARCHAR(16) NOT NULL CHECK (scope IN ('personal', 'workspace', 'catalog')),
+    owner_ref           VARCHAR(512),
+    workspace_ref       VARCHAR(512),
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    slug                VARCHAR(128) NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9_-]{0,127}$'),
+    version             INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    frontmatter         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    bundle_ref          VARCHAR(1024),
+    source              VARCHAR(16) NOT NULL DEFAULT 'db' CHECK (source IN ('db', 'repo', 'seed')),
+    created_by          UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deprecated_at       TIMESTAMPTZ,
+    CONSTRAINT skills_tenancy CHECK (
+        (scope = 'catalog' AND workspace_ref IS NULL AND user_id IS NULL AND service_account_id IS NULL AND owner_ref IS NULL)
+        OR (scope IN ('personal', 'workspace') AND workspace_ref IS NOT NULL AND owner_ref IS NOT NULL
+            AND num_nonnulls(user_id, service_account_id) = 1)
+    )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_skills_scope_slug_version
+    ON compute.skills (scope, COALESCE(owner_ref, ''), slug, version);
+CREATE INDEX IF NOT EXISTS idx_skills_tenant ON compute.skills (workspace_ref, user_id, service_account_id);
+
+-- ---------------------------------------------------------------------------
+-- mcp_registrations (D7): a remote Streamable-HTTP server registered once per
+-- workspace (admin) or per user; tools/list pinned by hash for re-consent.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.mcp_registrations (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    scope               VARCHAR(16) NOT NULL CHECK (scope IN ('workspace', 'personal')),
+    owner_ref           VARCHAR(512) NOT NULL,
+    workspace_ref       VARCHAR(512) NOT NULL,
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    name                VARCHAR(64) NOT NULL CHECK (name ~ '^[A-Za-z0-9_-]{1,64}$'),
+    url                 VARCHAR(2048) NOT NULL CHECK (url ~ '^https://'),
+    auth_kind           VARCHAR(16) NOT NULL DEFAULT 'oauth' CHECK (auth_kind IN ('oauth', 'api_key', 'none')),
+    tools_hash          VARCHAR(64),
+    tools_snapshot      JSONB,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT mcp_registrations_principal CHECK (num_nonnulls(user_id, service_account_id) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_registrations_scope_name
+    ON compute.mcp_registrations (scope, owner_ref, name);
+CREATE INDEX IF NOT EXISTS idx_mcp_registrations_tenant
+    ON compute.mcp_registrations (workspace_ref, user_id, service_account_id);
+
+-- ---------------------------------------------------------------------------
+-- mcp_connections (D7): per-(user, server) credentials — envelope ciphertext
+-- only (AES-256-GCM with the Helm wrapping key); never written to a PV.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.mcp_connections (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    registration_id         UUID NOT NULL REFERENCES compute.mcp_registrations(id) ON DELETE CASCADE,
+    workspace_ref           VARCHAR(512) NOT NULL,
+    user_id                 UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id      UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    issuer                  VARCHAR(2048),
+    access_token_enc        TEXT,
+    refresh_token_enc       TEXT,
+    api_key_enc             TEXT,
+    scopes                  TEXT[] NOT NULL DEFAULT '{}',
+    expires_at              TIMESTAMPTZ,
+    status                  VARCHAR(24) NOT NULL DEFAULT 'connected' CHECK (status IN ('connected', 'needs_reconsent', 'revoked', 'error')),
+    consented_tools_hash    VARCHAR(64),
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT mcp_connections_principal CHECK (num_nonnulls(user_id, service_account_id) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_connections_registration_principal
+    ON compute.mcp_connections (registration_id, COALESCE(user_id, service_account_id));
+CREATE INDEX IF NOT EXISTS idx_mcp_connections_tenant
+    ON compute.mcp_connections (workspace_ref, user_id, service_account_id);
+
+-- ---------------------------------------------------------------------------
+-- agent_user_settings / agent_workspace_defaults (D8): precedence
+-- user-workspace > user-global (workspace_ref NULL) > workspace defaults > Helm.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.agent_user_settings (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id                 UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    workspace_ref           VARCHAR(512),
+    default_agent_id        UUID REFERENCES compute.agent_definitions(id) ON DELETE SET NULL,
+    default_model           VARCHAR(128),
+    approval_mode           VARCHAR(16) CHECK (approval_mode IN ('ask-on-write', 'ask-all', 'auto')),
+    enabled_skills          UUID[],
+    enabled_connections     UUID[],
+    ui_prefs                JSONB,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_user_settings_user_workspace
+    ON compute.agent_user_settings (user_id, COALESCE(workspace_ref, ''));
+
+CREATE TABLE IF NOT EXISTS compute.agent_workspace_defaults (
+    workspace_ref           VARCHAR(512) PRIMARY KEY,
+    default_agent_id        UUID REFERENCES compute.agent_definitions(id) ON DELETE SET NULL,
+    default_model           VARCHAR(128),
+    approval_mode           VARCHAR(16) CHECK (approval_mode IN ('ask-on-write', 'ask-all', 'auto')),
+    enabled_skills          UUID[],
+    enabled_connections     UUID[],
+    ui_prefs                JSONB,
+    set_by                  UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ---------------------------------------------------------------------------
+-- tool_rules (D9): platform deny (Helm-seeded) → workspace deny/ask → user allow.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.tool_rules (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    scope               VARCHAR(16) NOT NULL CHECK (scope IN ('platform', 'workspace', 'user')),
+    scope_ref           VARCHAR(512),
+    workspace_ref       VARCHAR(512),
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    effect              VARCHAR(8) NOT NULL CHECK (effect IN ('deny', 'ask', 'allow')),
+    tool_glob           VARCHAR(256) NOT NULL,
+    arg_pattern         TEXT,
+    created_by          UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT tool_rules_tenancy CHECK (
+        (scope = 'platform' AND scope_ref IS NULL AND workspace_ref IS NULL AND user_id IS NULL AND service_account_id IS NULL)
+        OR (scope = 'workspace' AND scope_ref IS NOT NULL AND workspace_ref IS NOT NULL AND user_id IS NULL AND service_account_id IS NULL)
+        OR (scope = 'user' AND scope_ref IS NOT NULL AND workspace_ref IS NOT NULL AND num_nonnulls(user_id, service_account_id) = 1)
+    ),
+    -- user rules may only ALLOW (D9: users widen, never narrow platform/workspace policy is irrelevant —
+    -- but a user can never DENY/ASK on behalf of others)
+    CONSTRAINT tool_rules_user_effect CHECK (scope <> 'user' OR effect = 'allow')
+);
+CREATE INDEX IF NOT EXISTS idx_tool_rules_tenant ON compute.tool_rules (scope, workspace_ref, user_id, service_account_id);
+
+-- ---------------------------------------------------------------------------
+-- approval_requests (D9): every approval.requested, HMAC(args) verified on
+-- resume, 1 h TTL (Helm) → expired = denied, visible turn end.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.approval_requests (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id          UUID NOT NULL REFERENCES compute.agent_sessions(id) ON DELETE CASCADE,
+    workspace_ref       VARCHAR(512) NOT NULL,
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    turn_id             UUID,
+    call_id             VARCHAR(128),
+    request_id          VARCHAR(128) NOT NULL,
+    tool                VARCHAR(256) NOT NULL,
+    args_hash_hmac      VARCHAR(64) NOT NULL,
+    args                JSONB NOT NULL DEFAULT '{}'::jsonb,
+    risk                JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status              VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'allowed', 'denied', 'expired')),
+    expires_at          TIMESTAMPTZ NOT NULL,
+    decided_by          UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    decided_at          TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT approval_requests_principal CHECK (num_nonnulls(user_id, service_account_id) = 1),
+    CONSTRAINT uq_approval_requests_session_request UNIQUE (session_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_pending
+    ON compute.approval_requests (status, expires_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_approval_requests_tenant
+    ON compute.approval_requests (workspace_ref, user_id, service_account_id, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- memory_files (D11): MEMORY.md index + typed topic files per (user, workspace);
+-- bodies live in MinIO (`body_ref`), versioned.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS compute.memory_files (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_ref       VARCHAR(512) NOT NULL,
+    user_id             UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    service_account_id  UUID REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    -- Postgres caps regex repetition counts at 255: bound the length with VARCHAR, not the regex.
+    path                VARCHAR(512) NOT NULL CONSTRAINT memory_files_path_shape CHECK (path ~ '^[A-Za-z0-9][A-Za-z0-9._/-]*$' AND path NOT LIKE '%..%'),
+    body_ref            VARCHAR(1024) NOT NULL,
+    version             INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    size_bytes          INTEGER,
+    updated_by          VARCHAR(16) NOT NULL DEFAULT 'user' CHECK (updated_by IN ('user', 'agent')),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT memory_files_principal CHECK (num_nonnulls(user_id, service_account_id) = 1)
+);
+-- Existing deployments created with the first cut carried an invalid {0,511} regex.
+ALTER TABLE compute.memory_files DROP CONSTRAINT IF EXISTS memory_files_path_check;
+ALTER TABLE compute.memory_files DROP CONSTRAINT IF EXISTS memory_files_path_shape;
+ALTER TABLE compute.memory_files ADD CONSTRAINT memory_files_path_shape CHECK (path ~ '^[A-Za-z0-9][A-Za-z0-9._/-]*$' AND path NOT LIKE '%..%');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_files_tenant_path
+    ON compute.memory_files (workspace_ref, COALESCE(user_id, service_account_id), path);
+
+-- updated_at triggers (shared public.update_updated_at_column, as the env-var tables use).
+DO $$
+DECLARE t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['mcp_registrations', 'mcp_connections', 'agent_user_settings', 'agent_workspace_defaults', 'memory_files'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS trigger_%I_updated_at ON compute.%I', t, t);
+        EXECUTE format('CREATE TRIGGER trigger_%I_updated_at BEFORE UPDATE ON compute.%I FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column()', t, t);
+    END LOOP;
+END $$;
+
+GRANT USAGE ON SCHEMA compute TO supabase;
+GRANT ALL ON ALL TABLES IN SCHEMA compute TO supabase;
+COMMIT;
