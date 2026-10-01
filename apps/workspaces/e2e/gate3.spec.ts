@@ -46,7 +46,18 @@ for i in $(seq 1 40); do ST=$($K curl -s http://compute:8000/workspaces/${POD_ID
 
 async function send(page: Page, text: string) {
   await page.getByLabel("Message").fill(text);
+  await expect(page.getByLabel("Message")).toHaveValue(text);
   await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.locator('[data-role="user"]').last()).toContainText(text.slice(0, 20), { timeout: 15_000 });
+}
+
+/** "New" navigates to a fresh session and remounts the thread; wait for the empty thread before typing. */
+async function newSession(page: Page) {
+  const before = page.url();
+  await page.getByRole("button", { name: "New" }).click();
+  await expect(page).toHaveURL(/session=/);
+  await expect(page).not.toHaveURL(before);
+  await expect(page.getByText("Say hello — this session is empty.")).toBeVisible({ timeout: 30_000 });
 }
 
 test.describe.configure({ mode: "serial" });
@@ -73,8 +84,7 @@ test("item 2: hibernated pod lists and searches instantly; open shows the wake s
   await expect(page.getByTestId("hibernated")).toBeVisible();
 
   // a new session: the first turn wakes the pod (waking state), then the reply streams
-  await page.getByRole("button", { name: "New" }).click();
-  await expect(page).toHaveURL(/session=/);
+  await newSession(page);
   await send(page, "My favourite colour is teal. Reply with exactly: noted.");
   await expect(page.getByTestId("waking")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('[data-role="assistant"]').last()).toContainText("noted", { timeout: 240_000 });
@@ -120,8 +130,8 @@ test("item 6: auto mode still asks for a lake INSERT; approve-and-remember creat
 
   // a lake INSERT via query_sql still prompts (the ask floor no mode lowers); deny it
   await page.goto("/agents");
-  await page.getByRole("button", { name: "New" }).click();
-  await expect(page).toHaveURL(/session=/);
+  await expect(page.getByTestId("agent-presence")).toContainText(/awake|hibernated/, { timeout: 60_000 });
+  await newSession(page);
   await send(page, "Use the catalyst MCP query_sql tool to run exactly this statement, unchanged: INSERT INTO sales.raw.orders (order_id) VALUES (1). Do not explain, just run it.");
   const card = page.locator('[data-role="approval"][data-status="pending"]').first();
   await expect(card).toBeVisible({ timeout: 240_000 });
@@ -142,8 +152,7 @@ test("item 6: auto mode still asks for a lake INSERT; approve-and-remember creat
   // approve-and-remember on a write creates a tool_rules row
   await page.goto("/agents");
   await expect(page.getByTestId("agent-presence")).toContainText(/awake|hibernated/, { timeout: 60_000 });
-  await page.getByRole("button", { name: "New" }).click();
-  await expect(page).toHaveURL(/session=/);
+  await newSession(page);
   await send(page, "Use the write tool to create /home/workspace/gate3.txt containing the word gate. Then say done.");
   const card2 = page.locator('[data-role="approval"][data-status="pending"]').first();
   await expect(card2).toBeVisible({ timeout: 240_000 });
@@ -158,7 +167,7 @@ test("item 6: auto mode still asks for a lake INSERT; approve-and-remember creat
   // an approval left unanswered past the TTL (45 s stand-in for 1 h) expires: denied, turn ends visibly
   ssh(`sudo kubectl set env deployment/compute -n catalyst AGENTS_APPROVAL_TTL_SECONDS=45 >/dev/null; sudo kubectl rollout status deployment/compute -n catalyst --timeout=300s >/dev/null; echo ttl-45`);
   try {
-    await page.getByRole("button", { name: "New" }).click();
+    await newSession(page);
     await send(page, "Use the write tool to create /home/workspace/gate3-ttl.txt containing the word probe. Then confirm.");
     const card3 = page.locator('[data-role="approval"][data-status="pending"]').first();
     await expect(card3).toBeVisible({ timeout: 240_000 });
