@@ -153,6 +153,7 @@ def test_expire_sweep_only_touches_past_due(repo, scopes):
     repo.create_approval(s, session_id=sid, request_id="old", tool="bash", args_hash_hmac="h", args={}, risk={}, expires_at=past)
     repo.create_approval(s, session_id=sid, request_id="new", tool="bash", args_hash_hmac="h", args={}, risk={},
                          expires_at=datetime.now(timezone.utc) + timedelta(hours=1))
-    assert repo.expire_pending_approvals() >= 1
+    expired = repo.expire_pending_approvals()
+    assert [(e.request_id, e.tool) for e in expired] == [("old", "bash")]
     assert repo.get_approval(s, sid, "old").status == ApprovalStatus.EXPIRED
     assert repo.get_approval(s, sid, "new").status == ApprovalStatus.PENDING

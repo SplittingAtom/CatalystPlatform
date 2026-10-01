@@ -282,15 +282,32 @@ async def _run(agent_id: UUID, kind: str, path: str, body: dict, user: CurrentUs
 APPROVAL_SWEEP_INTERVAL_S = float(os.getenv("AGENTS_APPROVAL_SWEEP_SECONDS", "60"))
 
 
+async def _sweep_expired_approvals() -> int:
+    """One sweep: expire pending approvals past their TTL and emit agent.tool.expired for
+    each (the pod's own later report finds the row settled and emits nothing, so there is
+    exactly one event per expiry). Returns how many rows expired."""
+    expired = await asyncio.to_thread(get_agents_repository().expire_pending_approvals)
+    if not expired:
+        return 0
+    repo = get_repository()
+    for row in expired:
+        ws = repo.get_workspace(row.runtime_id) if row.runtime_id else None
+        if ws is None:
+            logger.warning("approval sweep: expired %s on session %s but its runtime is gone; no event", row.request_id, row.session_id)
+            continue
+        _emit_tool_event("expired", ws, {"session_id": str(row.session_id), "approval_id": row.request_id,
+                                         "tool": row.tool, "decided_by": None})
+    logger.info("approval sweep: %d pending approval(s) expired", len(expired))
+    return len(expired)
+
+
 async def _approval_sweep_loop() -> None:
     """Expire pending approvals past their TTL whose pod never reported (crash,
     hibernate mid-approval): the D9 default is deny."""
     while True:
         await asyncio.sleep(APPROVAL_SWEEP_INTERVAL_S)
         try:
-            n = await asyncio.to_thread(get_agents_repository().expire_pending_approvals)
-            if n:
-                logger.info("approval sweep: %d pending approval(s) expired", n)
+            await _sweep_expired_approvals()
         except Exception as e:
             logger.warning("approval sweep failed: %s", e)
 

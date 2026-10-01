@@ -9,6 +9,8 @@ ciphertext never leaves this layer in an API-facing model.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import json
 import uuid
 from datetime import datetime, timezone
@@ -46,6 +48,15 @@ def _connection_view(row: dict[str, Any]) -> McpConnection:
         has_refresh_token=row.get("refresh_token_enc") is not None,
         has_api_key=row.get("api_key_enc") is not None,
     )
+
+
+@dataclass(frozen=True)
+class ExpiredApproval:
+    """One row the TTL sweep expired (metadata only; never the args)."""
+    session_id: UUID
+    request_id: str
+    tool: str
+    runtime_id: Optional[UUID]
 
 
 class VersionConflict(RuntimeError):
@@ -443,14 +454,18 @@ class AgentsRepository(BaseRepository):
             row = cur.fetchone()
             return ApprovalRequest(**row) if row else None
 
-    def expire_pending_approvals(self, *, now: Optional[datetime] = None) -> int:
-        """Platform-wide sweep (no tenant): pending past TTL → expired (= denied, D9)."""
+    def expire_pending_approvals(self, *, now: Optional[datetime] = None) -> list["ExpiredApproval"]:
+        """Platform-wide sweep (no tenant): pending past TTL → expired (= denied, D9).
+        Returns what it expired so the caller can emit ``agent.tool.expired`` for each."""
         with self._get_cursor() as cur:
             cur.execute(
-                "UPDATE approval_requests SET status = 'expired', decided_at = NOW() WHERE status = 'pending' AND expires_at <= %s",
+                "UPDATE approval_requests a SET status = 'expired', decided_at = NOW() "
+                "FROM agent_sessions s WHERE s.id = a.session_id AND a.status = 'pending' AND a.expires_at <= %s "
+                "RETURNING a.session_id, a.request_id, a.tool, s.runtime_id",
                 (now or datetime.now(timezone.utc),),
             )
-            return cur.rowcount
+            return [ExpiredApproval(session_id=row["session_id"], request_id=row["request_id"], tool=row["tool"],
+                                    runtime_id=row["runtime_id"]) for row in (cur.fetchall() or [])]
 
     # ------------------------------------------------------------------ memory files
     def upsert_memory_file(self, scope: Scope, *, path: str, body_ref: str, size_bytes: Optional[int] = None,

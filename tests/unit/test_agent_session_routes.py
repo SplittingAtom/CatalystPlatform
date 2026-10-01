@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+import asyncio
 from uuid import UUID, uuid4
 
 import httpx
@@ -156,7 +157,7 @@ class _Record:
         row = row.model_copy(update={"status": status, "decided_by": decided_by}); self.approvals[(sid, request_id)] = row; return row
 
     def expire_pending_approvals(self, *, now=None):
-        return 0
+        return []
 
     def claim_turn(self, scope, sid, turn_id, *, stale_after_seconds):
         s = self.get_session(scope, sid)
@@ -592,3 +593,20 @@ def test_agent_tool_events_use_the_spec_names(monkeypatch):
     assert sent[0][0] == "events:compute" and sent[0][1] == "agent.tool.expired" and "args" not in sent[0][2]
     with pytest.raises(ValueError):
         ep.publish_agent_tool_event("bypassed", "slug", uuid4())
+
+
+def test_sweeper_emits_expired_events_for_rows_it_expires(harness, ws, monkeypatch):
+    """D9: a pod that crashed or hibernated mid-approval never reports approval.expired, so the
+    compute sweep must emit agent.tool.expired itself (and the pod's late report must not duplicate it)."""
+    from core.compute.agents_repository import ExpiredApproval
+    sid, other = uuid4(), uuid4()
+    harness.record.expire_pending_approvals = lambda *, now=None: [
+        ExpiredApproval(session_id=sid, request_id="ui-9", tool="bash", runtime_id=ws.id),
+        ExpiredApproval(session_id=other, request_id="ui-10", tool="write", runtime_id=uuid4()),  # runtime gone
+    ]
+    emitted = []
+    monkeypatch.setattr(agents, "_emit_tool_event", lambda verb, w, data: emitted.append((verb, w.id, data)))
+    harness.repo.get_workspace = lambda rid: ws if rid == ws.id else None
+    n = asyncio.run(agents._sweep_expired_approvals())
+    assert n == 2
+    assert emitted == [("expired", ws.id, {"session_id": str(sid), "approval_id": "ui-9", "tool": "bash", "decided_by": None})]
