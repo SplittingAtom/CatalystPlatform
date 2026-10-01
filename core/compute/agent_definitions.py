@@ -18,7 +18,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Literal, Any, Optional
 
 import httpx
 import yaml
@@ -54,6 +54,8 @@ class AgentFrontmatter(BaseModel):
     description: str = Field(default="", max_length=2000)
     model: str = Field(default="catalyst/code", max_length=128)
     skills: list[str] = Field(default_factory=list, max_length=100)
+    # D6: "exclusive" → the session loads only the agent's own skills (user-enabled ones are left out)
+    skills_mode: Optional[Literal["exclusive"]] = None
     mcp_servers: list[str] = Field(default_factory=list, max_length=50)
     tools: ToolPolicy = Field(default_factory=ToolPolicy)
     approval: ApprovalMode = ApprovalMode.ASK_ON_WRITE

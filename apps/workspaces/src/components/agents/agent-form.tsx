@@ -50,8 +50,12 @@ export function AgentForm({ draft, errors, aliases, onChange, slugLocked }: Agen
         <Field id="icon" label="Icon" error={errors.icon} hint="an emoji or short glyph">
           <input id="icon" className={input} value={draft.icon} onChange={set("icon")} />
         </Field>
-        <Field id="skills" label="Skills" error={errors.skills} hint="comma-separated skill references (phase 4 wires the index)">
+        <Field id="skills" label="Skills" error={errors.skills} hint="comma-separated skill slugs (see Skills); the session also loads the skills you enabled">
           <input id="skills" className={input} value={draft.skills} onChange={set("skills")} spellCheck={false} />
+          <label className="mt-1 inline-flex items-center gap-2 text-xs text-muted-foreground">
+            <input id="skillsExclusive" type="checkbox" checked={draft.skillsExclusive} onChange={(e) => onChange({ ...draft, skillsExclusive: e.target.checked })} />
+            exclusive — load only this agent&apos;s own skills
+          </label>
         </Field>
         <Field id="mcpServers" label="MCP servers" error={errors.mcpServers} hint="comma-separated server ids; the platform server is always attached">
           <input id="mcpServers" className={input} value={draft.mcpServers} onChange={set("mcpServers")} spellCheck={false} />

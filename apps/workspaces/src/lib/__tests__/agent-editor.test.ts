@@ -38,6 +38,15 @@ describe("validateDraft (mirrors AgentFrontmatter + DefinitionIn)", () => {
   });
 });
 
+describe("skills_mode", () => {
+  test("exclusive round-trips through the payload and back", () => {
+    const p = draftToPayload({ ...good, skills: "lake-recipes", skillsExclusive: true });
+    expect(p.frontmatter).toMatchObject({ skills: ["lake-recipes"], skills_mode: "exclusive" });
+    expect(draftToPayload({ ...good, skillsExclusive: false }).frontmatter).not.toHaveProperty("skills_mode");
+    expect(definitionToDraft({ slug: "x", frontmatter: { name: "X", skills_mode: "exclusive" } }).skillsExclusive).toBe(true);
+  });
+});
+
 describe("draft ↔ payload ↔ definition", () => {
   test("draftToPayload emits the DefinitionIn shape (frontmatter + system_prompt), lists split and trimmed", () => {
     const p = draftToPayload({ ...good, skills: " a, b ,", mcpServers: "", toolsAllow: "read\nglob", toolsDeny: "bash", icon: "" });

@@ -36,6 +36,15 @@ def test_parse_rejects_bad_documents(bad):
         ad.parse_markdown(bad)
 
 
+def test_skills_mode_exclusive_is_the_only_accepted_mode():
+    from core.compute.agent_definitions import DefinitionError, validate_frontmatter
+    assert validate_frontmatter({"name": "x", "skills": ["a"], "skills_mode": "exclusive"}).skills_mode == "exclusive"
+    assert validate_frontmatter({"name": "x"}).skills_mode is None
+    import pytest as _pt
+    with _pt.raises(DefinitionError):
+        validate_frontmatter({"name": "x", "skills_mode": "union"})
+
+
 def test_validate_frontmatter_shape():
     fm = ad.validate_frontmatter(ad.parse_markdown(MD)[0])
     assert fm.approval.value == "ask-all" and fm.tools.deny == ["bash"] and fm.model == "catalyst/code"

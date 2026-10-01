@@ -17,6 +17,8 @@ export interface AgentDraft {
   model: string;
   /** Comma/newline separated references (skills, MCP server ids). */
   skills: string;
+  /** D6: load only the agent's own skills (user-enabled ones are left out). */
+  skillsExclusive: boolean;
   mcpServers: string;
   /** One glob per line. */
   toolsAllow: string;
@@ -32,7 +34,7 @@ const REF_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const DEFAULT_MODEL = "catalyst/code";
 
 export function emptyDraft(): AgentDraft {
-  return { slug: "", name: "", description: "", model: DEFAULT_MODEL, skills: "", mcpServers: "", toolsAllow: "", toolsDeny: "", approval: "ask-on-write", icon: "", prompt: "" };
+  return { slug: "", name: "", description: "", model: DEFAULT_MODEL, skills: "", skillsExclusive: false, mcpServers: "", toolsAllow: "", toolsDeny: "", approval: "ask-on-write", icon: "", prompt: "" };
 }
 
 const splitList = (text: string): string[] => text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
@@ -76,7 +78,7 @@ export function draftToPayload(d: AgentDraft): DefinitionPayload {
     slug: d.slug.trim(),
     frontmatter: {
       name: d.name.trim(), description: d.description.trim(), model: d.model.trim(),
-      skills: splitList(d.skills), mcp_servers: splitList(d.mcpServers),
+      skills: splitList(d.skills), ...(d.skillsExclusive ? { skills_mode: "exclusive" } : {}), mcp_servers: splitList(d.mcpServers),
       tools: { allow: splitGlobs(d.toolsAllow), deny: splitGlobs(d.toolsDeny) },
       approval: d.approval, icon: d.icon.trim() || null,
     },
@@ -96,7 +98,7 @@ export function definitionToDraft(def: DefinitionLike): AgentDraft {
   const approval = APPROVAL_MODES.includes(fm.approval as ApprovalMode) ? (fm.approval as ApprovalMode) : "ask-on-write";
   return {
     slug: def.slug, name: str(fm.name), description: str(fm.description), model: str(fm.model) || DEFAULT_MODEL,
-    skills: list(fm.skills), mcpServers: list(fm.mcp_servers), toolsAllow: lines(tools.allow), toolsDeny: lines(tools.deny),
+    skills: list(fm.skills), skillsExclusive: fm.skills_mode === "exclusive", mcpServers: list(fm.mcp_servers), toolsAllow: lines(tools.allow), toolsDeny: lines(tools.deny),
     approval, icon: str(fm.icon), prompt: def.system_prompt ?? "",
   };
 }
