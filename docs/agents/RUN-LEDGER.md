@@ -5,7 +5,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 ## Status
 - **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
 - **Active ticket:** `2d1c96e0` agent definitions (claimed 2026-10-01)
-- **NEXT ACTION:** 2d1c96e0 — definitions CRUD on compute (/agents/definitions: list/get/create/new-version/publish personal→workspace/deprecate), gallery seed (Lake Analyst, Data Steward) via migration, frontmatter validation (model alias ∈ live gateway catalog → 422 naming the catalog), repo source .catalyst/agents/*.md (read-only, Project context), sessions pin (definition_id, version) at create and the driver realizes the definition (system prompt + model) on the pod — adapter POST /sessions {agent:{system_prompt, model}} → Pi --system-prompt/--model; BFF proxies. Then cd20ee52 settings, 7c0c73f9 approvals, 45224610 materializer.
+- **NEXT ACTION:** after api/bff rollout + agent image v7 active, run scratchpad `verify-definitions.sh` on compute1 (ac-1 create→publish→use by claude on claude's own pod; ac-2 PUT v2 keeps session pinned at v1; ac-3 bad alias 422 naming catalog). Complete 2d1c96e0; next cd20ee52 settings.
 
 ## Phase 1 tickets
 | id | title | status |
@@ -26,6 +26,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 | 45224610 | materializer | ready |
 
 ## Decisions taken unattended
+- 2026-10-01 2d1c96e0: 'contributor+' for publish/workspace agents = Forgejo org membership (Owners team or any org member); claude@ added to foundry-demo team `agents-members` (write) for E2E. Definition body is appended to Pi's system prompt (--append-system-prompt) rather than replacing it, so Pi's tool instructions stay intact; tools allow/deny + approval mode are enforced by the approval extension (7c0c73f9), not the CLI.
 - 2026-10-01 518a13c8: tenant column is `workspace_ref` (Foundry org slug, the platform's identifier) not a workspace_id UUID; gallery/catalog/platform rows carry no tenant. Fresh-install init chain has 3 pre-existing failures (06/16/18) → ticket e88f40c9.
 - 2026-10-01 6ab42b01: forks happen in the record (copy ancestry) and the pod rebuilds the child's Pi session from the record on first turn — no pod /fork call; approvals/turn events are record-only (not model context).
 - 2026-10-01 1b39b744: Pi RPC mode is single-active-session per process (prompt/switch_session), so "one Pi process hosts many sessions" cannot interleave turns concurrently. Driver runs ONE `pi --mode rpc` subprocess PER ACTIVE SESSION inside the one per-user pod (lazily spawned, idle-reaped, bounded by FOUNDRY_PI_MAX_PROCESSES); sessions resume via `--session <id>` from the PV. Satisfies ac-3 (true interleaving, no cross-talk) within the per-(user, workspace) pod topology (D1/D2). Flagged on the ticket.
