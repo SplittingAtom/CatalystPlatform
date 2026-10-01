@@ -612,8 +612,22 @@ async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
     return Response(content=body, media_type="text/plain; charset=utf-8" if is_artifact else "application/json", headers=safe)
 
 
-_bundle_cache: dict[str, dict[str, str]] = {}  # bundle_ref → files (bundles are immutable per version)
-BUNDLE_CACHE_MAX = 256
+_bundle_cache: dict[str, dict[str, str]] = {}  # bundle_ref → files (bundles are immutable per version); FIFO, byte-bounded
+_bundle_cache_bytes = 0
+BUNDLE_CACHE_MAX_BYTES = int(os.getenv("AGENTS_SKILL_CACHE_MAX_BYTES", str(64 * 1024 * 1024)))
+# pod runtime id → skill slugs last pushed to its PV (so a session needing a new skill re-materializes)
+_materialized_skills: dict[UUID, frozenset[str]] = {}
+
+
+def _cache_bundle(ref: str, files: dict[str, str]) -> None:
+    global _bundle_cache_bytes
+    size = sum(len(v.encode("utf-8")) for v in files.values())
+    while _bundle_cache and _bundle_cache_bytes + size > BUNDLE_CACHE_MAX_BYTES:
+        old_ref, old = next(iter(_bundle_cache.items()))
+        del _bundle_cache[old_ref]
+        _bundle_cache_bytes -= sum(len(v.encode("utf-8")) for v in old.values())
+    _bundle_cache[ref] = files
+    _bundle_cache_bytes += size
 
 
 async def _owner_skill_bundles(skill_rows) -> list:
@@ -647,9 +661,7 @@ async def _owner_skill_bundles(skill_rows) -> list:
             except Exception as e:
                 logger.error("skill bundle %s unreadable; skipped: %s", row.bundle_ref, e)
                 continue
-            if len(_bundle_cache) >= BUNDLE_CACHE_MAX:
-                _bundle_cache.clear()
-            _bundle_cache[row.bundle_ref] = files
+            _cache_bundle(row.bundle_ref, files)
         out.append(am.MaterializedSkill(slug=row.slug, files=files))
     return out
 
@@ -687,6 +699,7 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
     except Exception as e:
         logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e)
         return "agent files could not be refreshed on the pod; continuing with the pinned agent"
+    _materialized_skills[ws.id] = frozenset(k.slug for k in m.skills)
     payload = am.event_payload(m, report, reason=reason, session_id=session_id, session_file=session_file)
     _emit_runtime_event("materialized", ws, payload)
     logger.info("materialized agent pod %s (%s): agents=%s settings=%s written=%d removed=%d", ws.slug, reason,
@@ -827,12 +840,14 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                     # A wake, or a pod that booted since it was last materialized (flag is
                     # boot-scoped on the adapter), gets the effective agents + settings now.
                     pod_fresh = isinstance(view, dict) and view.get("materialized") is False
-                    if woke or pod_fresh:
+                    # a skill enabled/declared after the last push must reach the PV before this turn
+                    skills_missing = not set(session_skills) <= _materialized_skills.get(current.id, frozenset())
+                    if woke or pod_fresh or skills_missing:
                         # The PV belongs to the pod's owner: materialize THEIR agents and
                         # settings even when a super-admin is the one running the turn.
                         owner_scope = Scope(workspace_ref=scope.workspace_ref, principal=Principal(user_id=current.owner_id))
                         notice = await _materialize_pod(client, base, current, record, owner_scope, current.owner_id,
-                                                        reason="wake" if woke else "boot", session_id=session_id,
+                                                        reason="wake" if woke else ("boot" if pod_fresh else "skills"), session_id=session_id,
                                                         session_file=session_file)
                         if notice:
                             yield sess.sse_event("notice", {"session_id": session_id, "message": notice})

@@ -155,6 +155,7 @@ class Skill(_Row):
     frontmatter: dict[str, Any]
     bundle_ref: Optional[str]
     source: str
+    created_by: Optional[UUID] = None
     created_at: datetime
     deprecated_at: Optional[datetime]
 

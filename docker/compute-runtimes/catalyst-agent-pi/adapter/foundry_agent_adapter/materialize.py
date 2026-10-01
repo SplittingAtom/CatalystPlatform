@@ -39,6 +39,7 @@ SKILLS_MANIFEST_SUBPATH = ".pi/skills/.materialized.json"
 MAX_SKILLS = 200
 MAX_SKILL_FILES = 50
 MAX_SKILL_FILE_BYTES = 256 * 1024
+MAX_SKILLS_TOTAL_BYTES = 32 * 1024 * 1024  # one push
 _SKILL_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 MAX_AGENTS = 200
 MAX_AGENT_BYTES = 65_536
@@ -151,6 +152,7 @@ def _parse_skills(raw: Any) -> tuple[SkillBundle, ...]:
         raise MaterializeError(f"at most {MAX_SKILLS} skills")
     out: list[SkillBundle] = []
     seen: set[str] = set()
+    total = 0
     for item in raw:
         if not isinstance(item, dict):
             raise MaterializeError("each skill must be an object with slug and files")
@@ -165,8 +167,12 @@ def _parse_skills(raw: Any) -> tuple[SkillBundle, ...]:
         for path, content in files.items():
             if not isinstance(content, str):
                 raise MaterializeError(f"skill {slug}: file {path!r} must be text")
-            if len(content.encode("utf-8")) > MAX_SKILL_FILE_BYTES:
+            size = len(content.encode("utf-8"))
+            if size > MAX_SKILL_FILE_BYTES:
                 raise MaterializeError(f"skill {slug}: file {path!r} exceeds {MAX_SKILL_FILE_BYTES} bytes")
+            total += size
+            if total > MAX_SKILLS_TOTAL_BYTES:
+                raise MaterializeError(f"skills exceed {MAX_SKILLS_TOTAL_BYTES} bytes in one push")
             _check_skill_path(str(path))
             clean[str(path)] = content
         if slug in seen:

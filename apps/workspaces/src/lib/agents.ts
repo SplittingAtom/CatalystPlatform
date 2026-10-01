@@ -59,10 +59,24 @@ export interface SkillRow {
   frontmatter: Record<string, unknown>;
   bundle_ref: string | null;
   source: string;
+  created_by?: string | null;
   created_at: string;
   deprecated_at?: string | null;
+  /** Every version row of this family (enabled_skills may hold any of them). */
+  family_ids?: string[];
 }
 export type SkillFiles = Record<string, string>;
+
+/** A family counts as enabled when any of its version ids is in the user's list. */
+export const isSkillEnabled = (skill: SkillRow, enabledIds: readonly string[]): boolean =>
+  (skill.family_ids ?? [skill.id]).some((id) => enabledIds.includes(id));
+
+/** The next enabled-id list after toggling one family: enabling adds the latest id, disabling drops every version id. */
+export function toggleSkillIds(enabledIds: readonly string[], skill: SkillRow, on: boolean): string[] {
+  const family = new Set(skill.family_ids ?? [skill.id]);
+  const rest = enabledIds.filter((id) => !family.has(id));
+  return on ? [...rest, skill.id] : rest;
+}
 
 export const listSkills = (workspaceRef: string) =>
   bff<{ skills: SkillRow[] }>(`/agents/skills?workspace_ref=${enc(workspaceRef)}`).then((r) => r.skills);

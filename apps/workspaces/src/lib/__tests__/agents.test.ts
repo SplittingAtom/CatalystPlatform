@@ -59,3 +59,16 @@ describe("effectiveDefinitions", () => {
     ]);
   });
 });
+
+describe("skill toggles are family-aware", () => {
+  const base = { scope: "personal" as const, slug: "s", version: 2, name: "S", description: "", frontmatter: {}, bundle_ref: "r", source: "db", created_at: "2026-10-01T00:00:00Z" };
+  const skill = { ...base, id: "v2", family_ids: ["v1", "v2"] };
+  test("enabled when any version id is in the list", async () => {
+    const { isSkillEnabled, toggleSkillIds } = await import("@/lib/agents");
+    expect(isSkillEnabled(skill, ["v1"])).toBe(true);
+    expect(isSkillEnabled(skill, ["zzz"])).toBe(false);
+    expect(toggleSkillIds(["v1", "other"], skill, true)).toEqual(["other", "v2"]);
+    expect(toggleSkillIds(["v1", "v2", "other"], skill, false)).toEqual(["other"]);
+    expect(toggleSkillIds([], { ...base, id: "solo" }, true)).toEqual(["solo"]);
+  });
+});

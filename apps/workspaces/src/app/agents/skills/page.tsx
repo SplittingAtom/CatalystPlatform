@@ -7,7 +7,7 @@ import { AppNav } from "@/components/app-nav";
 import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
 import { SkillList } from "@/components/agents/skill-list";
 import {
-  createSkill, deprecateSkill, effectiveSkills, getEffectiveSettings, getSkill, listSkills, newSkillVersion, putUserSettings,
+  createSkill, deprecateSkill, effectiveSkills, getEffectiveSettings, getSkill, listSkills, newSkillVersion, putUserSettings, toggleSkillIds,
   type SkillRow,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -57,10 +57,12 @@ export default function AgentSkillsPage() {
 
   /** Per-user toggle (user-global level): the enabled list is the full set of skill ids. */
   const toggle = useCallback(async (skill: SkillRow, on: boolean) => {
-    const next = on ? [...new Set([...enabledIds, skill.id])] : enabledIds.filter((id) => id !== skill.id);
     setBusy(true);
     try {
-      await putUserSettings(null, { enabled_skills: next });
+      // re-read right before writing so another tab's change is not overwritten by a stale snapshot
+      const fresh = workspaceRef ? (await getEffectiveSettings(workspaceRef)).fields.enabled_skills?.value : enabledIds;
+      const current = Array.isArray(fresh) ? fresh.map(String) : enabledIds;
+      await putUserSettings(null, { enabled_skills: toggleSkillIds(current, skill, on) });
       toast.success(`${skill.name} ${on ? "enabled" : "disabled"} for you`);
       reload();
     } catch (e) {
@@ -68,7 +70,7 @@ export default function AgentSkillsPage() {
     } finally {
       setBusy(false);
     }
-  }, [enabledIds, reload, fail, toast]);
+  }, [workspaceRef, enabledIds, reload, fail, toast]);
 
   const openEditor = useCallback(async (skill: SkillRow | null) => {
     if (!workspaceRef) return;

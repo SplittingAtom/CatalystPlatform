@@ -1,7 +1,7 @@
 "use client";
 
 import { Pencil, Trash2 } from "lucide-react";
-import type { SkillRow } from "@/lib/agents";
+import { isSkillEnabled, type SkillRow } from "@/lib/agents";
 
 export interface SkillListProps {
   skills: SkillRow[];
@@ -17,14 +17,13 @@ const SCOPE_LABEL = { personal: "mine", workspace: "shared", catalog: "catalog" 
 /** Effective skills by scope with the per-user enable toggle (D6). */
 export function SkillList({ skills, enabledIds, busy, onToggle, onEdit, onDeprecate }: SkillListProps) {
   if (skills.length === 0) return <p className="text-sm text-muted-foreground" data-testid="skill-list">No skills yet — the catalog seeds one at startup.</p>;
-  const enabled = new Set(enabledIds);
   return (
     <ul className="space-y-2" data-testid="skill-list">
       {skills.map((s) => (
         <li key={s.id} className="rounded-md border bg-card p-3" data-testid={`skill-${s.scope}`} data-slug={s.slug}>
           <div className="flex items-center gap-2">
             <label className="inline-flex items-center gap-2 text-sm font-medium">
-              <input type="checkbox" checked={enabled.has(s.id)} disabled={busy} aria-label={`Enable ${s.name}`} onChange={(e) => onToggle(s, e.target.checked)} />
+              <input type="checkbox" checked={isSkillEnabled(s, enabledIds)} disabled={busy} aria-label={`Enable ${s.name}`} onChange={(e) => onToggle(s, e.target.checked)} />
               {s.name}
             </label>
             <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground">{SCOPE_LABEL[s.scope]} · v{s.version}</span>

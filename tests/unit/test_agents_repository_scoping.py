@@ -114,7 +114,7 @@ def test_all_public_read_methods_are_covered():
               "upsert_memory_file",
               # family-keyed lookups: (scope, owner_ref, slug[, version]) of a definition the
               # caller already resolved through the tenant-scoped get_definition
-              "latest_definition", "get_definition_version", "latest_skill", "set_skill_bundle"}
+              "latest_definition", "get_definition_version", "latest_skill", "set_skill_bundle", "delete_skill_row"}
     assert public - writes == set(READS), "new repository method without a tenancy guard test"
 
 

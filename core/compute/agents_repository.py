@@ -271,14 +271,17 @@ class AgentsRepository(BaseRepository):
         catalog = skill_scope == SkillScope.CATALOG
         owner_ref = None if catalog else (str(scope.principal.id) if skill_scope == SkillScope.PERSONAL else scope.workspace_ref)
         uid, said = (None, None) if catalog else _principal_cols(scope)
-        with self._get_cursor() as cur:
-            cur.execute(
-                "INSERT INTO skills (scope, owner_ref, workspace_ref, user_id, service_account_id, slug, version, frontmatter, "
-                "bundle_ref, source, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-                (skill_scope.value, owner_ref, None if catalog else scope.workspace_ref, uid, said, slug, version,
-                 Json(frontmatter), bundle_ref, source, str(created_by) if created_by else None),
-            )
-            return Skill(**cur.fetchone())
+        try:
+            with self._get_cursor() as cur:
+                cur.execute(
+                    "INSERT INTO skills (scope, owner_ref, workspace_ref, user_id, service_account_id, slug, version, frontmatter, "
+                    "bundle_ref, source, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                    (skill_scope.value, owner_ref, None if catalog else scope.workspace_ref, uid, said, slug, version,
+                     Json(frontmatter), bundle_ref, source, str(created_by) if created_by else None),
+                )
+                return Skill(**cur.fetchone())
+        except psycopg2.errors.UniqueViolation as e:
+            raise VersionConflict(f"{skill_scope.value} skill '{slug}' v{version} already exists") from e
 
     def get_skill(self, scope: Scope, skill_id: UUID) -> Optional[Skill]:
         """One skill visible to the principal (catalog, this Workspace's, or their personal one)."""
@@ -314,6 +317,11 @@ class AgentsRepository(BaseRepository):
             )
             rows = cur.fetchall()
             return Skill(**rows[-1]) if rows else base
+
+    def delete_skill_row(self, skill_id: UUID) -> None:
+        """Remove a row whose bundle upload failed (never a row with a bundle)."""
+        with self._get_cursor() as cur:
+            cur.execute("DELETE FROM skills WHERE id = %s AND bundle_ref IS NULL", (str(skill_id),))
 
     def set_skill_bundle(self, skill_id: UUID, bundle_ref: str) -> Skill:
         """Attach the stored bundle to a freshly inserted row (key embeds the row id)."""
