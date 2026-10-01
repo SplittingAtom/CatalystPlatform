@@ -1,0 +1,86 @@
+"""Adapter settings, read once from the process environment.
+
+Secrets (gateway key, lake key) are deliberately NOT copied onto the settings
+object: Pi interpolates ``$OPENAI_API_KEY`` / ``${CATALYST_API_KEY}`` itself at
+request time, so the adapter only needs to know whether they are present.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+DEFAULT_MODEL = "catalyst/code"
+MIN_PI_VERSION = "0.99.1"
+DEFAULT_PI_BIN = "pi"
+DEFAULT_AGENT_DIR = "/opt/pi/agent"
+DEFAULT_TEMPLATE_DIR = "/opt/pi/template"
+DEFAULT_WORKSPACE_DIR = "/home/workspace"
+DEFAULT_SESSION_SUBDIR = ".pi/sessions"
+
+
+class ConfigError(ValueError):
+    """A required configuration value is missing or blank."""
+
+
+def _clean(value: str | None) -> str:
+    return (value or "").strip()
+
+
+@dataclass(frozen=True)
+class AdapterSettings:
+    openai_base_url: str
+    anthropic_base_url: str
+    mcp_url: str
+    lake_url: str
+    has_model_key: bool
+    has_anthropic_key: bool
+    has_lake_key: bool
+    default_model: str
+    min_pi_version: str
+    pi_bin: str
+    agent_dir: Path
+    template_dir: Path
+    workspace_dir: Path
+    session_dir: Path
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "AdapterSettings":
+        workspace_dir = Path(_clean(env.get("FOUNDRY_WORKSPACE_DIR")) or DEFAULT_WORKSPACE_DIR)
+        session_dir = Path(
+            _clean(env.get("PI_CODING_AGENT_SESSION_DIR"))
+            or str(workspace_dir / DEFAULT_SESSION_SUBDIR)
+        )
+        return cls(
+            openai_base_url=_clean(env.get("OPENAI_BASE_URL")).rstrip("/"),
+            anthropic_base_url=_clean(env.get("ANTHROPIC_BASE_URL")).rstrip("/"),
+            mcp_url=_clean(env.get("CATALYST_MCP_URL")),
+            lake_url=_clean(env.get("CATALYST_API_URL")).rstrip("/"),
+            has_model_key=bool(_clean(env.get("OPENAI_API_KEY"))),
+            has_anthropic_key=bool(_clean(env.get("ANTHROPIC_AUTH_TOKEN"))),
+            has_lake_key=bool(_clean(env.get("CATALYST_API_KEY"))),
+            default_model=_clean(env.get("FOUNDRY_AGENT_MODEL")) or DEFAULT_MODEL,
+            min_pi_version=_clean(env.get("FOUNDRY_PI_MIN_VERSION")) or MIN_PI_VERSION,
+            pi_bin=_clean(env.get("FOUNDRY_PI_BIN")) or DEFAULT_PI_BIN,
+            agent_dir=Path(_clean(env.get("PI_CODING_AGENT_DIR")) or DEFAULT_AGENT_DIR),
+            template_dir=Path(_clean(env.get("FOUNDRY_PI_TEMPLATE_DIR")) or DEFAULT_TEMPLATE_DIR),
+            workspace_dir=workspace_dir,
+            session_dir=session_dir,
+        )
+
+    def require_model_endpoints(self) -> None:
+        missing = [
+            name
+            for name, value in (
+                ("OPENAI_BASE_URL", self.openai_base_url),
+                ("ANTHROPIC_BASE_URL", self.anthropic_base_url),
+            )
+            if not value
+        ]
+        if missing:
+            raise ConfigError(f"missing model gateway endpoint(s): {', '.join(missing)}")
+
+    def require_mcp(self) -> None:
+        if not self.mcp_url:
+            raise ConfigError("missing platform MCP endpoint: CATALYST_MCP_URL")

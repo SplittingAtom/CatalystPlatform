@@ -128,6 +128,7 @@ def test_all_live_builtin_slugs_have_shipped_dockerfiles():
         "claude-code", "code-server", "foundry-agent", "jupyterlab",
         "langflow", "marimo", "n8n",
         "opencode-agent", "opencode-tui", "opencode-web",
+        "catalyst-agent-pi",
     ]
     for slug in live_slugs:
         d = SLUG_TO_DIR.get(slug, slug)

@@ -578,6 +578,16 @@ VALUES
         8000, 'builtin', 'ready', ARRAY['application']::runtime_type[], FALSE)
 ON CONFLICT (slug) DO NOTHING;
 
+-- Catalyst Agent (Pi) — mirror of docker/supabase/migrations/catalyst_agent_pi_container.sql
+-- for fresh installs (spec fc2ee8af). supported_types = {agent}: no editor, no ingress.
+INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types, supports_pause)
+VALUES
+    ('catalyst-agent-pi', 'Catalyst Agent (Pi)',
+        'Conversational Catalyst Agent — one Pi RPC pod per user and workspace, lake access via the platform MCP server, driver-enforced approvals',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-catalyst-agent-pi:latest',
+        8099, 'builtin', 'ready', ARRAY['agent']::runtime_type[], FALSE)
+ON CONFLICT (slug) DO NOTHING;
+
 -- ============================================================================
 -- COMMENTS
 -- ============================================================================
