@@ -406,3 +406,8 @@ def test_recheck_transient_failure_does_not_mark_the_connection_as_error(harness
     monkeypatch.setattr(routes.mc, "probe", unauth)
     assert c.post(f"/agents/mcp/connections/{cid}/recheck", json={"workspace_ref": "acme"}).status_code == 422
     assert rec.conns[UUID(cid)]["status"] == "error"
+
+
+def test_client_metadata_path_is_public_in_the_auth_middleware():
+    from api.middleware.auth import PUBLIC_ENDPOINTS
+    assert "/agents/mcp/client-metadata.json" in PUBLIC_ENDPOINTS

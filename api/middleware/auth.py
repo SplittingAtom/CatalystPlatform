@@ -209,6 +209,9 @@ PUBLIC_ENDPOINTS = {
     "/terminal/ws",
     "/infrastructure/status",  # Status check is public (no auth required)
     "/mcp",  # MCP mount root (see PUBLIC_PREFIXES note)
+    # Catalyst Agents D7: the OAuth client-metadata document (CIMD) third-party authorization
+    # servers fetch to learn our client_id; static, secret-free, must work without a session.
+    "/agents/mcp/client-metadata.json",
     # Iceberg REST: config discovery is the endpoint clients hit before
     # they authenticate (decision Q5), and the OAuth token endpoint must
     # be reachable to obtain credentials at all.
