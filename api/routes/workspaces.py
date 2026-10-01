@@ -451,6 +451,27 @@ async def list_workspaces(
 
 
 @router.post("", response_model=Workspace, status_code=201)
+def _missing_scope_detail(
+    effective_type: str,
+    batch_agent: bool,
+    project_clone_url: "str | None",
+    workspace_ref: "str | None",
+) -> "str | None":
+    """Why a create request lacks its mandatory tenancy scope, or None.
+
+    Applications and Models need a Project. A persistent Agent needs a Project
+    OR an explicit ``workspace_ref`` (Catalyst Agents fc2ee8af D2: one pod per
+    (user, workspace), no Project required). Headless batch agents and
+    Development Runtimes never need one here.
+    """
+    if effective_type in ("application", "model") and not project_clone_url:
+        return f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url)."
+    if (effective_type == "agent" and not batch_agent
+            and not project_clone_url and not workspace_ref):
+        return "Agent Runtimes require a Project (project_clone_url) or a workspace_ref."
+    return None
+
+
 async def create_workspace(
     payload: WorkspaceCreate,
     user: CurrentUser = Depends(get_current_user),
@@ -532,13 +553,10 @@ async def create_workspace(
     # with a prompt, run-to-completion) does NOT require a repo: it acts against
     # the lake via MCP/REST and writes only to its own namespace.
     _batch_agent = effective_type == "agent" and payload.agent_prompt is not None
-    if (effective_type in ("application", "model")
-            or (effective_type == "agent" and not _batch_agent)) \
-            and not payload.project_clone_url:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url).",
-        )
+    _scope_problem = _missing_scope_detail(
+        effective_type, _batch_agent, payload.project_clone_url, payload.workspace_ref)
+    if _scope_problem:
+        raise HTTPException(status_code=400, detail=_scope_problem)
 
     # Public apps are DOUBLE-gated (D9): the Helm apps.allow_public flag AND a
     # Workspace admin. This is the Helm-side gate; super-admins bypass.
@@ -597,6 +615,7 @@ async def create_workspace(
             model_artifact_url=payload.model_artifact_url,
             model_pull_token=payload.model_pull_token,
             model_version_label=payload.model_version_label,
+            workspace_ref=payload.workspace_ref,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

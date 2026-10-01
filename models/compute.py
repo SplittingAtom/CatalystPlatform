@@ -347,6 +347,13 @@ class WorkspaceCreate(BaseModel):
     access_tier: Optional[AccessTier] = None
 
     # Agent-type inputs (v1.4). Ignored for non-agent Runtimes.
+    # ``workspace_ref`` (Catalyst Agents fc2ee8af D2): the Foundry Workspace a
+    # per-(user, workspace) conversational agent pod belongs to when it has no
+    # Project. Satisfies the tenancy scope that a Project otherwise supplies.
+    workspace_ref: Optional[str] = Field(
+        default=None, max_length=63, pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$",
+        description="Foundry Workspace (org) scope for a Project-less Agent Runtime.",
+    )
     always_on: Optional[bool] = None
     idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     token_quota_monthly: Optional[int] = Field(default=None, ge=0)
@@ -514,6 +521,7 @@ class Workspace(BaseModel):
     workspace_url: Optional[str] = None
     ssh_nodeport: Optional[int]
     project_ref: Optional[str] = None
+    workspace_ref: Optional[str] = None
     lake_key_id: Optional[UUID] = None
     model_key_id: Optional[UUID] = None
     serving_token_id: Optional[UUID] = None

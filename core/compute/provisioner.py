@@ -195,6 +195,8 @@ class ResolvedWorkspaceConfig:
     runtime_version_number: Optional[int] = None
     project_clone_url: Optional[str] = None
     project_git_token: Optional[str] = None
+    # Explicit Workspace scope for a Project-less Agent pod (fc2ee8af D2).
+    workspace_ref: Optional[str] = None
     # Application-type fields (v1.3). None/default for development Runtimes.
     subdomain: Optional[str] = None
     app_command: Optional[str] = None
@@ -691,6 +693,7 @@ class WorkspaceProvisioner:
         model_artifact_url: Optional[str] = None,
         model_pull_token: Optional[str] = None,
         model_version_label: Optional[str] = None,
+        workspace_ref: Optional[str] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -851,6 +854,8 @@ class WorkspaceProvisioner:
                 f"{quota_mem_mb} MiB. Choose a smaller RAM size.")
 
         return ResolvedWorkspaceConfig(
+
+            workspace_ref=(workspace_ref or '').strip().lower() or None,
             slug=slug,
             name=name,
             description=description,
@@ -1256,6 +1261,11 @@ class WorkspaceProvisioner:
             ws_scope, project_ref = _project_scope(cfg.project_clone_url)
             if project_ref:
                 self._repo.update_workspace_project_ref(workspace.id, project_ref)
+            # A Project-less Agent pod carries its Workspace scope explicitly
+            # (fc2ee8af D2); it wins over the clone-URL-derived org.
+            if cfg.workspace_ref:
+                ws_scope = cfg.workspace_ref
+                self._repo.update_workspace_workspace_ref(workspace.id, cfg.workspace_ref)
 
             # Instance-bound serving token (spec fb278c86 phase 3). Model
             # pods never get one — a served model calling models would be
@@ -1537,7 +1547,8 @@ class WorkspaceProvisioner:
             # Rotate the per-instance env-var ConfigMap/Secret on resume so an
             # edit made while hibernated takes effect now (WS 2e20b90c).
             project_ref = self._repo.get_workspace_project_ref(workspace_id)
-            ws_scope = project_ref.split("/")[0] if project_ref else None
+            ws_scope = (getattr(workspace, "workspace_ref", None)
+                        or (project_ref.split("/")[0] if project_ref else None))
 
             # Rotate the serving token on resume (spec fb278c86 phase 3).
             await self._revoke_serving_token(

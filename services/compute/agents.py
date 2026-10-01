@@ -49,23 +49,18 @@ def _agent_or_403(agent_id: UUID, user: CurrentUser):
     raise HTTPException(status_code=403, detail="not a member of this agent's workspace")
 
 
-async def _wake(ws, owner_id):
-    """Wake-on-invoke (D14): start a hibernated agent, poll until ready."""
-    repo = get_repository()
-    if ws.status == WorkspaceStatus.READY:
-        return ws
-    if ws.status in (WorkspaceStatus.STOPPED, WorkspaceStatus.ERROR):
-        try:
-            await get_provisioner().start_workspace(ws.id, owner_id)
-        except Exception as e:
-            logger.warning("agent wake failed for %s: %s", ws.slug, e)
-    deadline = time.time() + WAKE_TIMEOUT_S
-    while time.time() < deadline:
-        w = repo.get_workspace(ws.id)
-        if w and w.status == WorkspaceStatus.READY:
-            return w
-        await asyncio.sleep(2)
-    return repo.get_workspace(ws.id)
+async def _wake(ws, owner_id, reason: str = "invocation"):
+    """Wake-on-invoke (D14 / fc2ee8af): start a hibernated agent, poll until
+    ready, emit ``agent.runtime.woke``. Raises 503 when it cannot."""
+    from core.compute.agent_wake import AgentWakeError, wake_agent
+
+    try:
+        result = await wake_agent(get_repository(), get_provisioner(), ws, owner_id,
+                                  timeout_s=WAKE_TIMEOUT_S, reason=reason)
+    except AgentWakeError as e:
+        logger.warning("agent wake failed: %s", e)
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    return result.workspace
 
 
 async def _proxy(ws, path: str, body: dict) -> httpx.Response:
@@ -192,6 +187,42 @@ async def _run(agent_id: UUID, kind: str, path: str, body: dict, user: CurrentUs
         raise HTTPException(status_code=502, detail=f"agent invocation failed: {e}")
     finally:
         AGENT_ACTIVE_RUNS.labels(ws.namespace).dec()
+
+
+@router.post("/ensure", status_code=200)
+async def ensure_agent_runtime(body: dict = Body(default={}),
+                               user: CurrentUser = Depends(get_current_user),
+                               _: None = Depends(require_workspaces_enabled)):
+    """Find-or-create the caller's conversational Agent pod for a Workspace
+    (fc2ee8af D2: one pod per (user, workspace)). Idempotent: returns the
+    existing live pod (any status — the next turn wakes it) or creates one
+    from the configured agent Container. Never wakes here."""
+    from api.routes.workspaces import create_workspace
+    from core.compute.agent_pods import agent_pod_name, find_agent_runtime
+    from models.compute import RuntimeType, WorkspaceCreate
+
+    workspace_ref = str(body.get("workspace_ref") or "").strip().lower()
+    if not workspace_ref:
+        raise HTTPException(status_code=400, detail="workspace_ref is required")
+    repo = get_repository()
+    principal = getattr(user, "email", None) or str(user.id)
+    existing = find_agent_runtime(repo, user.id, workspace_ref, principal)
+    if existing is not None:
+        return {"runtime": existing, "created": False}
+    slug = os.getenv("COMPUTE_AGENT_CONTAINER_SLUG", "catalyst-agent-pi")
+    runtime = repo.get_runtime_by_slug(slug)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail=f"agent Container '{slug}' is not registered")
+    try:
+        payload = WorkspaceCreate(
+            name=agent_pod_name(workspace_ref, principal), type=RuntimeType.AGENT,
+            runtime_id=runtime.id, workspace_ref=workspace_ref,
+            storage_gb=int(os.getenv("COMPUTE_AGENT_STORAGE_GB", "2")),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    created = await create_workspace(payload, user)
+    return {"runtime": created, "created": True}
 
 
 @router.post("/{agent_id}/invoke")

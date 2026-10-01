@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
     serving_token_id UUID,  -- instance-bound serving token (spec fb278c86 phase 3)
     project_ref VARCHAR(512),  -- '{workspace}/{project}' scope for env-var injection (WS 2e20b90c)
+    workspace_ref VARCHAR(63),  -- explicit Workspace scope for Project-less Agent pods (fc2ee8af D2)
     -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
     annotations JSONB NOT NULL DEFAULT '{}'::jsonb,
     locked BOOLEAN NOT NULL DEFAULT FALSE,
