@@ -253,3 +253,19 @@ async def test_only_the_tokens_a_sessions_mcp_json_references_reach_its_pi_proce
         assert penv2["OPENAI_API_KEY"] == "sk-instance-key"  # other reserved env is untouched
     finally:
         await m.close_all()
+
+
+async def test_memory_index_is_appended_to_the_system_prompt_at_spawn(mgr, settings):
+    """D11 context hook: MEMORY.md (materialized at wake) rides in the per-session prompt file."""
+    idx = settings.workspace_dir / ".pi/memory/MEMORY.md"
+    idx.parent.mkdir(parents=True, exist_ok=True); idx.write_text("# Memory\n\n- [Lake perf](topics/project-lake-perf.md) — p95 1 s\n")
+    s = await mgr.create(agent={"system_prompt": "You are terse."})
+    args = mgr._spawn_args(s)
+    prompt = Path(args[args.index("--append-system-prompt") + 1]).read_text()
+    assert prompt.startswith("You are terse.\n\n## Memory") and "Lake perf" in prompt and "remember tool" in prompt
+    plain = await mgr.create(agent={})
+    args2 = mgr._spawn_args(plain)
+    assert "--append-system-prompt" in args2 and "Lake perf" in Path(args2[args2.index("--append-system-prompt") + 1]).read_text()
+    idx.write_text("")
+    none = await mgr.create(agent={})
+    assert "--append-system-prompt" not in mgr._spawn_args(none)

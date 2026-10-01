@@ -48,13 +48,13 @@ def test_build_materialization_wire_and_keys_carry_no_values():
     assert wire["settings"]["approval_mode"] == "ask-all" and isinstance(wire["settings"]["enabled_skills"][0], str)
     assert "default_agent_id" not in wire["settings"]  # unset fields are omitted, not written as null
     keys = m.keys()
-    assert keys == {"agents": ["lake-analyst"], "settings_keys": ["approval_mode", "default_model", "enabled_skills"], "skills": [], "mcp": []}
+    assert keys == {"agents": ["lake-analyst"], "settings_keys": ["approval_mode", "default_model", "enabled_skills"], "skills": [], "mcp": [], "memory": []}
     payload = am.event_payload(m, {"agents": {"written": ["lake-analyst"], "unchanged": [], "removed": ["old"]}, "settings": "written",
                                    "env": ["OPENAI_API_KEY", "CATALYST_API_KEY"]}, reason="wake", session_id="s1", session_file="rebuilt")
     assert payload == {"reason": "wake", "session_id": "s1", "session_file": "rebuilt", "agents": ["lake-analyst"], "skills": [],
                        "settings_keys": ["approval_mode", "default_model", "enabled_skills"], "env": ["OPENAI_API_KEY", "CATALYST_API_KEY"],
-                       "mcp": [], "written": 1, "unchanged": 0, "removed": 1, "skills_written": 0, "skills_removed": 0, "mcp_written": 0,
-                       "settings": "written"}
+                       "mcp": [], "memory": [], "written": 1, "unchanged": 0, "removed": 1, "skills_written": 0, "skills_removed": 0, "mcp_written": 0,
+                       "memory_written": 0, "settings": "written"}
     assert "SECRET PROMPT" not in repr(payload) and "catalyst/code" not in repr(payload)
 
 
@@ -115,3 +115,11 @@ def test_mcp_entries_ride_in_the_wire_body_and_only_names_in_keys_and_events():
     assert am.build_materialization([], AgentSettings(), mcp={}).wire()["mcp"] == {}  # {} = platform server only
     payload = am.event_payload(m, {"mcp": ["notes"]}, reason="wake", session_id="s", session_file=None)
     assert payload["mcp"] == ["notes"] and payload["mcp_written"] == 1 and "https://" not in repr(payload)
+
+
+def test_memory_files_ride_in_the_wire_body_and_only_paths_in_keys():
+    m = am.build_materialization([], AgentSettings(), memory=[am.MaterializedMemory("MEMORY.md", "SECRET NOTE"), am.MaterializedMemory("topics/a.md", "a")])
+    assert m.wire()["memory"] == [{"path": "MEMORY.md", "content": "SECRET NOTE"}, {"path": "topics/a.md", "content": "a"}]
+    assert m.keys()["memory"] == ["MEMORY.md", "topics/a.md"] and "SECRET" not in str(m.keys())
+    payload = am.event_payload(m, {"memory": {"written": ["MEMORY.md"], "unchanged": ["topics/a.md"], "removed": []}}, reason="wake", session_id="s", session_file=None)
+    assert payload["memory_written"] == 1 and "SECRET" not in repr(payload)

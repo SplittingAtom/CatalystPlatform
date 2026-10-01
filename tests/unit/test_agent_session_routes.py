@@ -64,6 +64,9 @@ def _pod_handler(state):
             present = sid in state.get("files", set())
             return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold", "session_file": "present" if present else "absent",
                                                              "materialized": state.get("materialized", True)})
+        if path == "/memory":
+            state.setdefault("memory_pushes", []).append(json.loads(request.content))
+            return httpx.Response(200, json={"memory": {"written": ["MEMORY.md"], "unchanged": [], "removed": []}})
         if path == "/materialize":
             if state.get("materialize_status", 200) != 200:
                 return httpx.Response(state["materialize_status"], json={"detail": "cannot write the workspace volume"})
@@ -80,6 +83,15 @@ def _pod_handler(state):
                 return httpx.Response(409, json={"detail": "a turn is already running on this session"})
             msg = json.loads(request.content).get("message", "")
             chunks = [b"event: turn.started\ndata: {\"session_id\": \"" + sid.encode() + b"\"}\n\n"]
+            if "remember" in msg:
+                chunks += [
+                    b"event: tool.call\ndata: {\"tool_call_id\": \"c7\", \"tool\": \"remember\", \"args\": {\"type\": \"project\", \"title\": \"Perf\"}}\n\n",
+                    b"event: tool.result\ndata: {\"tool_call_id\": \"c7\", \"tool\": \"remember\", \"result\": {\"details\": {\"memory\": {\"type\": \"project\", \"title\": \"Perf\"}}}, \"is_error\": false}\n\n",
+                    b"event: memory\ndata: {\"tool_call_id\": \"c7\", \"type\": \"" + (b"secret" if "badtype" in msg else b"project") + b"\", \"title\": \"Perf\", \"body\": \"p95 is 1 s\"}\n\n",
+                    b"event: text.delta\ndata: {\"delta\": \"noted\"}\n\n",
+                    b"event: turn.end\ndata: {\"status\": \"completed\", \"usage\": {\"tokens_in\": 3, \"tokens_out\": 1}}\n\n",
+                ]
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
             if "artifact" in msg:
                 chunks += [
                     b"event: tool.call\ndata: {\"tool_call_id\": \"c9\", \"tool\": \"create_artifact\", \"args\": {\"kind\": \"html\", \"title\": \"Chart\"}}\n\n",
@@ -125,6 +137,18 @@ class _Record:
 
     def list_skills(self, scope):
         return [r for r in self.skills if r.deprecated_at is None]
+
+    memory = {}
+    def upsert_memory_file(self, scope, *, path, body_ref, size_bytes=None, updated_by="user"):
+        from models.agents import MemoryFile
+        from datetime import datetime, timezone
+        k = (scope.workspace_ref, str(scope.principal.id), path); prev = self.memory.get(k)
+        row = MemoryFile(id=prev.id if prev else uuid4(), workspace_ref=scope.workspace_ref, path=path, body_ref=body_ref, version=(prev.version + 1) if prev else 1,
+                         size_bytes=size_bytes, updated_by=updated_by, created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc))
+        self.memory[k] = row; return row
+    def list_memory_files(self, scope):
+        return sorted([r for (ws, uid, _), r in self.memory.items() if ws == scope.workspace_ref and uid == str(scope.principal.id)], key=lambda r: r.path)
+    def get_memory_file(self, scope, path): return self.memory.get((scope.workspace_ref, str(scope.principal.id), path))
 
     def list_definitions(self, scope, *, include_deprecated=False):
         return [d for d in self.definitions.values() if include_deprecated or d.deprecated_at is None]
@@ -910,3 +934,43 @@ def test_wake_ships_mcp_entries_and_a_definition_pins_its_servers(harness, ws, m
     assert spec["mcp"] == ["notes"] and spec["mcp_servers"] == ["notes"]
     ev = next(data for k, data in harness.emitted if k == "agent.runtime.materialized")
     assert ev["mcp"] == ["notes"]
+
+
+def test_remember_event_persists_the_note_pushes_the_pod_and_notifies(harness, ws, monkeypatch):
+    """D11: the gated remember tool → memory_files rows + MinIO bodies, pod /memory push, a notice to the client."""
+    from services.compute import agent_memory_routes as mr
+    store = _Blobs()
+    monkeypatch.setattr(mr, "get_memory_store", lambda: store)
+    harness.record.memory = {}
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "please remember this"})
+    ev = _events(r.text)
+    assert not any(k == "memory" for k, _ in ev)  # the raw event never reaches the client
+    notice = next(d for k, d in ev if k == "notice")
+    assert notice["message"].startswith("Remembered 'Perf' in topics/project-perf.md")
+    paths = sorted(p for (_, _, p) in harness.record.memory)
+    assert paths == ["MEMORY.md", "topics/project-perf.md"] and all(r.updated_by == "agent" for r in harness.record.memory.values())
+    bodies = {k: v[0].decode() for k, v in store.objects.items()}
+    assert any("- [Perf](topics/project-perf.md) — p95 is 1 s" in b for b in bodies.values())
+    push = harness.state["memory_pushes"][-1]
+    assert [f["path"] for f in push["memory"]] == ["MEMORY.md", "topics/project-perf.md"]
+    # an invalid note is refused with the reason, never a crashed turn
+    r2 = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "remember badtype"})
+    assert "turn.end" in r2.text and "memory not saved: type must be one of" in r2.text
+
+
+def test_wake_ships_memory_files_to_the_pod(harness, ws, monkeypatch):
+    from services.compute import agent_memory_routes as mr
+    from models.agents import Principal, Scope
+    store = _Blobs()
+    monkeypatch.setattr(mr, "get_memory_store", lambda: store)
+    harness.record.memory = {}
+    scope = Scope(workspace_ref="acme", principal=Principal(user_id=harness.user.id))
+    mr.write_memory_file(harness.record, store, scope, "MEMORY.md", "# Memory\n\n- [x](topics/user-x.md) — y\n", updated_by="user")
+    sid = _sid(harness, ws)
+    harness.state["materialized"] = False
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"}).read()
+    body = harness.state["materialized_bodies"][-1]
+    assert body["memory"] == [{"path": "MEMORY.md", "content": "# Memory\n\n- [x](topics/user-x.md) — y\n"}]
+    ev = next(data for k, data in harness.emitted if k == "agent.runtime.materialized")
+    assert ev["memory"] == ["MEMORY.md"]

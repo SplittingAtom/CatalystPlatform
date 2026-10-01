@@ -671,6 +671,29 @@ def _skill_slugs_for_ids(skill_rows, ids) -> list[str]:
     return [r.slug for r in skill_rows if str(r.id) in wanted]
 
 
+async def _remember_from_pod(record, scope: Scope, payload: dict, client, base: str) -> str:
+    """Persist one remember() note from the pod and push the memory files back; returns the notice text."""
+    from core.compute import agent_memory as mem
+    from services.compute.agent_memory_routes import get_memory_store, load_memory, remember_note
+    store = get_memory_store()
+    if store is None:
+        return "memory could not be saved: no object store configured"
+    try:
+        index_row, topic_row = await asyncio.to_thread(remember_note, record, store, scope, str(payload.get("type") or ""),
+                                                       str(payload.get("title") or ""), str(payload.get("body") or ""))
+    except mem.MemoryValidationError as e:
+        return f"memory not saved: {e}"
+    except Exception as e:
+        logger.error("remember failed for %s/%s: %s", scope.workspace_ref, scope.principal.id, e)
+        return "memory not saved: storage error"
+    try:
+        files = await asyncio.to_thread(load_memory, record, store, scope)
+        await sess.pod_request(client, "POST", f"{base}/memory", json_body={"memory": [{"path": f.path, "content": f.content} for f in files]})
+    except Exception as e:  # the record is the truth; the PV catches up at the next wake
+        logger.warning("memory not pushed to the pod after remember: %s", e)
+    return f"Remembered '{payload.get('title')}' in {topic_row.path} (index v{index_row.version})"
+
+
 async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id: UUID, *, reason: str,
                            session_id: str, session_file: Optional[str]) -> Optional[str]:
     """45224610: push the effective agent set + settings to a pod that just woke (or
@@ -694,7 +717,11 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
         # D7: the owner's enabled MCP connections as secret-free mcp.json entries (tokens went in at spin-up)
         from services.compute.agent_mcp_wake import mcp_servers_for_pod
         mcp = await mcp_servers_for_pod(record, user_id, scope.workspace_ref)
-        m = am.build_materialization(rows, settings, skills=bundles, mcp=mcp)
+        # D11: the owner's memory files (index + topics) ride along to /home/workspace/.pi/memory
+        from services.compute.agent_memory_routes import get_memory_store, load_memory
+        memory_entries = await asyncio.to_thread(load_memory, record, get_memory_store(), scope)
+        m = am.build_materialization(rows, settings, skills=bundles, mcp=mcp,
+                                     memory=[am.MaterializedMemory(e.path, e.content) for e in memory_entries])
         report = await am.materialize_pod(client, base, m)
     except sess.PodError as e:
         logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e.detail)
@@ -772,6 +799,8 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         _emit("agent.run.completed" if ok else "agent.run.failed", ws, run_id,
               {"kind": "turn", "session_id": session_id, "tokens_in": ti, "tokens_out": to, "duration_ms": dur, "status": status})
 
+    pod_ctx: dict = {}  # the live pod's client/base + the PV owner's scope, set by stream() once the pod is up
+
     async def record_event(raw: bytes, parser: sess.SseParser) -> list[bytes]:
         """Parse the pod's chunk, append each event to the record, and return the
         SSE bytes to send: each event re-serialized, with compute's own
@@ -779,6 +808,13 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         out: list[bytes] = []
         for event, data in parser.feed(raw):
             payload = data if isinstance(data, dict) else {}
+            if event == "memory":
+                # D11: the gated remember tool wrote a note; persist it (cap enforced), push it to the pod,
+                # and tell the client as a notice — the body never rides in the record twice.
+                message = await _remember_from_pod(record, pod_ctx["scope"], payload, pod_ctx["client"], pod_ctx["base"])
+                await note(message)
+                out.append(sess.sse_event("notice", {"session_id": str(sid), "message": message}))
+                continue
             if event == "artifact":
                 # D10: validated, body to MinIO, row by reference, client gets the body + ids
                 art = _valid_artifact(payload)
@@ -833,6 +869,7 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                 woke = result.woke
             base = sess.pod_base_url(current)
             async with _http_client() as client:
+                pod_ctx.update(client=client, base=base, scope=Scope(workspace_ref=scope.workspace_ref, principal=Principal(user_id=current.owner_id)))
                 try:
                     view = await sess.ensure_pod_session(client, base, session_id, agent=agent_spec)
                     session_file = view.get("session_file") if isinstance(view, dict) else None

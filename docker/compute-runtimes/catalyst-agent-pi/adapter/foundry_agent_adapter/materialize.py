@@ -71,11 +71,18 @@ class SkillBundle:
 
 
 @dataclass(frozen=True)
+class MemoryEntry:
+    path: str  # MEMORY.md or topics/<name>.md
+    content: str
+
+
+@dataclass(frozen=True)
 class MaterializeRequest:
     agents: tuple[AgentFile, ...]
     settings: dict[str, Any]
     skills: tuple[SkillBundle, ...] = ()
     mcp: dict[str, dict[str, Any]] | None = None  # None = leave mcp.json alone; {} = platform server only
+    memory: tuple[MemoryEntry, ...] | None = None  # None = leave .pi/memory alone; () = empty it
 
 
 @dataclass(frozen=True)
@@ -90,6 +97,9 @@ class MaterializeReport:
     skills_unchanged: tuple[str, ...] = ()
     skills_removed: tuple[str, ...] = ()
     mcp: tuple[str, ...] | None = None  # server names written to mcp.json (None = untouched)
+    memory_written: tuple[str, ...] = ()
+    memory_unchanged: tuple[str, ...] = ()
+    memory_removed: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -98,6 +108,7 @@ class MaterializeReport:
             "skills": {"written": list(self.skills_written), "unchanged": list(self.skills_unchanged),
                        "removed": list(self.skills_removed)},
             "mcp": None if self.mcp is None else list(self.mcp),
+            "memory": {"written": list(self.memory_written), "unchanged": list(self.memory_unchanged), "removed": list(self.memory_removed)},
             "settings": self.settings,
             "env": list(self.env),
             "materialized_at": self.materialized_at,
@@ -138,7 +149,48 @@ def parse_request(body: Any) -> MaterializeRequest:
         seen.add(slug)
         files.append(AgentFile(slug=slug, content=content))
     return MaterializeRequest(agents=tuple(files), settings=dict(settings), skills=_parse_skills(body.get("skills", [])),
-                              mcp=_parse_mcp(body.get("mcp")))
+                              mcp=_parse_mcp(body.get("mcp")), memory=parse_memory(body.get("memory")))
+
+
+# D11: memory files for /home/workspace/.pi/memory — the index plus typed topic files.
+MEMORY_SUBDIR = ".pi/memory"
+MEMORY_MANIFEST_SUBPATH = ".pi/memory/.materialized.json"
+MEMORY_INDEX = "MEMORY.md"
+MAX_MEMORY_FILES = 200
+MAX_MEMORY_FILE_BYTES = 256 * 1024
+_MEMORY_TOPIC_RE = re.compile(r"^topics/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.md$")
+
+
+def parse_memory(raw: Any) -> tuple[MemoryEntry, ...] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise MaterializeError("memory must be a list of {path, content}")
+    if len(raw) > MAX_MEMORY_FILES:
+        raise MaterializeError(f"at most {MAX_MEMORY_FILES} memory files")
+    out: list[MemoryEntry] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise MaterializeError("each memory file must be an object with path and content")
+        path, content = item.get("path"), item.get("content")
+        if not isinstance(path, str) or not (path == MEMORY_INDEX or (_MEMORY_TOPIC_RE.fullmatch(path) and ".." not in path)):
+            raise MaterializeError(f"invalid memory path {path!r}")
+        if not isinstance(content, str):
+            raise MaterializeError(f"memory file {path}: content must be a string")
+        if len(content.encode("utf-8")) > MAX_MEMORY_FILE_BYTES:
+            raise MaterializeError(f"memory file {path} exceeds {MAX_MEMORY_FILE_BYTES} bytes")
+        if path in seen:
+            raise MaterializeError(f"duplicate memory path {path!r}")
+        seen.add(path)
+        out.append(MemoryEntry(path=path, content=content))
+    return tuple(out)
+
+
+def materialize_memory(workspace_dir: Path, entries: tuple[MemoryEntry, ...]) -> tuple[list[str], list[str], list[str]]:
+    """Write the memory tree idempotently; remove only files WE wrote before that left the set."""
+    with _WRITE_LOCK:
+        return _materialize_memory_locked(workspace_dir, entries)
 
 
 # D7: third-party MCP servers for mcp.json. Header values may only be ${ENV} references —
@@ -294,6 +346,7 @@ def _materialize_locked(workspace_dir: Path, req: MaterializeRequest, env: Mappi
             removed.append(slug)
     _write_if_changed(manifest_path, json.dumps({"v": 1, "agents": sorted(wanted)}, indent=2) + "\n")
     s_written, s_unchanged, s_removed = _materialize_skills(workspace_dir, req.skills)
+    m_written, m_unchanged, m_removed = ([], [], []) if req.memory is None else _materialize_memory_locked(workspace_dir, req.memory)
     settings_path = workspace_dir / SETTINGS_SUBPATH
     settings_text = json.dumps(req.settings, indent=2, sort_keys=True) + "\n"
     settings_state = "written" if _write_if_changed(settings_path, settings_text) else "unchanged"
@@ -301,7 +354,37 @@ def _materialize_locked(workspace_dir: Path, req: MaterializeRequest, env: Mappi
         agents_written=tuple(written), agents_unchanged=tuple(unchanged), agents_removed=tuple(removed),
         settings=settings_state, env=present_system_env(env), materialized_at=time.time(),
         skills_written=tuple(s_written), skills_unchanged=tuple(s_unchanged), skills_removed=tuple(s_removed),
+        memory_written=tuple(m_written), memory_unchanged=tuple(m_unchanged), memory_removed=tuple(m_removed),
     )
+
+
+def _read_memory_manifest(path: Path) -> tuple[str, ...]:
+    """Memory paths we wrote last time (index or topics/*.md only); empty on first run or a corrupt file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    files = data.get("files") if isinstance(data, dict) else None
+    return tuple(f for f in files if isinstance(f, str) and (f == MEMORY_INDEX or (_MEMORY_TOPIC_RE.fullmatch(f) and ".." not in f))) \
+        if isinstance(files, list) else ()
+
+
+def _materialize_memory_locked(workspace_dir: Path, entries: tuple[MemoryEntry, ...]) -> tuple[list[str], list[str], list[str]]:
+    """materialize_memory without re-taking the lock (called from the locked materialize path)."""
+    root = workspace_dir / MEMORY_SUBDIR
+    (root / "topics").mkdir(parents=True, exist_ok=True)
+    manifest = workspace_dir / MEMORY_MANIFEST_SUBPATH
+    wanted = {e.path: e.content for e in entries}
+    written, unchanged, removed = [], [], []
+    for path, content in wanted.items():
+        (written if _write_if_changed(root / path, content) else unchanged).append(path)
+    for path in _read_memory_manifest(manifest):
+        stale = root / path
+        if path not in wanted and stale.is_file():
+            stale.unlink()
+            removed.append(path)
+    _write_if_changed(manifest, json.dumps({"v": 1, "files": sorted(wanted)}, indent=2) + "\n")
+    return written, unchanged, removed
 
 
 def _read_skill_manifest(path: Path) -> tuple[str, ...]:

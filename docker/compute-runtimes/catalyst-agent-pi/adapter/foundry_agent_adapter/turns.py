@@ -35,6 +35,10 @@ ABORT_TIMEOUT_S = 30.0
 
 
 ARTIFACT_TOOL = "create_artifact"
+MEMORY_TOOL = "remember"
+MEMORY_TYPES = ("project", "feedback", "user", "reference")
+MEMORY_MAX_TITLE = 120
+MEMORY_MAX_BODY = 20_000
 ARTIFACT_KINDS = ("html", "svg", "code", "markdown")
 ARTIFACT_MAX_BYTES = 2_000_000
 ARTIFACT_MAX_TITLE = 200
@@ -45,6 +49,22 @@ def _summarize_artifact_args(tool: Any, args: Any) -> Any:
     if tool != ARTIFACT_TOOL or not isinstance(args, dict):
         return args
     return {k: v for k, v in args.items() if k != "content"}
+
+
+def _lift_memory(tool: Any, result: Any) -> Optional[dict[str, Any]]:
+    """The ``remember`` tool's ``details.memory`` → the ``memory`` protocol event payload (validated)."""
+    if tool != MEMORY_TOOL or not isinstance(result, dict):
+        return None
+    details = result.get("details") if isinstance(result.get("details"), dict) else {}
+    m = details.get("memory") if isinstance(details.get("memory"), dict) else None
+    if m is None:
+        return None
+    type_, title, body = m.get("type"), m.get("title"), m.get("body")
+    if (type_ not in MEMORY_TYPES or not isinstance(title, str) or not title.strip() or len(title) > MEMORY_MAX_TITLE
+            or not isinstance(body, str) or not body.strip() or len(body) > MEMORY_MAX_BODY):
+        logger.warning("remember produced an invalid note; dropped")
+        return None
+    return {"type": type_, "title": title.strip(), "body": body.strip()}
 
 
 def _lift_artifact(tool: Any, result: Any) -> tuple[Any, Optional[dict[str, Any]]]:
@@ -317,6 +337,9 @@ class TurnRunner:
                     yield ProtocolEvent("tool.result", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "result": result, "is_error": bool(rec.get("isError"))})
                     if artifact is not None:
                         yield ProtocolEvent("artifact", {**base, "tool_call_id": rec.get("toolCallId"), **artifact})
+                    memory = _lift_memory(rec.get("toolName"), rec.get("result"))
+                    if memory is not None and not rec.get("isError"):
+                        yield ProtocolEvent("memory", {**base, "tool_call_id": rec.get("toolCallId"), **memory})
                 elif kind == "agent_settled":
                     for ev in expire_pending():
                         yield ev

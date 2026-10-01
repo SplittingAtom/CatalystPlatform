@@ -278,3 +278,22 @@ def test_lift_artifact_validates_and_recomputes_size():
         assert art is None and slim["details"]["artifact"]["invalid"] is True
         assert bad["content"][:5] not in json.dumps(slim["details"]) if bad["content"] else True  # the body never leaks through the result
     assert _lift_artifact("bash", {"details": {"artifact": {"kind": "html", "title": "x", "content": "y"}}}) == ({"details": {"artifact": {"kind": "html", "title": "x", "content": "y"}}}, None)
+
+
+async def test_remember_result_becomes_a_memory_event(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    events = await _collect(runner.run(s.id, "remember this"))
+    kinds = [e.event for e in events]
+    assert kinds.index("tool.result") < kinds.index("memory") < kinds.index("turn.end")
+    m = next(e for e in events if e.event == "memory")
+    assert m.data == {**{k: m.data[k] for k in ("session_id", "turn_id")}, "tool_call_id": "call_mem_" + s.id[:4], "type": "project", "title": "Perf", "body": "p95 is 1 s"}
+
+
+def test_lift_memory_validates():
+    from foundry_agent_adapter.turns import _lift_memory
+    ok = {"details": {"memory": {"type": "user", "title": " T ", "body": " b "}}}
+    assert _lift_memory("remember", ok) == {"type": "user", "title": "T", "body": "b"}
+    assert _lift_memory("bash", ok) is None
+    assert _lift_memory("remember", {"details": {"memory": {"type": "nope", "title": "T", "body": "b"}}}) is None
+    assert _lift_memory("remember", {"details": {"memory": {"type": "user", "title": "", "body": "b"}}}) is None

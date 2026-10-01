@@ -172,3 +172,12 @@ def test_materialize_route_writes_pv_state_and_flags_sessions(client, base_env):
                                               "settings": {"default_model": "catalyst/code"}}).json()
     assert again["agents"]["unchanged"] == ["lake-analyst"] and again["settings"] == "unchanged"
     assert client.post("/materialize", json={"agents": [{"slug": "../etc", "content": "x"}], "settings": {}}).status_code == 422
+
+
+def test_memory_route_rewrites_the_memory_tree(client, base_env):
+    r = client.post("/memory", json={"memory": [{"path": "MEMORY.md", "content": "# m\n- a\n"}, {"path": "topics/user-a.md", "content": "a"}]})
+    assert r.status_code == 200 and r.json()["memory"]["written"] == ["MEMORY.md", "topics/user-a.md"]
+    from pathlib import Path
+    assert (Path(base_env["FOUNDRY_WORKSPACE_DIR"]) / ".pi/memory/MEMORY.md").read_text() == "# m\n- a\n"
+    assert client.post("/memory", json={"memory": [{"path": "../x", "content": "x"}]}).status_code == 422
+    assert client.post("/memory", json={}).status_code == 422

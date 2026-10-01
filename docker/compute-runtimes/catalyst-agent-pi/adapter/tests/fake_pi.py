@@ -108,6 +108,13 @@ def run_turn(message):
             emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "bash",
                   "result": {"content": [{"type": "text", "text": "bash was not approved"}], "details": {}}, "isError": True})
             stream_text("tool blocked for " + SESSION_ID)
+    elif message.startswith("remember"):
+        call_id = "call_mem_" + SESSION_ID[:4]
+        note = {"type": "project", "title": "Perf", "body": "p95 is 1 s"}
+        emit({"type": "tool_execution_start", "toolCallId": call_id, "toolName": "remember", "args": note})
+        emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "remember",
+              "result": {"content": [{"type": "text", "text": "Remembered 'Perf' (project)."}], "details": {"memory": note}}, "isError": False})
+        stream_text("noted for " + SESSION_ID)
     elif message.startswith("artifact"):
         call_id = "call_art_" + SESSION_ID[:4]
         html = "<html><body><h1>chart</h1></body></html>"

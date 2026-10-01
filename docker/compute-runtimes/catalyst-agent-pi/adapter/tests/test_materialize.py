@@ -175,3 +175,31 @@ def test_mcp_servers_parse_only_env_referenced_headers():
 def test_report_carries_mcp_names_only_when_written(tmp_path: Path):
     r = materialize(tmp_path, _req(), ENV)
     assert r.as_dict()["mcp"] is None
+
+
+# ---- D11: memory files (acdd983d) --------------------------------------------------------------
+from foundry_agent_adapter.materialize import MEMORY_MANIFEST_SUBPATH, MEMORY_SUBDIR, materialize_memory, parse_memory
+
+
+def test_memory_entries_parse_with_path_rules():
+    assert parse_memory(None) is None and parse_memory([]) == ()
+    ok = parse_memory([{"path": "MEMORY.md", "content": "# m\n"}, {"path": "topics/project-x.md", "content": "x"}])
+    assert [e.path for e in ok] == ["MEMORY.md", "topics/project-x.md"]
+    for bad in ([{"path": "notes.md", "content": "x"}], [{"path": "topics/../x.md", "content": "x"}], [{"path": "topics/x.txt", "content": "x"}],
+                [{"path": "MEMORY.md", "content": 1}], [{"path": "MEMORY.md", "content": "a"}, {"path": "MEMORY.md", "content": "b"}], {"path": "x"}):
+        with pytest.raises(MaterializeError):
+            parse_memory(bad)
+
+
+def test_materialize_memory_writes_prunes_and_reports(tmp_path: Path):
+    w, u, r = materialize_memory(tmp_path, parse_memory([{"path": "MEMORY.md", "content": "# m\n"}, {"path": "topics/a.md", "content": "a"}]))
+    assert (w, u, r) == (["MEMORY.md", "topics/a.md"], [], [])
+    assert (tmp_path / MEMORY_SUBDIR / "topics/a.md").read_text() == "a" and json.loads((tmp_path / MEMORY_MANIFEST_SUBPATH).read_text())["files"] == ["MEMORY.md", "topics/a.md"]
+    (tmp_path / MEMORY_SUBDIR / "topics/mine.md").write_text("not ours")
+    w, u, r = materialize_memory(tmp_path, parse_memory([{"path": "MEMORY.md", "content": "# m\n"}]))
+    assert (w, u, r) == ([], ["MEMORY.md"], ["topics/a.md"]) and (tmp_path / MEMORY_SUBDIR / "topics/mine.md").exists()
+    # the full materialize carries memory too, and leaves it alone when absent
+    rep = materialize(tmp_path, _req(memory=[{"path": "topics/b.md", "content": "b"}]), ENV)
+    assert rep.as_dict()["memory"] == {"written": ["topics/b.md"], "unchanged": [], "removed": ["MEMORY.md"]}
+    rep2 = materialize(tmp_path, _req(), ENV)
+    assert rep2.as_dict()["memory"] == {"written": [], "unchanged": [], "removed": []} and (tmp_path / MEMORY_SUBDIR / "topics/b.md").exists()

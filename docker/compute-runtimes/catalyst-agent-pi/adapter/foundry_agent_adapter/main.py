@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .history import HistoryError, find_session_file, write_session_file
-from .materialize import MaterializeError, materialize, parse_request
+from .materialize import MaterializeError, materialize, materialize_memory, parse_memory, parse_request
 from .pi_config import write_mcp_json
 from .settings import ConfigError
 from .pi_config import PiConfigReport, write_pi_config
@@ -291,6 +291,23 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
                     len(req.agents), len(report.agents_written), len(report.agents_removed), report.settings,
                     "untouched" if req.mcp is None else len(req.mcp))
         return report.as_dict()
+
+    @app.post("/memory")
+    async def push_memory(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        """D11: rewrite /home/workspace/.pi/memory from the record (after a remember or a UI edit)."""
+        st = request.app.state
+        try:
+            entries = parse_memory(body.get("memory") if isinstance(body, dict) else None)
+        except MaterializeError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if entries is None:
+            raise HTTPException(status_code=422, detail="memory list is required")
+        try:
+            written, unchanged, removed = await asyncio.to_thread(materialize_memory, st.settings.workspace_dir, entries)
+        except OSError as e:
+            raise HTTPException(status_code=503, detail=f"cannot write the workspace volume: {e.strerror or e}")
+        logger.info("memory materialized: %d written, %d unchanged, %d removed", len(written), len(unchanged), len(removed))
+        return {"memory": {"written": written, "unchanged": unchanged, "removed": removed}}
 
     # ---- legacy protocol: /invoke, /chat, /runs -------------------------------
     async def _one_shot(request: Request, kind: str, message: str) -> dict[str, Any]:

@@ -146,6 +146,9 @@ class SessionManager:
         # enforced by the approval extension (D9), not by the CLI.
         agent = session.agent or {}
         prompt = str(agent.get("system_prompt") or "").strip()
+        memory = self._memory_prompt()
+        if memory:
+            prompt = (prompt + "\n\n" if prompt else "") + memory
         if prompt:
             # A file, not argv: argv is capped (MAX_ARG_STRLEN) and visible in /proc.
             args = [*args, "--append-system-prompt", str(self._write_prompt_file(session.id, prompt))]
@@ -190,6 +193,24 @@ class SessionManager:
         updated = self._put(replace(session, agent={**session.agent, "policy": {**policy, "rules": rules}}))
         self.write_policy_file(updated)
         return updated
+
+    MEMORY_INDEX_SUBPATH = ".pi/memory/MEMORY.md"
+    MEMORY_PROMPT_MAX_BYTES = 64 * 1024
+
+    def _memory_prompt(self) -> str:
+        """D11 context hook: the user's MEMORY.md index (materialized at wake) becomes a system-prompt
+        section, with the pointer to topic files and the remember tool."""
+        path = self._settings.workspace_dir / self.MEMORY_INDEX_SUBPATH
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        if not text.strip():
+            return ""
+        text = text.encode("utf-8")[: self.MEMORY_PROMPT_MAX_BYTES].decode("utf-8", "ignore")
+        return ("## Memory\n\nWhat you remembered about this user and workspace (index; topic files live under "
+                "/home/workspace/.pi/memory/topics and can be read with the read tool). Save new durable facts with the "
+                "remember tool (type: project | feedback | user | reference).\n\n" + text.rstrip() + "\n")
 
     def _write_prompt_file(self, session_id: str, prompt: str) -> Path:
         prompts = self._settings.agent_dir / "prompts"
