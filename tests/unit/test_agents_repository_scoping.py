@@ -197,3 +197,14 @@ def test_upsert_workspace_defaults_casts_uuid_arrays(repo):
     repo.upsert_workspace_defaults("acme", _settings_with_ids(), set_by=uuid4())
     sql, _ = repo.cur.calls[-1]
     assert sql.count("%s::uuid[]") == 2
+
+
+def test_settings_reads_return_uuid_arrays_as_lists(repo):
+    # psycopg2 has no uuid[] typecaster registered: without a cast the column comes back as the raw
+    # string '{…}' and AgentSettings(**row) fails validation. The repository casts to text[] on read.
+    repo.get_user_settings(uuid4(), "acme")
+    sql, _ = repo.cur.calls[-1]
+    assert "enabled_skills::text[] AS enabled_skills" in sql
+    assert "enabled_connections::text[] AS enabled_connections" in sql
+    repo.get_workspace_defaults("acme")
+    assert "enabled_skills::text[] AS enabled_skills" in repo.cur.calls[-1][0]

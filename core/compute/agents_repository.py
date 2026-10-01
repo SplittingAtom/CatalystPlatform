@@ -400,7 +400,9 @@ class AgentsRepository(BaseRepository):
             return dict(row) if row else None
 
     # ------------------------------------------------------------------ settings
-    _SETTINGS_COLS = "default_agent_id, default_model, approval_mode, enabled_skills, enabled_connections, ui_prefs"
+    # uuid[] columns are read as text[] so psycopg2 (no uuid array typecaster) yields a list, not "{…}"
+    _SETTINGS_COLS = ("default_agent_id, default_model, approval_mode, enabled_skills::text[] AS enabled_skills, "
+                      "enabled_connections::text[] AS enabled_connections, ui_prefs")
 
     def get_user_settings(self, user_id: UUID, workspace_ref: Optional[str]) -> Optional[AgentSettings]:
         with self._get_cursor() as cur:
