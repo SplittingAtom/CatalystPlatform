@@ -199,6 +199,14 @@ def _upload_transcript(run_id: str, payload: dict) -> "str | None":
         return None
 
 
+def _emit_runtime_event(verb: str, ws, data: dict):
+    try:
+        from core.event_publishers import publish_agent_runtime_event
+        publish_agent_runtime_event(verb, ws.slug, ws.id, data=data)
+    except Exception as e:  # events are best-effort
+        logger.warning("agent.runtime.%s event not published: %s", verb, e)
+
+
 def _emit_tool_event(verb: str, ws, data: dict):
     try:
         from core.event_publishers import publish_agent_tool_event
@@ -498,6 +506,34 @@ async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
     return Response(content=body, media_type="application/json")
 
 
+async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id: UUID, *, reason: str,
+                           session_id: str, session_file: Optional[str]) -> Optional[str]:
+    """45224610: push the effective agent set + settings to a pod that just woke (or
+    booted fresh) and emit ONE agent.runtime.materialized event. Returns a notice
+    for the client when the push failed; the turn itself still runs (the pinned
+    agent spec travels inline), so a PV hiccup never blocks a conversation."""
+    from core.compute import agent_materialize as am
+    from services.compute.agent_settings_routes import effective_settings_for
+    try:
+        rows, settings = await asyncio.gather(
+            asyncio.to_thread(record.list_definitions, scope),
+            effective_settings_for(record, user_id, scope.workspace_ref),
+        )
+        m = am.build_materialization(rows, settings)
+        report = await am.materialize_pod(client, base, m)
+    except sess.PodError as e:
+        logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e.detail)
+        return f"agent files could not be refreshed on the pod ({e.detail}); continuing with the pinned agent"
+    except Exception as e:
+        logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e)
+        return "agent files could not be refreshed on the pod; continuing with the pinned agent"
+    payload = am.event_payload(m, report, reason=reason, session_id=session_id, session_file=session_file)
+    _emit_runtime_event("materialized", ws, payload)
+    logger.info("materialized agent pod %s (%s): agents=%s settings=%s written=%d removed=%d", ws.slug, reason,
+                payload["agents"], payload["settings_keys"], payload["written"], payload["removed"])
+    return None
+
+
 @router.post("/{agent_id}/sessions/{session_id}/turns")
 async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: Request,
                        user: CurrentUser = Depends(get_current_user),
@@ -580,6 +616,7 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
     async def stream():
         parser = sess.SseParser()
         current = ws
+        woke = False
         try:
             if current.status != WorkspaceStatus.READY:
                 yield sess.sse_event("runtime.waking", {"agent_id": str(ws.id), "session_id": session_id,
@@ -594,16 +631,28 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                     yield sess.sse_event("error", {"session_id": session_id, "message": str(e)})
                     return
                 current = result.workspace
+                woke = result.woke
             base = sess.pod_base_url(current)
             async with _http_client() as client:
                 try:
                     view = await sess.ensure_pod_session(client, base, session_id, agent=agent_spec)
-                    if isinstance(view, dict) and view.get("session_file") == "absent":
+                    session_file = view.get("session_file") if isinstance(view, dict) else None
+                    if session_file == "absent":
                         prior = await asyncio.to_thread(record.list_messages, scope, sid, limit=MESSAGE_PAGE_MAX * 100)
                         history = to_pi_history(prior)
                         if history:
-                            await sess.ensure_pod_session(client, base, session_id, history=history, agent=agent_spec)
+                            rebuilt = await sess.ensure_pod_session(client, base, session_id, history=history, agent=agent_spec)
+                            session_file = rebuilt.get("session_file") if isinstance(rebuilt, dict) else session_file
                             logger.info("rebuilt pod session %s from the record (%d messages)", sid, len(history))
+                    # A wake, or a pod that booted since it was last materialized (flag is
+                    # boot-scoped on the adapter), gets the effective agents + settings now.
+                    pod_fresh = isinstance(view, dict) and view.get("materialized") is False
+                    if woke or pod_fresh:
+                        notice = await _materialize_pod(client, base, current, record, scope, user.id,
+                                                        reason="wake" if woke else "boot", session_id=session_id,
+                                                        session_file=session_file)
+                        if notice:
+                            yield sess.sse_event("notice", {"session_id": session_id, "message": notice})
                 except sess.PodError as e:
                     await finish("error", {})
                     await note(f"agent pod rejected the session: {e.detail}")

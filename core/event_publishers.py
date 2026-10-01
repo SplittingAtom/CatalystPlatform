@@ -339,7 +339,7 @@ def publish_compute_event(
     _safe_publish("events:compute", envelope)
 
 
-AGENT_RUNTIME_VERBS = ("woke", "hibernated")
+AGENT_RUNTIME_VERBS = ("woke", "hibernated", "materialized")
 AGENT_TOOL_VERBS = ("approved", "denied", "expired")
 
 
@@ -373,7 +373,8 @@ def publish_agent_runtime_event(
     data: Optional[dict[str, Any]] = None,
 ) -> None:
     """Publish ``agent.runtime.<verb>`` on ``events:compute`` (Catalyst Agents
-    spec fc2ee8af). ``verb`` is ``woke`` or ``hibernated``; metadata only.
+    spec fc2ee8af). ``verb`` is ``woke``, ``hibernated`` or ``materialized``
+    (45224610: names/counts of what a wake materialized, never values); metadata only.
     Fail-safe on the transport, loud on a bad verb."""
     if verb not in AGENT_RUNTIME_VERBS:
         raise ValueError(f"unknown agent runtime verb: {verb!r}")

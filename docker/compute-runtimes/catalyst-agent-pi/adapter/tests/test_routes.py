@@ -152,3 +152,23 @@ def test_create_session_rebuilds_file_from_history_once(client, base_env):
     assert "pelican" in find_session_file(sd, "rebuild-1").read_text()
     assert client.post("/sessions", json={"id": "rebuild-2", "history": [{"role": "nope", "content": "x"}]}).status_code == 422
     assert client.post("/sessions", json={"id": "rebuild-3"}).json()["session_file"] == "absent"
+
+
+def test_materialize_route_writes_pv_state_and_flags_sessions(client, base_env):
+    workspace = Path(base_env["FOUNDRY_WORKSPACE_DIR"])
+    before = client.post("/sessions", json={})
+    assert before.status_code == 201 and before.json()["materialized"] is False
+    assert client.get("/healthz").json()["materialized"] is False
+    r = client.post("/materialize", json={"agents": [{"slug": "lake-analyst", "content": "---\nname: x\n---\nhi\n"}],
+                                          "settings": {"default_model": "catalyst/code"}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["agents"] == {"written": ["lake-analyst"], "unchanged": [], "removed": []}
+    assert body["settings"] == "written" and "OPENAI_API_KEY" in body["env"] and "sk-" not in r.text
+    assert (workspace / ".pi" / "agents" / "lake-analyst.md").read_text().endswith("hi\n")
+    assert client.get("/healthz").json()["materialized"] is True
+    assert client.post("/sessions", json={}).json()["materialized"] is True
+    again = client.post("/materialize", json={"agents": [{"slug": "lake-analyst", "content": "---\nname: x\n---\nhi\n"}],
+                                              "settings": {"default_model": "catalyst/code"}}).json()
+    assert again["agents"]["unchanged"] == ["lake-analyst"] and again["settings"] == "unchanged"
+    assert client.post("/materialize", json={"agents": [{"slug": "../etc", "content": "x"}], "settings": {}}).status_code == 422

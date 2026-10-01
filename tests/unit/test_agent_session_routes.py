@@ -62,7 +62,16 @@ def _pod_handler(state):
                 state.setdefault("files", set()).add(sid)
                 return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold", "session_file": "rebuilt"})
             present = sid in state.get("files", set())
-            return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold", "session_file": "present" if present else "absent"})
+            return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold", "session_file": "present" if present else "absent",
+                                                             "materialized": state.get("materialized", True)})
+        if path == "/materialize":
+            if state.get("materialize_status", 200) != 200:
+                return httpx.Response(state["materialize_status"], json={"detail": "cannot write the workspace volume"})
+            body = json.loads(request.content)
+            state.setdefault("materialized_bodies", []).append(body)
+            state["materialized"] = True
+            return httpx.Response(200, json={"agents": {"written": [a["slug"] for a in body["agents"]], "unchanged": [], "removed": []},
+                                             "settings": "written", "env": ["OPENAI_API_KEY"], "materialized_at": 1.0})
         if path.endswith("/turns"):
             sid = path.split("/")[2]
             if sid not in state["sessions"]:
@@ -102,6 +111,10 @@ class _Record:
     def __init__(self):
         self.sessions = {}; self.messages = {}
         self.workspace_defaults = {}; self.user_settings = {}; self.rules = []; self.approvals = {}
+        self.definitions = {}
+
+    def list_definitions(self, scope, *, include_deprecated=False):
+        return [d for d in self.definitions.values() if include_deprecated or d.deprecated_at is None]
 
     def _ok(self, scope, s):
         return s.workspace_ref == scope.workspace_ref and s.user_id == scope.principal.user_id
@@ -255,6 +268,7 @@ def harness(ws, owner, monkeypatch):
     emitted = []
     monkeypatch.setattr(agents, "_emit", lambda event, w, rid, data: emitted.append((event, data)))
     monkeypatch.setattr(agents, "_emit_tool_event", lambda verb, w, data: emitted.append((f"agent.tool.{verb}", data)))
+    monkeypatch.setattr(agents, "_emit_runtime_event", lambda verb, w, data: emitted.append((f"agent.runtime.{verb}", data)))
     app = FastAPI(); app.include_router(agents.router)
     user = SimpleNamespace(id=owner, email="u@x", is_super_admin=False)
     app.dependency_overrides[get_current_user] = lambda: user
@@ -610,3 +624,55 @@ def test_sweeper_emits_expired_events_for_rows_it_expires(harness, ws, monkeypat
     n = asyncio.run(agents._sweep_expired_approvals())
     assert n == 2
     assert emitted == [("expired", ws.id, {"session_id": str(sid), "approval_id": "ui-9", "tool": "bash", "decided_by": None})]
+
+
+# --------------------------------------------------------------------------- #
+# wake-time materializer (45224610)
+# --------------------------------------------------------------------------- #
+
+def _materialize_calls(harness):
+    return [c for c in harness.state["calls"] if c[1] == "/materialize"]
+
+
+def test_wake_materializes_agents_and_settings_once_with_a_names_only_event(harness, ws):
+    from models.agents import AgentSettings
+    d = _definition(harness, ws)
+    harness.record.user_settings[(harness.user.id, None)] = AgentSettings(default_model="catalyst/reasoning")
+    sid = _sid(harness, ws)
+    harness.repo.ws = SimpleNamespace(**{**vars(ws), "status": WorkspaceStatus.STOPPED})
+    harness.state["materialized"] = False
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert [k for k, _ in _events(r.text)] == ["runtime.waking", "turn.started", "text.delta", "turn.end"]
+    assert len(_materialize_calls(harness)) == 1
+    body = harness.state["materialized_bodies"][0]
+    assert [a["slug"] for a in body["agents"]] == [d.slug] and "Be terse." in body["agents"][0]["content"]
+    assert body["settings"]["default_model"] == "catalyst/reasoning" and body["settings"]["approval_mode"] == "ask-on-write"
+    ev = [data for k, data in harness.emitted if k == "agent.runtime.materialized"]
+    assert len(ev) == 1 and ev[0]["agents"] == ["helper"] and ev[0]["reason"] == "wake" and ev[0]["written"] == 1
+    assert "Be terse." not in json.dumps(ev[0]) and "catalyst/reasoning" not in json.dumps(ev[0])
+    # a second turn on the now-ready, materialized pod does not push again
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "again"})
+    assert len(_materialize_calls(harness)) == 1
+
+
+def test_ready_pod_that_rebooted_is_materialized_on_the_next_turn(harness, ws):
+    sid = _sid(harness, ws)
+    harness.state["materialized"] = False  # fresh container: PV may be empty or stale
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert [k for k, _ in _events(r.text)] == ["turn.started", "text.delta", "turn.end"]
+    assert len(_materialize_calls(harness)) == 1
+    assert [data["reason"] for k, data in harness.emitted if k == "agent.runtime.materialized"] == ["boot"]
+    # the materialize call precedes the turn relay
+    paths = [c[1] for c in harness.state["calls"]]
+    assert paths.index("/materialize") < paths.index(f"/sessions/{sid}/turns")
+
+
+def test_materialize_failure_is_a_notice_and_the_turn_still_runs(harness, ws):
+    sid = _sid(harness, ws)
+    harness.state["materialized"] = False
+    harness.state["materialize_status"] = 503
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    kinds = [k for k, _ in _events(r.text)]
+    assert kinds == ["notice", "turn.started", "text.delta", "turn.end"]
+    assert "could not be refreshed" in next(d for k, d in _events(r.text) if k == "notice")["message"]
+    assert not [k for k, _ in harness.emitted if k == "agent.runtime.materialized"]

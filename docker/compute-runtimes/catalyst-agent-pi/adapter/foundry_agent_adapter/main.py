@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .history import HistoryError, find_session_file, write_session_file
+from .materialize import MaterializeError, materialize, parse_request
 from .pi_config import PiConfigReport, write_pi_config
 from .pi_rpc import PiProcessError, PiRpcError
 from .pi_version import PiVersion, probe_pi_version
@@ -44,7 +45,8 @@ SSE_KEEPALIVE_S = float(os.getenv("FOUNDRY_SSE_KEEPALIVE_SECONDS", "15"))
 MAX_CHAT_CHARS = 200_000
 
 
-def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVersion, sessions: SessionManager) -> dict[str, Any]:
+def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVersion, sessions: SessionManager,
+                    *, materialized: bool = False) -> dict[str, Any]:
     healthy = config.ok and pi.ok
     live = [s for s in sessions.list() if s.process is not None and s.process.alive]
     return {
@@ -57,6 +59,7 @@ def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVer
         "sessions": {"known": len(sessions.list()), "live_processes": len(live), "max_processes": settings.max_processes},
         "lake": settings.has_lake_key,
         "model": settings.has_model_key,
+        "materialized": materialized,
     }
 
 
@@ -81,7 +84,8 @@ class InvokeIn(BaseModel):
     input: str = Field(..., min_length=1, max_length=200_000)
 
 
-def _session_view(sessions: SessionManager, session_id: str, *, session_file: Optional[str] = None) -> dict[str, Any]:
+def _session_view(sessions: SessionManager, session_id: str, *, session_file: Optional[str] = None,
+                  materialized: bool = False) -> dict[str, Any]:
     s = sessions.get(session_id)
     present = find_session_file(sessions.settings.session_dir, session_id) is not None
     return {
@@ -89,6 +93,8 @@ def _session_view(sessions: SessionManager, session_id: str, *, session_file: Op
         "agent": s.agent, "turns": s.turns, "busy": s.busy,
         "process": "live" if (s.process is not None and s.process.alive) else "cold",
         "session_file": session_file or ("present" if present else "absent"),
+        # D4/45224610: False until the control plane materialized agents + settings since this boot.
+        "materialized": materialized,
     }
 
 
@@ -134,6 +140,7 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         app.state.sessions = SessionManager(settings, env=source)
         app.state.runner = TurnRunner(app.state.sessions)
         app.state.runs = RunLog()
+        app.state.materialized_at = None  # boot-scoped: the PV may be stale or empty until compute materializes
         reaper = asyncio.create_task(_reap_loop(app.state.sessions), name="pi-reaper")
         try:
             yield
@@ -148,7 +155,8 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
     @app.get("/healthz")
     async def healthz(request: Request) -> dict[str, Any]:
         st = request.app.state
-        return _health_payload(st.settings, st.pi_config, st.pi_version, st.sessions)
+        return _health_payload(st.settings, st.pi_config, st.pi_version, st.sessions,
+                               materialized=st.materialized_at is not None)
 
     # ---- sessions ---------------------------------------------------------
     @app.post("/sessions", status_code=201)
@@ -173,13 +181,13 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
                 raise HTTPException(status_code=503, detail=f"cannot write session file: {e}")
             logger.info("rebuilt Pi session file for %s from control-plane history (%d messages) at %s", s.id, len(body.history), path.name)
             state = "rebuilt"
-        return _session_view(sessions, s.id, session_file=state)
+        return _session_view(sessions, s.id, session_file=state, materialized=request.app.state.materialized_at is not None)
 
     @app.get("/sessions/{session_id}")
     async def get_session(session_id: str, request: Request) -> dict[str, Any]:
         sessions = request.app.state.sessions
         try:
-            view = _session_view(sessions, session_id)
+            view = _session_view(sessions, session_id, materialized=request.app.state.materialized_at is not None)
         except SessionNotFound:
             raise HTTPException(status_code=404, detail="session not found")
         return {**view, "messages": await _session_messages(sessions, session_id),
@@ -252,6 +260,25 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(e))
         except (PiProcessError, PiRpcError) as e:
             raise HTTPException(status_code=409, detail=str(e))
+
+    # ---- wake-time materializer (45224610) --------------------------------
+    @app.post("/materialize")
+    async def materialize_pv(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        """Write the effective agent set + settings to the PV (idempotent); names only in the reply."""
+        st = request.app.state
+        try:
+            req = parse_request(body)
+        except MaterializeError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        try:
+            report = await asyncio.to_thread(materialize, st.settings.workspace_dir, req, source)
+        except OSError as e:
+            logger.error("materialize failed on the PV: %s", e)
+            raise HTTPException(status_code=503, detail=f"cannot write the workspace volume: {e.strerror or e}")
+        st.materialized_at = report.materialized_at
+        logger.info("materialized %d agent(s) (%d written, %d removed), settings %s",
+                    len(req.agents), len(report.agents_written), len(report.agents_removed), report.settings)
+        return report.as_dict()
 
     # ---- legacy protocol: /invoke, /chat, /runs -------------------------------
     async def _one_shot(request: Request, kind: str, message: str) -> dict[str, Any]:
