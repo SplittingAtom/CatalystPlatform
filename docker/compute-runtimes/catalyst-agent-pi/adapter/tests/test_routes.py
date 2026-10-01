@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from foundry_agent_adapter.main import create_app
+
+FAKE = str(Path(__file__).with_name("fake_pi.py"))
+
+
+@pytest.fixture
+def client(base_env):
+    env = {**base_env, "FOUNDRY_PI_BIN": FAKE, "FOUNDRY_PI_MAX_PROCESSES": "4"}
+    with TestClient(create_app(env)) as c:
+        yield c
+
+
+def _sse_events(text):
+    out = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l)
+        out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+def test_create_and_get_session(client):
+    r = client.post("/sessions", json={})
+    assert r.status_code == 201
+    sid = r.json()["id"]
+    g = client.get(f"/sessions/{sid}")
+    assert g.status_code == 200 and g.json()["id"] == sid and g.json()["messages"] == []
+
+
+def test_get_unknown_session_404(client):
+    assert client.get("/sessions/nope").status_code == 404
+
+
+def test_turn_streams_sse(client):
+    sid = client.post("/sessions", json={}).json()["id"]
+    with client.stream("POST", f"/sessions/{sid}/turns", json={"message": "hello"}) as r:
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+        body = "".join(r.iter_text())
+    events = _sse_events(body)
+    assert events[0][0] == "turn.started" and events[-1][0] == "turn.end"
+    assert "".join(d["delta"] for k, d in events if k == "text.delta") == f"echo from {sid}: hello"
+    # history is readable afterwards
+    assert len(client.get(f"/sessions/{sid}").json()["messages"]) == 2
+
+
+def test_turn_requires_message(client):
+    sid = client.post("/sessions", json={}).json()["id"]
+    assert client.post(f"/sessions/{sid}/turns", json={}).status_code == 422
+
+
+async def test_busy_session_returns_409_and_approval_round_trip(base_env):
+    """Neither Starlette's TestClient nor httpx's ASGITransport stream bodies
+    incrementally, so the parked turn is driven through the runner while the
+    HTTP routes are exercised against it."""
+    import httpx
+    env = {**base_env, "FOUNDRY_PI_BIN": FAKE, "FOUNDRY_PI_MAX_PROCESSES": "4"}
+    app = create_app(env)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            sid = (await c.post("/sessions", json={})).json()["id"]
+            # a session with a turn in flight rejects a second turn
+            await app.state.sessions.acquire(sid)
+            assert (await c.post(f"/sessions/{sid}/turns", json={"message": "again"})).status_code == 409
+            app.state.sessions.release(sid)
+            # approval round-trip over POST /responses while the turn is parked
+            kinds = []
+            async for ev in app.state.runner.run(sid, "tool please"):
+                kinds.append(ev.event)
+                if ev.event == "approval.requested":
+                    approval_id = ev.data["approval_id"]
+                    ok = await c.post(f"/sessions/{sid}/responses",
+                                      json={"type": "approval", "approval_id": approval_id, "decision": "allow"})
+                    assert ok.status_code == 200 and ok.json()["decision"] == "allow"
+            assert "approval.resolved" in kinds and "tool.result" in kinds and kinds[-1] == "turn.end"
+            again = await c.post(f"/sessions/{sid}/responses",
+                                 json={"type": "approval", "approval_id": approval_id, "decision": "deny"})
+            assert again.status_code == 404
+            # steer/abort/unknown through the route
+            await app.state.sessions.acquire(sid); app.state.sessions.release(sid)
+            assert (await c.post(f"/sessions/{sid}/responses", json={"type": "steer", "message": "go"})).status_code == 200
+            assert (await c.post(f"/sessions/{sid}/responses", json={"type": "abort"})).status_code == 200
+            assert (await c.post(f"/sessions/{sid}/responses", json={"type": "nope"})).status_code == 422
+            assert (await c.post("/sessions/missing/responses", json={"type": "abort"})).status_code == 404
+
+
+def test_responses_unknown_approval_404(client):
+    sid = client.post("/sessions", json={}).json()["id"]
+    r = client.post(f"/sessions/{sid}/responses", json={"type": "approval", "approval_id": "x", "decision": "allow"})
+    assert r.status_code == 404
+
+
+def test_fork_creates_child_session(client):
+    sid = client.post("/sessions", json={}).json()["id"]
+    r = client.post(f"/sessions/{sid}/fork", json={})
+    assert r.status_code == 201 and r.json()["parent_id"] == sid
+
+
+def test_chat_and_invoke_share_the_driver(client):
+    c = client.post("/chat", json={"messages": [{"role": "user", "content": "hi there"}]})
+    assert c.status_code == 200
+    body = c.json()
+    assert body["message"]["role"] == "assistant" and "hi there" in body["message"]["content"]
+    assert body["tokens_in"] == 2 and body["tokens_out"] > 0 and body["run_id"]
+    i = client.post("/invoke", json={"input": "tool please"})
+    assert i.status_code == 200
+    # headless: approvals auto-denied → tool blocked, run still completes
+    assert "blocked" in i.json()["output"]
+    runs = client.get("/runs").json()
+    assert len(runs) == 2 and runs[0]["status"] == "completed"
+    assert client.get(f"/runs/{runs[0]['id']}").json()["id"] == runs[0]["id"]
+    assert client.get("/runs/nope").status_code == 404
+
+
+def test_chat_requires_user_message(client):
+    assert client.post("/chat", json={"messages": []}).status_code == 422

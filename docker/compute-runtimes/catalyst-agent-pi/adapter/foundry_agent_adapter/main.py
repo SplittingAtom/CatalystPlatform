@@ -1,52 +1,117 @@
-"""FastAPI entrypoint for the catalyst-agent-pi Runtime.
+"""FastAPI entrypoint for the catalyst-agent-pi Runtime — the Foundry Agent
+Protocol server (spec fc2ee8af, D3).
 
-Boot order (lifespan): read settings → render Pi config → probe ``pi --version``.
-Problems are surfaced through ``GET /healthz`` as ``status: degraded`` with the
-reason, so the platform can see *why* a pod is unhealthy instead of a crash
-loop hiding it. No credential value ever appears in a response or a log line.
+Routes: ``/healthz``; ``POST /sessions``, ``GET /sessions/{id}``,
+``POST /sessions/{id}/turns`` (SSE), ``POST /sessions/{id}/responses``,
+``POST /sessions/{id}/fork``; and the unchanged ``/invoke``, ``/chat``, ``/runs``
+served by the same Pi driver (``/invoke`` is headless: approvals auto-deny).
+
+Boot (lifespan): render Pi config → probe ``pi --version`` → start the idle
+reaper. Problems surface through ``/healthz`` as ``status: degraded``. No
+credential value ever appears in a response or a log line.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import os
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any, AsyncIterator, Mapping
+from typing import Any, AsyncIterator, Mapping, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .pi_config import PiConfigReport, write_pi_config
+from .pi_rpc import PiProcessError, PiRpcError
 from .pi_version import PiVersion, probe_pi_version
+from .protocol import ProtocolEvent, to_sse
+from .runs import RunLog
+from .sessions import SessionBusy, SessionLimit, SessionManager, SessionNotFound
 from .settings import AdapterSettings
+from .turns import ApprovalNotFound, TurnRunner
 
 logger = logging.getLogger("foundry_agent_adapter")
 
 AGENT_NAME = "catalyst-agent-pi"
+REAP_INTERVAL_S = 30.0
 
 
-def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVersion) -> dict[str, Any]:
+def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVersion, sessions: SessionManager) -> dict[str, Any]:
     healthy = config.ok and pi.ok
+    live = [s for s in sessions.list() if s.process is not None and s.process.alive]
     return {
         "status": "ok" if healthy else "degraded",
         "agent": AGENT_NAME,
         "adapter_version": __version__,
         "pi": asdict(pi),
-        "config": {
-            "ok": config.ok,
-            "error": config.error,
-            "files": [p.name for p in config.files],
-            "agent_dir": str(settings.agent_dir),
-        },
+        "config": {"ok": config.ok, "error": config.error, "files": [p.name for p in config.files], "agent_dir": str(settings.agent_dir)},
         "default_model": settings.default_model,
+        "sessions": {"known": len(sessions.list()), "live_processes": len(live), "max_processes": settings.max_processes},
         "lake": settings.has_lake_key,
         "model": settings.has_model_key,
     }
 
 
+class SessionCreate(BaseModel):
+    agent: dict[str, Any] = Field(default_factory=dict)
+    headless: bool = False
+
+
+class TurnIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=200_000)
+
+
+class ChatIn(BaseModel):
+    messages: list[dict[str, Any]] = Field(..., min_length=1)
+
+
+class InvokeIn(BaseModel):
+    input: str = Field(..., min_length=1, max_length=200_000)
+
+
+def _session_view(sessions: SessionManager, session_id: str) -> dict[str, Any]:
+    s = sessions.get(session_id)
+    return {
+        "id": s.id, "created_at": s.created_at, "headless": s.headless, "parent_id": s.parent_id,
+        "agent": s.agent, "turns": s.turns, "busy": s.busy,
+        "process": "live" if (s.process is not None and s.process.alive) else "cold",
+    }
+
+
+async def _session_messages(sessions: SessionManager, session_id: str) -> list[dict[str, Any]]:
+    """Messages from the live process; a cold session reports none here (D4:
+    browse reads the platform record, never wakes the pod)."""
+    s = sessions.get(session_id)
+    if s.process is None or not s.process.alive or s.busy:
+        return []
+    try:
+        data = await s.process.command("get_messages")
+    except (PiRpcError, PiProcessError) as e:
+        logger.warning("get_messages for %s failed: %s", session_id, e)
+        return []
+    return list(data.get("messages") or [])
+
+
+async def _collect_turn(runner: TurnRunner, session_id: str, message: str) -> tuple[str, dict[str, Any], str, Optional[str]]:
+    text: list[str] = []
+    usage = {"tokens_in": 0, "tokens_out": 0}
+    status, error = "error", "turn produced no end event"
+    async for ev in runner.run(session_id, message):
+        if ev.event == "text.delta":
+            text.append(ev.data["delta"])
+        elif ev.event == "turn.end":
+            usage = ev.data.get("usage") or usage
+            status = ev.data.get("status", "error")
+            error = ev.data.get("error")
+    return "".join(text), usage, status, error
+
+
 def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
-    """Build the app. ``env`` defaults to the process environment (tests inject one)."""
     source = dict(os.environ if env is None else env)
     settings = AdapterSettings.from_env(source)
 
@@ -57,16 +122,147 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         app.state.pi_version = await probe_pi_version(settings.pi_bin, minimum=settings.min_pi_version)
         if not app.state.pi_version.ok:
             logger.error("Pi version check failed: %s", app.state.pi_version.error)
-        yield
+        app.state.sessions = SessionManager(settings, env=source)
+        app.state.runner = TurnRunner(app.state.sessions)
+        app.state.runs = RunLog()
+        reaper = asyncio.create_task(_reap_loop(app.state.sessions), name="pi-reaper")
+        try:
+            yield
+        finally:
+            reaper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reaper
+            await app.state.sessions.close_all()
 
     app = FastAPI(title="Catalyst Agent (Pi) — Foundry Agent Adapter", version=__version__, lifespan=lifespan)
 
     @app.get("/healthz")
     async def healthz(request: Request) -> dict[str, Any]:
-        state = request.app.state
-        return _health_payload(state.settings, state.pi_config, state.pi_version)
+        st = request.app.state
+        return _health_payload(st.settings, st.pi_config, st.pi_version, st.sessions)
+
+    # ---- sessions ---------------------------------------------------------
+    @app.post("/sessions", status_code=201)
+    async def create_session(body: SessionCreate, request: Request) -> dict[str, Any]:
+        s = await request.app.state.sessions.create(headless=body.headless, agent=body.agent)
+        return _session_view(request.app.state.sessions, s.id)
+
+    @app.get("/sessions/{session_id}")
+    async def get_session(session_id: str, request: Request) -> dict[str, Any]:
+        sessions = request.app.state.sessions
+        try:
+            view = _session_view(sessions, session_id)
+        except SessionNotFound:
+            raise HTTPException(status_code=404, detail="session not found")
+        return {**view, "messages": await _session_messages(sessions, session_id),
+                "pending_approvals": [a.request_id for a in request.app.state.runner.pending_for(session_id)]}
+
+    @app.post("/sessions/{session_id}/fork", status_code=201)
+    async def fork_session(session_id: str, request: Request) -> dict[str, Any]:
+        sessions = request.app.state.sessions
+        try:
+            child = await sessions.fork(session_id)
+        except SessionNotFound:
+            raise HTTPException(status_code=404, detail="session not found")
+        return _session_view(sessions, child.id)
+
+    @app.post("/sessions/{session_id}/turns")
+    async def run_turn(session_id: str, body: TurnIn, request: Request) -> StreamingResponse:
+        sessions, runner = request.app.state.sessions, request.app.state.runner
+        try:
+            sessions.get(session_id)
+        except SessionNotFound:
+            raise HTTPException(status_code=404, detail="session not found")
+        gen = runner.run(session_id, body.message)
+        # Pull the first event eagerly so acquire() errors map to status codes.
+        try:
+            first = await gen.__anext__()
+        except SessionBusy:
+            raise HTTPException(status_code=409, detail="a turn is already running on this session")
+        except SessionLimit as e:
+            raise HTTPException(status_code=429, detail=str(e))
+        except PiProcessError as e:
+            raise HTTPException(status_code=503, detail=f"agent process unavailable: {e}")
+
+        async def stream() -> AsyncIterator[str]:
+            yield to_sse(first)
+            async for ev in gen:
+                yield to_sse(ev)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/sessions/{session_id}/responses")
+    async def respond(session_id: str, body: dict[str, Any], request: Request) -> dict[str, Any]:
+        runner = request.app.state.runner
+        try:
+            return await runner.respond(session_id, body)
+        except SessionNotFound:
+            raise HTTPException(status_code=404, detail="session not found")
+        except ApprovalNotFound:
+            raise HTTPException(status_code=404, detail="approval not found or already resolved")
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except (PiProcessError, PiRpcError) as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    # ---- legacy protocol: /invoke, /chat, /runs -------------------------------
+    async def _one_shot(request: Request, kind: str, message: str, *, headless: bool) -> dict[str, Any]:
+        st = request.app.state
+        run = st.runs.start(kind)
+        try:
+            session = await st.sessions.create(headless=headless)
+            text, usage, status, error = await _collect_turn(st.runner, session.id, message)
+        except SessionLimit as e:
+            st.runs.finish(run.id, "failed", error=str(e))
+            raise HTTPException(status_code=429, detail=str(e))
+        except (PiProcessError, PiRpcError) as e:
+            st.runs.finish(run.id, "failed", error=str(e))
+            raise HTTPException(status_code=503, detail=f"agent process unavailable: {e}")
+        if status != "completed":
+            st.runs.finish(run.id, "failed", error=error, session_id=session.id, **usage)
+            raise HTTPException(status_code=502, detail=f"agent turn {status}: {error}")
+        st.runs.finish(run.id, "completed", session_id=session.id, **usage)
+        return {"text": text, "run_id": run.id, "session_id": session.id, **usage}
+
+    @app.post("/invoke")
+    async def invoke(body: InvokeIn, request: Request) -> dict[str, Any]:
+        r = await _one_shot(request, "invoke", body.input, headless=True)
+        return {"output": r["text"], "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"],
+                "run_id": r["run_id"], "session_id": r["session_id"]}
+
+    @app.post("/chat")
+    async def chat(body: ChatIn, request: Request) -> dict[str, Any]:
+        users = [m for m in body.messages if m.get("role") == "user" and str(m.get("content") or "").strip()]
+        if not users:
+            raise HTTPException(status_code=422, detail="chat requires at least one user message")
+        transcript = "\n".join(f"{m.get('role')}: {m.get('content')}" for m in body.messages[:-1])
+        prompt = (f"Conversation so far:\n{transcript}\n\nuser: {users[-1]['content']}" if transcript else str(users[-1]["content"]))
+        r = await _one_shot(request, "chat", prompt, headless=False)
+        return {"message": {"role": "assistant", "content": r["text"]}, "tokens_in": r["tokens_in"],
+                "tokens_out": r["tokens_out"], "run_id": r["run_id"], "session_id": r["session_id"]}
+
+    @app.get("/runs")
+    async def runs(request: Request, limit: int = 50) -> list[dict[str, Any]]:
+        return [r.as_dict() for r in request.app.state.runs.list(limit)]
+
+    @app.get("/runs/{run_id}")
+    async def run_one(run_id: str, request: Request) -> dict[str, Any]:
+        run = request.app.state.runs.get(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        return run.as_dict()
 
     return app
+
+
+async def _reap_loop(sessions: SessionManager) -> None:
+    while True:
+        await asyncio.sleep(REAP_INTERVAL_S)
+        try:
+            await sessions.reap_idle()
+        except Exception as e:  # never let the reaper die
+            logger.exception("idle reap failed: %s", e)
 
 
 app = create_app()

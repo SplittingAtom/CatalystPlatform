@@ -35,12 +35,18 @@ RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSIO
 RUN pip install --no-cache-dir "fastapi>=0.115,<1" "uvicorn[standard]>=0.32,<1" "httpx>=0.27,<1"
 
 # Adapter package + Pi config templates, baked under /opt.
-RUN mkdir -p /opt/foundry-agent-adapter/foundry_agent_adapter /opt/pi/template /opt/pi/agent
+RUN mkdir -p /opt/foundry-agent-adapter/foundry_agent_adapter /opt/pi/template/extensions /opt/pi/agent
 COPY adapter/foundry_agent_adapter/__init__.py /opt/foundry-agent-adapter/foundry_agent_adapter/__init__.py
 COPY adapter/foundry_agent_adapter/settings.py /opt/foundry-agent-adapter/foundry_agent_adapter/settings.py
 COPY adapter/foundry_agent_adapter/pi_config.py /opt/foundry-agent-adapter/foundry_agent_adapter/pi_config.py
 COPY adapter/foundry_agent_adapter/pi_version.py /opt/foundry-agent-adapter/foundry_agent_adapter/pi_version.py
 COPY adapter/foundry_agent_adapter/main.py /opt/foundry-agent-adapter/foundry_agent_adapter/main.py
+COPY adapter/foundry_agent_adapter/protocol.py /opt/foundry-agent-adapter/foundry_agent_adapter/protocol.py
+COPY adapter/foundry_agent_adapter/pi_rpc.py /opt/foundry-agent-adapter/foundry_agent_adapter/pi_rpc.py
+COPY adapter/foundry_agent_adapter/sessions.py /opt/foundry-agent-adapter/foundry_agent_adapter/sessions.py
+COPY adapter/foundry_agent_adapter/turns.py /opt/foundry-agent-adapter/foundry_agent_adapter/turns.py
+COPY adapter/foundry_agent_adapter/runs.py /opt/foundry-agent-adapter/foundry_agent_adapter/runs.py
+COPY pi-config/extensions/catalyst-approval.ts /opt/pi/template/extensions/catalyst-approval.ts
 COPY pi-config/models.template.json /opt/pi/template/models.template.json
 COPY pi-config/mcp.template.json /opt/pi/template/mcp.template.json
 COPY pi-config/AGENTS.md /opt/pi/template/AGENTS.md
@@ -55,6 +61,7 @@ RUN chmod -R a+rX /opt/foundry-agent-adapter /opt/pi/template \
 ENV PI_CODING_AGENT_DIR=/opt/pi/agent \
     PI_CODING_AGENT_SESSION_DIR=/home/workspace/.pi/sessions \
     FOUNDRY_PI_TEMPLATE_DIR=/opt/pi/template \
+    FOUNDRY_PI_EXTENSION=/opt/pi/template/extensions/catalyst-approval.ts \
     FOUNDRY_WORKSPACE_DIR=/home/workspace \
     PI_OFFLINE=1 \
     PI_SKIP_VERSION_CHECK=1 \

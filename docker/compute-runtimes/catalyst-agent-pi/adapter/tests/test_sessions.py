@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from foundry_agent_adapter.sessions import SessionBusy, SessionLimit, SessionManager, SessionNotFound
+from foundry_agent_adapter.settings import AdapterSettings
+
+FAKE = str(Path(__file__).with_name("fake_pi.py"))
+
+
+@pytest.fixture
+def settings(base_env, template_dir):
+    env = {**base_env, "FOUNDRY_PI_BIN": FAKE, "FOUNDRY_PI_MAX_PROCESSES": "2",
+           "FOUNDRY_PI_SESSION_IDLE_SECONDS": "60"}
+    return AdapterSettings.from_env(env)
+
+
+@pytest.fixture
+async def mgr(settings):
+    m = SessionManager(settings)
+    yield m
+    await m.close_all()
+
+
+async def test_create_session_returns_id_and_spawns_lazily(mgr):
+    s = await mgr.create()
+    assert s.id and s.process is None
+    proc = await mgr.acquire(s.id)
+    assert proc.alive
+    state = await proc.command("get_state")
+    assert state["sessionId"] == s.id
+    mgr.release(s.id)
+
+
+async def test_get_unknown_session_raises(mgr):
+    with pytest.raises(SessionNotFound):
+        await mgr.acquire("nope")
+
+
+async def test_session_lock_prevents_concurrent_turns(mgr):
+    s = await mgr.create()
+    await mgr.acquire(s.id)
+    with pytest.raises(SessionBusy):
+        await mgr.acquire(s.id)
+    mgr.release(s.id)
+    await mgr.acquire(s.id)
+    mgr.release(s.id)
+
+
+async def test_process_limit_enforced(mgr):
+    a, b, c = await mgr.create(), await mgr.create(), await mgr.create()
+    await mgr.acquire(a.id); mgr.release(a.id)
+    await mgr.acquire(b.id); mgr.release(b.id)
+    with pytest.raises(SessionLimit):
+        await mgr.acquire(c.id)
+
+
+async def test_idle_reap_closes_process_and_turn_respawns(settings):
+    m = SessionManager(settings)
+    try:
+        s = await m.create()
+        p1 = await m.acquire(s.id); m.release(s.id)
+        reaped = await m.reap_idle(idle_seconds=0)
+        assert reaped == [s.id] and not p1.alive
+        p2 = await m.acquire(s.id); m.release(s.id)
+        assert p2 is not p1 and p2.alive
+        assert "--session-id" in p2.args and s.id in p2.args  # resumes from the PV session file
+    finally:
+        await m.close_all()
+
+
+async def test_fork_creates_new_session_from_parent(mgr):
+    parent = await mgr.create()
+    child = await mgr.fork(parent.id)
+    assert child.id != parent.id and child.parent_id == parent.id
+    proc = await mgr.acquire(child.id)
+    assert "--fork" in proc.args and parent.id in proc.args
+    mgr.release(child.id)
+
+
+async def test_spawn_args_use_extension_and_agent_dir(mgr):
+    s = await mgr.create()
+    proc = await mgr.acquire(s.id)
+    assert "--mode" in proc.args and "rpc" in proc.args
+    assert "--extension" in proc.args
+    assert proc.env.get("FOUNDRY_APPROVAL_MODE") == "ask"
+    mgr.release(s.id)
+
+
+async def test_headless_session_denies_approvals(mgr):
+    s = await mgr.create(headless=True)
+    proc = await mgr.acquire(s.id)
+    assert proc.env.get("FOUNDRY_APPROVAL_MODE") == "deny-all"
+    mgr.release(s.id)

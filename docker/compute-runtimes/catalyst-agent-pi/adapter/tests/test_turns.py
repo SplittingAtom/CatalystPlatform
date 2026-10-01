@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from foundry_agent_adapter.sessions import SessionManager
+from foundry_agent_adapter.settings import AdapterSettings
+from foundry_agent_adapter.turns import ApprovalNotFound, TurnRunner
+
+FAKE = str(Path(__file__).with_name("fake_pi.py"))
+
+
+@pytest.fixture
+def settings(base_env):
+    return AdapterSettings.from_env({**base_env, "FOUNDRY_PI_BIN": FAKE, "FOUNDRY_PI_MAX_PROCESSES": "4"})
+
+
+@pytest.fixture
+async def mgr(settings):
+    m = SessionManager(settings)
+    yield m
+    await m.close_all()
+
+
+async def _collect(gen):
+    return [e async for e in gen]
+
+
+async def test_turn_maps_pi_events_to_protocol(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    events = await _collect(runner.run(s.id, "hello world"))
+    kinds = [e.event for e in events]
+    assert kinds[0] == "turn.started" and kinds[-1] == "turn.end"
+    deltas = "".join(e.data["delta"] for e in events if e.event == "text.delta")
+    assert deltas == f"echo from {s.id}: hello world"
+    end = events[-1].data
+    assert end["status"] == "completed" and end["usage"]["tokens_out"] > 0 and end["usage"]["tokens_in"] == 2
+    assert all(e.data["session_id"] == s.id and e.data["turn_id"] for e in events)
+
+
+async def test_tool_call_pauses_on_approval_and_resumes_after_allow(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = []
+    approved = False
+    async for e in runner.run(s.id, "tool please"):
+        seen.append(e)
+        if e.event == "approval.requested" and not approved:
+            approved = True
+            assert e.data["tool"] == "bash" and e.data["args"] == {"command": "touch x"}
+            assert e.data["risk"]["destructive"] is True
+            await runner.respond(s.id, {"type": "approval", "approval_id": e.data["approval_id"], "decision": "allow"})
+    kinds = [e.event for e in seen]
+    assert "approval.requested" in kinds and "approval.resolved" in kinds
+    assert "tool.call" in kinds and "tool.result" in kinds
+    assert kinds.index("approval.requested") < kinds.index("tool.call") < kinds.index("tool.result")
+    res = next(e for e in seen if e.event == "tool.result")
+    assert res.data["is_error"] is False
+    assert "".join(e.data["delta"] for e in seen if e.event == "text.delta").startswith("tool done")
+
+
+async def test_tool_call_denied_blocks_tool(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = []
+    async for e in runner.run(s.id, "tool please"):
+        seen.append(e)
+        if e.event == "approval.requested":
+            await runner.respond(s.id, {"type": "approval", "approval_id": e.data["approval_id"], "decision": "deny"})
+    res = next(e for e in seen if e.event == "tool.result")
+    assert res.data["is_error"] is True
+    resolved = next(e for e in seen if e.event == "approval.resolved")
+    assert resolved.data["decision"] == "deny"
+
+
+async def test_unanswered_approval_expires_and_turn_ends_visibly(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = await _collect(runner.run(s.id, "tool please"))  # never respond; fake pi times out at 1s
+    kinds = [e.event for e in seen]
+    assert "approval.expired" in kinds
+    res = next(e for e in seen if e.event == "tool.result")
+    assert res.data["is_error"] is True and seen[-1].event == "turn.end"
+
+
+async def test_respond_unknown_approval_raises(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    with pytest.raises(ApprovalNotFound):
+        await runner.respond(s.id, {"type": "approval", "approval_id": "nope", "decision": "allow"})
+
+
+async def test_two_sessions_interleave_without_cross_talk(mgr):
+    runner = TurnRunner(mgr)
+    a, b = await mgr.create(), await mgr.create()
+    ra, rb = await asyncio.gather(_collect(runner.run(a.id, "slow a")), _collect(runner.run(b.id, "slow b")))
+    ta = "".join(e.data["delta"] for e in ra if e.event == "text.delta")
+    tb = "".join(e.data["delta"] for e in rb if e.event == "text.delta")
+    assert ta.startswith(f"slow reply from {a.id}") and tb.startswith(f"slow reply from {b.id}")
+    assert all(e.data["session_id"] == a.id for e in ra) and all(e.data["session_id"] == b.id for e in rb)
+
+
+async def test_process_crash_mid_turn_ends_turn_with_error(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = await _collect(runner.run(s.id, "crash"))
+    assert seen[-1].event == "turn.end" and seen[-1].data["status"] == "error"
+    assert "exit" in seen[-1].data["error"].lower()
+    # the session is usable again (fresh process)
+    again = await _collect(runner.run(s.id, "hello again"))
+    assert again[-1].data["status"] == "completed"
+
+
+async def test_steer_and_abort_responses(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    await mgr.acquire(s.id); mgr.release(s.id)
+    assert (await runner.respond(s.id, {"type": "steer", "message": "change course"}))["disposition"] == "queued"
+    assert (await runner.respond(s.id, {"type": "abort"}))["ok"] is True
+    with pytest.raises(ValueError):
+        await runner.respond(s.id, {"type": "dance"})
+
+
+async def test_sse_encoding():
+    from foundry_agent_adapter.protocol import ProtocolEvent, to_sse
+    ev = ProtocolEvent(event="text.delta", data={"delta": "hi", "session_id": "s", "turn_id": "t"})
+    out = to_sse(ev)
+    assert out.startswith("event: text.delta\n") and "data: " in out and out.endswith("\n\n")
+    assert json.loads(out.split("data: ", 1)[1].strip()) == ev.data
+
+
+async def test_extension_command_ui_request_does_not_deadlock(mgr):
+    """A real extension command only responds to `prompt` after its handler
+    finishes — and the handler may be waiting on our UI reply."""
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = []
+    async for e in runner.run(s.id, "/ui-command"):
+        seen.append(e)
+        if e.event == "approval.requested":
+            await runner.respond(s.id, {"type": "approval", "approval_id": e.data["approval_id"], "decision": "allow"})
+    kinds = [e.event for e in seen]
+    assert kinds[0] == "turn.started" and "approval.requested" in kinds and kinds[-1] == "turn.end"
+    assert seen[-1].data["status"] == "completed" and seen[-1].data.get("handled") is True
+
+
+async def test_handled_command_without_ui_ends_immediately(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = await _collect(runner.run(s.id, "/plain-command"))
+    assert [e.event for e in seen] == ["turn.started", "turn.end"] and seen[-1].data.get("handled") is True
+
+
+async def test_unanswered_extension_command_approval_expires(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    kinds = [e.event for e in await _collect(runner.run(s.id, "/ui-command"))]
+    assert kinds == ["turn.started", "approval.requested", "approval.expired", "turn.end"]

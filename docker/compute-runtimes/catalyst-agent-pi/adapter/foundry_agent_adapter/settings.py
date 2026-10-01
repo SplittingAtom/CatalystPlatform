@@ -18,6 +18,12 @@ DEFAULT_AGENT_DIR = "/opt/pi/agent"
 DEFAULT_TEMPLATE_DIR = "/opt/pi/template"
 DEFAULT_WORKSPACE_DIR = "/home/workspace"
 DEFAULT_SESSION_SUBDIR = ".pi/sessions"
+DEFAULT_EXTENSION_SUBPATH = "extensions/catalyst-approval.ts"
+DEFAULT_MAX_PROCESSES = 8
+DEFAULT_SESSION_IDLE_SECONDS = 600
+DEFAULT_APPROVAL_TIMEOUT_MS = 3_600_000
+DEFAULT_TURN_TIMEOUT_SECONDS = 1800
+DEFAULT_SPAWN_TIMEOUT_SECONDS = 30
 
 
 class ConfigError(ValueError):
@@ -26,6 +32,19 @@ class ConfigError(ValueError):
 
 def _clean(value: str | None) -> str:
     return (value or "").strip()
+
+
+def _int(value: str | None, default: int) -> int:
+    raw = _clean(value)
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+    except ValueError as e:
+        raise ConfigError(f"expected an integer, got {raw!r}") from e
+    if parsed <= 0:
+        raise ConfigError(f"expected a positive integer, got {parsed}")
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -44,6 +63,12 @@ class AdapterSettings:
     template_dir: Path
     workspace_dir: Path
     session_dir: Path
+    extension_path: Path
+    max_processes: int
+    session_idle_seconds: int
+    approval_timeout_ms: int
+    turn_timeout_seconds: int
+    spawn_timeout_seconds: int
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "AdapterSettings":
@@ -52,6 +77,7 @@ class AdapterSettings:
             _clean(env.get("PI_CODING_AGENT_SESSION_DIR"))
             or str(workspace_dir / DEFAULT_SESSION_SUBDIR)
         )
+        template_dir = Path(_clean(env.get("FOUNDRY_PI_TEMPLATE_DIR")) or DEFAULT_TEMPLATE_DIR)
         return cls(
             openai_base_url=_clean(env.get("OPENAI_BASE_URL")).rstrip("/"),
             anthropic_base_url=_clean(env.get("ANTHROPIC_BASE_URL")).rstrip("/"),
@@ -64,9 +90,15 @@ class AdapterSettings:
             min_pi_version=_clean(env.get("FOUNDRY_PI_MIN_VERSION")) or MIN_PI_VERSION,
             pi_bin=_clean(env.get("FOUNDRY_PI_BIN")) or DEFAULT_PI_BIN,
             agent_dir=Path(_clean(env.get("PI_CODING_AGENT_DIR")) or DEFAULT_AGENT_DIR),
-            template_dir=Path(_clean(env.get("FOUNDRY_PI_TEMPLATE_DIR")) or DEFAULT_TEMPLATE_DIR),
+            template_dir=template_dir,
             workspace_dir=workspace_dir,
             session_dir=session_dir,
+            extension_path=Path(_clean(env.get("FOUNDRY_PI_EXTENSION")) or str(template_dir / DEFAULT_EXTENSION_SUBPATH)),
+            max_processes=_int(env.get("FOUNDRY_PI_MAX_PROCESSES"), DEFAULT_MAX_PROCESSES),
+            session_idle_seconds=_int(env.get("FOUNDRY_PI_SESSION_IDLE_SECONDS"), DEFAULT_SESSION_IDLE_SECONDS),
+            approval_timeout_ms=_int(env.get("FOUNDRY_APPROVAL_TIMEOUT_MS"), DEFAULT_APPROVAL_TIMEOUT_MS),
+            turn_timeout_seconds=_int(env.get("FOUNDRY_TURN_TIMEOUT_SECONDS"), DEFAULT_TURN_TIMEOUT_SECONDS),
+            spawn_timeout_seconds=_int(env.get("FOUNDRY_PI_SPAWN_TIMEOUT_SECONDS"), DEFAULT_SPAWN_TIMEOUT_SECONDS),
         )
 
     def require_model_endpoints(self) -> None:
