@@ -52,15 +52,21 @@ class Materialization:
     agents: tuple[MaterializedAgent, ...]
     settings: dict[str, Any]
     skills: tuple[MaterializedSkill, ...] = ()
+    # D7: secret-free mcp.json entries for the owner's enabled connections (None = leave the pod's mcp.json alone)
+    mcp: Optional[dict[str, dict[str, Any]]] = None
 
     def wire(self) -> dict[str, Any]:
         """The pod request body (carries content; goes to the pod only)."""
-        return {"agents": [{"slug": a.slug, "content": a.content} for a in self.agents], "settings": dict(self.settings),
+        body = {"agents": [{"slug": a.slug, "content": a.content} for a in self.agents], "settings": dict(self.settings),
                 "skills": [{"slug": k.slug, "files": dict(k.files)} for k in self.skills]}
+        if self.mcp is not None:
+            body["mcp"] = {name: dict(spec) for name, spec in self.mcp.items()}
+        return body
 
     def keys(self) -> dict[str, list[str]]:
         """Names only, for logs and events."""
-        return {"agents": [a.slug for a in self.agents], "settings_keys": sorted(self.settings), "skills": [k.slug for k in self.skills]}
+        return {"agents": [a.slug for a in self.agents], "settings_keys": sorted(self.settings), "skills": [k.slug for k in self.skills],
+                "mcp": sorted(self.mcp) if self.mcp is not None else []}
 
 
 def select_effective_agents(rows: Iterable[AgentDefinition]) -> tuple[MaterializedAgent, ...]:
@@ -85,10 +91,11 @@ def select_effective_agents(rows: Iterable[AgentDefinition]) -> tuple[Materializ
 
 
 def build_materialization(rows: Iterable[AgentDefinition], settings: AgentSettings,
-                          skills: Iterable[MaterializedSkill] = ()) -> Materialization:
+                          skills: Iterable[MaterializedSkill] = (), mcp: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Materialization:
     return Materialization(agents=select_effective_agents(rows),
                            settings=settings.model_dump(mode="json", exclude_none=True),
-                           skills=tuple(sorted(skills, key=lambda k: k.slug)))
+                           skills=tuple(sorted(skills, key=lambda k: k.slug)),
+                           mcp=None if mcp is None else {n: dict(v) for n, v in mcp.items()})
 
 
 async def materialize_pod(client: httpx.AsyncClient, base: str, m: Materialization) -> dict[str, Any]:
@@ -118,5 +125,6 @@ def event_payload(m: Materialization, report: Mapping[str, Any], *, reason: str,
         "removed": len(_names(agents.get("removed"))),
         "skills_written": len(_names(skills.get("written"))),
         "skills_removed": len(_names(skills.get("removed"))),
+        "mcp_written": len(_names(report.get("mcp"))),
         "settings": settings_state if isinstance(settings_state, str) else "unknown",
     }

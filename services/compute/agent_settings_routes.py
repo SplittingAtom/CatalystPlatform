@@ -118,6 +118,14 @@ async def _validate(patch: SettingsIn, provided: set[str], request: Request, sco
         definition = await asyncio.to_thread(_record().get_definition, scope, patch.default_agent_id)
         if definition is None or definition.deprecated_at is not None:
             raise HTTPException(status_code=422, detail="default_agent_id is not a visible, active agent definition")
+    if "enabled_connections" in provided and patch.enabled_connections:
+        # D7/D8: connections are Workspace-scoped resources owned by the caller
+        if scope is None:
+            raise HTTPException(status_code=422, detail="enabled_connections needs workspace_ref (connections are Workspace-scoped)")
+        mine = {c.id for c in await asyncio.to_thread(_record().list_connections, scope)}
+        unknown = [str(i) for i in patch.enabled_connections if i not in mine]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"enabled_connections contains connection(s) that are not yours: {', '.join(unknown)}")
 
 
 def _view(level: str, workspace_ref: Optional[str], settings: Optional[AgentSettings]) -> dict[str, Any]:

@@ -32,6 +32,7 @@ from services.compute.agents import router as agents_router
 from services.compute.agent_definitions_routes import router as agent_definitions_router
 from services.compute.agent_skills_routes import router as agent_skills_router
 from services.compute.agent_settings_routes import router as agent_settings_router
+from services.compute.agent_mcp_routes import router as agent_mcp_router
 from services.compute.agents import start_approval_sweeper
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
@@ -97,6 +98,7 @@ async def _seed_catalog_skills() -> None:
     except Exception as e:
         logging.getLogger(__name__).warning("catalog skill seeding failed: %s", e)
 app.include_router(agent_settings_router)
+app.include_router(agent_mcp_router)
 app.include_router(agents_router)
 
 # Reactions — event→agent wire (spec 0caa3c5e P2). CRUD + arm/disarm + dry-run.

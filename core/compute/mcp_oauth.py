@@ -174,8 +174,10 @@ async def register_client(d: Discovery, *, http: httpx.AsyncClient, redirect_uri
         return ClientRegistration(client_id=client_metadata_url, client_secret=None, auth_method="none", metadata={"cimd": True})
     if not d.registration_endpoint:
         raise OAuthError("the authorization server supports neither CIMD nor dynamic client registration")
-    body = {"client_name": client_name, "redirect_uris": [redirect_uri], "grant_types": list(DEFAULT_GRANT_TYPES),
-            "response_types": ["code"], "token_endpoint_auth_method": "client_secret_post", "application_type": "web"}
+    body: dict[str, Any] = {"client_name": client_name, "redirect_uris": [redirect_uri], "grant_types": list(DEFAULT_GRANT_TYPES),
+                            "response_types": ["code"], "token_endpoint_auth_method": "client_secret_post", "application_type": "web"}
+    if d.scopes_supported:  # RFC 7591: a client may only request scopes it registered
+        body["scope"] = " ".join(d.scopes_supported)
     try:
         resp = await http.post(d.registration_endpoint, json=body, headers={"Accept": "application/json"}, timeout=DISCOVERY_TIMEOUT_S)
     except httpx.HTTPError as e:

@@ -75,6 +75,7 @@ class MaterializeRequest:
     agents: tuple[AgentFile, ...]
     settings: dict[str, Any]
     skills: tuple[SkillBundle, ...] = ()
+    mcp: dict[str, dict[str, Any]] | None = None  # None = leave mcp.json alone; {} = platform server only
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class MaterializeReport:
     skills_written: tuple[str, ...] = ()
     skills_unchanged: tuple[str, ...] = ()
     skills_removed: tuple[str, ...] = ()
+    mcp: tuple[str, ...] | None = None  # server names written to mcp.json (None = untouched)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -95,6 +97,7 @@ class MaterializeReport:
                        "removed": list(self.agents_removed)},
             "skills": {"written": list(self.skills_written), "unchanged": list(self.skills_unchanged),
                        "removed": list(self.skills_removed)},
+            "mcp": None if self.mcp is None else list(self.mcp),
             "settings": self.settings,
             "env": list(self.env),
             "materialized_at": self.materialized_at,
@@ -134,7 +137,48 @@ def parse_request(body: Any) -> MaterializeRequest:
             raise MaterializeError(f"duplicate agent slug {slug!r}")
         seen.add(slug)
         files.append(AgentFile(slug=slug, content=content))
-    return MaterializeRequest(agents=tuple(files), settings=dict(settings), skills=_parse_skills(body.get("skills", [])))
+    return MaterializeRequest(agents=tuple(files), settings=dict(settings), skills=_parse_skills(body.get("skills", [])),
+                              mcp=_parse_mcp(body.get("mcp")))
+
+
+# D7: third-party MCP servers for mcp.json. Header values may only be ${ENV} references —
+# a literal credential in the payload is rejected so nothing secret can reach the agent dir.
+MAX_MCP_SERVERS = 50
+MCP_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ENV_REF_RE = re.compile(r"^(Bearer )?\$\{[A-Z][A-Z0-9_]*\}$")
+MCP_EXPOSURES = ("direct", "hidden", "deferred", "codemode")
+
+
+def _parse_mcp(raw: Any) -> dict[str, dict[str, Any]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise MaterializeError("mcp must be an object of server name → config")
+    if len(raw) > MAX_MCP_SERVERS:
+        raise MaterializeError(f"at most {MAX_MCP_SERVERS} mcp servers")
+    out: dict[str, dict[str, Any]] = {}
+    for name, spec in raw.items():
+        if not isinstance(name, str) or not MCP_NAME_RE.fullmatch(name):
+            raise MaterializeError(f"invalid mcp server name {name!r}")
+        if not isinstance(spec, dict) or not isinstance(spec.get("url"), str) or not spec["url"].startswith("https://"):
+            raise MaterializeError(f"mcp server {name}: url must be an https URL")
+        headers = spec.get("headers") or {}
+        if not isinstance(headers, dict) or any(not isinstance(v, str) or not _ENV_REF_RE.fullmatch(v) for v in headers.values()):
+            raise MaterializeError(f"mcp server {name}: header values must be ${{ENV}} references, never literal credentials")
+        exposure = spec.get("exposure", "hidden")
+        tool_exposure = spec.get("toolExposure") or {}
+        if exposure not in MCP_EXPOSURES or not isinstance(tool_exposure, dict) or any(v not in MCP_EXPOSURES for v in tool_exposure.values()):
+            raise MaterializeError(f"mcp server {name}: invalid exposure")
+        entry = {"url": spec["url"], "exposure": exposure, "toolExposure": {str(k): v for k, v in tool_exposure.items()},
+                 "enabled": bool(spec.get("enabled", True))}
+        if headers:
+            entry["headers"] = {str(k): v for k, v in headers.items()}
+        if isinstance(spec.get("description"), str) and spec["description"]:
+            entry["description"] = spec["description"][:512]
+        if isinstance(spec.get("timeout"), (int, float)) and spec["timeout"] > 0:
+            entry["timeout"] = spec["timeout"]
+        out[name] = entry
+    return out
 
 
 def _check_skill_path(path: str) -> None:

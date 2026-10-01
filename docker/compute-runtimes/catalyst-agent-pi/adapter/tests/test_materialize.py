@@ -150,3 +150,28 @@ def test_materialize_writes_skill_bundles_with_executable_scripts_and_removes_dr
 def test_parse_request_rejects_bad_skill_bundles(body, msg):
     with pytest.raises(MaterializeError, match=msg):
         parse_request(body)
+
+
+# ---- D7: third-party MCP servers (570fa7aa) -------------------------------------------------
+MCP_OK = {"notes": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer ${CATALYST_MCP_TOKEN_AB12CD34}"},
+                    "exposure": "hidden", "toolExposure": {"echo_read": "direct"}, "enabled": True, "description": "Notes"}}
+
+
+def test_mcp_servers_parse_only_env_referenced_headers():
+    req = _req(mcp=MCP_OK)
+    assert req.mcp == {"notes": {"url": "https://mcp.example.com/mcp", "exposure": "hidden", "toolExposure": {"echo_read": "direct"},
+                                 "enabled": True, "headers": {"Authorization": "Bearer ${CATALYST_MCP_TOKEN_AB12CD34}"}, "description": "Notes"}}
+    assert _req().mcp is None and _req(mcp={}).mcp == {}
+    for bad in ({"notes": {**MCP_OK["notes"], "headers": {"Authorization": "Bearer sk-literal-secret"}}},
+                {"notes": {**MCP_OK["notes"], "url": "http://plain/mcp"}},
+                {"bad name!": MCP_OK["notes"]},
+                {"notes": {**MCP_OK["notes"], "exposure": "everything"}},
+                {"notes": {**MCP_OK["notes"], "toolExposure": {"x": "nope"}}},
+                ["list"]):
+        with pytest.raises(MaterializeError):
+            _req(mcp=bad)
+
+
+def test_report_carries_mcp_names_only_when_written(tmp_path: Path):
+    r = materialize(tmp_path, _req(), ENV)
+    assert r.as_dict()["mcp"] is None

@@ -691,7 +691,10 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
             declared = (d.frontmatter or {}).get("skills")
             wanted.update(x for x in (declared if isinstance(declared, list) else []) if isinstance(x, str))
         bundles = await _owner_skill_bundles([r for r in skill_rows if r.slug in wanted])
-        m = am.build_materialization(rows, settings, skills=bundles)
+        # D7: the owner's enabled MCP connections as secret-free mcp.json entries (tokens went in at spin-up)
+        from services.compute.agent_mcp_wake import mcp_servers_for_pod
+        mcp = await mcp_servers_for_pod(record, user_id, scope.workspace_ref)
+        m = am.build_materialization(rows, settings, skills=bundles, mcp=mcp)
         report = await am.materialize_pod(client, base, m)
     except sess.PodError as e:
         logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e.detail)
@@ -745,6 +748,9 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
     rules = await asyncio.to_thread(record.list_rules, scope)
     agent_spec = {**agent_spec, "model": agent_spec.get("model") or effective.default_model, "approval": mode.value, "skills": session_skills,
                   "policy": approvals.build_policy(mode, rules, headless=False, ttl_seconds=approval_cfg.ttl_seconds)}
+    # D7: a definition that names mcp_servers pins the session to that subset (the platform server is always attached)
+    if agent_spec.get("mcp_servers"):
+        agent_spec = {**agent_spec, "mcp": list(agent_spec["mcp_servers"])}
     turn_id = uuid4()
     if not await asyncio.to_thread(record.claim_turn, scope, sid, turn_id, stale_after_seconds=RUN_WALL_CLOCK_S):
         raise HTTPException(status_code=409, detail="a turn is already running on this session")
@@ -1041,6 +1047,7 @@ async def _pinned_agent_spec(record, scope: Scope, session_row) -> dict:
     declared = fm.get("skills") if isinstance(fm.get("skills"), list) else []
     return {"definition_id": str(definition.id), "version": definition.version, "name": fm.get("name") or definition.slug,
             "agent_skills": [s for s in declared if isinstance(s, str)], "skills_mode": fm.get("skills_mode"),
+            "mcp_servers": [m for m in (fm.get("mcp_servers") if isinstance(fm.get("mcp_servers"), list) else []) if isinstance(m, str)],
             "model": fm.get("model"), "system_prompt": definition.system_prompt,
             "tools": fm.get("tools") or {}, "approval": fm.get("approval")}
 

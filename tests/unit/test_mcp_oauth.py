@@ -90,6 +90,7 @@ async def test_dcr_registers_a_confidential_client_once_and_cimd_skips_registrat
         reg = await oa.register_client(d, http=http, redirect_uri=REDIRECT, client_metadata_url=CIMD_URL)
     assert reg.client_id == "dcr-client" and reg.client_secret == "dcr-secret" and reg.auth_method == "client_secret_post"
     assert fake.registrations[0]["redirect_uris"] == [REDIRECT] and "authorization_code" in fake.registrations[0]["grant_types"]
+    assert fake.registrations[0]["scope"] == "read write"  # registered for every supported scope
     cimd = FakeAS(cimd=True)
     async with cimd.client() as http:
         d2 = await oa.discover(MCP, http=http, resolve=_resolver, allowed_hosts=())

@@ -201,10 +201,34 @@ class SessionManager:
         os.replace(tmp, path)
         return path
 
+    def _agent_dir_for(self, session: Session) -> Path:
+        """D7: a spec that names ``mcp`` servers gets an overlay agent dir whose mcp.json holds
+        only those (plus the platform server); everything else is the shared dir."""
+        from .pi_config import session_agent_dir
+        names = (session.agent or {}).get("mcp")
+        if not isinstance(names, list):
+            return self._settings.agent_dir
+        try:
+            return session_agent_dir(self._settings, session.id, [str(n) for n in names])
+        except OSError as e:
+            logger.warning("session %s: mcp overlay not built (%s); using the shared agent dir", session.id, e)
+            return self._settings.agent_dir
+
+    def invalidate_overlays(self) -> None:
+        """mcp.json changed: overlays are rebuilt at the next spawn (live processes keep theirs)."""
+        import shutil
+        from .pi_config import SESSION_OVERLAY_SUBDIR
+        root = self._settings.agent_dir / SESSION_OVERLAY_SUBDIR
+        live = {s.id for s in self._sessions.values() if s.process is not None and s.process.alive}
+        if root.is_dir():
+            for d in root.iterdir():
+                if d.name not in live:
+                    shutil.rmtree(d, ignore_errors=True)
+
     def _spawn_env(self, session: Session) -> dict[str, str]:
         return {
             **self._base_env,
-            "PI_CODING_AGENT_DIR": str(self._settings.agent_dir),
+            "PI_CODING_AGENT_DIR": str(self._agent_dir_for(session)),
             "PI_CODING_AGENT_SESSION_DIR": str(self._settings.session_dir),
             "FOUNDRY_APPROVAL_MODE": "deny-all" if session.headless else "ask",
             "FOUNDRY_APPROVAL_TIMEOUT_MS": str(self._settings.approval_timeout_ms),

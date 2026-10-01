@@ -402,6 +402,31 @@ class WorkspaceProvisioner:
 
         return cm_names, secret_names, sorted([*plain, *secret])
 
+    async def _apply_mcp_tokens(
+        self, *, namespace: str, slug: str, owner_id: "UUID | None", workspace_ref: "str | None",
+        labels: dict, runtime_type: str,
+    ) -> list[str]:
+        """Catalyst Agents D7: (re)write the per-instance Secret holding the owner's
+        enabled MCP connection tokens (``CATALYST_MCP_TOKEN_<id8>``) for a
+        conversational agent pod, rotated on every spin-up/resume so a token
+        refreshed or a connection revoked while hibernated takes effect now.
+        Returns the Secret names for ``envFrom``. Fail-soft and value-free in logs."""
+        name = names.workspace_mcp_secret_name(slug)
+        env: dict[str, str] = {}
+        if runtime_type == "agent" and owner_id is not None and workspace_ref:
+            try:
+                from services.compute.agent_mcp_wake import mcp_env_for_pod
+                env = await mcp_env_for_pod(owner_id, workspace_ref)
+            except Exception as e:  # never block a wake on MCP
+                logger.warning("mcp token injection skipped for %s: %s", slug, e)
+                env = {}
+        if env:
+            await self._k8s.apply_secret(namespace=namespace, name=name, string_data=env, labels=labels)
+            logger.info("mcp tokens injected for %s: %s", slug, ", ".join(sorted(env)))
+            return [name]
+        await self._k8s.delete_secret(namespace, name)
+        return []
+
     def _emit_injected(
         self, slug: str, workspace_id: UUID, owner_id: "UUID | None", keys: list[str]
     ) -> None:
@@ -1284,6 +1309,9 @@ class WorkspaceProvisioner:
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(slug, workspace.id, owner_id, injected)
+            secret_names = [*secret_names, *await self._apply_mcp_tokens(
+                namespace=namespace, slug=slug, owner_id=owner_id, workspace_ref=ws_scope,
+                labels=labels, runtime_type=("agent" if is_agent else "other"))]
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
@@ -1578,6 +1606,9 @@ class WorkspaceProvisioner:
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
+            secret_names = [*secret_names, *await self._apply_mcp_tokens(
+                namespace=workspace.namespace, slug=workspace.slug, owner_id=workspace.owner_id,
+                workspace_ref=ws_scope, labels=labels, runtime_type=_wtype)]
             _resume_is_app = _wtype == "application" and bool(workspace.subdomain)
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,

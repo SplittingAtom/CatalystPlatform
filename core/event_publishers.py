@@ -341,6 +341,26 @@ def publish_compute_event(
 
 AGENT_RUNTIME_VERBS = ("woke", "hibernated", "materialized")
 AGENT_TOOL_VERBS = ("approved", "denied", "expired")
+AGENT_MCP_VERBS = ("connected", "tools_changed", "revoked")
+
+
+def publish_agent_mcp_event(
+    verb: str,
+    workspace_ref: str,
+    *,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish ``agent.mcp.<verb>`` on ``events:compute`` (fc2ee8af D7): registration /
+    connection ids, server name, tool NAMES that changed — never a credential or a token."""
+    if verb not in AGENT_MCP_VERBS:
+        raise ValueError(f"unknown agent mcp verb: {verb!r}")
+    payload = {"workspace_ref": workspace_ref, "runtime_type": "agent", **(data or {})}
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"agent.mcp.{verb}", source="compute", subject_type="workspace",
+        subject_identifier=workspace_ref, user_id=user_id, user_email=user_email, module="compute", data=payload,
+    ))
 
 
 def publish_agent_tool_event(

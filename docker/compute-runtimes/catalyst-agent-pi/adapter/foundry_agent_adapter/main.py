@@ -14,6 +14,7 @@ credential value ever appears in a response or a log line.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import contextlib
 import logging
 import os
@@ -28,6 +29,8 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .history import HistoryError, find_session_file, write_session_file
 from .materialize import MaterializeError, materialize, parse_request
+from .pi_config import write_mcp_json
+from .settings import ConfigError
 from .pi_config import PiConfigReport, write_pi_config
 from .pi_rpc import PiProcessError, PiRpcError
 from .pi_version import PiVersion, probe_pi_version
@@ -275,9 +278,18 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         except OSError as e:
             logger.error("materialize failed on the PV: %s", e)
             raise HTTPException(status_code=503, detail=f"cannot write the workspace volume: {e.strerror or e}")
+        if req.mcp is not None:  # D7: third-party servers → agent-dir mcp.json (never the PV; header values are env refs)
+            try:
+                await asyncio.to_thread(write_mcp_json, st.settings, req.mcp)
+            except (ConfigError, OSError) as e:
+                logger.error("mcp.json not written: %s", e)
+                raise HTTPException(status_code=503, detail=f"cannot write mcp.json: {e}")
+            report = dataclasses.replace(report, mcp=tuple(sorted(req.mcp)))
+            st.sessions.invalidate_overlays()
         st.materialized_at = report.materialized_at
-        logger.info("materialized %d agent(s) (%d written, %d removed), settings %s",
-                    len(req.agents), len(report.agents_written), len(report.agents_removed), report.settings)
+        logger.info("materialized %d agent(s) (%d written, %d removed), settings %s, mcp %s",
+                    len(req.agents), len(report.agents_written), len(report.agents_removed), report.settings,
+                    "untouched" if req.mcp is None else len(req.mcp))
         return report.as_dict()
 
     # ---- legacy protocol: /invoke, /chat, /runs -------------------------------

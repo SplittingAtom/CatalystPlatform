@@ -888,3 +888,25 @@ def test_a_session_whose_skill_is_not_on_the_pv_yet_triggers_a_skills_materializ
     # a third turn with the same skills does not push again
     harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "three"})
     assert len([c for c in harness.state["calls"] if c[1] == "/materialize"]) == 1
+
+
+def test_wake_ships_mcp_entries_and_a_definition_pins_its_servers(harness, ws, monkeypatch):
+    """D7: the owner's enabled connections reach mcp.json (secret-free); a definition's mcp_servers pin the session."""
+    import services.compute.agent_mcp_wake as w
+    async def servers(record, owner_id, workspace_ref):
+        assert workspace_ref == "acme"
+        return {"notes": {"url": "https://n/mcp", "headers": {"Authorization": "Bearer ${CATALYST_MCP_TOKEN_AB12CD34}"}, "exposure": "hidden",
+                          "toolExposure": {"echo_read": "direct"}, "enabled": True}}
+    monkeypatch.setattr(w, "mcp_servers_for_pod", servers)
+    d = _definition(harness, ws, mcp_servers=["notes"])
+    sid = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}}).json()["id"]
+    harness.state["materialized"] = False
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert "turn.end" in r.text
+    body = harness.state["materialized_bodies"][0]
+    assert body["mcp"] == {"notes": {"url": "https://n/mcp", "headers": {"Authorization": "Bearer ${CATALYST_MCP_TOKEN_AB12CD34}"},
+                                     "exposure": "hidden", "toolExposure": {"echo_read": "direct"}, "enabled": True}}
+    spec = json.loads(next(c[2] for c in harness.state["calls"] if c[1] == "/sessions" and "definition_id" in c[2]))["agent"]
+    assert spec["mcp"] == ["notes"] and spec["mcp_servers"] == ["notes"]
+    ev = next(data for k, data in harness.emitted if k == "agent.runtime.materialized")
+    assert ev["mcp"] == ["notes"]

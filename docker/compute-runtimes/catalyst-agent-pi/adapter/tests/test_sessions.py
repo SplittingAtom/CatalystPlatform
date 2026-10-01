@@ -211,3 +211,20 @@ async def test_session_skills_select_pi_skill_dirs_exclusively(mgr, settings):
     assert "--no-skills" not in mgr._spawn_args(plain) and "--skill" not in mgr._spawn_args(plain)
     none = await mgr.create(agent={"skills": []})
     assert "--no-skills" in mgr._spawn_args(none) and "--skill" not in mgr._spawn_args(none)
+
+
+async def test_session_mcp_pins_use_a_per_session_agent_dir(mgr, settings):
+    """D7: a spec naming mcp servers spawns Pi with an overlay agent dir holding only those."""
+    import json
+    from foundry_agent_adapter.pi_config import SESSION_OVERLAY_SUBDIR, write_mcp_json, write_pi_config
+    write_pi_config(settings)
+    write_mcp_json(settings, {"notes": {"url": "https://n/mcp", "exposure": "hidden", "toolExposure": {}},
+                              "other": {"url": "https://o/mcp", "exposure": "hidden", "toolExposure": {}}})
+    pinned = await mgr.create(agent={"mcp": ["notes"]})
+    env = mgr._spawn_env(pinned)
+    assert env["PI_CODING_AGENT_DIR"] == str(settings.agent_dir / SESSION_OVERLAY_SUBDIR / pinned.id)
+    assert json.loads((settings.agent_dir / SESSION_OVERLAY_SUBDIR / pinned.id / "mcp.json").read_text())["mcpServers"].keys() == {"catalyst", "notes"}
+    plain = await mgr.create(agent={})
+    assert mgr._spawn_env(plain)["PI_CODING_AGENT_DIR"] == str(settings.agent_dir)
+    mgr.invalidate_overlays()  # nothing live → overlays dropped, rebuilt on the next spawn
+    assert not (settings.agent_dir / SESSION_OVERLAY_SUBDIR / pinned.id).exists()

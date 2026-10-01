@@ -53,6 +53,7 @@ class _Record:
     def get_user_settings(self, uid, ref): return self.user.get((uid, ref))
     def upsert_user_settings(self, uid, ref, s): self.user[(uid, ref)] = s; return s
     def get_definition(self, scope, did): return self.defs.get(did)
+    def list_connections(self, scope): return list(getattr(self, 'conns', []))
 
 
 @pytest.fixture
@@ -130,3 +131,15 @@ def test_workspace_defaults_need_admin_and_values_are_validated(harness):
     assert c.get("/agents/settings/effective", params={"workspace_ref": "Bad Ref!"}).status_code == 422
     assert c.put("/agents/settings/user", json={"ui_prefs": {"blob": "x" * 20000}}).status_code == 422
     assert c.put("/agents/settings/user", json={"default_agent_id": str(uuid4())}).status_code == 422  # needs workspace_ref
+
+
+def test_enabled_connections_must_be_the_callers_in_that_workspace(harness):
+    from types import SimpleNamespace as NS
+    c = harness.client
+    mine, other = uuid4(), uuid4()
+    harness.record.conns = [NS(id=mine)]
+    assert c.put("/agents/settings/user", json={"enabled_connections": [str(mine)]}).status_code == 422  # needs workspace_ref
+    assert c.put("/agents/settings/user?workspace_ref=acme", json={"enabled_connections": [str(other)]}).status_code == 422
+    r = c.put("/agents/settings/user?workspace_ref=acme", json={"enabled_connections": [str(mine)]})
+    assert r.status_code == 200 and r.json()["settings"]["enabled_connections"] == [str(mine)]
+    assert c.put("/agents/settings/user?workspace_ref=acme", json={"enabled_connections": []}).status_code == 200
