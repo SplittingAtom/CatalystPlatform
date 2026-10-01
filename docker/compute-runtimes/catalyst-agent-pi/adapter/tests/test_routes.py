@@ -181,3 +181,14 @@ def test_memory_route_rewrites_the_memory_tree(client, base_env):
     assert (Path(base_env["FOUNDRY_WORKSPACE_DIR"]) / ".pi/memory/MEMORY.md").read_text() == "# m\n- a\n"
     assert client.post("/memory", json={"memory": [{"path": "../x", "content": "x"}]}).status_code == 422
     assert client.post("/memory", json={}).status_code == 422
+
+
+def test_invoke_takes_an_agent_spec_and_reports_headless_denials(client):
+    """D12: one-shot runs realize the definition and surface every auto-denied tool call."""
+    r = client.post("/invoke", json={"input": "tool please", "agent": {"system_prompt": "Be terse.", "model": "catalyst/fast",
+                                                                       "policy": {"v": 1, "mode": "auto", "rules": [], "headless": True}}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["denials"] == ["bash"] and body["status"] == "completed_denied" and "blocked" in body["output"]
+    plain = client.post("/invoke", json={"input": "hi there"}).json()
+    assert plain["denials"] == [] and plain["status"] == "completed"

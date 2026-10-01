@@ -213,6 +213,15 @@ class McpConnectionSecrets(_Row):
     consented_snapshot: Optional[Any] = None
 
 
+class AgentServiceAccount(_Row):
+    """The Workspace service account headless pods run as (D12); the key is ciphertext, never API-facing."""
+    workspace_ref: str
+    service_account_id: UUID
+    api_key_enc: str
+    created_by: Optional[UUID]
+    created_at: datetime
+
+
 class McpOAuthClient(_Row):
     """The control plane's OAuth client at one authorization server (D7); the secret is ciphertext."""
     id: UUID

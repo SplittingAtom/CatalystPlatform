@@ -1,0 +1,68 @@
+"""Headless Agent Runtimes under the Workspace service account (spec fc2ee8af D12, ticket 8ab9f985).
+
+Pure helpers shared by the compute route, the provisioner and the Reactions
+dispatcher:
+
+* naming — one shared headless pod per Workspace, addressed like any agent pod
+  (:func:`core.compute.agent_pods.agent_pod_name`) with the service account as
+  the principal tag, and the deterministic service-account name;
+* lookup — the shared pod is owned by whichever user first created it (the
+  ``compute_workspaces.owner_id`` FK needs a user), so it is found by name
+  across owners, never by owner;
+* run status — a headless run that denied tool calls completes with a status
+  that says so (``completed_denied``) instead of pretending nothing happened.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Iterable, Optional
+from uuid import UUID
+
+from core.compute.agent_pods import agent_pod_name
+from models.compute import WorkspaceStatus
+
+SERVICE_ACCOUNT_PREFIX = "foundry-agent-"
+PRINCIPAL_TAG_PREFIX = "sa:"
+RUN_COMPLETED = "completed"
+RUN_COMPLETED_DENIED = "completed_denied"  # ≤ 16 chars (agent_runs.status)
+_SYSTEM_USER = UUID("00000000-0000-0000-0000-000000000000")  # super-admin listing sentinel (reconciler)
+_WS_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
+
+
+def service_account_name(workspace_ref: str) -> str:
+    ws = (workspace_ref or "").strip().lower()
+    if not _WS_RE.fullmatch(ws):
+        raise ValueError(f"invalid workspace_ref {workspace_ref!r}")
+    return f"{SERVICE_ACCOUNT_PREFIX}{ws}"[:100]
+
+
+def principal_tag(service_account_name_: str) -> str:
+    return f"{PRINCIPAL_TAG_PREFIX}{service_account_name_}"
+
+
+def headless_pod_name(workspace_ref: str) -> str:
+    return agent_pod_name(workspace_ref, principal_tag(service_account_name(workspace_ref)))
+
+
+def find_shared_agent_runtime(repo: Any, workspace_ref: str) -> Optional[Any]:
+    """The Workspace's live headless pod, whoever owns the row."""
+    name = headless_pod_name(workspace_ref)
+    for ws in repo.list_workspaces_for_user(_SYSTEM_USER, is_super_admin=True, include_terminated=False):
+        if getattr(ws, "name", None) != name:
+            continue
+        if getattr(getattr(ws, "type", None), "value", getattr(ws, "type", None)) != "agent":
+            continue
+        if ws.status == WorkspaceStatus.TERMINATED:
+            continue
+        return ws
+    return None
+
+
+def run_status(denials: Iterable[str]) -> str:
+    return RUN_COMPLETED_DENIED if list(denials) else RUN_COMPLETED
+
+
+def denial_summary(denials: Iterable[str]) -> Optional[str]:
+    names = sorted({str(d) for d in denials if d})
+    return f"denied (auto mode, not allow-listed): {', '.join(names)}" if names else None

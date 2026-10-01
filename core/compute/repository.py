@@ -519,6 +519,14 @@ class ComputeRepository(BaseRepository):
                 (project_ref, str(workspace_id)),
             )
 
+    def update_workspace_headless_sa(self, workspace_id: UUID, service_account_id: "UUID | None") -> None:
+        """Persist the service account a headless agent pod runs as (fc2ee8af D12)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET headless_service_account_id = %s WHERE id = %s",
+                (str(service_account_id) if service_account_id else None, str(workspace_id)),
+            )
+
     def update_workspace_workspace_ref(
         self, workspace_id: UUID, workspace_ref: "str | None"
     ) -> None:
@@ -1095,6 +1103,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         project_ref=row.get("project_ref"),
         workspace_ref=row.get("workspace_ref"),
         lake_key_id=row.get("lake_key_id"),
+        headless_service_account_id=row.get("headless_service_account_id"),
         model_key_id=row.get("model_key_id"),
         serving_token_id=row.get("serving_token_id"),
         locked=bool(row["locked"]),

@@ -159,3 +159,16 @@ def test_memory_upsert_is_compare_and_swap_on_version(repo, scope):
                     "updated_by": "user", "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc)}
     assert repo.upsert_memory_file(scope, path="MEMORY.md", body_ref="r").version == 1
     assert "WHERE memory_files.version" not in repo.cur.calls[-1][0]
+
+
+def test_headless_repository_methods_sql_shape(repo, scope):
+    rid = uuid4()
+    repo.cur.row = {"workspace_ref": "acme", "service_account_id": rid, "api_key_enc": "gcm1:x", "created_by": None, "created_at": datetime.now(timezone.utc)}
+    row = repo.create_agent_service_account(workspace_ref="acme", service_account_id=rid, api_key_enc="gcm1:x", created_by=None)
+    sql, params = repo.cur.calls[-1]
+    assert "ON CONFLICT (workspace_ref)" in sql and row.service_account_id == rid
+    repo.get_agent_service_account("acme"); assert "WHERE workspace_ref = %s" in repo.cur.calls[-1][0]
+    repo.get_agent_service_account_by_id(rid); assert "WHERE service_account_id = %s" in repo.cur.calls[-1][0]
+    repo.cur.row = None
+    assert repo.get_published_definition(uuid4()) is None
+    assert "scope IN ('gallery', 'workspace') AND deprecated_at IS NULL" in repo.cur.calls[-1][0]

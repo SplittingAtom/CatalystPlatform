@@ -85,6 +85,8 @@ class ChatIn(BaseModel):
 
 class InvokeIn(BaseModel):
     input: str = Field(..., min_length=1, max_length=200_000)
+    # D12: the definition to realize for this one-shot run (prompt, model, tools, skills, mcp, policy)
+    agent: dict[str, Any] = Field(default_factory=dict)
 
 
 def _session_view(sessions: SessionManager, session_id: str, *, session_file: Optional[str] = None,
@@ -115,18 +117,23 @@ async def _session_messages(sessions: SessionManager, session_id: str) -> list[d
     return list(data.get("messages") or [])
 
 
-async def _collect_turn(runner: TurnRunner, session_id: str, message: str) -> tuple[str, dict[str, Any], str, Optional[str]]:
+async def _collect_turn(runner: TurnRunner, session_id: str, message: str) -> tuple[str, dict[str, Any], str, Optional[str], list[str]]:
+    """Drain one turn: (text, usage, status, error, denied tool names). A headless session denies
+    every un-allow-listed call itself (D12); those denials are reported, not hidden."""
     text: list[str] = []
     usage = {"tokens_in": 0, "tokens_out": 0}
     status, error = "error", "turn produced no end event"
+    denials: list[str] = []
     async for ev in runner.run(session_id, message):
         if ev.event == "text.delta":
             text.append(ev.data["delta"])
+        elif ev.event == "approval.resolved" and ev.data.get("decision") == "deny":
+            denials.append(str(ev.data.get("tool") or "?"))
         elif ev.event == "turn.end":
             usage = ev.data.get("usage") or usage
             status = ev.data.get("status", "error")
             error = ev.data.get("error")
-    return "".join(text), usage, status, error
+    return "".join(text), usage, status, error, denials
 
 
 def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
@@ -310,16 +317,17 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         return {"memory": {"written": written, "unchanged": unchanged, "removed": removed}}
 
     # ---- legacy protocol: /invoke, /chat, /runs -------------------------------
-    async def _one_shot(request: Request, kind: str, message: str) -> dict[str, Any]:
+    async def _one_shot(request: Request, kind: str, message: str, agent: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         """/invoke and /chat: a throwaway session, torn down afterwards. One-shot
         calls have no responder for approvals, so they run headless (D12:
         un-allow-listed tools are denied and logged, never approved)."""
         st = request.app.state
         run = st.runs.start(kind)
         session = None
+        denials: list[str] = []
         try:
-            session = await st.sessions.create(headless=True)
-            text, usage, status, error = await _collect_turn(st.runner, session.id, message)
+            session = await st.sessions.create(headless=True, agent=agent or None)
+            text, usage, status, error, denials = await _collect_turn(st.runner, session.id, message)
         except SessionLimit as e:
             st.runs.finish(run.id, "failed", error=str(e))
             raise HTTPException(status_code=429, detail=str(e))
@@ -336,13 +344,16 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
             st.runs.finish(run.id, "failed", error=error, session_id=session.id, **usage)
             raise HTTPException(status_code=502, detail=f"agent turn {status}: {error}")
         st.runs.finish(run.id, "completed", session_id=session.id, **usage)
-        return {"text": text, "run_id": run.id, "session_id": session.id, **usage}
+        if denials:
+            logger.warning("headless %s run %s denied tool call(s): %s", kind, run.id, ", ".join(denials))
+        return {"text": text, "run_id": run.id, "session_id": session.id, "denials": denials, **usage}
 
     @app.post("/invoke")
     async def invoke(body: InvokeIn, request: Request) -> dict[str, Any]:
-        r = await _one_shot(request, "invoke", body.input)
+        r = await _one_shot(request, "invoke", body.input, body.agent)
         return {"output": r["text"], "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"],
-                "run_id": r["run_id"], "session_id": r["session_id"]}
+                "run_id": r["run_id"], "session_id": r["session_id"], "denials": r["denials"],
+                "status": "completed_denied" if r["denials"] else "completed"}
 
     @app.post("/chat")
     async def chat(body: ChatIn, request: Request) -> dict[str, Any]:

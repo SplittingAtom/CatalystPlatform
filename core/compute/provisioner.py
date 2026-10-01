@@ -197,6 +197,9 @@ class ResolvedWorkspaceConfig:
     project_git_token: Optional[str] = None
     # Explicit Workspace scope for a Project-less Agent pod (fc2ee8af D2).
     workspace_ref: Optional[str] = None
+    # Headless parity (fc2ee8af D12): run as the Workspace service account — its sealed key is the
+    # pod's lake credential (no owner key is minted) and the SA is the run principal.
+    headless_service_account_id: Optional[UUID] = None
     # Application-type fields (v1.3). None/default for development Runtimes.
     subdomain: Optional[str] = None
     app_command: Optional[str] = None
@@ -470,6 +473,22 @@ class WorkspaceProvisioner:
             logger.warning("lake credential mint failed for %s: %s", slug, e)
             return "", None
 
+    def _headless_lake_key(self, service_account_id: UUID, slug: str) -> str:
+        """The Workspace service account's sealed API key (fc2ee8af D12) — opened only here, for the
+        pod env. Fail-soft like the user-key mint: a missing/unreadable key boots the pod without a
+        lake credential (every lake call then fails loudly as unauthenticated)."""
+        try:
+            from core.compute import env_crypto
+            from services.compute.agents import get_agents_repository
+            row = get_agents_repository().get_agent_service_account_by_id(service_account_id)
+            if row is None:
+                logger.warning("headless pod %s: service account %s has no sealed key", slug, service_account_id)
+                return ""
+            return env_crypto.decrypt(row.api_key_enc, env_crypto.normalize_key(self._settings.env_wrapping_key))
+        except Exception as e:
+            logger.warning("headless pod %s: service account key unavailable: %s", slug, e)
+            return ""
+
     def _purge_favorites(self, workspace_id: UUID) -> None:
         """Remove every user's star for a Workload being deleted (spec
         e9523fa8 D15). Fail-safe: a favorites problem must never block a
@@ -719,6 +738,7 @@ class WorkspaceProvisioner:
         model_pull_token: Optional[str] = None,
         model_version_label: Optional[str] = None,
         workspace_ref: Optional[str] = None,
+        headless_service_account_id: Optional[UUID] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -881,6 +901,7 @@ class WorkspaceProvisioner:
         return ResolvedWorkspaceConfig(
 
             workspace_ref=(workspace_ref or '').strip().lower() or None,
+            headless_service_account_id=headless_service_account_id if runtime_type == "agent" else None,
             slug=slug,
             name=name,
             description=description,
@@ -1261,8 +1282,13 @@ class WorkspaceProvisioner:
             # as env so notebook queries run AS the owner and Shield applies
             # per-user policies. Revoked on delete, rotated on resume.
             # Model pods serve a frozen artifact — no lake or gateway access.
-            lake_key, lake_key_id = ("", None) if is_model else \
-                self._mint_lake_credential(owner_id, slug)
+            if cfg.headless_service_account_id is not None:
+                # D12: the pod runs AS the Workspace service account — its sealed key, no owner key.
+                lake_key, lake_key_id = self._headless_lake_key(cfg.headless_service_account_id, slug), None
+                self._repo.update_workspace_headless_sa(workspace.id, cfg.headless_service_account_id)
+            else:
+                lake_key, lake_key_id = ("", None) if is_model else \
+                    self._mint_lake_credential(owner_id, slug)
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
@@ -1491,6 +1517,7 @@ class WorkspaceProvisioner:
             always_on=bool(getattr(workspace, "always_on", False)),
             idle_timeout_minutes=int(getattr(workspace, "idle_timeout_minutes", 30) or 30),
             token_quota_monthly=getattr(workspace, "token_quota_monthly", None),
+            headless_service_account_id=getattr(workspace, "headless_service_account_id", None),
         )
 
         # started_at_now resets the provisioning-deadline baseline: without
@@ -1577,7 +1604,10 @@ class WorkspaceProvisioner:
             # Rotate the lake credential on resume (decision 8): the
             # pre-hibernate key is revoked and a fresh one injected.
             self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
-            lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
+            if getattr(workspace, "headless_service_account_id", None):
+                lake_key, lake_key_id = self._headless_lake_key(workspace.headless_service_account_id, workspace.slug), None
+            else:
+                lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 

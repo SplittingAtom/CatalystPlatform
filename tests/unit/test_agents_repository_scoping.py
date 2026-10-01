@@ -121,7 +121,9 @@ def test_all_public_read_methods_are_covered():
               "latest_definition", "get_definition_version", "latest_skill", "set_skill_bundle", "delete_skill_row",
               # 570fa7aa MCP: scoped writes (tested in test_agents_repository_mcp.py) + registration-keyed OAuth rows
               "delete_registration", "set_registration_tools", "update_connection", "delete_connection",
-              "get_oauth_client", "upsert_oauth_client", "create_oauth_state", "pop_oauth_state", "purge_oauth_states"}
+              "get_oauth_client", "upsert_oauth_client", "create_oauth_state", "pop_oauth_state", "purge_oauth_states",
+              # 8ab9f985 headless: workspace-keyed service-account rows + published-only definition lookup (no human principal)
+              "get_agent_service_account", "get_agent_service_account_by_id", "create_agent_service_account", "get_published_definition"}
     assert public - writes == set(READS), "new repository method without a tenancy guard test"
 
 

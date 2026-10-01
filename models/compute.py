@@ -364,6 +364,9 @@ class WorkspaceCreate(BaseModel):
     # ``reaction_id`` / ``correlation_id`` are passthrough (null for manual
     # Phase-1 spawns; the Phase-2 dispatcher populates them). Ignored for
     # non-agent Runtimes.
+    headless_service_account_id: Optional[UUID] = Field(
+        default=None,
+        description="Headless Agent Runtime (fc2ee8af D12): run as this Workspace service account (its key is the pod's lake credential).")
     agent_prompt: Optional[str] = Field(
         default=None, max_length=100_000,
         description="Opening instruction for a headless Agent Runtime; its presence makes a type:agent Runtime run-to-completion.",
@@ -523,6 +526,9 @@ class Workspace(BaseModel):
     project_ref: Optional[str] = None
     workspace_ref: Optional[str] = None
     lake_key_id: Optional[UUID] = None
+    # Headless parity (fc2ee8af D12): the Workspace service account this pod runs as (lake/MCP
+    # credential = the SA's key; run/session principal = the SA). NULL for every other Runtime.
+    headless_service_account_id: Optional[UUID] = None
     model_key_id: Optional[UUID] = None
     serving_token_id: Optional[UUID] = None
     locked: bool

@@ -616,6 +616,7 @@ async def create_workspace(
             model_pull_token=payload.model_pull_token,
             model_version_label=payload.model_version_label,
             workspace_ref=payload.workspace_ref,
+            headless_service_account_id=payload.headless_service_account_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

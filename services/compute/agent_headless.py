@@ -1,0 +1,219 @@
+"""Headless parity (spec fc2ee8af D12, ticket 8ab9f985) — ``POST /agents/definitions/{id}/invoke``.
+
+A published agent definition (gallery or workspace) runs headlessly under the
+Workspace's service account: compute get-or-creates the account (its API key
+sealed with the env-var wrapping key), ensures one shared headless Pi pod per
+Workspace that boots with that key as its lake/MCP credential, wakes it, and
+calls the adapter's one-shot ``/invoke`` with the definition realized as the
+session spec and a ``headless + auto`` approval policy — un-allow-listed tools
+are denied by the pod, never approved. The run row (D16: ``agent_runs`` + a
+30-day MinIO transcript) carries the service account as caller and a status
+that reflects denials; every denial is also an ``agent.tool.denied`` event.
+The same helper serves a Reaction whose dispatch names a definition.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from typing import Any, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from api.middleware.auth import get_current_user
+from api.routes.workspaces import require_workspaces_enabled
+from core.compute import agent_approvals as approvals
+from core.compute import agent_headless as hl
+from core.compute import env_crypto
+from models.agents import AgentDefinition, ApprovalMode, Principal, Scope
+from models.auth import CurrentUser
+from services.compute.agent_definitions_routes import _require_member, _scope
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/agents/definitions", tags=["agents-headless"])
+INVOKE_TIMEOUT_S = float(os.getenv("AGENTS_HEADLESS_INVOKE_TIMEOUT_SECONDS", "1800"))
+
+
+# ── wiring (patched in tests) ──────────────────────────────────────────────────
+def _record():
+    from services.compute.agents import get_agents_repository
+    return get_agents_repository()
+
+
+def _compute_repo():
+    from services.compute.agents import get_repository
+    return get_repository()
+
+
+def _auth_repo():
+    from config.settings import get_app_db_uri
+    from core.auth_repository import AuthRepository
+    return AuthRepository(get_app_db_uri())
+
+
+def _wrapping_key() -> bytes:
+    from services.compute.agent_mcp_routes import get_mcp_key
+    return get_mcp_key()
+
+
+async def _ensure_pod(workspace_ref: str, user: CurrentUser, service_account_id: UUID):
+    """The Workspace's shared headless pod (found by name across owners; created by this caller)."""
+    from api.routes.workspaces import create_workspace
+    from models.compute import RuntimeType, WorkspaceCreate
+    repo = _compute_repo()
+    existing = hl.find_shared_agent_runtime(repo, workspace_ref)
+    if existing is not None:
+        return existing
+    slug = os.getenv("COMPUTE_AGENT_CONTAINER_SLUG", "catalyst-agent-pi")
+    runtime = repo.get_runtime_by_slug(slug)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail=f"agent Container '{slug}' is not registered")
+    payload = WorkspaceCreate(name=hl.headless_pod_name(workspace_ref), type=RuntimeType.AGENT, runtime_id=runtime.id,
+                              workspace_ref=workspace_ref, storage_gb=int(os.getenv("COMPUTE_AGENT_STORAGE_GB", "2")),
+                              headless_service_account_id=service_account_id)
+    try:
+        return await create_workspace(payload, user)
+    except Exception:
+        raced = hl.find_shared_agent_runtime(repo, workspace_ref)
+        if raced is not None:
+            return raced
+        raise
+
+
+async def _wake(ws, owner_id):
+    from services.compute.agents import _wake as wake
+    return await wake(ws, owner_id, reason="headless")
+
+
+async def _pod_invoke(ws, body: dict) -> dict:
+    from services.compute.agents import _proxy
+    resp = await _proxy(ws, "/invoke", body)
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"agent returned {resp.status_code}")
+    return resp.json()
+
+
+def _emit_tool_denied(ws, data: dict) -> None:
+    from services.compute.agents import _emit_tool_event
+    _emit_tool_event("denied", ws, data)
+
+
+def _emit_run(event: str, ws, run_id, data: dict) -> None:
+    from services.compute.agents import _emit
+    _emit(event, ws, run_id, data)
+
+
+def _upload_transcript(run_id: str, payload: dict) -> Optional[str]:
+    from services.compute.agents import _upload_transcript
+    return _upload_transcript(run_id, payload)
+
+
+# ── service account ────────────────────────────────────────────────────────────
+def ensure_workspace_service_account(record, auth_repo, workspace_ref: str, actor_id: Optional[UUID], key: bytes) -> tuple[UUID, str]:
+    """Get-or-create the Workspace's service account; its key is sealed at creation (shown to nobody)."""
+    name = hl.service_account_name(workspace_ref)
+    row = record.get_agent_service_account(workspace_ref)
+    if row is not None:
+        return row.service_account_id, name
+    from models.auth import ServiceAccountCreate
+    created = auth_repo.create_service_account(
+        ServiceAccountCreate(name=name, description=f"Catalyst Foundry headless agents for workspace {workspace_ref}"), created_by=actor_id)
+    api_key = getattr(created, "api_key", None) or getattr(created, "key", None)
+    if not api_key:
+        raise RuntimeError("service account created without a key")
+    record.create_agent_service_account(workspace_ref=workspace_ref, service_account_id=created.id,
+                                        api_key_enc=env_crypto.encrypt(str(api_key), key), created_by=actor_id)
+    logger.info("workspace service account %s created for %s", name, workspace_ref)
+    return created.id, name
+
+
+# ── the headless spec ──────────────────────────────────────────────────────────
+def headless_agent_spec(definition: AgentDefinition, rules, *, ttl_seconds: int, default_model: Optional[str]) -> dict[str, Any]:
+    fm = definition.frontmatter or {}
+    declared = fm.get("skills") if isinstance(fm.get("skills"), list) else []
+    mcp = fm.get("mcp_servers") if isinstance(fm.get("mcp_servers"), list) else []
+    spec: dict[str, Any] = {
+        "definition_id": str(definition.id), "version": definition.version, "name": fm.get("name") or definition.slug,
+        "system_prompt": definition.system_prompt, "model": fm.get("model") or default_model, "tools": fm.get("tools") or {},
+        "approval": ApprovalMode.AUTO.value, "skills": [s for s in declared if isinstance(s, str)],
+        "policy": approvals.build_policy(ApprovalMode.AUTO, rules, headless=True, ttl_seconds=ttl_seconds),
+    }
+    if mcp:
+        spec["mcp"] = [m for m in mcp if isinstance(m, str)]
+    return spec
+
+
+class InvokeIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    workspace_ref: str
+    input: str = Field(..., min_length=1, max_length=200_000)
+    correlation_id: Optional[str] = Field(default=None, max_length=128)
+
+
+async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str, input_text: str, user: CurrentUser,
+                                     correlation_id: Optional[str] = None, source: str = "manual") -> dict[str, Any]:
+    """The whole headless run; shared by the route and the Reactions dispatcher."""
+    from services.compute.agents import get_approval_config
+    from services.compute.agent_settings_routes import effective_settings_for
+    record, repo = _record(), _compute_repo()
+    scope_ws = _scope(workspace_ref, user).workspace_ref
+    definition = await asyncio.to_thread(record.get_published_definition, definition_id)
+    if definition is None:
+        raise HTTPException(status_code=404, detail="published agent definition not found (personal agents must be published first)")
+    if definition.scope.value == "workspace" and definition.workspace_ref != scope_ws:
+        raise HTTPException(status_code=404, detail="published agent definition not found in this workspace")
+    key = _wrapping_key()
+    sa_id, sa_name = await asyncio.to_thread(ensure_workspace_service_account, record, _auth_repo(), scope_ws, user.id, key)
+    sa_scope = Scope(workspace_ref=scope_ws, principal=Principal(service_account_id=sa_id))
+    rules = await asyncio.to_thread(record.list_rules, sa_scope)
+    try:
+        default_model = (await effective_settings_for(record, user.id, scope_ws)).default_model
+    except Exception:
+        default_model = None
+    spec = headless_agent_spec(definition, rules, ttl_seconds=get_approval_config().ttl_seconds, default_model=default_model)
+    ws = await _ensure_pod(scope_ws, user, sa_id)
+    run_id = repo.create_agent_run(ws.id, ws.slug, sa_id, "invoke")
+    _emit_run("agent.run.started", ws, run_id, {"kind": "invoke", "source": source, "principal": "service_account",
+                                                 "service_account_id": str(sa_id), "definition_id": str(definition.id),
+                                                 **({"correlation_id": correlation_id} if correlation_id else {})})
+    started = time.time()
+    try:
+        ws = await _wake(ws, ws.owner_id)
+        result = await _pod_invoke(ws, {"input": input_text, "agent": spec})
+    except HTTPException as e:
+        repo.finish_agent_run(run_id, "failed", error=str(e.detail), duration_ms=int((time.time() - started) * 1000))
+        _emit_run("agent.run.failed", ws, run_id, {"error": str(e.detail)})
+        raise
+    except Exception as e:
+        repo.finish_agent_run(run_id, "failed", error=str(e)[:500], duration_ms=int((time.time() - started) * 1000))
+        _emit_run("agent.run.failed", ws, run_id, {"error": str(e)[:200]})
+        raise HTTPException(status_code=502, detail=f"headless invocation failed: {e.__class__.__name__}")
+    denials = [str(d) for d in (result.get("denials") or []) if d]
+    for tool in denials:
+        _emit_tool_denied(ws, {"run_id": str(run_id), "tool": tool, "principal": "service_account", "service_account_id": str(sa_id),
+                               "definition_id": str(definition.id), "reason": "headless auto mode: not allow-listed"})
+    ti, to = int(result.get("tokens_in", 0) or 0), int(result.get("tokens_out", 0) or 0)
+    status = hl.run_status(denials)
+    key_ = _upload_transcript(str(run_id), {"request": {"input": input_text, "definition_id": str(definition.id), "principal": sa_name},
+                                            "response": {**result, "denials": denials}})
+    dur = int((time.time() - started) * 1000)
+    repo.finish_agent_run(run_id, status, tokens_in=ti, tokens_out=to, transcript_key=key_, duration_ms=dur, error=hl.denial_summary(denials))
+    _emit_run("agent.run.completed", ws, run_id, {"kind": "invoke", "status": status, "denials": len(denials), "tokens_in": ti,
+                                                   "tokens_out": to, "duration_ms": dur, "principal": "service_account"})
+    return {"run_id": str(run_id), "status": status, "output": result.get("output", ""), "denials": denials,
+            "principal": {"kind": "service_account", "service_account_id": str(sa_id), "name": sa_name},
+            "runtime_id": str(ws.id), "definition": {"id": str(definition.id), "slug": definition.slug, "version": definition.version},
+            "tokens_in": ti, "tokens_out": to}
+
+
+@router.post("/{definition_id}/invoke")
+async def invoke_definition(definition_id: UUID, body: InvokeIn, user: CurrentUser = Depends(get_current_user),
+                            _: None = Depends(require_workspaces_enabled)):
+    scope = _scope(body.workspace_ref, user)
+    await _require_member(scope.workspace_ref, user)
+    return await invoke_definition_headless(definition_id=definition_id, workspace_ref=scope.workspace_ref, input_text=body.input,
+                                            user=user, correlation_id=body.correlation_id)

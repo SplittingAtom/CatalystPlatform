@@ -24,7 +24,7 @@ from psycopg2.extras import Json
 from core.base_repository import BaseRepository
 from models.agents import (
     AgentDefinition, AgentMessage, AgentSession, AgentSettings, ApprovalRequest, ApprovalStatus,
-    DefinitionScope, McpConnection, McpConnectionSecrets, McpOAuthClient, McpOAuthState, McpRegistration, MemoryFile, MessageKind, RuleEffect, RuleScope,
+    AgentServiceAccount, DefinitionScope, McpConnection, McpConnectionSecrets, McpOAuthClient, McpOAuthState, McpRegistration, MemoryFile, MessageKind, RuleEffect, RuleScope,
     Scope, Skill, SkillScope, ToolRule,
 )
 
@@ -523,6 +523,39 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute("DELETE FROM mcp_oauth_states WHERE expires_at <= NOW()")
             return cur.rowcount
+
+    # ------------------------------------------------------------------ headless (D12)
+    def get_agent_service_account(self, workspace_ref: str) -> Optional[AgentServiceAccount]:
+        with self._get_cursor() as cur:
+            cur.execute("SELECT * FROM agent_service_accounts WHERE workspace_ref = %s", (workspace_ref,))
+            row = cur.fetchone()
+            return AgentServiceAccount(**row) if row else None
+
+    def get_agent_service_account_by_id(self, service_account_id: UUID) -> Optional[AgentServiceAccount]:
+        with self._get_cursor() as cur:
+            cur.execute("SELECT * FROM agent_service_accounts WHERE service_account_id = %s", (str(service_account_id),))
+            row = cur.fetchone()
+            return AgentServiceAccount(**row) if row else None
+
+    def create_agent_service_account(self, *, workspace_ref: str, service_account_id: UUID, api_key_enc: str,
+                                     created_by: Optional[UUID]) -> AgentServiceAccount:
+        with self._get_cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_service_accounts (workspace_ref, service_account_id, api_key_enc, created_by) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (workspace_ref) DO UPDATE SET service_account_id = EXCLUDED.service_account_id, api_key_enc = EXCLUDED.api_key_enc "
+                "RETURNING *",
+                (workspace_ref, str(service_account_id), api_key_enc, str(created_by) if created_by else None),
+            )
+            return AgentServiceAccount(**cur.fetchone())
+
+    def get_published_definition(self, definition_id: UUID) -> Optional[AgentDefinition]:
+        """A gallery or workspace-published definition by id (never personal): what a headless run or a
+        Reaction may target without a human principal in scope."""
+        with self._get_cursor() as cur:
+            cur.execute("SELECT * FROM agent_definitions WHERE id = %s AND scope IN ('gallery', 'workspace') AND deprecated_at IS NULL",
+                        (str(definition_id),))
+            row = cur.fetchone()
+            return AgentDefinition(**row) if row else None
 
     def connection_ciphertext(self, scope: Scope, connection_id: UUID) -> Optional[dict[str, Optional[str]]]:
         """The envelope ciphertext for wake-time injection only (never API-facing)."""
