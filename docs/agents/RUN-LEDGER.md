@@ -4,14 +4,14 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 4 (Extensions) — Gate 1 PASSED (gate1.md); Gate 2 PASSED (gate2.md); Gate 3 PASSED 2026-10-01 (docs/agents/evidence/gate3.md; Hadron log on 5afdf9e0)
-- **Active ticket:** `570fa7aa` MCP connections (next to claim)
-- **NEXT ACTION:** 570fa7aa — MCP connections (D7). Claim via transition→claim as `claude-fable-agents`; read the ticket + spec section; record: `mcp_connections` table (518a13c8) — check columns (workspace_ref, owner user/service account, name, url, auth kind, encrypted secret ref, tool allow-list, status); compute routes `GET/POST /agents/connections` (register url + auth = api-key or OAuth client; secrets encrypted at rest with the platform key and NEVER returned/logged/written to the PV), `GET/PUT/DELETE …/{id}`, `POST …/{id}/test` (control-plane handshake, lists tools + annotations), OAuth: control-plane authorize/callback holding the refresh token, pods get short-lived access tokens at wake via the materializer (`settings`/`connections` payload → adapter renders Pi mcp config without secrets on disk beyond the boot-scoped token file; verify where Pi reads MCP servers); per-user toggles = `enabled_connections` in settings; agent frontmatter `mcp_servers` pins; UI: /agents/connections (list, connect wizard: name → url → auth → test → tools), rail link, settings page lists enabled connections; tenancy probe test for cross-workspace reads; ac per ticket.
+- **Active ticket:** `acdd983d` memory files (claiming 2026-10-01)
+- **NEXT ACTION:** acdd983d — memory files (D11). Record: `memory_files` table (518a13c8) + repo `list_memory_files/get_memory_file/upsert_memory_file`; compute routes `GET/PUT /agents/memory?workspace_ref=` (MEMORY.md index ≤200 lines → 422 with a clear error, typed topic files `topics/<slug>.md`), `remember` driver tool (Pi extension `catalyst-memory.ts`: registerTool remember(type,title,body) → appends to the topic file + index line; gated by D9 as a non-read-only tool so ask-on-write prompts; the tool writes via the adapter `POST /memory` → compute persists the record and re-materializes); materializer: `memory` payload → `/home/workspace/.pi/memory/{MEMORY.md,topics/*}` (manifest-driven); Pi context: AGENTS.md template references `.pi/memory/MEMORY.md` (or the adapter appends it to the system prompt per session); UI: /agents/memory editor (index + topics) + rail link. ac-1 remember prompts (ask-on-write) and persists on allow; ac-2 UI edit visible to the agent on the next wake; ac-3 index cap enforced with a clear error.
 
 ## Phase 4 tickets
 | id | title | status |
 |---|---|---|
 | 6c6717c5 | skills | in_review |
-| 570fa7aa | MCP connections | ready |
+| 570fa7aa | MCP connections | in_review |
 | acdd983d | memory files | ready |
 | 8ab9f985 | headless parity | ready |
 
@@ -75,6 +75,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 570fa7aa: commits fe8a275…53809a8; api@3d3ba76b / bff@46991e09 / app@43d84a3f / agent image v20; migration catalyst_agents_mcp.sql live; Playwright 3/3 (OAuth + API-key connects with per-pod token isolation, encrypted-only credentials, upstream change → re-consent) — docs/agents/evidence/mcp.md (+ screenshots). Security review: no CRITICAL, HIGH/MEDIUM fixed (2448384); residuals documented. Cluster fixes: catalyst-compute-secrets created (wrapping key), CIMD path public.
 - 6c6717c5: commits 355c616…445b251; api@fe313a29 / app@deca7dd1 / agent image v18; Playwright 3/3 (enabled script runs in pod, disabled skill pruned on wake, exclusive agent registers only its own) — docs/agents/evidence/skills.md (+ screenshots). Three defects found by the E2E: uuid[] settings casts, built-in tool hints in the policy, optimistic toggle.
 - Gate 3: docs/agents/evidence/gate3.md — items 2 and 6 live in gate3.spec.ts (fork from history, PV delete + rebuild, ask floor in auto, remember, 45 s TTL expiry, events), items 3 and 7 from editor.md / artifacts.md. Fork action added to the thread (0b46965).
 - 5afdf9e0: commits 75e9589/a7e2299/810729b (+dcc35c1 spec); Playwright 3/3 with two test members — docs/agents/evidence/editor.md (+ screenshots). Gotchas: catalyst-api login limiter (5/min per IP) breaks back-to-back multi-account runs; settings user level comes wrapped in {level, workspace_ref, settings}.
