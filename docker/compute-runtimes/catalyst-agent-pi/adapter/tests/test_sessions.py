@@ -163,3 +163,23 @@ async def test_cold_session_refreshes_agent_spec_on_recreate(mgr):
     s = await mgr.create(session_id="pinned-1", agent={"system_prompt": "v1"})
     again = await mgr.create(session_id="pinned-1", agent={"system_prompt": "v1-rebuilt", "model": "catalyst/code"})
     assert again.agent["system_prompt"] == "v1-rebuilt"
+
+
+async def test_policy_file_is_written_per_turn_and_extended_by_remember(mgr):
+    import json
+    pol = {"v": 1, "mode": "auto", "rules": [{"scope": "platform", "effect": "deny", "tool_glob": "bash"}], "ttl_ms": 1000}
+    s = await mgr.create(session_id="pol-1", agent={"policy": pol})
+    proc = await mgr.acquire(s.id); mgr.release(s.id)
+    path = mgr.policy_path(s.id)
+    assert path.is_file() and (path.stat().st_mode & 0o777) == 0o600
+    assert proc.env["FOUNDRY_POLICY_FILE"] == str(path)
+    data = json.loads(path.read_text()); assert data["mode"] == "auto" and data["headless"] is False
+    mgr.add_allow_rule(s.id, "mcp__catalyst__query_sql", None)
+    data = json.loads(path.read_text())
+    assert data["rules"][-1] == {"scope": "user", "effect": "allow", "tool_glob": "mcp__catalyst__query_sql", "arg_pattern": None}
+    # a live session takes a refreshed policy from the control plane
+    await mgr.create(session_id="pol-1", agent={"policy": {**pol, "mode": "ask-all"}})
+    assert mgr.get(s.id).agent["policy"]["mode"] == "ask-all"
+    assert mgr.write_policy_file(mgr.get(s.id)) is not None and json.loads(path.read_text())["mode"] == "ask-all"
+    headless = await mgr.create(session_id="pol-2", headless=True, agent={"policy": pol})
+    mgr.write_policy_file(headless); assert json.loads(mgr.policy_path("pol-2").read_text())["headless"] is True

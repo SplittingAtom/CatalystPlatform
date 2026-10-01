@@ -8,6 +8,7 @@ as ``text/event-stream``. Compute owns authz, wake, run recording and budgets.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 import httpx
@@ -91,16 +92,25 @@ async def deprecate_definition(definition_id: str, request: Request, user: Catal
 
 # ── Agent settings (D8): pure proxy ─────────────────────────────────────────
 
+_SETTINGS_PATH = re.compile(r"^(user|effective|workspace/[a-z0-9][a-z0-9._-]{0,511})$")
+
+
+def _settings_path(path: str) -> str:
+    if not _SETTINGS_PATH.match(path):
+        raise HTTPException(status_code=404, detail="unknown settings path")
+    return path
+
+
 @router.get("/settings/{path:path}")
 async def get_settings(path: str, request: Request, user: CatalystUser = Depends(require_user)):
     qs = f"?{request.url.query}" if request.url.query else ""
-    return await _forward(request, "GET", f"/agents/settings/{path}{qs}")
+    return await _forward(request, "GET", f"/agents/settings/{_settings_path(path)}{qs}")
 
 
 @router.put("/settings/{path:path}")
 async def put_settings(path: str, request: Request, user: CatalystUser = Depends(require_user)):
     qs = f"?{request.url.query}" if request.url.query else ""
-    return await _forward(request, "PUT", f"/agents/settings/{path}{qs}", await _json_body(request))
+    return await _forward(request, "PUT", f"/agents/settings/{_settings_path(path)}{qs}", await _json_body(request))
 
 
 @router.post("/ensure")

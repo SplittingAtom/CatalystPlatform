@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID, uuid4
 
@@ -22,6 +23,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.compute import agent_sessions as sess
+from core.compute import agent_approvals as approvals
 from core.compute.agent_blobs import BlobConfig, BlobStore
 from core.compute.agent_record import SessionRecorder, fork_session, to_pi_history
 from core.compute.agents_repository import AgentsRepository
@@ -51,6 +53,18 @@ def _http_client(timeout: httpx.Timeout = TURN_TIMEOUT) -> httpx.AsyncClient:
 
 _agents_repo: "AgentsRepository | None" = None
 _blob_store: "BlobStore | None | bool" = None
+_approval_config: "approvals.ApprovalConfig | None" = None
+
+
+def get_approval_config() -> approvals.ApprovalConfig:
+    """HMAC key + TTL from Helm/env; a missing key is a hard configuration error (D9 integrity)."""
+    global _approval_config
+    if _approval_config is None:
+        try:
+            _approval_config = approvals.ApprovalConfig.from_env()
+        except approvals.ApprovalConfigError as e:
+            raise HTTPException(status_code=500, detail=str(e))
+    return _approval_config
 
 
 def get_agents_repository() -> AgentsRepository:
@@ -257,6 +271,29 @@ async def _run(agent_id: UUID, kind: str, path: str, body: dict, user: CurrentUs
         AGENT_ACTIVE_RUNS.labels(ws.namespace).dec()
 
 
+APPROVAL_SWEEP_INTERVAL_S = float(os.getenv("AGENTS_APPROVAL_SWEEP_SECONDS", "60"))
+
+
+async def _approval_sweep_loop() -> None:
+    """Expire pending approvals past their TTL whose pod never reported (crash,
+    hibernate mid-approval): the D9 default is deny."""
+    while True:
+        await asyncio.sleep(APPROVAL_SWEEP_INTERVAL_S)
+        try:
+            n = await asyncio.to_thread(get_agents_repository().expire_pending_approvals)
+            if n:
+                logger.info("approval sweep: %d pending approval(s) expired", n)
+        except Exception as e:
+            logger.warning("approval sweep failed: %s", e)
+
+
+def start_approval_sweeper() -> "asyncio.Task | None":
+    try:
+        return asyncio.get_running_loop().create_task(_approval_sweep_loop(), name="approval-sweep")
+    except RuntimeError:
+        return None
+
+
 @router.post("/ensure", status_code=200)
 async def ensure_agent_runtime(body: dict = Body(default={}),
                                user: CurrentUser = Depends(get_current_user),
@@ -454,9 +491,17 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
     # D8: settings are re-read per turn — the effective default model applies
     # to unpinned sessions and to definitions that do not set a model.
     from services.compute.agent_settings_routes import effective_settings_for
-    effective = await effective_settings_for(record, user.id, scope.workspace_ref)
-    agent_spec = {**agent_spec, "model": agent_spec.get("model") or effective.default_model,
-                  "approval": agent_spec.get("approval") or (effective.approval_mode.value if effective.approval_mode else None)}
+    try:
+        effective = await effective_settings_for(record, user.id, scope.workspace_ref)
+    except Exception as e:
+        logger.error("effective settings failed for %s/%s: %s", scope.workspace_ref, user.id, e)
+        raise HTTPException(status_code=503, detail="agent settings unavailable")
+    # D9: the stricter of the definition's approval mode and the user's wins; never a bypass.
+    mode = approvals.strictest_mode(agent_spec.get("approval"), effective.approval_mode)
+    approval_cfg = get_approval_config()
+    rules = await asyncio.to_thread(record.list_rules, scope)
+    agent_spec = {**agent_spec, "model": agent_spec.get("model") or effective.default_model, "approval": mode.value,
+                  "policy": approvals.build_policy(mode, rules, headless=False, ttl_seconds=approval_cfg.ttl_seconds)}
     turn_id = uuid4()
     if not await asyncio.to_thread(record.claim_turn, scope, sid, turn_id, stale_after_seconds=RUN_WALL_CLOCK_S):
         raise HTTPException(status_code=409, detail="a turn is already running on this session")
@@ -478,12 +523,28 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         _emit("agent.run.completed" if ok else "agent.run.failed", ws, run_id,
               {"kind": "turn", "session_id": session_id, "tokens_in": ti, "tokens_out": to, "duration_ms": dur, "status": status})
 
-    async def record_event(raw: bytes, parser: sess.SseParser):
+    async def record_event(raw: bytes, parser: sess.SseParser) -> list[bytes]:
+        """Parse the pod's chunk, append each event to the record, and return the
+        SSE bytes to send: each event re-serialized, with compute's own
+        ``approval.recorded`` placed directly after an ``approval.requested``."""
+        out: list[bytes] = []
         for event, data in parser.feed(raw):
+            payload = data if isinstance(data, dict) else {}
             try:
-                await asyncio.to_thread(recorder.event, event, data if isinstance(data, dict) else {})
+                await asyncio.to_thread(recorder.event, event, payload)
             except Exception as e:  # the record must never break the live stream
                 logger.error("record append failed for session %s (%s): %s", sid, event, e)
+            out.append(sess.sse_event(event, data))
+            try:
+                if event == "approval.requested":
+                    out.append(await _record_approval_request(record, scope, ws, sid, turn_id, payload, approval_cfg))
+                elif event == "approval.expired":
+                    await _settle_approval(record, scope, ws, sid, str(payload.get("approval_id")), "expired", None)
+                elif event == "approval.resolved" and payload.get("decision") == "deny" and "headless" in str(payload.get("reason") or ""):
+                    await _settle_approval(record, scope, ws, sid, str(payload.get("approval_id")), "denied", None)
+            except Exception as e:
+                logger.error("approval bookkeeping failed for session %s (%s): %s", sid, event, e)
+        return out
 
     async def note(message: str):
         try:
@@ -534,14 +595,16 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                                 await asyncio.to_thread(recorder.user_message, body.message)
                             except Exception as e:
                                 logger.error("record user message failed for session %s: %s", sid, e)
-                        await record_event(chunk, parser)
-                        yield chunk
+                        for item in await record_event(chunk, parser):
+                            yield item
                 except sess.PodError as e:
                     await finish("error", {})
                     err = sess.sse_event("error", {"session_id": session_id, "message": e.detail, "status": e.status})
                     if accepted:
-                        await record_event(err, parser)
-                    yield err
+                        for item in await record_event(err, parser):
+                            yield item
+                    else:
+                        yield err
         finally:
             await finish("error", {})  # no-op when turn.end already recorded
             try:
@@ -562,14 +625,49 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
 async def session_response(agent_id: UUID, session_id: str, body: dict = Body(default={}),
                            user: CurrentUser = Depends(get_current_user),
                            _: None = Depends(require_workspaces_enabled)):
-    """Approval decisions, steer, abort — forwarded to the running pod only."""
+    """Approval decisions (HMAC-verified against the record, optionally remembered as a
+    rule), steer, abort — forwarded to the running pod only."""
     ws = _own_agent_or_403(agent_id, user)
     _require_running(ws)
+    scope = _scope_for(ws, user)
+    sid = _session_uuid(session_id)
+    record = get_agents_repository()
+    _session_on_agent_or_404(record, scope, ws, sid)
+    forward = dict(body)
+    settled: "tuple[str, str] | None" = None
+    if body.get("type") == "approval":
+        cfg = get_approval_config()
+        approval_id = str(body.get("approval_id") or "")
+        row = await asyncio.to_thread(record.get_approval, scope, sid, approval_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="approval not found")
+        if row.status.value != "pending":
+            raise HTTPException(status_code=409, detail=f"approval already {row.status.value}")
+        if row.expires_at <= datetime.now(timezone.utc):
+            await _settle_approval(record, scope, ws, sid, approval_id, "expired", None)
+            raise HTTPException(status_code=409, detail="approval expired")
+        presented = str(body.get("args_hash") or "")
+        if not approvals.hash_matches(cfg, row.tool, row.args, presented):
+            _emit("agent.tool.denied", ws, "-", {"session_id": session_id, "approval_id": approval_id, "tool": row.tool, "reason": "args_hash mismatch"})
+            raise HTTPException(status_code=409, detail="approval args_hash mismatch: the request shown does not match the record")
+        decision = "allow" if body.get("decision") == "allow" else "deny"
+        remember = body.get("remember")
+        if decision == "allow" and remember is not None:
+            try:
+                rule = await asyncio.to_thread(approvals.remember_rule, record, scope, tool=row.tool, remember=remember, created_by=user.id)
+            except approvals.ApprovalError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            forward["remember"] = {"scope": rule.scope.value, "arg_pattern": rule.arg_pattern}
+            logger.info("approve-and-remember: %s rule %s for %s", rule.scope.value, rule.id, row.tool)
+        settled = (approval_id, "allowed" if decision == "allow" else "denied")
     async with _http_client() as client:
         try:
-            return await sess.pod_request(client, "POST", f"{sess.pod_base_url(ws)}/sessions/{session_id}/responses", json_body=body)
+            result = await sess.pod_request(client, "POST", f"{sess.pod_base_url(ws)}/sessions/{session_id}/responses", json_body=forward)
         except sess.PodError as e:
             raise HTTPException(status_code=e.status if e.status in (404, 409, 422) else 502, detail=e.detail)
+    if settled is not None:
+        await _settle_approval(record, scope, ws, sid, settled[0], settled[1], user.id)
+    return result
 
 
 class ForkIn(BaseModel):
@@ -592,6 +690,36 @@ async def session_fork(agent_id: UUID, session_id: str, body: ForkIn = Body(defa
         raise HTTPException(status_code=404, detail=str(e))
     _emit("agent.session.created", ws, child.id, {"session_id": str(child.id), "forked_from": str(parent.id)})
     return {**child.model_dump(mode="json"), "agent_id": str(ws.id)}
+
+
+async def _record_approval_request(record, scope: Scope, ws, sid: UUID, turn_id: UUID, data: dict, cfg) -> bytes:
+    """approval.requested from the pod → approval_requests row (HMAC(args), TTL) and the
+    ``approval.recorded`` event the client needs to answer (args_hash, expires_at)."""
+    approval_id = str(data.get("approval_id") or "")
+    tool = str(data.get("tool") or "?")
+    args = data.get("args") if isinstance(data.get("args"), dict) else {"value": data.get("args")}
+    digest = approvals.args_hmac(cfg, tool, args)
+    expires_at = cfg.expires_at()
+    try:
+        await asyncio.to_thread(record.create_approval, scope, session_id=sid, request_id=approval_id, tool=tool,
+                                args_hash_hmac=digest, args=args, risk=dict(data.get("risk") or {}), expires_at=expires_at,
+                                turn_id=turn_id, call_id=str(data.get("tool_call_id") or "") or None)
+    except Exception as e:
+        logger.error("approval row for %s/%s failed: %s", sid, approval_id, e)
+    return sess.sse_event("approval.recorded", {"session_id": str(sid), "turn_id": str(turn_id), "approval_id": approval_id,
+                                                "tool": tool, "args_hash": digest, "expires_at": expires_at.isoformat(),
+                                                "ttl_seconds": cfg.ttl_seconds})
+
+
+async def _settle_approval(record, scope: Scope, ws, sid: UUID, approval_id: str, status: str, decided_by) -> None:
+    """Record the outcome and emit agent.tool.approved|denied|expired (metadata only)."""
+    from models.agents import ApprovalStatus
+    row = await asyncio.to_thread(record.decide_approval, scope, sid, approval_id, status=ApprovalStatus(status), decided_by=decided_by)
+    if row is None:
+        return
+    verb = {"allowed": "approved", "denied": "denied", "expired": "expired"}[status]
+    _emit(f"agent.tool.{verb}", ws, "-", {"session_id": str(sid), "approval_id": approval_id, "tool": row.tool,
+                                          "decided_by": str(decided_by) if decided_by else None})
 
 
 async def _pinned_agent_spec(record, scope: Scope, session_row) -> dict:

@@ -68,14 +68,23 @@ def _pod_handler(state):
                 return httpx.Response(404, json={"detail": "session not found"})
             if state.get("pod_busy"):
                 return httpx.Response(409, json={"detail": "a turn is already running on this session"})
-            chunks = [
-                b"event: turn.started\ndata: {\"session_id\": \"" + sid.encode() + b"\"}\n\n",
+            msg = json.loads(request.content).get("message", "")
+            chunks = [b"event: turn.started\ndata: {\"session_id\": \"" + sid.encode() + b"\"}\n\n"]
+            if "approve" in msg:
+                chunks.append(b"event: approval.requested\ndata: {\"approval_id\": \"ui-1\", \"tool\": \"bash\", \"args\": {\"command\": \"touch x\"}, \"risk\": {\"readOnly\": false}, \"tool_call_id\": \"c1\"}\n\n")
+                if "expire" in msg:
+                    chunks.append(b"event: approval.expired\ndata: {\"approval_id\": \"ui-1\", \"tool\": \"bash\", \"message\": \"expired\"}\n\n")
+                    chunks.append(b"event: turn.end\ndata: {\"status\": \"expired\", \"error\": \"an approval expired\", \"usage\": {}}\n\n")
+                    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
+            chunks += [
                 b"event: text.delta\ndata: {\"delta\": \"hello\"}\n\n",
                 b"event: turn.end\ndata: {\"status\": \"completed\", \"usage\": {\"tokens_in\": 12, \"tokens_out\": 3}}\n\n",
             ]
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
         if path.endswith("/responses"):
-            return httpx.Response(state.get("responses_status", 200), json={"approval_id": "a1", "decision": "allow"} if state.get("responses_status", 200) == 200 else {"detail": "approval not found"})
+            body = json.loads(request.content) if request.content else {}
+            state["last_response_body"] = body
+            return httpx.Response(state.get("responses_status", 200), json={"approval_id": body.get("approval_id", "a1"), "decision": body.get("decision", "allow")} if state.get("responses_status", 200) == 200 else {"detail": "approval not found"})
         if path.endswith("/fork"):
             return httpx.Response(201, json={"id": "child1", "parent_id": path.split("/")[2]})
         if path.startswith("/sessions/") and request.method == "GET":
@@ -91,6 +100,7 @@ class _Record:
     """In-memory stand-in for AgentsRepository (scope-checked)."""
     def __init__(self):
         self.sessions = {}; self.messages = {}
+        self.workspace_defaults = {}; self.user_settings = {}; self.rules = []; self.approvals = {}
 
     def _ok(self, scope, s):
         return s.workspace_ref == scope.workspace_ref and s.user_id == scope.principal.user_id
@@ -113,14 +123,40 @@ class _Record:
         pass
 
     # settings levels (D8) — unset by default; tests override to probe precedence
-    workspace_defaults = {}
-    user_settings = {}
-
     def get_workspace_defaults(self, workspace_ref):
         return self.workspace_defaults.get(workspace_ref)
 
     def get_user_settings(self, user_id, workspace_ref):
         return self.user_settings.get((user_id, workspace_ref))
+
+    def list_rules(self, scope):
+        return list(self.rules)
+
+    def create_rule(self, scope, *, rule_scope, effect, tool_glob, arg_pattern=None, created_by=None):
+        from models.agents import ToolRule
+        from datetime import datetime, timezone
+        r = ToolRule(id=uuid4(), scope=rule_scope, scope_ref="x", workspace_ref=scope.workspace_ref, user_id=scope.principal.user_id,
+                     service_account_id=None, effect=effect, tool_glob=tool_glob, arg_pattern=arg_pattern, created_by=created_by, created_at=datetime.now(timezone.utc))
+        self.rules.append(r); return r
+
+    def create_approval(self, scope, *, session_id, request_id, tool, args_hash_hmac, args, risk, expires_at, turn_id=None, call_id=None):
+        from models.agents import ApprovalRequest, ApprovalStatus
+        from datetime import datetime, timezone
+        row = ApprovalRequest(id=uuid4(), session_id=session_id, turn_id=turn_id, call_id=call_id, request_id=request_id, tool=tool,
+                              args_hash_hmac=args_hash_hmac, args=args, risk=risk, status=ApprovalStatus.PENDING, expires_at=expires_at,
+                              decided_by=None, decided_at=None, created_at=datetime.now(timezone.utc))
+        self.approvals[(session_id, request_id)] = row; return row
+
+    def get_approval(self, scope, sid, request_id):
+        return self.approvals.get((sid, request_id))
+
+    def decide_approval(self, scope, sid, request_id, *, status, decided_by):
+        row = self.approvals.get((sid, request_id))
+        if row is None or row.status.value != "pending": return None
+        row = row.model_copy(update={"status": status, "decided_by": decided_by}); self.approvals[(sid, request_id)] = row; return row
+
+    def expire_pending_approvals(self, *, now=None):
+        return 0
 
     def claim_turn(self, scope, sid, turn_id, *, stale_after_seconds):
         s = self.get_session(scope, sid)
@@ -212,6 +248,8 @@ def harness(ws, owner, monkeypatch):
     record = _Record()
     monkeypatch.setattr(agents, "get_agents_repository", lambda: record)
     monkeypatch.setattr(agents, "get_blob_store", lambda: None)
+    from core.compute.agent_approvals import ApprovalConfig
+    monkeypatch.setattr(agents, "_approval_config", ApprovalConfig.from_env({"AGENTS_APPROVAL_HMAC_KEY": "k" * 40, "AGENTS_APPROVAL_TTL_SECONDS": "60"}))
     monkeypatch.setattr("core.compute.agent_wake.DEFAULT_POLL_S", 0.01)
     emitted = []
     monkeypatch.setattr(agents, "_emit", lambda event, w, rid, data: emitted.append((event, data)))
@@ -369,12 +407,15 @@ def test_browse_reads_the_record_and_never_wakes(harness, ws):
 
 
 def test_responses_forwarded_only_to_running_pod(harness, ws):
-    r = harness.client.post(f"/agents/{ws.id}/sessions/{_sid(harness, ws)}/responses", json={"type": "approval", "approval_id": "a1", "decision": "allow"})
-    assert r.status_code == 200 and r.json()["decision"] == "allow"
-    harness.state["responses_status"] = 404
-    assert harness.client.post(f"/agents/{ws.id}/sessions/s1/responses", json={"type": "approval"}).status_code == 404
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "steer", "message": "go"})
+    assert r.status_code == 200 and harness.state["last_response_body"] == {"type": "steer", "message": "go"}
+    # an approval that was never recorded cannot be answered (404 before any pod traffic)
+    harness.state.pop("last_response_body", None)
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "a1", "decision": "allow", "args_hash": "x"}).status_code == 404
+    assert "last_response_body" not in harness.state
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "status": WorkspaceStatus.STOPPED})
-    assert harness.client.post(f"/agents/{ws.id}/sessions/s1/responses", json={"type": "abort"}).status_code == 409
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "abort"}).status_code == 409
 
 
 def test_fork_copies_ancestry_in_the_record_without_waking(harness, ws):
@@ -473,3 +514,58 @@ def test_turn_re_reads_effective_model_without_restart(harness, ws):
     harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "two"}).read()
     second = json.loads([c for c in harness.state["calls"] if c[1] == "/sessions"][-1][2])["agent"]
     assert second["model"] == "catalyst/fast" and harness.prov.started == []
+
+
+def test_turn_spec_carries_the_policy(harness, ws):
+    from models.agents import RuleEffect, RuleScope, Scope, Principal
+    harness.record.create_rule(Scope(workspace_ref="acme", principal=Principal(user_id=harness.user.id)), rule_scope=RuleScope.USER, effect=RuleEffect.ALLOW, tool_glob="read")
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"}).read()
+    spec = json.loads(next(c for c in harness.state["calls"] if c[1] == "/sessions")[2])["agent"]
+    assert spec["approval"] == "ask-on-write" and spec["policy"]["mode"] == "ask-on-write" and spec["policy"]["ttl_ms"] == 60000
+    assert spec["policy"]["rules"] == [{"scope": "user", "effect": "allow", "tool_glob": "read", "arg_pattern": None}]
+
+
+def test_approval_is_recorded_with_hmac_and_resolved_via_responses(harness, ws):
+    from core.compute import agent_approvals as ap
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "please approve"})
+    ev = _events(r.text)
+    kinds = [k for k, _ in ev]
+    assert kinds.index("approval.recorded") == kinds.index("approval.requested") + 1
+    rec = next(d for k, d in ev if k == "approval.recorded")
+    row = harness.record.approvals[(UUID(sid), "ui-1")]
+    assert rec["args_hash"] == row.args_hash_hmac and ap.hash_matches(agents._approval_config, "bash", {"command": "touch x"}, rec["args_hash"])
+    # tampered hash → 409, nothing forwarded, denied event
+    harness.state.pop("last_response_body", None)
+    bad = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "ui-1", "decision": "allow", "args_hash": "0" * 64})
+    assert bad.status_code == 409 and "mismatch" in bad.json()["detail"] and "last_response_body" not in harness.state
+    assert harness.emitted[-1][0] == "agent.tool.denied"
+    # correct hash + remember → forwarded with the rule, row allowed, rule created, approved event
+    ok = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "ui-1", "decision": "allow", "args_hash": rec["args_hash"], "remember": {"scope": "user"}})
+    assert ok.status_code == 200
+    assert harness.state["last_response_body"]["remember"] == {"scope": "user", "arg_pattern": None}
+    assert [r.tool_glob for r in harness.record.rules] == ["bash"]
+    assert harness.record.approvals[(UUID(sid), "ui-1")].status.value == "allowed"
+    assert harness.emitted[-1][0] == "agent.tool.approved"
+    # already decided → 409
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "ui-1", "decision": "deny", "args_hash": rec["args_hash"]}).status_code == 409
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "nope", "decision": "deny", "args_hash": "x"}).status_code == 404
+
+
+def test_expired_approval_is_settled_and_turn_ends_visibly(harness, ws):
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "please approve then expire"})
+    ev = _events(r.text)
+    assert [k for k, _ in ev][-1] == "turn.end" and ev[-1][1]["status"] == "expired"
+    assert harness.record.approvals[(UUID(sid), "ui-1")].status.value == "expired"
+    assert any(e == "agent.tool.expired" for e, _ in harness.emitted)
+    assert next(iter(harness.repo.runs.values()))["status"] == "failed"
+
+
+def test_bad_remember_is_422(harness, ws):
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "please approve"})
+    rec = next(d for k, d in _events(r.text) if k == "approval.recorded")
+    bad = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "ui-1", "decision": "allow", "args_hash": rec["args_hash"], "remember": {"scope": "platform"}})
+    assert bad.status_code == 422

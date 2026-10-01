@@ -57,7 +57,21 @@ async def _is_workspace_admin(workspace_ref: str, user: CurrentUser) -> bool:
     forgejo = get_forgejo()
     if not forgejo.enabled:
         return False
-    return await forgejo.is_org_owner(workspace_ref, forgejo_username_for(getattr(user, "email", "") or ""))
+    try:
+        return await forgejo.is_org_owner(workspace_ref, forgejo_username_for(getattr(user, "email", "") or ""))
+    except Exception as e:  # fail closed
+        logger.warning("workspace admin check failed for %s: %s", workspace_ref, e)
+        return False
+
+
+async def _require_member(workspace_ref: str, user: CurrentUser) -> None:
+    """Workspace-scoped settings (defaults, effective, user-workspace) need membership (D2)."""
+    from services.compute.agent_definitions_routes import _is_workspace_member
+    if not await _is_workspace_member(workspace_ref, user):
+        raise HTTPException(status_code=403, detail="not a member of this Workspace")
+
+
+MAX_UI_PREFS_BYTES = 16 * 1024
 
 
 def _ws(workspace_ref: Optional[str]) -> Optional[str]:
@@ -78,6 +92,12 @@ class SettingsIn(BaseModel):
     enabled_skills: Optional[list[UUID]] = Field(default=None, max_length=200)
     enabled_connections: Optional[list[UUID]] = Field(default=None, max_length=200)
     ui_prefs: Optional[dict[str, Any]] = None
+
+
+def _check_sizes(patch: SettingsIn, provided: set[str]) -> None:
+    import json as _json
+    if "ui_prefs" in provided and patch.ui_prefs is not None and len(_json.dumps(patch.ui_prefs)) > MAX_UI_PREFS_BYTES:
+        raise HTTPException(status_code=422, detail=f"ui_prefs exceeds {MAX_UI_PREFS_BYTES} bytes")
 
 
 def _merge(current: Optional[AgentSettings], patch: SettingsIn, provided: set[str]) -> AgentSettings:
@@ -117,8 +137,13 @@ async def get_user_settings(workspace_ref: Optional[str] = None, user: CurrentUs
 async def put_user_settings(patch: SettingsIn, request: Request, workspace_ref: Optional[str] = None,
                             user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
     ws = _ws(workspace_ref)
+    if ws:
+        await _require_member(ws, user)
     provided = set(patch.model_fields_set)
+    _check_sizes(patch, provided)
     scope = Scope(workspace_ref=ws, principal=Principal(user_id=user.id)) if ws else None
+    if "default_agent_id" in provided and patch.default_agent_id is not None and scope is None:
+        raise HTTPException(status_code=422, detail="default_agent_id needs workspace_ref (agents are Workspace-scoped)")
     await _validate(patch, provided, request, scope)
     repo = _record()
     current = await asyncio.to_thread(repo.get_user_settings, user.id, ws)
@@ -130,6 +155,7 @@ async def put_user_settings(patch: SettingsIn, request: Request, workspace_ref: 
 async def get_workspace_defaults(workspace_ref: str, user: CurrentUser = Depends(get_current_user),
                                  _: None = Depends(require_workspaces_enabled)):
     ws = _ws(workspace_ref)
+    await _require_member(ws, user)
     row = await asyncio.to_thread(_record().get_workspace_defaults, ws)
     return _view("workspace", ws, row)
 
@@ -141,6 +167,7 @@ async def put_workspace_defaults(workspace_ref: str, patch: SettingsIn, request:
     if not await _is_workspace_admin(ws, user):
         raise HTTPException(status_code=403, detail="workspace defaults need Workspace admin (org owner)")
     provided = set(patch.model_fields_set)
+    _check_sizes(patch, provided)
     await _validate(patch, provided, request, Scope(workspace_ref=ws, principal=Principal(user_id=user.id)))
     repo = _record()
     current = await asyncio.to_thread(repo.get_workspace_defaults, ws)
@@ -153,6 +180,7 @@ async def get_effective(workspace_ref: str, user: CurrentUser = Depends(get_curr
                         _: None = Depends(require_workspaces_enabled)):
     """Every field with its value and the level that supplied it."""
     ws = _ws(workspace_ref)
+    await _require_member(ws, user)
     repo = _record()
     workspace, user_global, user_workspace = await asyncio.gather(
         asyncio.to_thread(repo.get_workspace_defaults, ws),

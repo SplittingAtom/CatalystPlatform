@@ -179,6 +179,9 @@ def handle(cmd):
                 break
             time.sleep(0.05)
         respond(cmd)
+    elif t == "get_available_models":
+        respond(cmd, data={"models": [{"id": "catalyst/code", "provider": "catalyst"}, {"id": "catalyst/fast", "provider": "catalyst"},
+                                      {"id": "catalyst/code", "provider": "catalyst-anthropic"}]})
     elif t == "set_model":
         if not str(cmd.get("modelId", "")).startswith("catalyst/"):
             respond(cmd, success=False, error=f"Model not found: {cmd.get('provider')}/{cmd.get('modelId')}")

@@ -48,6 +48,7 @@ COPY adapter/foundry_agent_adapter/turns.py /opt/foundry-agent-adapter/foundry_a
 COPY adapter/foundry_agent_adapter/runs.py /opt/foundry-agent-adapter/foundry_agent_adapter/runs.py
 COPY adapter/foundry_agent_adapter/history.py /opt/foundry-agent-adapter/foundry_agent_adapter/history.py
 COPY pi-config/extensions/catalyst-approval.ts /opt/pi/template/extensions/catalyst-approval.ts
+COPY pi-config/extensions/catalyst-policy.ts /opt/pi/template/extensions/catalyst-policy.ts
 COPY pi-config/models.template.json /opt/pi/template/models.template.json
 COPY pi-config/mcp.template.json /opt/pi/template/mcp.template.json
 COPY pi-config/AGENTS.md /opt/pi/template/AGENTS.md

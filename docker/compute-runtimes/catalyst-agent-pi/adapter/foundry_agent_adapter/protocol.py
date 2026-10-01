@@ -9,7 +9,7 @@ from typing import Any
 EVENT_TYPES = (
     "turn.started", "text.delta", "thinking.delta", "tool.call", "tool.result",
     "approval.requested", "approval.resolved", "approval.expired",
-    "runtime.waking", "turn.end", "error",
+    "runtime.waking", "notice", "turn.end", "error",
 )
 
 

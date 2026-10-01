@@ -82,9 +82,11 @@ async def test_unanswered_approval_expires_and_turn_ends_visibly(mgr):
     s = await mgr.create()
     seen = await _collect(runner.run(s.id, "tool please"))  # never respond; fake pi times out at 1s
     kinds = [e.event for e in seen]
-    assert "approval.expired" in kinds
-    res = next(e for e in seen if e.event == "tool.result")
-    assert res.data["is_error"] is True and seen[-1].event == "turn.end"
+    assert "approval.expired" in kinds and "tool.call" not in kinds  # the turn is stopped, not continued
+    assert seen[-1].event == "turn.end" and seen[-1].data["status"] == "expired"
+    # the session is usable afterwards
+    again = await _collect(runner.run(s.id, "hello again"))
+    assert again[-1].data["status"] == "completed"
 
 
 async def test_respond_unknown_approval_raises(mgr):
@@ -212,3 +214,35 @@ async def test_model_is_re_read_per_turn_via_set_model(mgr):
     await mgr.create(session_id="model-1", agent={"model": "bogus/model"})
     third = "".join(e.data["delta"] for e in await _collect(runner.run(s.id, "which model")) if e.event == "text.delta")
     assert third == "model=catalyst/fast"
+
+
+async def test_remember_extends_policy_and_expiry_ends_turn_visibly(mgr):
+    import json
+    runner = TurnRunner(mgr)
+    s = await mgr.create(agent={"policy": {"v": 1, "mode": "ask-on-write", "rules": []}})
+    seen = []
+    async for e in runner.run(s.id, "tool please"):
+        seen.append(e)
+        if e.event == "approval.requested":
+            await runner.respond(s.id, {"type": "approval", "approval_id": e.data["approval_id"], "decision": "allow", "remember": {"scope": "user"}})
+    rules = json.loads(mgr.policy_path(s.id).read_text())["rules"]
+    assert rules == [{"scope": "user", "effect": "allow", "tool_glob": "bash", "arg_pattern": None}]
+    assert seen[-1].data["status"] == "completed"
+    # unanswered approval: fake pi denies at its timeout → turn ends with status expired
+    s2 = await mgr.create()
+    seen2 = await _collect(runner.run(s2.id, "tool please"))
+    kinds = [e.event for e in seen2]
+    assert "approval.expired" in kinds and seen2[-1].event == "turn.end" and seen2[-1].data["status"] == "expired"
+    assert "expired" in next(e for e in seen2 if e.event == "approval.expired").data["message"]
+
+
+async def test_headless_session_denies_approvals_immediately(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create(headless=True)
+    seen = await _collect(runner.run(s.id, "tool please"))
+    kinds = [e.event for e in seen]
+    assert "approval.requested" not in kinds and "approval.resolved" in kinds
+    resolved = next(e for e in seen if e.event == "approval.resolved")
+    assert resolved.data["decision"] == "deny" and "headless" in resolved.data["reason"]
+    assert next(e for e in seen if e.event == "tool.result").data["is_error"] is True
+    assert seen[-1].data["status"] == "completed" and runner.pending_for(s.id) == []

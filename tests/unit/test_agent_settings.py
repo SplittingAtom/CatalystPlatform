@@ -66,6 +66,13 @@ def harness(monkeypatch):
 
     async def is_admin(ws, user): return getattr(user, "is_super_admin", False) or user.email in admins.get(ws, set())
     monkeypatch.setattr(routes, "_is_workspace_admin", is_admin)
+    members = {"acme": {"alice@example.com", "bob@example.com"}}
+
+    async def require_member(ws, user):
+        from fastapi import HTTPException
+        if user.email not in members.get(ws, set()):
+            raise HTTPException(status_code=403, detail="not a member of this Workspace")
+    monkeypatch.setattr(routes, "_require_member", require_member)
     monkeypatch.setattr(routes, "_platform", st.PlatformDefaults.from_env({}))
     app = FastAPI(); app.include_router(routes.router)
     alice = SimpleNamespace(id=uuid4(), email="alice@example.com", is_super_admin=False)
@@ -103,8 +110,10 @@ def test_workspace_default_overridden_by_user_workspace_which_shadows_user_globa
     assert c.put("/agents/settings/user", params={"workspace_ref": "acme"}, json={"default_model": None}).status_code == 200
     eff = c.get("/agents/settings/effective", params={"workspace_ref": "acme"}).json()["fields"]
     assert eff["default_model"]["source"] == "user_global"
-    # other workspace: unaffected
-    assert c.get("/agents/settings/effective", params={"workspace_ref": "beta"}).json()["fields"]["default_model"]["source"] == "user_global"
+    # other workspace: not a member → no read
+    assert c.get("/agents/settings/effective", params={"workspace_ref": "beta"}).status_code == 403
+    assert c.get("/agents/settings/workspace/beta").status_code == 403
+    assert c.put("/agents/settings/user", params={"workspace_ref": "beta"}, json={"default_model": "catalyst/fast"}).status_code == 403
 
 
 def test_workspace_defaults_need_admin_and_values_are_validated(harness):
@@ -119,3 +128,5 @@ def test_workspace_defaults_need_admin_and_values_are_validated(harness):
     assert c.put("/agents/settings/user", json={"bogus": 1}).status_code == 422
     assert c.put("/agents/settings/user", params={"workspace_ref": "acme"}, json={"default_agent_id": str(uuid4())}).status_code == 422
     assert c.get("/agents/settings/effective", params={"workspace_ref": "Bad Ref!"}).status_code == 422
+    assert c.put("/agents/settings/user", json={"ui_prefs": {"blob": "x" * 20000}}).status_code == 422
+    assert c.put("/agents/settings/user", json={"default_agent_id": str(uuid4())}).status_code == 422  # needs workspace_ref

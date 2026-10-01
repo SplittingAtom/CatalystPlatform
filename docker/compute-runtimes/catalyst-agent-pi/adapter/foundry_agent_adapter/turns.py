@@ -81,6 +81,11 @@ class TurnRunner:
             decision = "allow" if body.get("decision") == "allow" else "deny"
             if session.process is None or not session.process.alive:
                 raise PiProcessError("session process is not running")
+            remember = body.get("remember")
+            if decision == "allow" and isinstance(remember, dict):
+                # extend the live policy BEFORE answering so the very next
+                # identical call in this turn runs unprompted
+                self._sessions.add_allow_rule(session_id, approval.tool, remember.get("arg_pattern"))
             await session.process.respond_ui(approval.request_id, confirmed=(decision == "allow"))
             approval.decision = decision  # only once Pi has the answer
             queue = self._ui_queues.get(session_id)
@@ -119,12 +124,15 @@ class TurnRunner:
         started = time.time()
         stream: Optional[AsyncIterator[ProtocolEvent]] = None
         try:
-            await self._apply_model(process, self._sessions.get(session_id))
+            self._sessions.write_policy_file(self._sessions.get(session_id))
+            model_notice = await self._apply_model(process, self._sessions.get(session_id))
             try:
                 before = _tokens(await process.command("get_session_stats"))
             except (PiRpcError, PiProcessError):
                 before = (0, 0)
             yield ProtocolEvent("turn.started", {**base, "message": message})
+            if model_notice:
+                yield ProtocolEvent("notice", {**base, "message": model_notice})
             async with process.subscribe() as queue:
                 # The prompt response can arrive AFTER an extension UI request
                 # (extension commands run to completion before responding), so
@@ -157,17 +165,23 @@ class TurnRunner:
         and the turn continues on the current model (never silently)."""
         wanted = str((getattr(session, "agent", None) or {}).get("model") or "").strip()
         if not wanted:
-            return
+            return None
         try:
             state = await process.command("get_state")
             current = (state.get("model") or {}).get("id")
             if current == wanted:
-                return
-            provider = (state.get("model") or {}).get("provider") or MODEL_PROVIDER
-            await process.command("set_model", provider=provider, modelId=wanted)
+                return None
+            available = (await process.command("get_available_models")).get("models") or []
+            candidates = [m for m in available if m.get("id") == wanted]
+            preferred = next((m for m in candidates if m.get("provider") == MODEL_PROVIDER), candidates[0] if candidates else None)
+            if preferred is None:
+                raise PiRpcError(f"model {wanted!r} is not available to this pod")
+            await process.command("set_model", provider=preferred["provider"], modelId=wanted)
             logger.info("session %s: model switched %s → %s", getattr(session, "id", "?"), current, wanted)
+            return None
         except (PiRpcError, PiProcessError) as e:
             logger.error("session %s: could not switch model to %s: %s", getattr(session, "id", "?"), wanted, e)
+            return f"model {wanted} could not be applied ({e}); continuing on the current model"
 
     async def _abandon(self, process: PiProcess, session_id: str, turn_id: str) -> None:
         """The consumer went away mid-turn: cancel open dialogs and abort Pi so
@@ -193,12 +207,16 @@ class TurnRunner:
         get_ev: Optional[asyncio.Task] = None
         get_ui: Optional[asyncio.Task] = None
 
+        expired_any = {"v": False}
+
         def expire_pending() -> list[ProtocolEvent]:
             out = []
             for a in pending_here.values():
                 if a.decision is None:
                     a.decision = "expired"
-                    out.append(ProtocolEvent("approval.expired", {**base, "approval_id": a.request_id, "tool": a.tool}))
+                    expired_any["v"] = True
+                    out.append(ProtocolEvent("approval.expired", {**base, "approval_id": a.request_id, "tool": a.tool,
+                                                                  "message": f"approval for {a.tool} expired after {a.timeout_ms} ms; the call was denied"}))
             return out
 
         try:
@@ -248,6 +266,12 @@ class TurnRunner:
                 elif kind == "tool_execution_start":
                     for ev in expire_pending():
                         yield ev
+                    if expired_any["v"]:
+                        # D9: an expired approval ends the turn visibly rather than
+                        # letting the model carry on as if the call had been judged.
+                        await self._abort_quietly(process)
+                        yield ProtocolEvent("turn.end", {**base, "status": "expired", "error": "an approval expired; the turn was stopped", "usage": NO_USAGE})
+                        return
                     yield ProtocolEvent("tool.call", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "args": rec.get("args")})
                 elif kind == "tool_execution_end":
                     yield ProtocolEvent("tool.result", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "result": rec.get("result"), "is_error": bool(rec.get("isError"))})
@@ -259,7 +283,9 @@ class TurnRunner:
                     except (PiRpcError, PiProcessError):
                         after = before
                     usage = {"tokens_in": max(0, after[0] - before[0]), "tokens_out": max(0, after[1] - before[1])}
-                    yield ProtocolEvent("turn.end", {**base, "status": "completed", "usage": usage})
+                    status = "expired" if expired_any["v"] else "completed"
+                    yield ProtocolEvent("turn.end", {**base, "status": status, "usage": usage,
+                                                     **({"error": "an approval expired; the call was denied"} if expired_any["v"] else {})})
                     return
         finally:
             for t in (get_ev, get_ui):
@@ -283,11 +309,21 @@ class TurnRunner:
                 args=envelope.get("args"), risk=dict(envelope.get("risk") or {}),
                 timeout_ms=int(req.get("timeout") or envelope.get("timeoutMs") or 0),
             )
+            session = self._sessions.get(base["session_id"])
+            if session.headless:
+                # D12: headless sessions never wait for a human — deny now, loudly.
+                approval.decision = "deny"
+                task = asyncio.create_task(self._cancel_dialog(process, approval.request_id))
+                self._background.add(task); task.add_done_callback(self._background.discard)
+                logger.warning("headless session %s: tool %s denied (no approval channel)", session.id, approval.tool)
+                return ProtocolEvent("approval.resolved", {**base, "approval_id": approval.request_id, "tool": approval.tool,
+                                                           "decision": "deny", "reason": "headless session: not allow-listed"})
             self._approvals[approval.request_id] = approval
             pending_here[approval.request_id] = approval
             return ProtocolEvent("approval.requested", {
                 **base, "approval_id": approval.request_id, "tool": approval.tool, "args": approval.args,
                 "risk": approval.risk, "tool_call_id": envelope.get("toolCallId"), "timeout_ms": approval.timeout_ms,
+                "reason": envelope.get("reason"), "mode": envelope.get("mode"),
             })
         if method in DIALOG_METHODS:
             # Any other dialog would block Pi until its timeout: cancel it now.

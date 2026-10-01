@@ -12,6 +12,7 @@ outside it). Pi only receives an allow-listed environment.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -103,7 +104,11 @@ class SessionManager:
                     # process can only follow a model change (set_model per turn).
                     if existing.process is None:
                         return self._put(replace(existing, agent=dict(agent)))
-                    return self._put(replace(existing, agent={**existing.agent, "model": agent.get("model", existing.agent.get("model"))}))
+                    # live process: model (set_model per turn) and policy (file) can follow
+                    merged = {**existing.agent, "model": agent.get("model") or existing.agent.get("model")}
+                    if isinstance(agent.get("policy"), dict):
+                        merged["policy"] = agent["policy"]
+                    return self._put(replace(existing, agent=merged))
                 return existing
             session = Session(id=session_id or uuid.uuid4().hex, created_at=time.time(), headless=headless,
                               parent_id=parent_id, agent=dict(agent or {}))
@@ -146,6 +151,34 @@ class SessionManager:
             args = [*args, "--model", model]
         return args
 
+    def policy_path(self, session_id: str) -> Path:
+        return self._settings.agent_dir / "policy" / f"{session_id}.json"
+
+    def write_policy_file(self, session: Session) -> Optional[Path]:
+        """Materialize the session's approval policy (D9) for the extension.
+        Rewritten before every turn and on approve-and-remember; atomic."""
+        policy = (session.agent or {}).get("policy")
+        if not isinstance(policy, dict):
+            return None
+        path = self.policy_path(session.id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({**policy, "headless": bool(policy.get("headless", session.headless))}), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        return path
+
+    def add_allow_rule(self, session_id: str, tool: str, arg_pattern: Optional[str] = None) -> Session:
+        """Approve-and-remember: extend the live policy so the next identical
+        call in this session runs unprompted (compute persists the rule)."""
+        session = self.get(session_id)
+        policy = dict((session.agent or {}).get("policy") or {"v": 1, "mode": "ask-on-write", "rules": []})
+        rule = {"scope": "user", "effect": "allow", "tool_glob": tool, "arg_pattern": arg_pattern}
+        rules = [r for r in policy.get("rules", []) if r != rule] + [rule]
+        updated = self._put(replace(session, agent={**session.agent, "policy": {**policy, "rules": rules}}))
+        self.write_policy_file(updated)
+        return updated
+
     def _write_prompt_file(self, session_id: str, prompt: str) -> Path:
         prompts = self._settings.agent_dir / "prompts"
         prompts.mkdir(parents=True, exist_ok=True)
@@ -164,6 +197,7 @@ class SessionManager:
             "FOUNDRY_APPROVAL_MODE": "deny-all" if session.headless else "ask",
             "FOUNDRY_APPROVAL_TIMEOUT_MS": str(self._settings.approval_timeout_ms),
             "FOUNDRY_SESSION_ID": session.id,
+            "FOUNDRY_POLICY_FILE": str(self.policy_path(session.id)),
         }
 
     def _live_count(self) -> int:
@@ -201,6 +235,7 @@ class SessionManager:
     async def _spawn(self, session: Session) -> PiProcess:
         self._settings.workspace_dir.mkdir(parents=True, exist_ok=True)
         self._settings.session_dir.mkdir(parents=True, exist_ok=True)
+        self.write_policy_file(session)
         process = PiProcess(self._settings.pi_bin, self._spawn_args(session),
                             cwd=self._settings.workspace_dir, env=self._spawn_env(session))
         await process.start()

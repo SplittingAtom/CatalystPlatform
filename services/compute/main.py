@@ -31,6 +31,7 @@ from services.compute.favorites import router as favorites_router
 from services.compute.agents import router as agents_router
 from services.compute.agent_definitions_routes import router as agent_definitions_router
 from services.compute.agent_settings_routes import router as agent_settings_router
+from services.compute.agents import start_approval_sweeper
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
 from services.compute.reactions import router as reactions_router
@@ -118,6 +119,7 @@ async def healthz():
 
 @app.on_event("startup")
 async def startup():
+    start_approval_sweeper()  # D9: pending approvals past their TTL are denied even if the pod is gone
     try:
         if is_feature_enabled("workspaces_enabled"):
             from api.routes.workspaces import get_repository as _get_compute_repo
