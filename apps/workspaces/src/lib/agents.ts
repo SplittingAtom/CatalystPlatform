@@ -137,6 +137,12 @@ export const getSession = (agentId: string, sessionId: string) =>
 export const createSession = (agentId: string, agent: Record<string, unknown> = {}) =>
   bff<AgentSession>(`/agents/${enc(agentId)}/sessions`, { method: "POST", body: JSON.stringify({ agent }) });
 
+/** A child session sharing the parent's history up to `fromMessageId` (D4); the parent is untouched. */
+export const forkSession = (agentId: string, sessionId: string, fromMessageId?: string, title?: string) =>
+  bff<AgentSession>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}/fork`, {
+    method: "POST", body: JSON.stringify({ ...(fromMessageId ? { from_message_id: fromMessageId } : {}), ...(title ? { title } : {}) }),
+  });
+
 export const respond = (agentId: string, sessionId: string, body: Record<string, unknown>) =>
   bff<Record<string, unknown>>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}/responses`, { method: "POST", body: JSON.stringify(body) });
 

@@ -12,7 +12,7 @@ import { recordToThreadMessages } from "@/lib/thread-model";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import type { ArtifactKind, Entry } from "@/lib/turn-reducer";
 import {
-  createSession, effectiveDefinitions, ensureAgent, fetchArtifactBody, getSession, isSessionId, listArtifacts, listDefinitions, listSessions, lookupAgent, matchSessions, respond, searchSessions, turnPath,
+  createSession, effectiveDefinitions, ensureAgent, fetchArtifactBody, forkSession, getSession, isSessionId, listArtifacts, listDefinitions, listSessions, lookupAgent, matchSessions, respond, searchSessions, turnPath,
   type AgentDefinition, type AgentRuntime, type AgentSession, type SearchHit,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -208,6 +208,16 @@ function AgentsSection() {
     }
   }, [agentForAction, openSession, fail]);
   const newSession = useCallback(() => startSession(), [startSession]);
+  const onFork = useCallback(async (messageId: string) => {
+    if (!agent || !selectedSessionId) return;
+    try {
+      const child = await forkSession(agent.id, selectedSessionId, messageId);
+      setSessions((prev) => [child, ...prev]);
+      openSession(child.id);
+    } catch (e) {
+      fail(e);
+    }
+  }, [agent, selectedSessionId, openSession, fail]);
   const useDefinition = useCallback((d: AgentDefinition) => startSession({ definition_id: d.id }), [startSession]);
 
   // titles, last_turn_at and the pod status (awake now) come from the record after each turn
@@ -252,7 +262,7 @@ function AgentsSection() {
           {path && initialMessages ? (
             <AgentThread key={path} turnPath={path} initialMessages={initialMessages} agentStatus={agentStatus}
                          pollSession={pollSession} respondApproval={respondApproval} steer={steer} onTurnEnd={onTurnEnd}
-                         onArtifact={onArtifact} onOpenArtifact={setSelectedArtifact} />
+                         onArtifact={onArtifact} onOpenArtifact={setSelectedArtifact} onFork={onFork} />
           ) : (
             <SessionView agent={agent} sessionId={selectedSessionId} loading={sessionLoading} />
           )}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { Bot, Loader2, MoonStar, Send, Square } from "lucide-react";
+import { Bot, GitBranch, Loader2, MoonStar, Send, Square } from "lucide-react";
 import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState, useLocalRuntime,
   type ThreadMessageLike,
@@ -29,16 +29,28 @@ export interface AgentThreadProps {
   onArtifact?: (artifact: Extract<Entry, { kind: "artifact" }>) => void;
   /** The user clicked an artifact chip in the thread. */
   onOpenArtifact?: (messageId: string) => void;
+  /** Fork the session from a user message (its record id): a child session opens with history up to there. */
+  onFork?: (messageId: string) => void;
 }
 
 const IDLE_META: TurnMeta = { running: false, waking: false, turnId: null, lastTurn: null, thinkingChars: 0 };
 
-function UserMessage() {
-  return (
-    <MessagePrimitive.Root className="ml-auto max-w-[80%] rounded-lg bg-primary/10 px-3 py-2 text-sm whitespace-pre-wrap" data-role="user">
-      <MessagePrimitive.Parts />
-    </MessagePrimitive.Root>
-  );
+function makeUserMessage(onFork: React.MutableRefObject<((messageId: string) => void) | undefined>) {
+  return function UserMessage() {
+    const id = useAuiState((s) => (s as { message?: { id?: string } }).message?.id);
+    const isRecordId = typeof id === "string" && /^[0-9a-f-]{32,36}$/i.test(id); // record rows only; a just-sent message has no row yet
+    return (
+      <MessagePrimitive.Root className="group ml-auto flex max-w-[80%] items-start gap-1" data-role="user" data-message-id={id}>
+        <div className="rounded-lg bg-primary/10 px-3 py-2 text-sm whitespace-pre-wrap"><MessagePrimitive.Parts /></div>
+        {isRecordId && onFork.current && (
+          <button type="button" onClick={() => onFork.current?.(id)} aria-label="Fork from here" title="Fork the conversation from this message"
+            className="mt-1 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground group-hover:opacity-100 focus:opacity-100">
+            <GitBranch className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </MessagePrimitive.Root>
+    );
+  };
 }
 
 function Text({ text }: { text: string }) {
@@ -69,6 +81,9 @@ export function AgentThread(p: AgentThreadProps) {
   onArtifact.current = p.onArtifact;
   const onOpenArtifact = useRef(p.onOpenArtifact);
   onOpenArtifact.current = p.onOpenArtifact;
+  const onFork = useRef(p.onFork);
+  onFork.current = p.onFork;
+  const UserMessage = useMemo(() => makeUserMessage(onFork), []);
 
   const adapter = useMemo(() => createCatalystAdapter({
     path: p.turnPath,
