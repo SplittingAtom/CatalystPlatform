@@ -61,6 +61,23 @@ async function setSkillEnabled(page: Page, name: string, on: boolean) {
   }
 }
 
+/** bash is not read-only, so ask-on-write prompts once for the script; isVisible() does not wait, so poll with
+ *  waitFor, and keep answering until the expected reply shows (a second card would mean a mis-rated tool). */
+async function allowUntil(page: Page, expected: string) {
+  const reply = page.locator('[data-role="assistant"]').last();
+  for (let round = 0; round < 3; round++) {
+    const card = page.locator('[data-role="approval"][data-status="pending"]').first();
+    const asked = await Promise.race([
+      card.waitFor({ state: "visible", timeout: 120_000 }).then(() => "asked" as const),
+      expect(reply).toContainText(expected, { timeout: 120_000 }).then(() => "done" as const),
+    ]).catch(() => "none" as const);
+    if (asked !== "asked") return;
+    await expect(card).toContainText("Approval for bash"); // only the script's bash call may ask
+    await card.getByRole("button", { name: "Allow" }).click();
+    await expect(page.locator('[data-role="approval"][data-status="allowed"]').first()).toBeVisible({ timeout: 60_000 });
+  }
+}
+
 async function newSession(page: Page) {
   await page.goto("/agents");
   await expect(page.getByTestId("agent-presence")).toContainText(/awake|hibernated|no agent yet/, { timeout: 60_000 });
@@ -86,8 +103,7 @@ test("ac-1: an enabled catalog skill's script runs inside the pod", async ({ pag
   await newSession(page);
   await send(page, "Use the Lake recipes skill: run its scripts/lake_hello.sh with the bash tool and quote the output line exactly. If it asks for approval, that is expected.");
   // ask-on-write prompts for bash: allow it
-  const card = page.locator('[data-role="approval"][data-status="pending"]').first();
-  if (await card.isVisible({ timeout: 120_000 }).catch(() => false)) await card.getByRole("button", { name: "Allow" }).click();
+  await allowUntil(page, "LAKE-SKILL-OK");
   await expect(page.locator('[data-role="assistant"]').last()).toContainText("LAKE-SKILL-OK", { timeout: 240_000 });
   const { dirs } = podSkills();
   expect(dirs).toContain("lake-recipes");

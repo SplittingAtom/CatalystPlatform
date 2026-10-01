@@ -1,8 +1,9 @@
 /**
  * Catalyst approval policy (spec fc2ee8af D9) — the pure decision function.
  *
- * Order: platform deny → workspace deny/ask → MCP annotation risk (missing
- * annotations = destructive + open-world) → user allow rules → ask. Modes:
+ * Order: platform deny → workspace deny/ask → annotation risk (MCP hints, or
+ * BUILTIN_HINTS for Pi's own tools; missing = destructive + open-world) → user
+ * allow rules → ask. Modes:
  * `ask-on-write` (default; read-only tools run), `ask-all` (every call asks),
  * `auto` (only allow-listed calls run; the rest ask, or are DENIED when the
  * session is headless). There is no bypass mode. Shared-lake DDL/DML through
@@ -70,12 +71,30 @@ export function isLakeWrite(toolName: string, args: unknown): boolean {
   return LAKE_WRITE_RE.test(body);
 }
 
+/**
+ * Pi's built-in tools carry no MCP annotations, so without this table every
+ * `read` would ask in ask-on-write. Only the four that never touch state are
+ * read-only; the rest are explicitly writes (so an MCP tool named e.g. `bash`
+ * cannot inherit a laxer rating either). Unknown tools stay risky.
+ */
+export const BUILTIN_HINTS: Readonly<Record<string, Readonly<Hints>>> = Object.freeze({
+  read: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  grep: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  find: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  ls: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  bash: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  powershell: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  write: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  edit: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+});
+
 export function riskFor(toolName: string, hints: Hints | undefined, args: unknown): Risk {
+  const effective = hints ?? BUILTIN_HINTS[toolName];
   return {
-    readOnly: hints?.readOnlyHint === true,
-    destructive: hints?.destructiveHint ?? true,
-    openWorld: hints?.openWorldHint ?? true,
-    hintsPresent: hints !== undefined,
+    readOnly: effective?.readOnlyHint === true,
+    destructive: effective?.destructiveHint ?? true,
+    openWorld: effective?.openWorldHint ?? true,
+    hintsPresent: effective !== undefined,
     lakeWrite: isLakeWrite(toolName, args),
   };
 }

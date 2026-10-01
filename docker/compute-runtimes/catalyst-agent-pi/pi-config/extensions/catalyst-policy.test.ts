@@ -61,3 +61,17 @@ test("globs, arg patterns and broken patterns", () => {
   assert.equal(decide(broken, "bash", { command: "ls" }, undefined).action, "ask");
   assert.equal(normalizeMode("bypass"), "ask-on-write");
 });
+
+test("Pi built-ins without annotations: read/grep/find/ls run in ask-on-write, bash/write/edit ask, unknown stays risky", () => {
+  for (const t of ["read", "grep", "find", "ls"]) {
+    const d = decide(base(), t, { path: "/x" }, undefined);
+    assert.equal(d.action, "allow", t);
+    assert.deepEqual([d.risk.readOnly, d.risk.destructive, d.risk.hintsPresent], [true, false, true], t);
+  }
+  for (const t of ["bash", "write", "edit", "powershell"]) assert.equal(decide(base(), t, {}, undefined).action, "ask", t);
+  assert.equal(decide(base({ mode: "ask-all" }), "read", {}, undefined).action, "ask"); // ask-all still asks
+  const unknown = decide(base(), "mystery", {}, undefined);
+  assert.deepEqual([unknown.action, unknown.risk.hintsPresent], ["ask", false]);
+  // MCP annotations, when present, win over the built-in table
+  assert.equal(decide(base(), "read", {}, { readOnlyHint: false }).action, "ask");
+});
