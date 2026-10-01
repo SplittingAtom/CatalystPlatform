@@ -5,7 +5,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 ## Status
 - **Phase:** 1 (Substrate)
 - **Active ticket:** `1b39b744` Pi RPC driver (claimed 2026-10-01)
-- **NEXT ACTION:** build the Pi RPC driver in the adapter: `pi_rpc.py` (one `pi --mode rpc` subprocess per session, JSONL, id-correlated responses, extension_ui bridge), `sessions.py` (manager: spawn with `--session-id`, idle reap, resume via `--session`, fork via `--fork`), `turns.py` (Pi events → SSE turn.started/text.delta/tool.call/tool.result/approval.requested/turn.end{usage}), routes `/sessions*` + `/invoke` + `/chat` on the same driver, extension `pi-config/extensions/catalyst-approval.ts` (tool_call hook: non-readOnlyHint → ctx.ui.confirm → approval.requested; /invoke auto-denies). Test with a fake-pi RPC script; rebuild image (Kaniko via PUT dockerfile); verify ac-1..3 in-cluster against the live gateway.
+- **NEXT ACTION:** driver committed (3ffe3b1, inliner gzip 091fd87). Kaniko v2 build running. Then: apply review fixes if any, roll live pod 0f7830f4 (ns catalyst-ws-4255d26561) to v2, verify ac-1..3 in-cluster against the live gateway: `POST compute:8000/agents/{id}/...`? NO — session routes on compute land in cc1ee5af; for this ticket hit the pod's protocol port from the api pod via the ClusterIP svc (ws-4255d26561.catalyst-ws-4255d26561.svc.cluster.local:80): POST /sessions, POST /sessions/{id}/turns (SSE text deltas), tool call → approval.requested → POST /responses allow → resumes; two sessions interleave. Then complete 1b39b744, claim cc1ee5af.
 
 ## Phase 1 tickets
 | id | title | status |
