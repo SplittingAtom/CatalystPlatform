@@ -105,6 +105,7 @@ function AgentsSection() {
         if (seq !== listSeq.current) return;
         setSessions(r.sessions);
         setAgentStatus(r.agent_status);
+        setError(null); // a transient failure (e.g. offline) clears on the next good refresh
       })
       .catch((e) => { if (seq === listSeq.current) fail(e); });
   }, [agent, fail]);
@@ -118,7 +119,7 @@ function AgentsSection() {
     const seq = ++searchSeq.current;
     const timer = setTimeout(() => {
       searchSessions(agent.id, q)
-        .then((h) => { if (seq === searchSeq.current) setHits(h); })
+        .then((h) => { if (seq === searchSeq.current) { setHits(h); setError(null); } })
         .catch((e) => { if (seq === searchSeq.current) fail(e); });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
