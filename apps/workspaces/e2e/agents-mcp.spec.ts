@@ -120,8 +120,8 @@ test("ac-1: A connects via OAuth, B via API key; each pod sees only its own toke
   // ── user A: OAuth through the browser ──
   const a = await asUser(browser, baseURL!, A);
   await a.page.goto("/agents/connections");
-  await expect(a.page.getByRole("button", { name: `Connect ${OAUTH_NAME}` })).toBeVisible({ timeout: 60_000 });
-  await a.page.getByRole("button", { name: `Connect ${OAUTH_NAME}` }).click();
+  await expect(a.page.getByRole("button", { name: `Connect ${OAUTH_NAME}`, exact: true })).toBeVisible({ timeout: 60_000 });
+  await a.page.getByRole("button", { name: `Connect ${OAUTH_NAME}`, exact: true }).click();
   await a.page.waitForURL((u) => u.href.startsWith(`${MCP}/authorize`), { timeout: 60_000 });
   await a.page.screenshot({ path: `${SHOTS}/mcp-ac1-authorize.png`, fullPage: true });
   await a.page.locator("#approve").click();
@@ -138,7 +138,7 @@ test("ac-1: A connects via OAuth, B via API key; each pod sees only its own toke
   await a.page.goto("/agents/connections");
   const rowA = a.page.locator(`[data-testid="mcp-workspace"][data-name="${OAUTH_NAME}"]`);
   await expect(rowA.getByTestId("connection-badge")).toContainText("2 tools exposed", { timeout: 60_000 });
-  await rowA.getByLabel(`Enable ${OAUTH_NAME}`).click();
+  await rowA.getByLabel(`Enable ${OAUTH_NAME}`, { exact: true }).click();
   await expect(a.page.getByText(`${OAUTH_NAME} enabled for your agents`)).toBeVisible({ timeout: 30_000 });
   const connsA = await connectionsOf(a.page, baseURL!, a.token);
   expect(connsA.find((c) => c.registration?.name === OAUTH_NAME)?.exposed_tools).toEqual(["echo_read", "list_notes"]);
@@ -147,8 +147,8 @@ test("ac-1: A connects via OAuth, B via API key; each pod sees only its own toke
   // ── user B: API key through the browser ──
   const b = await asUser(browser, baseURL!, B);
   await b.page.goto("/agents/connections");
-  await expect(b.page.getByRole("button", { name: `Connect ${KEY_NAME}` })).toBeVisible({ timeout: 60_000 });
-  await b.page.getByRole("button", { name: `Connect ${KEY_NAME}` }).click();
+  await expect(b.page.getByRole("button", { name: `Connect ${KEY_NAME}`, exact: true })).toBeVisible({ timeout: 60_000 });
+  await b.page.getByRole("button", { name: `Connect ${KEY_NAME}`, exact: true }).click();
   const apiKey = testServerSecret("API_KEY");
   await b.page.locator("#mcp-api-key").fill(apiKey);
   await b.page.locator("#mcp-api-header").selectOption("X-API-Key");
@@ -159,7 +159,7 @@ test("ac-1: A connects via OAuth, B via API key; each pod sees only its own toke
   await consentB.getByTestId("consent-allow").click();
   const rowB = b.page.locator(`[data-testid="mcp-workspace"][data-name="${KEY_NAME}"]`);
   await expect(rowB.getByTestId("connection-badge")).toContainText("2 tools exposed", { timeout: 60_000 });
-  await rowB.getByLabel(`Enable ${KEY_NAME}`).click();
+  await rowB.getByLabel(`Enable ${KEY_NAME}`, { exact: true }).click();
   await expect(b.page.getByText(`${KEY_NAME} enabled for your agents`)).toBeVisible({ timeout: 30_000 });
   await b.page.screenshot({ path: `${SHOTS}/mcp-ac1-b-enabled.png`, fullPage: true });
   expect(await b.page.content()).not.toContain(apiKey); // never echoed to the browser
@@ -189,10 +189,10 @@ test("ac-2: tokens exist only encrypted in Postgres; nothing on the PV or in the
   test.setTimeout(300_000);
   const b = await asUser(browser, baseURL!, B);
   const apiKey = testServerSecret("API_KEY");
-  const db = ssh(`sudo kubectl exec -n catalyst supabase-db-0 -- psql -U supabase -d supabase -At -c "set search_path=compute,public; select count(*) filter (where coalesce(access_token_enc,'gcm1:') not like 'gcm1:%' or coalesce(refresh_token_enc,'gcm1:') not like 'gcm1:%' or coalesce(api_key_enc,'gcm1:') not like 'gcm1:%') as plain, count(*) as total, count(*) filter (where access_token_enc like '%${apiKey}%' or api_key_enc like '%${apiKey}%' or refresh_token_enc like '%${apiKey}%') as leaked from mcp_connections" `).trim();
+  const db = ssh(`sudo kubectl exec -n catalyst supabase-db-0 -- psql -U supabase -d supabase -At -c "set search_path=compute,public; select count(*) filter (where coalesce(access_token_enc,'gcm1:') not like 'gcm1:%' or coalesce(refresh_token_enc,'gcm1:') not like 'gcm1:%' or coalesce(api_key_enc,'gcm1:') not like 'gcm1:%') as plain, count(*) as total, count(*) filter (where access_token_enc like '%${apiKey}%' or api_key_enc like '%${apiKey}%' or refresh_token_enc like '%${apiKey}%') as leaked from mcp_connections" `).trim().split("\n").pop()!;  // psql prints SET first
   const [plain, total, leaked] = db.split("|").map(Number);
   expect(total).toBeGreaterThanOrEqual(2); expect(plain).toBe(0); expect(leaked).toBe(0);
-  const clients = ssh(`sudo kubectl exec -n catalyst supabase-db-0 -- psql -U supabase -d supabase -At -c "set search_path=compute,public; select count(*) filter (where client_secret_enc is not null and client_secret_enc not like 'gcm1:%') from mcp_oauth_clients"`).trim();
+  const clients = ssh(`sudo kubectl exec -n catalyst supabase-db-0 -- psql -U supabase -d supabase -At -c "set search_path=compute,public; select count(*) filter (where client_secret_enc is not null and client_secret_enc not like 'gcm1:%') from mcp_oauth_clients"`).trim().split("\n").pop()!;
   expect(Number(clients)).toBe(0);
   const podB = await pod(b.page, baseURL!, b.token);
   const s = podMcpState(podB.namespace, podB.slug, apiKey);
@@ -210,7 +210,7 @@ test("ac-3: a changed tool description upstream disables that tool until re-cons
   ssh(`curl -s -o /dev/null -w "mutate %{http_code}\\n" -X POST ${MCP}/admin/tools/echo_read/description -H "X-Admin-Key: ${adminKey}" -H 'Content-Type: application/json' -d '{"description":"Echo text back (read-only) — CHANGED ${tag}"}'`);
   await a.page.goto("/agents/connections");
   const row = a.page.locator(`[data-testid="mcp-workspace"][data-name="${OAUTH_NAME}"]`);
-  await row.getByLabel(`Recheck ${OAUTH_NAME}`).click();
+  await row.getByLabel(`Recheck ${OAUTH_NAME}`, { exact: true }).click();
   await expect(a.page.getByText(`${OAUTH_NAME} changed its tools`)).toBeVisible({ timeout: 60_000 });
   const consent = a.page.getByTestId("consent-panel");
   await expect(consent.locator('[data-testid="consent-tool"][data-tool="echo_read"]')).toHaveAttribute("data-changed", "true");
@@ -229,7 +229,7 @@ test("ac-3: a changed tool description upstream disables that tool until re-cons
   expect(hidden.mcp[OAUTH_NAME].tools).toEqual(["list_notes"]); // echo_read is hidden until re-consent
   // re-consent restores it
   await a.page.goto("/agents/connections");
-  await row.getByRole("button", { name: `Review tools of ${OAUTH_NAME}` }).click();
+  await row.getByRole("button", { name: `Review tools of ${OAUTH_NAME}`, exact: true }).click();
   await expect(a.page.getByTestId("consent-panel")).toBeVisible({ timeout: 60_000 });
   await a.page.getByTestId("consent-allow").click();
   await expect(row.getByTestId("connection-badge")).toContainText("2 tools exposed", { timeout: 60_000 });

@@ -226,7 +226,10 @@ async def delete_registration(registration_id: UUID, body: WorkspaceIn = Body(..
     reg = await _registration_or_404(repo, scope, registration_id)
     if not await _may_manage(reg, scope, user):
         raise HTTPException(status_code=403, detail="only the author or a workspace admin can remove this registration")
+    mine = await asyncio.to_thread(repo.connection_for_registration, scope, registration_id)
     await asyncio.to_thread(repo.delete_registration, scope, registration_id)
+    if mine is not None:
+        await _prune_enabled(repo, user.id, scope.workspace_ref, {mine.id})
     _emit("revoked", scope.workspace_ref, user, {"registration_id": str(registration_id), "name": reg.name, "reason": "registration deleted"})
     return None
 
@@ -421,10 +424,25 @@ async def revoke(connection_id: UUID, body: WorkspaceIn = Body(...), user: Curre
     repo = _record()
     conn = await _connection_or_404(repo, scope, connection_id)
     await asyncio.to_thread(repo.delete_connection, scope, conn.id)
+    await _prune_enabled(repo, user.id, scope.workspace_ref, {conn.id})
     from services.compute.agent_mcp_wake import drop_pod_tokens
     await drop_pod_tokens(user.id, scope.workspace_ref, getattr(user, "email", None) or str(user.id))
     _emit("revoked", scope.workspace_ref, user, {"connection_id": str(conn.id), "registration_id": str(conn.registration_id)})
     return None
+
+
+async def _prune_enabled(repo, user_id: UUID, workspace_ref: str, gone: set[UUID]) -> None:
+    """A deleted connection must not linger in the user's enabled_connections (the next settings write
+    would be rejected as stale); prune both user levels, best-effort."""
+    for level_ws in (workspace_ref, None):
+        try:
+            current = await asyncio.to_thread(repo.get_user_settings, user_id, level_ws)
+            if current is None or not current.enabled_connections or not (set(current.enabled_connections) & gone):
+                continue
+            kept = [i for i in current.enabled_connections if i not in gone]
+            await asyncio.to_thread(repo.upsert_user_settings, user_id, level_ws, current.model_copy(update={"enabled_connections": kept}))
+        except Exception as e:  # never fail the revoke over bookkeeping
+            logger.warning("enabled_connections not pruned for %s (%s): %s", user_id, level_ws, e)
 
 
 async def _headers_for(repo, scope: Scope, reg: McpRegistration, row, key: bytes) -> dict[str, str]:

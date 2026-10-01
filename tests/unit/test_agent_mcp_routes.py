@@ -95,6 +95,10 @@ class _Record:
         return [McpConnectionSecrets(**{k: v for k, v in c.items() if k in McpConnectionSecrets.model_fields}) for c in self.conns.values()
                 if c["id"] in set(ids) and self._mine(scope, c)]
 
+    settings: dict = {}
+    def get_user_settings(self, uid, ws): return self.settings.get((uid, ws))
+    def upsert_user_settings(self, uid, ws, s): self.settings[(uid, ws)] = s; return s
+
     def get_oauth_client(self, rid, issuer): return self.clients.get((rid, issuer))
     def upsert_oauth_client(self, rid, *, issuer, client_id, client_secret_enc, auth_method, metadata):
         row = McpOAuthClient(id=uuid4(), registration_id=rid, issuer=issuer, client_id=client_id, client_secret_enc=client_secret_enc,
@@ -252,8 +256,12 @@ def test_tenancy_bob_never_sees_or_touches_alices_connection(harness):
     assert c.request("DELETE", f"/agents/mcp/connections/{cid}", json={"workspace_ref": "acme"}).status_code == 404
     assert c.post(f"/agents/mcp/registrations/{reg['id']}/connect/api-key", json={"workspace_ref": "acme", "api_key": "sk-good"}).status_code == 404
     harness.as_user("alice")
+    from models.agents import AgentSettings
+    other = uuid4()
+    harness.record.settings[(harness.users["alice"].id, "acme")] = AgentSettings(enabled_connections=[UUID(cid), other])
     assert c.request("DELETE", f"/agents/mcp/connections/{cid}", json={"workspace_ref": "acme"}).status_code == 204
     assert c.get("/agents/mcp/connections?workspace_ref=acme").json()["connections"] == []
+    assert harness.record.settings[(harness.users["alice"].id, "acme")].enabled_connections == [other]  # stale id pruned
 
 
 def test_oauth_start_and_callback_round_trip(harness, monkeypatch):

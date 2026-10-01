@@ -190,9 +190,11 @@ export const recheckMcp = (id: string, workspaceRef: string) =>
 export const revokeMcp = (id: string, workspaceRef: string) =>
   bff<void>(`/agents/mcp/connections/${enc(id)}`, { method: "DELETE", body: JSON.stringify({ workspace_ref: workspaceRef }) });
 
-/** The next enabled-connection list after toggling one connection. */
-export function toggleConnectionIds(enabledIds: readonly string[], connectionId: string, on: boolean): string[] {
-  const rest = enabledIds.filter((id) => id !== connectionId);
+/** The next enabled-connection list after toggling one connection. `known` (the caller's current connection
+ *  ids) prunes ids of connections that no longer exist, which the server would otherwise reject as stale. */
+export function toggleConnectionIds(enabledIds: readonly string[], connectionId: string, on: boolean, known?: readonly string[]): string[] {
+  const keep = known ? new Set(known) : null;
+  const rest = enabledIds.filter((id) => id !== connectionId && (!keep || keep.has(id)));
   return on ? [...rest, connectionId] : rest;
 }
 

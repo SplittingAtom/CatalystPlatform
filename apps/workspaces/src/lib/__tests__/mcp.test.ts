@@ -12,6 +12,7 @@ describe("MCP connections (D7) helpers", () => {
     expect(toggleConnectionIds(["a"], "b", true)).toEqual(["a", "b"]);
     expect(toggleConnectionIds(["a", "b"], "b", true)).toEqual(["a", "b"]);
     expect(toggleConnectionIds(["a", "b"], "a", false)).toEqual(["b"]);
+    expect(toggleConnectionIds(["stale", "a"], "b", true, ["a", "b"])).toEqual(["a", "b"]); // stale ids pruned
   });
 
   test("connectionBadge reflects consent and status", () => {

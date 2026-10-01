@@ -118,7 +118,8 @@ export default function AgentConnectionsPage() {
   const toggle = useCallback((r: McpRegistration, on: boolean) => {
     if (!workspaceRef || !r.connection) return;
     const previous = enabledIds;
-    const next = toggleConnectionIds(previous, r.connection.id, on);
+    const known = rows.flatMap((x) => (x.connection ? [x.connection.id] : []));
+    const next = toggleConnectionIds(previous, r.connection.id, on, known);
     setEnabledIds(next);
     void run(async () => {
       try {
@@ -127,7 +128,7 @@ export default function AgentConnectionsPage() {
       } catch (e) { setEnabledIds(previous); throw e; }
       reload();
     });
-  }, [workspaceRef, enabledIds, run, reload, toast]);
+  }, [workspaceRef, enabledIds, rows, run, reload, toast]);
 
   const recheck = useCallback((r: McpRegistration) => run(async () => {
     if (!workspaceRef || !r.connection) return;
