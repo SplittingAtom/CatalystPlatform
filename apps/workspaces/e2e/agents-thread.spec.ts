@@ -83,10 +83,15 @@ test("ac-2: approval card — deny ends the call, allow+remember creates a rule 
   await expect(page.locator('[data-role="approval"][data-status="allowed"]')).toHaveCount(1, { timeout: 60_000 });
   await expect(page.getByTestId("usage-footer")).toContainText("last turn completed", { timeout: 200_000 });
   const approvalsBefore = await page.locator('[data-role="approval"]').count();
+  const assistantsBefore = await page.locator('[data-role="assistant"]').count();
   await send(page, "Use the write tool once more to overwrite /home/workspace/thread-probe.txt with the word remembered.");
-  await expect(page.locator('[data-role="tool"][data-tool="write"]').last()).toBeVisible({ timeout: 200_000 });
-  await expect(page.getByTestId("usage-footer")).toContainText("last turn completed", { timeout: 200_000 });
+  await expect(page.locator('[data-role="assistant"]')).toHaveCount(assistantsBefore + 1, { timeout: 60_000 });
+  const third = page.locator('[data-role="assistant"]').last();
+  await expect(third.locator('[data-role="tool"][data-tool="write"]')).toBeVisible({ timeout: 200_000 });
+  await expect(third.locator('[data-role="turn"]')).toContainText("turn completed", { timeout: 200_000 });
+  await expect(page.getByTestId("running")).toHaveCount(0);
   expect(await page.locator('[data-role="approval"]').count()).toBe(approvalsBefore); // no new prompt
+  expect(await third.locator('[data-role="approval"]').count()).toBe(0);
   await page.screenshot({ path: `${SHOTS}/thread-ac2-remembered.png`, fullPage: true });
 });
 

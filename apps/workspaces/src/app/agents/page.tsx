@@ -50,7 +50,10 @@ function AgentsSection() {
   const [authed, setAuthed] = useState(true);
 
   const path = useMemo(() => (agent && selectedSessionId ? turnPath(agent.id, selectedSessionId) : null), [agent, selectedSessionId]);
-  const [initialMessages, setInitialMessages] = useState<ThreadMessageLike[] | null>(null);
+  // the record snapshot is pinned to the path it was loaded for, so a session switch never
+  // mounts the thread with the previous session's messages
+  const [loaded, setLoaded] = useState<{ path: string; messages: ThreadMessageLike[] } | null>(null);
+  const initialMessages = loaded && loaded.path === path ? loaded.messages : null;
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof SessionError) setAuthed(false);
@@ -134,16 +137,15 @@ function AgentsSection() {
 
   // 4. opening a session seeds the thread from the record (the pod is never asked)
   useEffect(() => {
-    if (!agent || !selectedSessionId) { setInitialMessages(null); return; }
+    if (!agent || !selectedSessionId || !path) { setLoaded(null); return; }
     let cancelled = false;
     setSessionLoading(true);
-    setInitialMessages(null);
     getSession(agent.id, selectedSessionId)
-      .then((d) => { if (!cancelled) setInitialMessages(recordToThreadMessages(d.messages)); })
+      .then((d) => { if (!cancelled) setLoaded({ path, messages: recordToThreadMessages(d.messages) }); })
       .catch((e) => { if (!cancelled) fail(e); })
       .finally(() => { if (!cancelled) setSessionLoading(false); });
     return () => { cancelled = true; };
-  }, [agent, selectedSessionId, fail]);
+  }, [agent, selectedSessionId, path, fail]);
 
   const pollSession = useCallback(async () => {
     if (!agent || !selectedSessionId) return [];
@@ -151,12 +153,13 @@ function AgentsSection() {
   }, [agent, selectedSessionId]);
 
   const respondApproval = useCallback(async (a: ApprovalArgs, d: { decision: "allow" | "deny"; remember?: { scope: "user" } }) => {
-    if (!agent || !selectedSessionId) return;
+    if (!agent || !selectedSessionId) throw new Error("no open session to answer");
+    if (!a.args_hash) throw new Error("this approval has no recorded args hash yet; wait a moment and retry");
     await respond(agent.id, selectedSessionId, { type: "approval", approval_id: a.approval_id, decision: d.decision, args_hash: a.args_hash, ...(d.remember ? { remember: d.remember } : {}) });
   }, [agent, selectedSessionId]);
 
   const steer = useCallback(async (message: string) => {
-    if (!agent || !selectedSessionId) return;
+    if (!agent || !selectedSessionId) throw new Error("no open session to steer");
     await respond(agent.id, selectedSessionId, { type: "steer", message });
   }, [agent, selectedSessionId]);
 

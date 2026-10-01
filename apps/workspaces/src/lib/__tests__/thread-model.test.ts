@@ -51,8 +51,8 @@ describe("recordToThreadMessages", () => {
       content: [{ type: "tool-call", toolCallId: "t1:c1", toolName: "bash", result: "x" }, { type: "text", text: "done" }],
     });
     expect(msgs[3]).toMatchObject({ status: { type: "incomplete", reason: "error", error: "an approval expired" }, content: [] });
-    // a turn still open in the record (no turn.end row) is shown as complete history, not as running
-    expect(msgs[5]).toMatchObject({ status: { type: "complete", reason: "unknown" }, content: [{ type: "text", text: "partial" }] });
+    // a turn still open in the record (no turn.end row) is flagged, never shown as a clean completion
+    expect(msgs[5]).toMatchObject({ status: { type: "incomplete", reason: "other", error: expect.stringContaining("still running") }, content: [{ type: "text", text: "partial" }] });
   });
 
   test("empty record → no messages", () => {

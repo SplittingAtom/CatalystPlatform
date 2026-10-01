@@ -31,11 +31,18 @@ async function errorDetail(resp: Response): Promise<string> {
   return `turn request failed (${resp.status})`;
 }
 
-export async function runTurn({ fetcher, path, message, onEvent, signal }: RunTurnOptions): Promise<TurnSummary> {
-  const fail = (text: string): TurnSummary => {
-    onEvent("error", { message: text });
-    return { status: "error", error: text };
+/** `transport: true` marks failures of the relay itself (the turn may still be alive on the pod). */
+export type TurnOutcome = TurnSummary & { transport?: true };
+
+const isAbort = (e: unknown): boolean =>
+  (e instanceof DOMException && e.name === "AbortError") || (e instanceof Error && e.name === "AbortError");
+
+export async function runTurn({ fetcher, path, message, onEvent, signal }: RunTurnOptions): Promise<TurnOutcome> {
+  const fail = (text: string, transport = false): TurnOutcome => {
+    onEvent("error", transport ? { message: text, transport: true } : { message: text });
+    return transport ? { status: "error", error: text, transport: true } : { status: "error", error: text };
   };
+  const cancelled = (): TurnOutcome => ({ status: "cancelled" });
 
   let resp: Response;
   try {
@@ -46,10 +53,11 @@ export async function runTurn({ fetcher, path, message, onEvent, signal }: RunTu
       signal,
     });
   } catch (e) {
-    return fail(e instanceof Error ? e.message : String(e));
+    if (signal?.aborted || isAbort(e)) return cancelled();
+    return fail(e instanceof Error ? e.message : String(e), true);
   }
   if (resp.status !== 200) return fail(await errorDetail(resp));
-  if (!resp.body) return fail("the turn stream had no body");
+  if (!resp.body) return fail("the turn stream had no body", true);
 
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
@@ -80,9 +88,11 @@ export async function runTurn({ fetcher, path, message, onEvent, signal }: RunTu
     parser.end().forEach(handle);
   } catch (e) {
     if (ended) return ended;
-    return fail(e instanceof Error ? e.message : String(e));
+    if (signal?.aborted || isAbort(e)) return cancelled();
+    return fail(e instanceof Error ? e.message : String(e), true);
   }
   if (ended) return ended;
-  return fail("the agent stream ended before turn.end (connection dropped?)");
+  if (signal?.aborted) return cancelled();
+  return fail("the agent stream ended before turn.end (connection dropped?)", true);
 }
 

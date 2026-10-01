@@ -15,7 +15,8 @@ export function SteerBox({ onSteer }: { onSteer: (message: string) => Promise<vo
       await onSteer(text);
       setDraft("");
       setState("queued");
-    } catch {
+    } catch (e) {
+      console.warn("steer not delivered:", e);
       setState("error");
     }
   };

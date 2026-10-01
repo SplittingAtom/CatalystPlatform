@@ -85,8 +85,10 @@ export function entriesToParts(entries: readonly Entry[]): AssistantPart[] {
 
 type TurnStatus = NonNullable<ThreadMessageLike["status"]>;
 
+export const OPEN_TURN_NOTE = "this turn was still running when the session was opened; its outcome lands in the record";
+
 function turnStatus(turn: Extract<Entry, { kind: "turn" }> | undefined): TurnStatus {
-  if (!turn) return { type: "complete", reason: "unknown" };
+  if (!turn) return { type: "incomplete", reason: "other", error: OPEN_TURN_NOTE };
   if (turn.status === "completed") return { type: "complete", reason: "stop" };
   return { type: "incomplete", reason: turn.status === "timeout" ? "length" : "error", error: turn.error ?? turn.status };
 }

@@ -39,12 +39,30 @@ describe("runTurn", () => {
     expect(end.status).toBe("error");
   });
 
-  test("a stream that ends without turn.end reports an interrupted turn", async () => {
-    const seen: string[] = [];
+  test("a stream that ends without turn.end reports a TRANSPORT error (the turn may still be alive)", async () => {
+    const seen: Array<[string, Record<string, unknown>]> = [];
     const fetcher = async () => sseResponse(['event: turn.started\ndata: {"turn_id": "t"}\n\nevent: text.delta\ndata: {"delta": "par"}\n\n']);
-    const end = await runTurn({ fetcher, path: "/p", message: "x", onEvent: (e) => seen.push(e) });
-    expect(seen).toEqual(["turn.started", "text.delta", "error"]);
-    expect(end).toMatchObject({ status: "error", error: expect.stringContaining("ended before turn.end") });
+    const end = await runTurn({ fetcher, path: "/p", message: "x", onEvent: (e, d) => seen.push([e, d]) });
+    expect(seen.map(([e]) => e)).toEqual(["turn.started", "text.delta", "error"]);
+    expect(seen[2][1]).toMatchObject({ transport: true });
+    expect(end).toMatchObject({ status: "error", transport: true, error: expect.stringContaining("ended before turn.end") });
+  });
+
+  test("a server-sent error event is NOT a transport error", async () => {
+    const seen: Array<[string, Record<string, unknown>]> = [];
+    const fetcher = async () => sseResponse(['event: turn.started\ndata: {"turn_id": "t"}\n\nevent: error\ndata: {"message": "network policy denied the tool"}\n\n']);
+    const end = await runTurn({ fetcher, path: "/p", message: "x", onEvent: (e, d) => seen.push([e, d]) });
+    expect(seen[1][1].transport).toBeUndefined();
+    expect(end.transport).toBeUndefined();
+  });
+
+  test("an abort before the first byte is a cancelled turn, not an error event", async () => {
+    const seen: string[] = [];
+    const controller = new AbortController();
+    const fetcher = async (_p: string, init?: RequestInit) => { controller.abort(); throw new DOMException("The user aborted a request.", "AbortError"); };
+    const end = await runTurn({ fetcher, path: "/p", message: "x", signal: controller.signal, onEvent: (e) => seen.push(e) });
+    expect(seen).toEqual([]);
+    expect(end).toEqual({ status: "cancelled" });
   });
 
   test("a final frame without its trailing blank line is still delivered", async () => {
@@ -60,6 +78,6 @@ describe("runTurn", () => {
     const fetcher = async () => { throw new TypeError("Failed to fetch"); };
     const end = await runTurn({ fetcher, path: "/p", message: "x", onEvent: (e, d) => seen.push(`${e}:${d.message}`) });
     expect(seen).toEqual(["error:Failed to fetch"]);
-    expect(end.status).toBe("error");
+    expect(end).toMatchObject({ status: "error", transport: true });
   });
 });

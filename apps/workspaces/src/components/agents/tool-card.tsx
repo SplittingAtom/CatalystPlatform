@@ -15,8 +15,8 @@ export function toolRisk(toolName: string): { label: string; cls: string } {
     return { label: "read-only", cls: "text-status-success" };
   }
   if (/query_sql$/.test(toolName)) return { label: "lake SQL", cls: "text-status-warning" };
-  if (/^(bash|write|edit|multiedit)$/.test(toolName)) return { label: "write · allow-listed", cls: "text-status-warning" };
-  return { label: "allowed", cls: "text-muted-foreground" };
+  if (/^(bash|write|edit|multiedit)$/.test(toolName)) return { label: "write", cls: "text-status-warning" };
+  return { label: "tool", cls: "text-muted-foreground" };
 }
 
 /** Fallback renderer for any tool call: name, risk badge, args summary, result. */

@@ -6,15 +6,16 @@
  * events are folded through the pure reducer and re-emitted as cumulative
  * assistant content. Approvals keep the stream open (the pod waits up to the
  * TTL) — the approval card answers `POST /responses` out of band and the
- * stream simply continues. If the stream drops mid-turn the adapter resumes
- * from the record: it polls the session by turn id until the `turn.end` row
- * lands, so nothing is duplicated and nothing is lost (ac-3).
+ * stream simply continues. If the *transport* drops mid-turn the adapter
+ * resumes from the record: it follows the turn by id (polling GET session)
+ * until the `turn.end` row lands, keeps what was already streamed while the
+ * record is unreachable, honours Stop/unmount, and never duplicates (ac-3).
  */
 
 import type { ChatModelAdapter, ChatModelRunOptions, ChatModelRunResult } from "@assistant-ui/react";
 import { entriesToParts } from "./thread-model";
-import { applyTurnEvent, historyToEntries, initialTurnState, type RecordMessage, type TurnState, type TurnSummary } from "./turn-reducer";
-import { runTurn, type Fetcher } from "./turn-stream";
+import { applyTurnEvent, historyToEntries, initialTurnState, type Entry, type RecordMessage, type TurnState, type TurnSummary } from "./turn-reducer";
+import { runTurn, type Fetcher, type TurnOutcome } from "./turn-stream";
 
 export interface TurnMeta {
   running: boolean;
@@ -32,12 +33,15 @@ export interface AdapterOptions {
   onMeta: (meta: TurnMeta) => void;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
+  /** Consecutive record failures tolerated while resuming before the turn is reported as lost. */
+  maxPollFailures?: number;
 }
 
-type Item = { event: string; data: Record<string, unknown> } | { done: TurnSummary };
+type Item = { event: string; data: Record<string, unknown> } | { done: TurnOutcome };
 
 const DEFAULT_POLL_MS = 2000;
 const DEFAULT_POLL_TIMEOUT_MS = 35 * 60 * 1000; // past the compute run budget
+const DEFAULT_MAX_POLL_FAILURES = 5;
 
 function lastUserText(options: ChatModelRunOptions): string {
   const last = [...options.messages].reverse().find((m) => m.role === "user");
@@ -74,68 +78,109 @@ function queue<T>() {
   };
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Sleep that returns early when the signal fires. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** The turn to follow when the stream died before `turn.started`: the latest user row's. */
+function lastUserTurnId(rows: readonly RecordMessage[]): string | null {
+  const last = [...rows].reverse().find((r) => r.role === "user" && r.turn_id);
+  return last?.turn_id ?? null;
+}
+
+const sameEntries = (a: readonly Entry[], b: readonly Entry[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 export function createCatalystAdapter(opts: AdapterOptions): ChatModelAdapter {
   const pollMs = opts.pollIntervalMs ?? DEFAULT_POLL_MS;
   const pollTimeout = opts.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
+  const maxFailures = opts.maxPollFailures ?? DEFAULT_MAX_POLL_FAILURES;
 
-  async function* resumeFromRecord(state: TurnState): AsyncGenerator<ChatModelRunResult, void> {
-    // The relay dropped but the pod keeps running and compute keeps recording:
-    // follow this turn in the record until its turn.end row arrives.
-    const turnId = state.turnId;
-    const started = Date.now();
+  async function* resumeFromRecord(start: TurnState, signal: AbortSignal): AsyncGenerator<ChatModelRunResult, void> {
+    let state: TurnState = { ...start, waking: false, running: true };
+    const startedAt = Date.now();
+    let failures = 0;
+    let lastYielded: readonly Entry[] | null = null;
+    const finish = (s: TurnState, summary: TurnSummary) => {
+      const done: TurnState = { ...s, running: false, lastTurn: summary };
+      opts.onMeta(meta(done));
+      return result(done, finalStatus(summary));
+    };
     for (;;) {
-      let rows: RecordMessage[];
+      if (signal.aborted) { yield finish(state, { status: "cancelled" }); return; }
+      let rows: RecordMessage[] | null = null;
+      let failure: string | null = null;
       try {
         rows = await opts.pollSession();
-      } catch {
-        rows = [];
+        failures = 0;
+      } catch (e) {
+        failures += 1;
+        failure = e instanceof Error ? e.message : String(e);
       }
-      const mine = turnId ? rows.filter((r) => r.turn_id === turnId && r.role !== "user") : [];
-      const entries = historyToEntries(mine);
-      const end = entries.find((e): e is Extract<typeof e, { kind: "turn" }> => e.kind === "turn");
-      const snapshot: TurnState = { ...state, entries, running: !end, waking: false,
-        lastTurn: end ? { status: end.status, usage: end.usage, error: end.error } : null };
-      if (end) {
-        opts.onMeta(meta(snapshot));
-        yield result(snapshot, finalStatus(snapshot.lastTurn as TurnSummary));
+      if (signal.aborted) { yield finish(state, { status: "cancelled" }); return; }
+      if (rows === null) {
+        if (failures >= maxFailures) {
+          yield finish(state, { status: "error", error: `lost the live stream and could not read the record: ${failure}` });
+          return;
+        }
+      } else {
+        const turnId = state.turnId ?? lastUserTurnId(rows);
+        const mine = turnId ? rows.filter((r) => r.turn_id === turnId && r.role !== "user") : [];
+        const entries = historyToEntries(mine);
+        const end = entries.find((e): e is Extract<Entry, { kind: "turn" }> => e.kind === "turn");
+        state = { ...state, turnId, entries: entries.length > 0 ? entries : state.entries };
+        if (end) {
+          yield finish(state, { status: end.status, usage: end.usage, error: end.error });
+          return;
+        }
+        if (lastYielded === null || !sameEntries(lastYielded, state.entries)) {
+          lastYielded = state.entries;
+          opts.onMeta(meta(state));
+          yield result(state, { type: "running" });
+        }
+      }
+      if (Date.now() - startedAt > pollTimeout) {
+        yield finish(state, { status: "error", error: "lost the live stream and the record never closed the turn" });
         return;
       }
-      yield result(snapshot, { type: "running" });
-      if (Date.now() - started > pollTimeout) {
-        const timedOut: TurnState = { ...snapshot, running: false, lastTurn: { status: "error", error: "lost the live stream and the record never closed the turn" } };
-        opts.onMeta(meta(timedOut));
-        yield result(timedOut, finalStatus(timedOut.lastTurn as TurnSummary));
-        return;
-      }
-      await sleep(pollMs);
+      await sleep(pollMs, signal);
     }
   }
 
   return {
     async *run(options: ChatModelRunOptions): AsyncGenerator<ChatModelRunResult, void> {
       const message = lastUserText(options);
+      const signal = options.abortSignal;
       let state = initialTurnState();
       const q = queue<Item>();
       void runTurn({
-        fetcher: opts.fetcher, path: opts.path, message, signal: options.abortSignal,
+        fetcher: opts.fetcher, path: opts.path, message, signal,
         onEvent: (event, data) => q.push({ event, data }),
       }).then((summary) => q.push({ done: summary }));
 
-      let dropped = false;
       for (;;) {
         const item = await q.next();
         if ("done" in item) {
-          if (dropped) break;
-          state = { ...state, running: false, lastTurn: state.lastTurn ?? item.done };
+          // the stream ended without turn.end/error being folded (e.g. cancelled before the first byte)
+          state = { ...state, running: false, waking: false, lastTurn: state.lastTurn ?? item.done };
           opts.onMeta(meta(state));
           yield result(state, finalStatus(item.done));
           return;
         }
-        if (item.event === "error" && /interrupted|ended before turn\.end|Failed to fetch|network/i.test(String(item.data.message ?? "")) && state.turnId) {
-          dropped = true; // the turn is still alive on the pod; follow it in the record
-          continue;
+        if (item.event === "error" && item.data.transport === true) {
+          if (signal.aborted) {
+            state = { ...state, running: false, waking: false, lastTurn: { status: "cancelled" } };
+            opts.onMeta(meta(state));
+            yield result(state, finalStatus(state.lastTurn as TurnSummary));
+            return;
+          }
+          yield* resumeFromRecord(state, signal); // the turn is still alive on the pod
+          return;
         }
         state = applyTurnEvent(state, item.event, item.data);
         opts.onMeta(meta(state));
@@ -149,7 +194,6 @@ export function createCatalystAdapter(opts: AdapterOptions): ChatModelAdapter {
         }
         yield result(state, { type: "running" });
       }
-      yield* resumeFromRecord(state);
     },
   };
 }
