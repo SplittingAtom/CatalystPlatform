@@ -15,6 +15,7 @@ at spin-up and only its *names* are reported back (for the aggregated
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
+
+logger = logging.getLogger(__name__)
 
 AGENTS_SUBDIR = ".pi/agents"
 SETTINGS_SUBPATH = ".pi/settings.json"
@@ -97,6 +100,8 @@ class MaterializeReport:
     skills_written: tuple[str, ...] = ()
     skills_unchanged: tuple[str, ...] = ()
     skills_removed: tuple[str, ...] = ()
+    # skill dirs the PV refused to rewrite (permissions, disk): reported, never fatal for the push
+    skills_failed: tuple[str, ...] = ()
     mcp: tuple[str, ...] | None = None  # server names written to mcp.json (None = untouched)
     memory_written: tuple[str, ...] = ()
     memory_unchanged: tuple[str, ...] = ()
@@ -107,7 +112,7 @@ class MaterializeReport:
             "agents": {"written": list(self.agents_written), "unchanged": list(self.agents_unchanged),
                        "removed": list(self.agents_removed)},
             "skills": {"written": list(self.skills_written), "unchanged": list(self.skills_unchanged),
-                       "removed": list(self.skills_removed)},
+                       "removed": list(self.skills_removed), "failed": list(self.skills_failed)},
             "mcp": None if self.mcp is None else list(self.mcp),
             "memory": {"written": list(self.memory_written), "unchanged": list(self.memory_unchanged), "removed": list(self.memory_removed)},
             "settings": self.settings,
@@ -351,7 +356,7 @@ def _materialize_locked(workspace_dir: Path, req: MaterializeRequest, env: Mappi
             stale.unlink()
             removed.append(slug)
     _write_if_changed(manifest_path, json.dumps({"v": 1, "agents": sorted(wanted)}, indent=2) + "\n")
-    s_written, s_unchanged, s_removed = _materialize_skills(workspace_dir, req.skills)
+    s_written, s_unchanged, s_removed, s_failed = _materialize_skills(workspace_dir, req.skills)
     m_written, m_unchanged, m_removed = ([], [], []) if req.memory is None else _materialize_memory_locked(workspace_dir, req.memory)
     settings_path = workspace_dir / SETTINGS_SUBPATH
     settings_text = json.dumps(req.settings, indent=2, sort_keys=True) + "\n"
@@ -360,6 +365,7 @@ def _materialize_locked(workspace_dir: Path, req: MaterializeRequest, env: Mappi
         agents_written=tuple(written), agents_unchanged=tuple(unchanged), agents_removed=tuple(removed),
         settings=settings_state, env=present_system_env(env), materialized_at=time.time(),
         skills_written=tuple(s_written), skills_unchanged=tuple(s_unchanged), skills_removed=tuple(s_removed),
+        skills_failed=tuple(s_failed),
         memory_written=tuple(m_written), memory_unchanged=tuple(m_unchanged), memory_removed=tuple(m_removed),
     )
 
@@ -498,18 +504,22 @@ def _write_skill(root: Path, bundle: SkillBundle) -> bool:
     return changed
 
 
-def _materialize_skills(workspace_dir: Path, bundles: tuple[SkillBundle, ...]) -> tuple[list[str], list[str], list[str]]:
+def _materialize_skills(workspace_dir: Path, bundles: tuple[SkillBundle, ...]) -> tuple[list[str], list[str], list[str], list[str]]:
     root = workspace_dir / SKILLS_SUBDIR
     root.mkdir(parents=True, exist_ok=True)
     manifest_path = workspace_dir / SKILLS_MANIFEST_SUBPATH
-    written, unchanged, removed = [], [], []
+    written, unchanged, removed, failed = [], [], [], []
     wanted = {b.slug for b in bundles}
     for bundle in bundles:
-        (written if _write_skill(root, bundle) else unchanged).append(bundle.slug)
+        try:
+            (written if _write_skill(root, bundle) else unchanged).append(bundle.slug)
+        except OSError as e:  # one unwritable dir (foreign owner, read-only) must not block agents/settings
+            logger.warning("skill %s not written on the PV: %s", bundle.slug, e)
+            failed.append(bundle.slug)
     for slug in _read_skill_manifest(manifest_path):
         stale = root / slug
         if slug not in wanted and stale.is_dir():
             shutil.rmtree(stale, ignore_errors=True)
             removed.append(slug)
     _write_if_changed(manifest_path, json.dumps({"v": 1, "skills": sorted(wanted)}, indent=2) + "\n")
-    return written, unchanged, removed
+    return written, unchanged, removed, failed

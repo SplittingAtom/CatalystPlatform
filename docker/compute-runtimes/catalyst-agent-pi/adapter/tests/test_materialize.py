@@ -249,3 +249,19 @@ def test_scan_and_read_pod_authored_skills(tmp_path: Path):
     h = hashlib.sha256(); h.update(b"SKILL.md\0" + SKILL_MD.encode() + b"\0" + b"scripts/go.sh\0#!/bin/sh\0")
     assert skill_digest({"scripts/go.sh": "#!/bin/sh", "SKILL.md": SKILL_MD}) == h.hexdigest()
 
+
+def test_an_unwritable_skill_dir_is_reported_not_fatal(tmp_path: Path):
+    import os, stat
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    root = tmp_path / SKILLS_SUBDIR / "locked"
+    root.mkdir(parents=True); (root / "SKILL.md").write_text("old")
+    root.chmod(stat.S_IRUSR | stat.S_IXUSR)  # no write bit: the adapter cannot replace SKILL.md
+    try:
+        rep = materialize(tmp_path, parse_request({"agents": [], "settings": {}, "skills": [
+            {"slug": "locked", "files": {"SKILL.md": SKILL_MD}}, {"slug": "fine", "files": {"SKILL.md": SKILL_MD}}]}), ENV)
+    finally:
+        root.chmod(stat.S_IRWXU)
+    assert rep.skills_failed == ("locked",) and rep.skills_written == ("fine",)
+    assert rep.as_dict()["skills"]["failed"] == ["locked"]
+
