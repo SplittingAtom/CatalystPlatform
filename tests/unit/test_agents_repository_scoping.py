@@ -87,6 +87,10 @@ READS = {
     "list_registrations": lambda r, s: r.list_registrations(s),
     "list_connections": lambda r, s: r.list_connections(s),
     "connection_ciphertext": lambda r, s: r.connection_ciphertext(s, uuid4()),
+    "get_registration": lambda r, s: r.get_registration(s, uuid4()),
+    "get_connection": lambda r, s: r.get_connection(s, uuid4()),
+    "connection_for_registration": lambda r, s: r.connection_for_registration(s, uuid4()),
+    "list_connection_secrets": lambda r, s: r.list_connection_secrets(s, [uuid4()]),
     "list_rules": lambda r, s: r.list_rules(s),
     "get_approval": lambda r, s: r.get_approval(s, uuid4(), "req"),
     "list_approvals": lambda r, s: r.list_approvals(s),
@@ -114,7 +118,10 @@ def test_all_public_read_methods_are_covered():
               "upsert_memory_file",
               # family-keyed lookups: (scope, owner_ref, slug[, version]) of a definition the
               # caller already resolved through the tenant-scoped get_definition
-              "latest_definition", "get_definition_version", "latest_skill", "set_skill_bundle", "delete_skill_row"}
+              "latest_definition", "get_definition_version", "latest_skill", "set_skill_bundle", "delete_skill_row",
+              # 570fa7aa MCP: scoped writes (tested in test_agents_repository_mcp.py) + registration-keyed OAuth rows
+              "delete_registration", "set_registration_tools", "update_connection", "delete_connection",
+              "get_oauth_client", "upsert_oauth_client", "create_oauth_state", "pop_oauth_state", "purge_oauth_states"}
     assert public - writes == set(READS), "new repository method without a tenancy guard test"
 
 

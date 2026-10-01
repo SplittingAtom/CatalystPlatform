@@ -189,8 +189,55 @@ class McpConnection(_Row):
     expires_at: Optional[datetime]
     status: str
     consented_tools_hash: Optional[str]
+    # D7 consent: tools the user exposed to the agent (readOnlyHint-only by default) and the
+    # tools/list snapshot they consented to; a differing live snapshot hides the changed tools.
+    exposed_tools: list[str] = Field(default_factory=list)
+    consented_snapshot: Optional[Any] = None
     created_at: datetime
     updated_at: datetime
+
+
+class McpConnectionSecrets(_Row):
+    """Wake-time view (never API-facing): the envelope ciphertext per connection."""
+    id: UUID
+    registration_id: UUID
+    status: str
+    issuer: Optional[str]
+    access_token_enc: Optional[str]
+    refresh_token_enc: Optional[str]
+    api_key_enc: Optional[str]
+    scopes: list[str]
+    expires_at: Optional[datetime]
+    exposed_tools: list[str] = Field(default_factory=list)
+    consented_snapshot: Optional[Any] = None
+
+
+class McpOAuthClient(_Row):
+    """The control plane's OAuth client at one authorization server (D7); the secret is ciphertext."""
+    id: UUID
+    registration_id: UUID
+    issuer: str
+    client_id: str
+    client_secret_enc: Optional[str]
+    auth_method: str
+    metadata: Optional[Any]
+    created_at: datetime
+
+
+class McpOAuthState(_Row):
+    """An in-flight authorization request (single use, user-bound); verifier is ciphertext."""
+    state: str
+    registration_id: UUID
+    workspace_ref: str
+    user_id: UUID
+    code_verifier_enc: str
+    resource: Optional[str]
+    scope_requested: Optional[str]
+    issuer: Optional[str]
+    token_endpoint: Optional[str]
+    redirect_uri: str
+    created_at: datetime
+    expires_at: datetime
 
 
 class AgentSettings(_Row):

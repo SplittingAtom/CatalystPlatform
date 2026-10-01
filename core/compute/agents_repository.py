@@ -24,7 +24,7 @@ from psycopg2.extras import Json
 from core.base_repository import BaseRepository
 from models.agents import (
     AgentDefinition, AgentMessage, AgentSession, AgentSettings, ApprovalRequest, ApprovalStatus,
-    DefinitionScope, McpConnection, McpRegistration, MemoryFile, MessageKind, RuleEffect, RuleScope,
+    DefinitionScope, McpConnection, McpConnectionSecrets, McpOAuthClient, McpOAuthState, McpRegistration, MemoryFile, MessageKind, RuleEffect, RuleScope,
     Scope, Skill, SkillScope, ToolRule,
 )
 
@@ -388,6 +388,141 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(f"SELECT * FROM mcp_connections WHERE {_TENANT} ORDER BY created_at", _tenant_params(scope))
             return [_connection_view(r) for r in cur.fetchall()]
+
+    _REGISTRATION_VISIBLE = f"((scope = 'workspace' AND workspace_ref = %s) OR (scope = 'personal' AND {_TENANT}))"
+    _CONNECTION_COLS = frozenset({"issuer", "access_token_enc", "refresh_token_enc", "api_key_enc", "scopes", "expires_at",
+                                  "status", "consented_tools_hash", "exposed_tools", "consented_snapshot"})
+    _CONNECTION_ARRAY_COLS = frozenset({"scopes", "exposed_tools"})
+    _CONNECTION_JSON_COLS = frozenset({"consented_snapshot"})
+
+    def get_registration(self, scope: Scope, registration_id: UUID) -> Optional[McpRegistration]:
+        """A workspace registration of this Workspace, or the principal's own personal one."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"SELECT * FROM mcp_registrations WHERE id = %s AND {self._REGISTRATION_VISIBLE}",
+                (str(registration_id), scope.workspace_ref, *_tenant_params(scope)),
+            )
+            row = cur.fetchone()
+            return McpRegistration(**row) if row else None
+
+    def delete_registration(self, scope: Scope, registration_id: UUID) -> bool:
+        """Delete a visible registration (the route decides who may: author, workspace admin, super-admin)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"DELETE FROM mcp_registrations WHERE id = %s AND {self._REGISTRATION_VISIBLE}",
+                (str(registration_id), scope.workspace_ref, *_tenant_params(scope)),
+            )
+            return cur.rowcount > 0
+
+    def set_registration_tools(self, scope: Scope, registration_id: UUID, *, tools_hash: str, snapshot: Any) -> bool:
+        """Pin the server's tools/list (SHA-256 + snapshot) on a visible registration."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"UPDATE mcp_registrations SET tools_hash = %s, tools_snapshot = %s, updated_at = NOW() "
+                f"WHERE id = %s AND {self._REGISTRATION_VISIBLE}",
+                (tools_hash, Json(snapshot), str(registration_id), scope.workspace_ref, *_tenant_params(scope)),
+            )
+            return cur.rowcount > 0
+
+    def get_connection(self, scope: Scope, connection_id: UUID) -> Optional[McpConnection]:
+        with self._get_cursor() as cur:
+            cur.execute(f"SELECT * FROM mcp_connections WHERE id = %s AND {_TENANT}", (str(connection_id), *_tenant_params(scope)))
+            row = cur.fetchone()
+            return _connection_view(row) if row else None
+
+    def connection_for_registration(self, scope: Scope, registration_id: UUID) -> Optional[McpConnection]:
+        with self._get_cursor() as cur:
+            cur.execute(f"SELECT * FROM mcp_connections WHERE registration_id = %s AND {_TENANT}",
+                        (str(registration_id), *_tenant_params(scope)))
+            row = cur.fetchone()
+            return _connection_view(row) if row else None
+
+    def update_connection(self, scope: Scope, connection_id: UUID, **fields: Any) -> Optional[McpConnection]:
+        """Partial update over an allow-list of columns; arrays/JSON are cast explicitly."""
+        unknown = set(fields) - self._CONNECTION_COLS
+        if unknown or not fields:
+            raise ValueError(f"update_connection: unsupported or empty column set {sorted(unknown)}")
+        sets, params = [], []
+        for col in sorted(fields):
+            value = fields[col]
+            if col in self._CONNECTION_ARRAY_COLS:
+                sets.append(f"{col} = %s::text[]"); params.append([str(v) for v in (value or [])])
+            elif col in self._CONNECTION_JSON_COLS:
+                sets.append(f"{col} = %s"); params.append(Json(value) if value is not None else None)
+            else:
+                sets.append(f"{col} = %s"); params.append(value)
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"UPDATE mcp_connections SET {', '.join(sets)}, updated_at = NOW() WHERE id = %s AND {_TENANT} RETURNING *",
+                (*params, str(connection_id), *_tenant_params(scope)),
+            )
+            row = cur.fetchone()
+            return _connection_view(row) if row else None
+
+    def delete_connection(self, scope: Scope, connection_id: UUID) -> bool:
+        with self._get_cursor() as cur:
+            cur.execute(f"DELETE FROM mcp_connections WHERE id = %s AND {_TENANT}", (str(connection_id), *_tenant_params(scope)))
+            return cur.rowcount > 0
+
+    def list_connection_secrets(self, scope: Scope, connection_ids: list[UUID]) -> list[McpConnectionSecrets]:
+        """Wake-time only: ciphertext rows for the principal's listed connections (never API-facing)."""
+        if not connection_ids:
+            return []
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"SELECT id, registration_id, status, issuer, access_token_enc, refresh_token_enc, api_key_enc, scopes, "
+                f"expires_at, exposed_tools, consented_snapshot FROM mcp_connections WHERE id = ANY(%s::uuid[]) AND {_TENANT}",
+                ([str(i) for i in connection_ids], *_tenant_params(scope)),
+            )
+            return [McpConnectionSecrets(**r) for r in cur.fetchall()]
+
+    # ------------------------------------------------------------------ MCP OAuth (control-plane client)
+    def get_oauth_client(self, registration_id: UUID, issuer: str) -> Optional[McpOAuthClient]:
+        """Keyed by a registration the caller already resolved through get_registration."""
+        with self._get_cursor() as cur:
+            cur.execute("SELECT * FROM mcp_oauth_clients WHERE registration_id = %s AND issuer = %s", (str(registration_id), issuer))
+            row = cur.fetchone()
+            return McpOAuthClient(**row) if row else None
+
+    def upsert_oauth_client(self, registration_id: UUID, *, issuer: str, client_id: str, client_secret_enc: Optional[str],
+                            auth_method: str, metadata: Optional[dict[str, Any]]) -> McpOAuthClient:
+        with self._get_cursor() as cur:
+            cur.execute(
+                "INSERT INTO mcp_oauth_clients (registration_id, issuer, client_id, client_secret_enc, auth_method, metadata) "
+                "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (registration_id, issuer) DO UPDATE SET client_id = EXCLUDED.client_id, "
+                "client_secret_enc = EXCLUDED.client_secret_enc, auth_method = EXCLUDED.auth_method, metadata = EXCLUDED.metadata, "
+                "updated_at = NOW() RETURNING *",
+                (str(registration_id), issuer, client_id, client_secret_enc, auth_method, Json(metadata) if metadata is not None else None),
+            )
+            return McpOAuthClient(**cur.fetchone())
+
+    def create_oauth_state(self, scope: Scope, *, state: str, registration_id: UUID, code_verifier_enc: str, resource: Optional[str],
+                           scope_requested: Optional[str], issuer: Optional[str], token_endpoint: Optional[str], redirect_uri: str,
+                           expires_at: datetime) -> None:
+        if scope.principal.user_id is None:
+            raise ValueError("OAuth connections are made by users, not service accounts")
+        with self._get_cursor() as cur:
+            cur.execute(
+                "INSERT INTO mcp_oauth_states (state, registration_id, workspace_ref, user_id, code_verifier_enc, resource, "
+                "scope_requested, issuer, token_endpoint, redirect_uri, expires_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (state, str(registration_id), scope.workspace_ref, str(scope.principal.user_id), code_verifier_enc, resource,
+                 scope_requested, issuer, token_endpoint, redirect_uri, expires_at),
+            )
+
+    def pop_oauth_state(self, state: str, user_id: UUID) -> Optional[McpOAuthState]:
+        """Consume an unexpired state row that belongs to this user (single use)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "DELETE FROM mcp_oauth_states WHERE state = %s AND user_id = %s AND expires_at > NOW() RETURNING *",
+                (state, str(user_id)),
+            )
+            row = cur.fetchone()
+            return McpOAuthState(**row) if row else None
+
+    def purge_oauth_states(self) -> int:
+        with self._get_cursor() as cur:
+            cur.execute("DELETE FROM mcp_oauth_states WHERE expires_at <= NOW()")
+            return cur.rowcount
 
     def connection_ciphertext(self, scope: Scope, connection_id: UUID) -> Optional[dict[str, Optional[str]]]:
         """The envelope ciphertext for wake-time injection only (never API-facing)."""
