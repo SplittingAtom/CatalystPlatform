@@ -4,15 +4,15 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 3 (UI) — Gate 1 PASSED 2026-10-01 (docs/agents/evidence/gate1.md); Gate 2 PASSED 2026-10-01 (docs/agents/evidence/gate2.md; Hadron log on 45224610)
-- **Active ticket:** `0c3c9b67` assistant-ui Thread + approvals (claiming 2026-10-01)
-- **NEXT ACTION:** 0c3c9b67 — replace the skeleton transcript with assistant-ui (`@assistant-ui/react` 0.15.x): `useLocalRuntime(adapter, {initialMessages, unstable_humanToolNames})` + `AssistantRuntimeProvider`; `ChatModelAdapter.async *run({messages, abortSignal})` folds the turn SSE through the existing reducer and yields cumulative `content` parts (text + `tool-call {toolCallId, toolName, argsText, args, result}`), approvals as `status: {type:'requires-action', reason:'tool-calls'}` with an approval tool UI that POSTs `/responses {approval_id, decision, args_hash, remember?}`; Thread composed from primitives (ThreadPrimitive/MessagePrimitive/ComposerPrimitive, `MessagePrimitive.Parts` tools fallback with risk badge); ac-3 reconnect = resume a live turn without duplicates (GET session since_seq + the turn claim: a second POST /turns is 409 → render the record and poll `has_more`); steer via `/responses {type:'steer'}`; usage footer. Keep the record as the source of truth on reopen. Playwright spec extends `agents-skeleton.spec.ts`.
+- **Active ticket:** `6a7a0021` artifact panel (claiming 2026-10-01)
+- **NEXT ACTION:** 6a7a0021 — artifact panel. Driver: register `create_artifact(kind: html|svg|code|markdown, title, content[, language])` in a new Pi extension (`pi.registerTool` via `defineTool`, typebox params, exposure direct, annotations readOnly=false/destructive=false; execute returns a short text result + `details: {kind,title,bytes}`); the adapter maps its `tool_execution_end` into a new protocol event `artifact {artifact_id, kind, title, content, language, tool_call_id}` (add to EVENT_TYPES) in addition to tool.call/tool.result. Compute `record_event`: on `artifact` upload the body to MinIO `agents-artifacts/<session>/<artifact_id>.<ext>` (BlobStore with a second bucket/prefix + content_type), record an `artifact` row with `blob_ref` (content NOT inline), forward the event to the client WITH content; `GET …/sessions/{sid}/artifacts` (list from rows) and `GET …/messages/{id}/blob` (exists; add the BFF proxy, stream with the stored content type). UI: right pane lists the session's artifacts (from initial record + live events via adapter `onArtifact`), renders html/svg in `<iframe srcdoc sandbox="allow-scripts allow-forms">` (no allow-same-origin) with an injected `<meta http-equiv=Content-Security-Policy>` (default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:), code/markdown in a `<pre>` view with copy/download; reopen = fetch blob via BFF. ac-1 Playwright: iframe cannot read `parent.document` (postMessage probe), ac-2 reopen after reload from an old session (+ MinIO object listed), ac-3 code artifact highlighted (lightweight tokenizer, no new heavy dep) with copy/download.
 
 ## Phase 3 tickets
 | id | title | status |
 |---|---|---|
 | aec79f83 | Agents section skeleton | in_review |
-| 0c3c9b67 | assistant-ui Thread + approvals | in_progress |
-| 6a7a0021 | artifact panel | ready |
+| 0c3c9b67 | assistant-ui Thread + approvals | in_review |
+| 6a7a0021 | artifact panel | in_progress |
 | 5afdf9e0 | agent editor + Settings page | ready |
 
 ## Phase 1 tickets
@@ -59,6 +59,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 0c3c9b67: commits 70ae45a/b9be18b/390f686; Playwright 6/6 (thread ac-1..3 + skeleton regression) against the shipped build — docs/agents/evidence/thread.md (+ screenshots). Review fixes: typed transport drops, abortable record resume, poll-failure tolerance, open-turn flag, strict approval answers.
 - aec79f83: commits 5df4e31/12f41fd/d107162/3176e1d; Playwright ac-1..3 PASS against the shipped build — docs/agents/evidence/skeleton.md (+ screenshots). Found+fixed: search returns message hits (not sessions), rail must dedupe families, lookup vs ensure.
 - Gate 2: docs/agents/evidence/gate2.md — item 1 live (10 users g2u01–10, 2 workspaces, 10 pods, 57 s concurrent, cross-tenant 403/404 + SQL 0 rows); items 2/3/6 from record.md, definitions.md, approvals.md. Test users + stopped pods kept for Gate 3.
 - 45224610: commits a82f489/857fbbe; agent image v12; live ac-1..3 via BFF — docs/agents/evidence/materializer.md (PVC-delete rebuild, reserved-env 422s, idempotent re-wake).
