@@ -49,6 +49,8 @@ class PiProcess:
         self._ui_handler: Optional[UiHandler] = None
         self._ids = itertools.count(1)
         self._write_lock = asyncio.Lock()
+        self._background: set[asyncio.Task] = set()
+        self._failed = False
         self._closed = False
         self.exit_code: Optional[int] = None
 
@@ -105,6 +107,7 @@ class PiProcess:
 
     async def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
+        fatal: Optional[str] = None
         try:
             while True:
                 line = await self._proc.stdout.readline()
@@ -118,26 +121,45 @@ class PiProcess:
                 except json.JSONDecodeError as e:
                     logger.error("pi emitted non-JSON on stdout (%d bytes): %s", len(line), e)
                     continue
+                if not isinstance(record, dict):
+                    logger.error("pi emitted a non-object record on stdout: %r", type(record).__name__)
+                    continue
                 self._dispatch(record)
         except asyncio.CancelledError:
             raise
+        except ValueError as e:  # record longer than STDOUT_LIMIT: the stream cannot be resynced
+            fatal = f"pi stdout record exceeded {STDOUT_LIMIT} bytes: {e}"
         except Exception as e:  # reader must never die silently
-            logger.exception("pi stdout reader failed: %s", e)
+            fatal = f"pi stdout reader failed: {e}"
+            logger.exception(fatal)
         finally:
+            # Once we stop draining stdout, a live Pi would block on a full pipe
+            # with nobody noticing: kill it so every waiter learns the truth.
+            if fatal and self._proc is not None and self._proc.returncode is None:
+                logger.error("%s; killing pi", fatal)
+                with contextlib.suppress(ProcessLookupError):
+                    self._proc.kill()
             code = await self._proc.wait() if self._proc is not None else None
             self.exit_code = code
             if not self._closed:
                 logger.error("pi process exited unexpectedly (exit %s)", code)
-            self._fail_all(PiProcessError(f"pi process exited (exit {code})"))
+            self._fail_all(PiProcessError(fatal or f"pi process exited (exit {code})"))
 
     async def _read_stderr(self) -> None:
+        """Drain stderr in chunks (never line-limited) so Pi can never block on it."""
         assert self._proc is not None and self._proc.stderr is not None
-        with contextlib.suppress(asyncio.CancelledError, Exception):
+        try:
             while True:
-                line = await self._proc.stderr.readline()
-                if not line:
+                chunk = await self._proc.stderr.read(65536)
+                if not chunk:
                     break
-                logger.warning("pi stderr: %s", line.decode("utf-8", "replace").rstrip())
+                for line in chunk.decode("utf-8", "replace").splitlines():
+                    if line.strip():
+                        logger.warning("pi stderr: %s", line.rstrip())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error("pi stderr reader failed: %s", e)
 
     def _dispatch(self, record: dict[str, Any]) -> None:
         kind = record.get("type")
@@ -154,7 +176,9 @@ class PiProcess:
             if handler is None:
                 logger.warning("extension_ui_request %s with no handler installed", record.get("method"))
                 return
-            asyncio.create_task(self._safe_ui(handler, record))
+            task = asyncio.create_task(self._safe_ui(handler, record))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
             return
         for queue in list(self._subscribers):
             queue.put_nowait(record)
@@ -166,6 +190,9 @@ class PiProcess:
             logger.exception("extension UI handler failed for %s: %s", record.get("method"), e)
 
     def _fail_all(self, error: Exception) -> None:
+        if self._failed:
+            return
+        self._failed = True
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(error)
@@ -188,7 +215,7 @@ class PiProcess:
         except asyncio.TimeoutError as e:
             self._pending.pop(cid, None)
             raise PiProcessError(f"pi command {kind!r} timed out after {timeout_s}s") from e
-        except Exception:
+        except BaseException:  # includes cancellation
             self._pending.pop(cid, None)
             raise
         if not record.get("success", False):

@@ -2,9 +2,11 @@
 
 Pi RPC mode has exactly one active session per process, so the adapter runs
 one ``pi --mode rpc`` subprocess per *active* session inside the per-user pod:
-spawned lazily on the first turn (``--session-id``), resumed from the PV
-session file after an idle reap (``--session``), forked with ``--fork``.
-A session runs at most one turn at a time; the pool is bounded.
+spawned lazily on the first turn (``--session-id`` opens-or-creates, so the
+same args resume from the PV after an idle reap), forked with ``--fork``.
+A session runs at most one turn at a time; the pool is bounded; a spawn never
+holds the manager lock (a slot is reserved under the lock, the spawn runs
+outside it). Pi only receives an allow-listed environment.
 """
 
 from __future__ import annotations
@@ -17,12 +19,14 @@ import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
-from .pi_rpc import PiProcess, PiProcessError
+from .pi_rpc import PiProcess, PiProcessError, PiRpcError
 from .settings import AdapterSettings
 
 logger = logging.getLogger(__name__)
 
-PI_SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CATALYST_API_KEY")
+# Only these reach the Pi process (and, through Pi's bash tool, the agent).
+PI_ENV_EXACT = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER")
+PI_ENV_PREFIXES = ("PI_", "OPENAI_", "ANTHROPIC_", "CATALYST_", "FOUNDRY_", "NODE_", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 
 
 class SessionNotFound(KeyError):
@@ -51,12 +55,20 @@ class Session:
     spawned: bool = False
 
 
+def pi_environment(base: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in base.items() if k in PI_ENV_EXACT or k.startswith(PI_ENV_PREFIXES)}
+
+
 class SessionManager:
     def __init__(self, settings: AdapterSettings, *, env: Optional[dict[str, str]] = None) -> None:
         self._settings = settings
-        self._base_env = dict(os.environ if env is None else env)
+        self._base_env = pi_environment(dict(os.environ if env is None else env))
         self._sessions: dict[str, Session] = {}
         self._lock = asyncio.Lock()
+
+    @property
+    def settings(self) -> AdapterSettings:
+        return self._settings
 
     # ---- bookkeeping ------------------------------------------------------
     def get(self, session_id: str) -> Session:
@@ -80,13 +92,24 @@ class SessionManager:
             return self._put(session)
 
     async def fork(self, parent_id: str) -> Session:
+        """A child session. Pi can only fork a parent that has a session file,
+        i.e. one that ran at least one turn; otherwise the child starts empty."""
         parent = self.get(parent_id)
-        return await self.create(headless=parent.headless, agent=parent.agent, parent_id=parent.id)
+        forkable = parent.turns > 0
+        if not forkable:
+            logger.info("fork of %s: parent has no turns yet; child starts as a new session", parent_id)
+        return await self.create(headless=parent.headless, agent=parent.agent,
+                                 parent_id=parent.id if forkable else None)
+
+    async def destroy(self, session_id: str) -> None:
+        """Close the process and forget the session (the PV session file stays)."""
+        async with self._lock:
+            session = self._sessions.pop(session_id, None)
+        if session is not None and session.process is not None:
+            await session.process.close()
 
     # ---- process pool -----------------------------------------------------
     def _spawn_args(self, session: Session) -> list[str]:
-        # ``--session-id`` opens the exact id or creates it, so the same args
-        # serve a fresh session and a resume from the PV after an idle reap.
         args = ["--mode", "rpc", "--session-dir", str(self._settings.session_dir),
                 "--extension", str(self._settings.extension_path), "--session-id", session.id]
         if session.parent_id and not session.spawned:
@@ -116,25 +139,43 @@ class SessionManager:
             if process is not None and not process.alive:
                 await process.close()
                 process = None
-            if process is None:
-                if self._live_count() >= self._settings.max_processes:
-                    raise SessionLimit(f"agent pod is at its {self._settings.max_processes}-session limit")
-                process = PiProcess(self._settings.pi_bin, self._spawn_args(session),
-                                    cwd=self._settings.workspace_dir, env=self._spawn_env(session))
-                self._settings.workspace_dir.mkdir(parents=True, exist_ok=True)
-                self._settings.session_dir.mkdir(parents=True, exist_ok=True)
-                await process.start()
-                try:
-                    await process.command("get_state", timeout_s=self._settings.spawn_timeout_seconds)
-                except PiProcessError:
-                    await process.close()
-                    raise
-                logger.info("pi process started for session %s (%s)", session.id, " ".join(process.args))
-            self._put(replace(session, process=process, busy=True, last_used=time.time(), spawned=True))
+            if process is None and self._live_count() >= self._settings.max_processes:
+                raise SessionLimit(f"agent pod is at its {self._settings.max_processes}-session limit")
+            # Reserve the slot; the spawn itself runs outside the lock.
+            self._put(replace(session, process=process, busy=True, last_used=time.time()))
+        if process is not None:
             return process
+        try:
+            process = await self._spawn(session)
+        except BaseException:
+            async with self._lock:
+                current = self._sessions.get(session_id)
+                if current is not None:
+                    self._put(replace(current, process=None, busy=False))
+            raise
+        async with self._lock:
+            current = self.get(session_id)
+            self._put(replace(current, process=process, busy=True, spawned=True, last_used=time.time()))
+        return process
+
+    async def _spawn(self, session: Session) -> PiProcess:
+        self._settings.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self._settings.session_dir.mkdir(parents=True, exist_ok=True)
+        process = PiProcess(self._settings.pi_bin, self._spawn_args(session),
+                            cwd=self._settings.workspace_dir, env=self._spawn_env(session))
+        await process.start()
+        try:
+            await process.command("get_state", timeout_s=self._settings.spawn_timeout_seconds)
+        except BaseException:  # includes cancellation: never leak a subprocess
+            await process.close()
+            raise
+        logger.info("pi process started for session %s", session.id)
+        return process
 
     def release(self, session_id: str, *, turn_completed: bool = False) -> None:
-        session = self.get(session_id)
+        session = self._sessions.get(session_id)
+        if session is None:  # destroyed while running
+            return
         self._put(replace(session, busy=False, last_used=time.time(),
                           turns=session.turns + (1 if turn_completed else 0)))
 
@@ -145,9 +186,7 @@ class SessionManager:
         reaped: list[str] = []
         async with self._lock:
             for session in list(self._sessions.values()):
-                if session.process is None or session.busy:
-                    continue
-                if now - session.last_used < window:
+                if session.process is None or session.busy or now - session.last_used < window:
                     continue
                 await session.process.close()
                 self._put(replace(session, process=None))

@@ -107,6 +107,15 @@ def run_turn(message):
             emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "bash",
                   "result": {"content": [{"type": "text", "text": "bash was not approved"}], "details": {}}, "isError": True})
             stream_text("tool blocked for " + SESSION_ID)
+    elif message.startswith("dialog"):
+        # a foreign extension dialog the adapter must cancel rather than leave hanging
+        ui_id = "ui-sel-" + SESSION_ID[:4]
+        ev = threading.Event()
+        _pending_ui[ui_id] = {"event": ev, "confirmed": None, "cancelled": False}
+        emit({"type": "extension_ui_request", "id": ui_id, "method": "select", "title": "Pick one", "options": ["a", "b"]})
+        ev.wait(timeout=1.5)
+        state = _pending_ui.pop(ui_id)
+        stream_text(("dialog cancelled" if state.get("cancelled") else "dialog hung") + " for " + SESSION_ID)
     elif message.startswith("slow"):
         stream_text("slow reply from " + SESSION_ID + " one two three four", delay=0.05)
     else:
@@ -159,6 +168,13 @@ def handle(cmd):
         respond(cmd, data={"disposition": "queued"})
     elif t == "abort":
         _aborted.set()
+        for p in list(_pending_ui.values()):
+            p["cancelled"] = True; p["event"].set()
+        # real pi waits for idle before responding
+        for _ in range(50):
+            if not _running.is_set():
+                break
+            time.sleep(0.05)
         respond(cmd)
     elif t == "get_state":
         respond(cmd, data={"model": {"id": "catalyst/code", "provider": "catalyst"}, "thinkingLevel": "off",
@@ -177,6 +193,7 @@ def handle(cmd):
         p = _pending_ui.get(cmd.get("id"))
         if p is not None:
             p["confirmed"] = bool(cmd.get("confirmed")) and not cmd.get("cancelled")
+            p["cancelled"] = bool(cmd.get("cancelled"))
             p["event"].set()
     else:
         respond(cmd, success=False, error=f"unknown command: {t}")

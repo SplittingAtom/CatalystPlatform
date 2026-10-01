@@ -160,3 +160,39 @@ async def test_unanswered_extension_command_approval_expires(mgr):
     s = await mgr.create()
     kinds = [e.event for e in await _collect(runner.run(s.id, "/ui-command"))]
     assert kinds == ["turn.started", "approval.requested", "approval.expired", "turn.end"]
+
+
+async def test_abandoned_turn_aborts_pi_and_frees_session(mgr):
+    """A consumer that stops early (client disconnect) must not leave Pi
+    streaming, dialogs open, or the session busy."""
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    gen = runner.run(s.id, "tool please")
+    async for e in gen:
+        if e.event == "approval.requested":
+            break
+    await gen.aclose()
+    session = mgr.get(s.id)
+    assert session.busy is False and runner.pending_for(s.id) == []
+    assert session.process is not None and session.process.alive
+    assert (await session.process.command("get_state"))["isStreaming"] is False
+    again = await _collect(runner.run(s.id, "hello again"))
+    assert again[-1].data["status"] == "completed"
+    assert "".join(e.data["delta"] for e in again if e.event == "text.delta").endswith("hello again")
+
+
+async def test_resolved_approvals_are_pruned(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    async for e in runner.run(s.id, "tool please"):
+        if e.event == "approval.requested":
+            await runner.respond(s.id, {"type": "approval", "approval_id": e.data["approval_id"], "decision": "allow"})
+    assert runner._approvals == {}
+
+
+async def test_unsupported_dialog_is_cancelled_not_left_hanging(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create()
+    seen = await _collect(runner.run(s.id, "dialog please"))
+    assert seen[-1].event == "turn.end" and seen[-1].data["status"] == "completed"
+    assert "".join(e.data["delta"] for e in seen if e.event == "text.delta").startswith("dialog cancelled")

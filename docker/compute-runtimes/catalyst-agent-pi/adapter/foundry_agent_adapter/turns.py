@@ -1,11 +1,14 @@
 """Turn execution: Pi session events → Foundry Agent Protocol events (D3).
 
-Mapping: ``agent_start``/first event → ``turn.started``; ``message_update``
-text/thinking deltas → ``text.delta``/``thinking.delta``; ``tool_execution_start``
-→ ``tool.call``; ``tool_execution_end`` → ``tool.result``; extension
-``confirm`` requests titled ``catalyst.approval`` → ``approval.requested`` (held
-until ``respond()`` or Pi's own timeout → ``approval.expired``); ``agent_settled``
-→ ``turn.end`` with the usage delta from ``get_session_stats``.
+Mapping: ``turn.started`` → ``message_update`` text/thinking deltas →
+``text.delta``/``thinking.delta``; ``tool_execution_start|end`` →
+``tool.call``/``tool.result``; extension ``confirm`` requests titled
+``catalyst.approval`` → ``approval.requested`` (held until ``respond()`` or
+Pi's own timeout → ``approval.expired``); ``agent_settled`` → ``turn.end``
+with the usage delta from ``get_session_stats``.
+
+An abandoned turn (client gone) is aborted in Pi and its open dialogs are
+cancelled, so the next turn on the session starts from an idle process.
 """
 
 from __future__ import annotations
@@ -25,6 +28,9 @@ from .sessions import SessionManager
 logger = logging.getLogger(__name__)
 
 APPROVAL_TITLE = "catalyst.approval"
+DIALOG_METHODS = ("confirm", "select", "input", "editor")
+NO_USAGE = {"tokens_in": 0, "tokens_out": 0}
+ABORT_TIMEOUT_S = 30.0
 
 
 class ApprovalNotFound(KeyError):
@@ -53,10 +59,15 @@ class TurnRunner:
         self._sessions = sessions
         self._approvals: dict[str, _PendingApproval] = {}
         self._ui_queues: dict[str, asyncio.Queue] = {}
+        self._background: set[asyncio.Task] = set()
 
     # ---- approvals ----------------------------------------------------------
     def pending_for(self, session_id: str) -> list[_PendingApproval]:
         return [a for a in self._approvals.values() if a.session_id == session_id and a.decision is None]
+
+    def _prune(self, session_id: str) -> None:
+        for key in [k for k, a in self._approvals.items() if a.session_id == session_id and a.decision is not None]:
+            del self._approvals[key]
 
     async def respond(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Client responses: approval decisions, steer, abort."""
@@ -69,8 +80,8 @@ class TurnRunner:
             decision = "allow" if body.get("decision") == "allow" else "deny"
             if session.process is None or not session.process.alive:
                 raise PiProcessError("session process is not running")
-            approval.decision = decision
             await session.process.respond_ui(approval.request_id, confirmed=(decision == "allow"))
+            approval.decision = decision  # only once Pi has the answer
             queue = self._ui_queues.get(session_id)
             if queue is not None:
                 await queue.put({"type": "_approval_resolved", "id": approval.request_id,
@@ -87,7 +98,7 @@ class TurnRunner:
         if kind == "abort":
             if session.process is None or not session.process.alive:
                 return {"ok": True, "note": "no active process"}
-            await session.process.command("abort")
+            await session.process.command("abort", timeout_s=ABORT_TIMEOUT_S)
             return {"ok": True}
         raise ValueError(f"unknown response type: {kind!r}")
 
@@ -96,7 +107,7 @@ class TurnRunner:
         turn_id = uuid.uuid4().hex
         base = {"session_id": session_id, "turn_id": turn_id}
         process = await self._sessions.acquire(session_id)
-        completed = False
+        settled = False
         ui_events: asyncio.Queue = asyncio.Queue()
 
         async def on_ui(req: dict[str, Any]) -> None:
@@ -105,6 +116,7 @@ class TurnRunner:
         process.set_ui_handler(on_ui)
         self._ui_queues[session_id] = ui_events
         started = time.time()
+        stream: Optional[AsyncIterator[ProtocolEvent]] = None
         try:
             try:
                 before = _tokens(await process.command("get_session_stats"))
@@ -115,36 +127,68 @@ class TurnRunner:
                 # The prompt response can arrive AFTER an extension UI request
                 # (extension commands run to completion before responding), so
                 # it is awaited inside the same loop that services UI requests.
-                prompt_task = asyncio.create_task(process.command("prompt", message=message))
-                deadline = started + (timeout_s or self._sessions._settings.turn_timeout_seconds)
-                async for ev in self._stream(process, queue, ui_events, base, deadline, before, prompt_task):
+                budget = timeout_s or self._sessions.settings.turn_timeout_seconds
+                prompt_task = asyncio.create_task(process.command("prompt", message=message, timeout_s=budget))
+                stream = self._stream(process, queue, ui_events, base, started + budget, before, prompt_task)
+                async for ev in stream:
                     if ev.event == "turn.end":
-                        completed = ev.data.get("status") == "completed"
+                        settled = ev.data.get("status") in ("completed", "timeout", "error")
                     yield ev
         except PiProcessError as e:
-            yield ProtocolEvent("turn.end", {**base, "status": "error", "error": str(e), "usage": {"tokens_in": 0, "tokens_out": 0}})
+            settled = True
+            yield ProtocolEvent("turn.end", {**base, "status": "error", "error": str(e), "usage": NO_USAGE})
         finally:
+            if stream is not None:
+                await stream.aclose()
             process.set_ui_handler(None)
             self._ui_queues.pop(session_id, None)
+            if not settled:
+                await self._abandon(process, session_id, turn_id)
             for a in self.pending_for(session_id):
                 a.decision = a.decision or "expired"
-            self._sessions.release(session_id, turn_completed=completed)
-            if not process.alive:
-                logger.warning("session %s process died during turn %s", session_id, turn_id)
+            self._prune(session_id)
+            self._sessions.release(session_id, turn_completed=settled)
+
+    async def _abandon(self, process: PiProcess, session_id: str, turn_id: str) -> None:
+        """The consumer went away mid-turn: cancel open dialogs and abort Pi so
+        the process is idle for the next turn (never leave a run streaming)."""
+        logger.warning("turn %s on session %s abandoned by the client; aborting", turn_id, session_id)
+        if not process.alive:
+            return
+        for a in self.pending_for(session_id):
+            try:
+                await process.respond_ui(a.request_id, cancelled=True)
+            except PiProcessError as e:
+                logger.warning("cancel of dialog %s failed: %s", a.request_id, e)
+        try:
+            await process.command("abort", timeout_s=ABORT_TIMEOUT_S)
+        except (PiRpcError, PiProcessError) as e:
+            logger.error("abort of abandoned turn failed; closing process: %s", e)
+            await process.close()
 
     async def _stream(self, process: PiProcess, queue: asyncio.Queue, ui_events: asyncio.Queue,
                       base: dict[str, Any], deadline: float, before: tuple[int, int],
                       prompt_task: "asyncio.Task") -> AsyncIterator[ProtocolEvent]:
         pending_here: dict[str, _PendingApproval] = {}
-        no_usage = {"tokens_in": 0, "tokens_out": 0}
         get_ev: Optional[asyncio.Task] = None
         get_ui: Optional[asyncio.Task] = None
+
+        def expire_pending() -> list[ProtocolEvent]:
+            out = []
+            for a in pending_here.values():
+                if a.decision is None:
+                    a.decision = "expired"
+                    out.append(ProtocolEvent("approval.expired", {**base, "approval_id": a.request_id, "tool": a.tool}))
+            return out
+
         try:
             while True:
                 remaining = deadline - time.time()
                 if remaining <= 0:
-                    await _safe_abort(process)
-                    yield ProtocolEvent("turn.end", {**base, "status": "timeout", "error": "turn exceeded its time budget", "usage": no_usage})
+                    await self._abort_quietly(process)
+                    for ev in expire_pending():
+                        yield ev
+                    yield ProtocolEvent("turn.end", {**base, "status": "timeout", "error": "turn exceeded its time budget", "usage": NO_USAGE})
                     return
                 get_ev = get_ev or asyncio.create_task(queue.get())
                 get_ui = get_ui or asyncio.create_task(ui_events.get())
@@ -154,19 +198,17 @@ class TurnRunner:
                     try:
                         resp = prompt_task.result()
                     except (PiRpcError, PiProcessError) as e:
-                        yield ProtocolEvent("turn.end", {**base, "status": "error", "error": f"prompt rejected: {e}", "usage": no_usage})
+                        yield ProtocolEvent("turn.end", {**base, "status": "error", "error": f"prompt rejected: {e}", "usage": NO_USAGE})
                         return
                     if resp.get("disposition") == "handled":
-                        for a in pending_here.values():
-                            if a.decision is None:
-                                a.decision = "expired"
-                                yield ProtocolEvent("approval.expired", {**base, "approval_id": a.request_id, "tool": a.tool})
-                        yield ProtocolEvent("turn.end", {**base, "status": "completed", "usage": no_usage, "handled": True})
+                        for ev in expire_pending():
+                            yield ev
+                        yield ProtocolEvent("turn.end", {**base, "status": "completed", "usage": NO_USAGE, "handled": True})
                         return
                 if get_ui in done:
                     req = get_ui.result()
                     get_ui = None
-                    ev = self._on_ui_request(req, base, pending_here)
+                    ev = self._on_ui_request(process, req, base, pending_here)
                     if ev is not None:
                         yield ev
                 if get_ev not in done:
@@ -175,7 +217,7 @@ class TurnRunner:
                 get_ev = None
                 kind = rec.get("type")
                 if kind == "process_exit":
-                    yield ProtocolEvent("turn.end", {**base, "status": "error", "error": f"pi process exited (exit {rec.get('exit_code')})", "usage": no_usage})
+                    yield ProtocolEvent("turn.end", {**base, "status": "error", "error": f"pi process exited (exit {rec.get('exit_code')})", "usage": NO_USAGE})
                     return
                 if kind == "message_update":
                     inner = rec.get("assistantMessageEvent") or {}
@@ -184,18 +226,14 @@ class TurnRunner:
                     elif inner.get("type") == "thinking_delta":
                         yield ProtocolEvent("thinking.delta", {**base, "delta": inner.get("delta", "")})
                 elif kind == "tool_execution_start":
-                    for a in pending_here.values():
-                        if a.decision is None:
-                            a.decision = "expired"
-                            yield ProtocolEvent("approval.expired", {**base, "approval_id": a.request_id, "tool": a.tool})
+                    for ev in expire_pending():
+                        yield ev
                     yield ProtocolEvent("tool.call", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "args": rec.get("args")})
                 elif kind == "tool_execution_end":
                     yield ProtocolEvent("tool.result", {**base, "tool_call_id": rec.get("toolCallId"), "tool": rec.get("toolName"), "result": rec.get("result"), "is_error": bool(rec.get("isError"))})
                 elif kind == "agent_settled":
-                    for a in pending_here.values():
-                        if a.decision is None:
-                            a.decision = "expired"
-                            yield ProtocolEvent("approval.expired", {**base, "approval_id": a.request_id, "tool": a.tool})
+                    for ev in expire_pending():
+                        yield ev
                     try:
                         after = _tokens(await process.command("get_session_stats"))
                     except (PiRpcError, PiProcessError):
@@ -209,31 +247,44 @@ class TurnRunner:
                     t.cancel()
             if not prompt_task.done():
                 prompt_task.cancel()
-    def _on_ui_request(self, req: dict[str, Any], base: dict[str, Any], pending_here: dict[str, _PendingApproval]) -> Optional[ProtocolEvent]:
+
+    def _on_ui_request(self, process: PiProcess, req: dict[str, Any], base: dict[str, Any],
+                       pending_here: dict[str, _PendingApproval]) -> Optional[ProtocolEvent]:
         if req.get("type") == "_approval_resolved":
             return ProtocolEvent("approval.resolved", {**base, "approval_id": req.get("id"), "tool": req.get("tool"), "decision": req.get("decision")})
-        if req.get("method") != "confirm" or req.get("title") != APPROVAL_TITLE:
-            logger.info("unhandled extension UI request %s (%s)", req.get("method"), req.get("title"))
-            return None
+        method = req.get("method")
+        if method == "confirm" and req.get("title") == APPROVAL_TITLE:
+            try:
+                envelope = json.loads(req.get("message") or "{}")
+            except json.JSONDecodeError:
+                envelope = {}
+            approval = _PendingApproval(
+                request_id=str(req.get("id")), session_id=base["session_id"], tool=str(envelope.get("tool") or "?"),
+                args=envelope.get("args"), risk=dict(envelope.get("risk") or {}),
+                timeout_ms=int(req.get("timeout") or envelope.get("timeoutMs") or 0),
+            )
+            self._approvals[approval.request_id] = approval
+            pending_here[approval.request_id] = approval
+            return ProtocolEvent("approval.requested", {
+                **base, "approval_id": approval.request_id, "tool": approval.tool, "args": approval.args,
+                "risk": approval.risk, "tool_call_id": envelope.get("toolCallId"), "timeout_ms": approval.timeout_ms,
+            })
+        if method in DIALOG_METHODS:
+            # Any other dialog would block Pi until its timeout: cancel it now.
+            logger.info("cancelling unsupported extension dialog %s (%s)", method, req.get("title"))
+            task = asyncio.create_task(self._cancel_dialog(process, str(req.get("id"))))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+        return None
+
+    async def _cancel_dialog(self, process: PiProcess, request_id: str) -> None:
         try:
-            envelope = json.loads(req.get("message") or "{}")
-        except json.JSONDecodeError:
-            envelope = {}
-        approval = _PendingApproval(
-            request_id=str(req.get("id")), session_id=base["session_id"], tool=str(envelope.get("tool") or "?"),
-            args=envelope.get("args"), risk=dict(envelope.get("risk") or {}),
-            timeout_ms=int(req.get("timeout") or envelope.get("timeoutMs") or 0),
-        )
-        self._approvals[approval.request_id] = approval
-        pending_here[approval.request_id] = approval
-        return ProtocolEvent("approval.requested", {
-            **base, "approval_id": approval.request_id, "tool": approval.tool, "args": approval.args,
-            "risk": approval.risk, "tool_call_id": envelope.get("toolCallId"), "timeout_ms": approval.timeout_ms,
-        })
+            await process.respond_ui(request_id, cancelled=True)
+        except PiProcessError as e:
+            logger.warning("could not cancel dialog %s: %s", request_id, e)
 
-
-async def _safe_abort(process: PiProcess) -> None:
-    try:
-        await process.command("abort", timeout_s=10)
-    except (PiRpcError, PiProcessError) as e:
-        logger.warning("abort after turn timeout failed: %s", e)
+    async def _abort_quietly(self, process: PiProcess) -> None:
+        try:
+            await process.command("abort", timeout_s=ABORT_TIMEOUT_S)
+        except (PiRpcError, PiProcessError) as e:
+            logger.warning("abort after turn timeout failed: %s", e)

@@ -39,6 +39,7 @@ logger = logging.getLogger("foundry_agent_adapter")
 
 AGENT_NAME = "catalyst-agent-pi"
 REAP_INTERVAL_S = 30.0
+MAX_CHAT_CHARS = 200_000
 
 
 def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVersion, sessions: SessionManager) -> dict[str, Any]:
@@ -181,13 +182,20 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="a turn is already running on this session")
         except SessionLimit as e:
             raise HTTPException(status_code=429, detail=str(e))
-        except PiProcessError as e:
+        except (PiProcessError, PiRpcError) as e:
             raise HTTPException(status_code=503, detail=f"agent process unavailable: {e}")
+        except SessionNotFound:
+            raise HTTPException(status_code=404, detail="session not found")
 
         async def stream() -> AsyncIterator[str]:
-            yield to_sse(first)
-            async for ev in gen:
-                yield to_sse(ev)
+            # Closing the generator on any exit (client gone, error) runs the
+            # turn's finally: abort Pi, cancel dialogs, release the session.
+            try:
+                yield to_sse(first)
+                async for ev in gen:
+                    yield to_sse(ev)
+            finally:
+                await gen.aclose()
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -207,11 +215,15 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(e))
 
     # ---- legacy protocol: /invoke, /chat, /runs -------------------------------
-    async def _one_shot(request: Request, kind: str, message: str, *, headless: bool) -> dict[str, Any]:
+    async def _one_shot(request: Request, kind: str, message: str) -> dict[str, Any]:
+        """/invoke and /chat: a throwaway session, torn down afterwards. One-shot
+        calls have no responder for approvals, so they run headless (D12:
+        un-allow-listed tools are denied and logged, never approved)."""
         st = request.app.state
         run = st.runs.start(kind)
+        session = None
         try:
-            session = await st.sessions.create(headless=headless)
+            session = await st.sessions.create(headless=True)
             text, usage, status, error = await _collect_turn(st.runner, session.id, message)
         except SessionLimit as e:
             st.runs.finish(run.id, "failed", error=str(e))
@@ -219,6 +231,12 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         except (PiProcessError, PiRpcError) as e:
             st.runs.finish(run.id, "failed", error=str(e))
             raise HTTPException(status_code=503, detail=f"agent process unavailable: {e}")
+        except BaseException as e:
+            st.runs.finish(run.id, "failed", error=f"{type(e).__name__}: {e}"[:500])
+            raise
+        finally:
+            if session is not None:
+                await st.sessions.destroy(session.id)
         if status != "completed":
             st.runs.finish(run.id, "failed", error=error, session_id=session.id, **usage)
             raise HTTPException(status_code=502, detail=f"agent turn {status}: {error}")
@@ -227,18 +245,23 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
 
     @app.post("/invoke")
     async def invoke(body: InvokeIn, request: Request) -> dict[str, Any]:
-        r = await _one_shot(request, "invoke", body.input, headless=True)
+        r = await _one_shot(request, "invoke", body.input)
         return {"output": r["text"], "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"],
                 "run_id": r["run_id"], "session_id": r["session_id"]}
 
     @app.post("/chat")
     async def chat(body: ChatIn, request: Request) -> dict[str, Any]:
-        users = [m for m in body.messages if m.get("role") == "user" and str(m.get("content") or "").strip()]
+        users = [i for i, m in enumerate(body.messages) if m.get("role") == "user" and str(m.get("content") or "").strip()]
         if not users:
             raise HTTPException(status_code=422, detail="chat requires at least one user message")
-        transcript = "\n".join(f"{m.get('role')}: {m.get('content')}" for m in body.messages[:-1])
-        prompt = (f"Conversation so far:\n{transcript}\n\nuser: {users[-1]['content']}" if transcript else str(users[-1]["content"]))
-        r = await _one_shot(request, "chat", prompt, headless=False)
+        last = users[-1]
+        prior = body.messages[:last]
+        transcript = "\n".join(f"{m.get('role')}: {m.get('content')}" for m in prior)
+        if len(transcript) + len(str(body.messages[last]["content"])) > MAX_CHAT_CHARS:
+            raise HTTPException(status_code=413, detail=f"chat transcript exceeds {MAX_CHAT_CHARS} characters")
+        prompt = (f"Conversation so far:\n{transcript}\n\nuser: {body.messages[last]['content']}"
+                  if transcript else str(body.messages[last]["content"]))
+        r = await _one_shot(request, "chat", prompt)
         return {"message": {"role": "assistant", "content": r["text"]}, "tokens_in": r["tokens_in"],
                 "tokens_out": r["tokens_out"], "run_id": r["run_id"], "session_id": r["session_id"]}
 

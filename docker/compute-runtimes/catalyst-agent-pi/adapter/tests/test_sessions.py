@@ -74,6 +74,7 @@ async def test_idle_reap_closes_process_and_turn_respawns(settings):
 
 async def test_fork_creates_new_session_from_parent(mgr):
     parent = await mgr.create()
+    await mgr.acquire(parent.id); mgr.release(parent.id, turn_completed=True)
     child = await mgr.fork(parent.id)
     assert child.id != parent.id and child.parent_id == parent.id
     proc = await mgr.acquire(child.id)
@@ -95,3 +96,49 @@ async def test_headless_session_denies_approvals(mgr):
     proc = await mgr.acquire(s.id)
     assert proc.env.get("FOUNDRY_APPROVAL_MODE") == "deny-all"
     mgr.release(s.id)
+
+
+def test_pi_environment_is_allow_listed():
+    from foundry_agent_adapter.sessions import pi_environment
+    env = pi_environment({"PATH": "/bin", "HOME": "/h", "OPENAI_API_KEY": "k", "CATALYST_MCP_URL": "u",
+                          "KUBERNETES_SERVICE_HOST": "10.0.0.1", "WORKSPACE_ACCESS_TOKEN": "t", "AWS_SECRET": "x"})
+    assert set(env) == {"PATH", "HOME", "OPENAI_API_KEY", "CATALYST_MCP_URL"}
+
+
+async def test_fork_of_parent_without_turns_starts_plain(mgr):
+    parent = await mgr.create()
+    child = await mgr.fork(parent.id)
+    assert child.parent_id is None
+    proc = await mgr.acquire(child.id)
+    assert "--fork" not in proc.args
+    mgr.release(child.id)
+
+
+async def test_fork_of_parent_with_turns_uses_fork_arg(mgr):
+    parent = await mgr.create()
+    await mgr.acquire(parent.id); mgr.release(parent.id, turn_completed=True)
+    child = await mgr.fork(parent.id)
+    proc = await mgr.acquire(child.id)
+    assert "--fork" in proc.args and parent.id in proc.args
+    mgr.release(child.id)
+
+
+async def test_destroy_closes_process_and_forgets_session(mgr):
+    s = await mgr.create()
+    p = await mgr.acquire(s.id); mgr.release(s.id)
+    await mgr.destroy(s.id)
+    assert not p.alive
+    with pytest.raises(SessionNotFound):
+        mgr.get(s.id)
+    await mgr.destroy(s.id)  # idempotent
+
+
+async def test_spawn_failure_leaves_session_free_and_no_live_process(settings, base_env):
+    from foundry_agent_adapter.pi_rpc import PiProcessError
+    s_bad = AdapterSettings.from_env({**base_env, "FOUNDRY_PI_BIN": str(Path(base_env["FOUNDRY_WORKSPACE_DIR"]) / "missing")})
+    m = SessionManager(s_bad)
+    s = await m.create()
+    with pytest.raises(PiProcessError):
+        await m.acquire(s.id)
+    assert m.get(s.id).busy is False and m.get(s.id).process is None
+    await m.close_all()

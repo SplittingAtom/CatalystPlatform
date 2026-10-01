@@ -98,8 +98,13 @@ def test_responses_unknown_approval_404(client):
 
 def test_fork_creates_child_session(client):
     sid = client.post("/sessions", json={}).json()["id"]
+    # a parent without any turn has no session file: the child starts plain
+    plain = client.post(f"/sessions/{sid}/fork", json={})
+    assert plain.status_code == 201 and plain.json()["parent_id"] is None
+    client.post(f"/sessions/{sid}/turns", json={"message": "hello"}).read()
     r = client.post(f"/sessions/{sid}/fork", json={})
     assert r.status_code == 201 and r.json()["parent_id"] == sid
+    assert client.post("/sessions/nope/fork", json={}).status_code == 404
 
 
 def test_chat_and_invoke_share_the_driver(client):
