@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS compute.skills (
     version             INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     frontmatter         JSONB NOT NULL DEFAULT '{}'::jsonb,
     bundle_ref          VARCHAR(1024),
-    source              VARCHAR(16) NOT NULL DEFAULT 'db' CHECK (source IN ('db', 'repo', 'seed')),
+    source              VARCHAR(16) NOT NULL DEFAULT 'db' CHECK (source IN ('db', 'repo', 'seed', 'agent')),
     created_by          UUID REFERENCES public.users(id) ON DELETE SET NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deprecated_at       TIMESTAMPTZ,
@@ -415,3 +415,5 @@ ALTER TABLE compute_workspaces
 -- records the users (or workspace defaults) that turned such a skill off. Idempotent.
 ALTER TABLE compute.agent_user_settings ADD COLUMN IF NOT EXISTS disabled_skills UUID[];
 ALTER TABLE compute.agent_workspace_defaults ADD COLUMN IF NOT EXISTS disabled_skills UUID[];
+
+-- migrations/catalyst_agents_skill_source_agent.sql is folded into the CHECK above (source 'agent')
