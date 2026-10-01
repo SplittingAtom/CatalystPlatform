@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Settings as SettingsIcon } from "lucide-react";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
@@ -36,23 +36,39 @@ export default function AgentSettingsPage() {
     if (!workspaceRef || !workspaces.includes(workspaceRef)) setWorkspaceRef(workspaces[0]);
   }, [workspaces, workspaceRef, setWorkspaceRef]);
 
-  const reload = useCallback(() => {
+  // Loads and writes are sequenced: a slow older reply never overwrites a newer one, and a
+  // workspace switch invalidates everything in flight for the previous workspace.
+  const seq = useRef(0);
+  const [pending, setPending] = useState(false);
+  const reload = useCallback(async () => {
     if (!workspaceRef) return;
+    const my = ++seq.current;
     setError(null);
-    Promise.all([getEffectiveSettings(workspaceRef), getUserSettings(workspaceRef)])
-      .then(([eff, ov]) => { setEffective(eff); setOverride(ov); })
-      .catch(fail);
-  }, [workspaceRef, fail]);
-  useEffect(reload, [reload]);
-
-  const write = useCallback(async (level: "user_global" | "user_workspace", patch: SettingsPatch) => {
-    if (!workspaceRef) return;
     try {
-      await putUserSettings(level === "user_workspace" ? workspaceRef : null, patch);
-      toast.success(level === "user_workspace" ? `Saved for ${workspaceRef}` : "Saved for all workspaces");
-      reload();
+      const [eff, ov] = await Promise.all([getEffectiveSettings(workspaceRef), getUserSettings(workspaceRef)]);
+      if (my !== seq.current) return;
+      setEffective(eff);
+      setOverride(ov);
+    } catch (e) {
+      if (my === seq.current) fail(e);
+    }
+  }, [workspaceRef, fail]);
+  useEffect(() => { setEffective(null); setOverride(null); void reload(); }, [reload]);
+
+  /** Rejects on failure so the caller (the toggle) can roll back its own state. */
+  const write = useCallback(async (level: "user_global" | "user_workspace", patch: SettingsPatch) => {
+    if (!workspaceRef) throw new Error("no workspace selected");
+    const target = workspaceRef;
+    setPending(true);
+    try {
+      await putUserSettings(level === "user_workspace" ? target : null, patch);
+      toast.success(level === "user_workspace" ? `Saved for ${target}` : "Saved for all workspaces");
+      await reload();
     } catch (e) {
       fail(e);
+      throw e;
+    } finally {
+      setPending(false);
     }
   }, [workspaceRef, reload, fail, toast]);
 
@@ -81,7 +97,7 @@ export default function AgentSettingsPage() {
       />
       {error && <p className="mb-3 rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error">{error}</p>}
       {effective && workspaceRef ? (
-        <SettingsFields workspaceRef={workspaceRef} effective={effective} override={override} aliases={aliases} onWrite={write} />
+        <SettingsFields key={workspaceRef} workspaceRef={workspaceRef} effective={effective} override={override} aliases={aliases} onWrite={write} pending={pending} />
       ) : (
         <p className="text-sm text-muted-foreground">Loading…</p>
       )}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { definitionToDraft, draftToPayload, emptyDraft, forkDraft, validateDraft, type AgentDraft } from "@/lib/agent-editor";
+import { definitionToDraft, draftToPayload, emptyDraft, forkDraft, isDirty, validateDraft, type AgentDraft } from "@/lib/agent-editor";
 
 const ALIASES = ["catalyst/code", "catalyst/fast", "catalyst/reasoning"];
 const good: AgentDraft = { ...emptyDraft(), slug: "lake-helper", name: "Lake Helper", description: "helps", model: "catalyst/code", prompt: "Be terse." };
@@ -11,13 +11,27 @@ describe("validateDraft (mirrors AgentFrontmatter + DefinitionIn)", () => {
   test("every invalid field is reported inline, before any request", () => {
     const errors = validateDraft({
       ...good, slug: "Bad Slug!", name: "", description: "d".repeat(2001), model: "catalyst/nope",
-      skills: "ok-skill, bad skill", mcpServers: "srv:1, ???", toolsAllow: "bash\n" + "x".repeat(300), toolsDeny: "", approval: "bypass" as never,
+      skills: "ok-skill, bad skill", mcpServers: "srv:1, ???", toolsAllow: Array.from({ length: 201 }, (_, i) => `t${i}`).join("\n"), toolsDeny: "", approval: "bypass" as never,
       icon: "i".repeat(65), prompt: "p".repeat(100_001),
     }, ALIASES);
     expect(Object.keys(errors).sort()).toEqual(["approval", "description", "icon", "mcpServers", "model", "name", "prompt", "skills", "slug", "toolsAllow"]);
     expect(errors.model).toContain("catalyst/nope");
     expect(errors.slug).toMatch(/lowercase/);
   });
+  test("tool globs split on newlines only (commas are glob syntax) and have no per-glob cap", () => {
+    const d = { ...good, toolsAllow: "read_{a,b}\nmcp__catalyst__*", toolsDeny: "x".repeat(400) };
+    expect(validateDraft(d, ALIASES)).toEqual({});
+    expect(draftToPayload(d).frontmatter).toMatchObject({ tools: { allow: ["read_{a,b}", "mcp__catalyst__*"], deny: ["x".repeat(400)] } });
+  });
+  test("validation judges the trimmed values the payload will send", () => {
+    expect(validateDraft({ ...good, name: "n".repeat(120) + " ", model: " catalyst/code " }, ALIASES)).toEqual({});
+    expect(validateDraft({ ...good, name: "   " }, ALIASES).name).toBeDefined();
+  });
+  test("isDirty compares drafts field by field", () => {
+    expect(isDirty(good, { ...good })).toBe(false);
+    expect(isDirty(good, { ...good, prompt: "changed" })).toBe(true);
+  });
+
   test("the model is only checked against the catalog when the catalog is known", () => {
     expect(validateDraft({ ...good, model: "catalyst/whatever" }, null)).toEqual({});
     expect(validateDraft({ ...good, model: "" }, null).model).toBeDefined();

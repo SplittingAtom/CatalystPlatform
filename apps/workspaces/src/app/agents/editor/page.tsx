@@ -1,12 +1,12 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Bot, GitFork, Pencil, Save, Sparkles, Upload } from "lucide-react";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { AgentForm } from "@/components/agents/agent-form";
-import { definitionToDraft, draftToPayload, emptyDraft, forkDraft, validateDraft, type AgentDraft } from "@/lib/agent-editor";
+import { definitionToDraft, draftToPayload, emptyDraft, forkDraft, isDirty, validateDraft, type AgentDraft } from "@/lib/agent-editor";
 import {
   createDefinition, definitionName, effectiveDefinitions, getDefinition, listDefinitions, newDefinitionVersion, publishDefinition,
   type AgentDefinition,
@@ -40,7 +40,10 @@ function AgentEditor() {
   const [aliases, setAliases] = useState<string[] | null>(null);
   const [definitions, setDefinitions] = useState<AgentDefinition[]>([]);
   const [draft, setDraft] = useState<AgentDraft>(emptyDraft());
+  const [baseline, setBaseline] = useState<AgentDraft>(emptyDraft()); // what the form was loaded with
   const [editing, setEditing] = useState<AgentDefinition | null>(null);
+  const meRef = useRef(me);
+  meRef.current = me;
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [authed, setAuthed] = useState(true);
@@ -66,37 +69,48 @@ function AgentEditor() {
   }, [workspaceRef, fail]);
   useEffect(reload, [reload]);
 
-  // the URL decides what the form starts from: edit an existing definition, fork one, or a blank personal agent
+  // the URL decides what the form starts from: edit an existing definition, fork one, or a blank
+  // personal agent. Only the ids/workspace re-run this — never a late `me` — so typing is never clobbered.
   useEffect(() => {
     if (!workspaceRef) return;
     const id = editId ?? forkId;
-    if (!id) { setEditing(null); setDraft(emptyDraft()); return; }
+    const load = (d: AgentDraft, def: AgentDefinition | null) => { setEditing(def); setDraft(d); setBaseline(d); };
+    if (!id) { load(emptyDraft(), null); return; }
     let cancelled = false;
     getDefinition(id, workspaceRef)
       .then((def) => {
         if (cancelled) return;
-        if (editId) { setEditing(def); setDraft(definitionToDraft(def)); }
-        else { setEditing(null); setDraft(forkDraft(def, me || "copy")); }
+        if (editId) load(definitionToDraft(def), def);
+        else load(forkDraft(def, meRef.current || "copy"), null);
       })
       .catch((e) => { if (!cancelled) fail(e); });
     return () => { cancelled = true; };
-  }, [editId, forkId, workspaceRef, me, fail]);
+  }, [editId, forkId, workspaceRef, fail]);
 
   const errors = useMemo(() => validateDraft(draft, aliases), [draft, aliases]);
   const valid = Object.keys(errors).length === 0;
+  const dirty = isDirty(draft, baseline);
+
+  /** Persist the draft: a new personal definition, or a new version of the one being edited. */
+  const persist = async (): Promise<AgentDefinition | null> => {
+    if (!workspaceRef || !valid) return null;
+    const payload = draftToPayload(draft);
+    const saved = editing
+      ? await newDefinitionVersion(editing.id, workspaceRef, { frontmatter: payload.frontmatter, system_prompt: payload.system_prompt })
+      : await createDefinition(workspaceRef, payload);
+    setEditing(saved);                 // header/version/labels follow the saved row
+    setBaseline(draft);                // the form is clean again
+    if (!editing) router.replace(`/agents/editor?id=${encodeURIComponent(saved.id)}`);
+    reload();
+    return saved;
+  };
 
   const save = async () => {
-    if (!workspaceRef || !valid) return;
     setSaving(true);
     setServerError(null);
     try {
-      const payload = draftToPayload(draft);
-      const saved = editing
-        ? await newDefinitionVersion(editing.id, workspaceRef, { frontmatter: payload.frontmatter, system_prompt: payload.system_prompt })
-        : await createDefinition(workspaceRef, payload);
-      toast.success(editing ? `Saved ${definitionName(saved)} v${saved.version}` : `Created ${definitionName(saved)}`);
-      router.replace(`/agents/editor?id=${encodeURIComponent(saved.id)}`);
-      reload();
+      const saved = await persist();
+      if (saved) toast.success(editing ? `Saved ${definitionName(saved)} v${saved.version}` : `Created ${definitionName(saved)}`);
     } catch (e) {
       fail(e);
     } finally {
@@ -104,12 +118,15 @@ function AgentEditor() {
     }
   };
 
+  /** Publishing shares the LATEST SAVED version: unsaved edits are saved first so what you see is what ships. */
   const publish = async () => {
     if (!workspaceRef || !editing) return;
     setSaving(true);
     setServerError(null);
     try {
-      const shared = await publishDefinition(editing.id, workspaceRef);
+      const current = dirty ? await persist() : editing;
+      if (!current) return;
+      const shared = await publishDefinition(current.id, workspaceRef);
       toast.success(`Published ${definitionName(shared)} to ${workspaceRef} (v${shared.version})`);
       reload();
     } catch (e) {
@@ -175,11 +192,12 @@ function AgentEditor() {
         actions={
           <>
             {canPublish && (
-              <button type="button" onClick={publish} disabled={saving} className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50" data-testid="publish">
-                <Upload className="h-4 w-4" /> Publish to {workspaceRef}
+              <button type="button" onClick={publish} disabled={saving || !valid} title={dirty ? "Saves your edits as a new version, then publishes it" : "Publishes the latest saved version"}
+                className="inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50" data-testid="publish">
+                <Upload className="h-4 w-4" /> {dirty ? "Save & publish" : "Publish"} to {workspaceRef}
               </button>
             )}
-            <button type="button" onClick={save} disabled={saving || !valid} className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50" data-testid="save">
+            <button type="button" onClick={save} disabled={saving || !valid || (Boolean(editing) && !dirty)} className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50" data-testid="save">
               <Save className="h-4 w-4" /> {editing ? "Save new version" : "Create"}
             </button>
           </>

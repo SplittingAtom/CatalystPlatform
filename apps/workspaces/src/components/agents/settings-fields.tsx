@@ -21,14 +21,17 @@ export interface SettingsFieldsProps {
   /** The user's per-workspace override row (null = none). */
   override: Record<string, unknown> | null;
   aliases: string[];
+  /** Rejects when the write failed (the toggle rolls back). */
   onWrite: (level: "user_global" | "user_workspace", patch: SettingsPatch) => Promise<void>;
+  /** A write or reload is in flight: controls are disabled to keep writes ordered. */
+  pending?: boolean;
 }
 
 const EDITABLE = ["default_model", "approval_mode"] as const;
 
 /** Effective settings with provenance badges; the per-workspace toggle switches the
  * editable fields between the user-global level and an override for this workspace. */
-export function SettingsFields({ workspaceRef, effective, override, aliases, onWrite }: SettingsFieldsProps) {
+export function SettingsFields({ workspaceRef, effective, override, aliases, onWrite, pending = false }: SettingsFieldsProps) {
   const hasOverride = Boolean(override && EDITABLE.some((k) => override[k] != null));
   const [perWorkspace, setPerWorkspace] = useState(hasOverride);
   useEffect(() => setPerWorkspace(hasOverride), [hasOverride]);
@@ -42,11 +45,17 @@ export function SettingsFields({ workspaceRef, effective, override, aliases, onW
   return (
     <div className="space-y-4" data-testid="settings-fields">
       <label className="flex items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm">
-        <input type="checkbox" checked={perWorkspace} data-testid="per-workspace-toggle"
+        <input type="checkbox" checked={perWorkspace} disabled={pending} data-testid="per-workspace-toggle"
           onChange={async (e) => {
             const on = e.target.checked;
             setPerWorkspace(on);
-            if (!on && hasOverride) await onWrite("user_workspace", { default_model: null, approval_mode: null }); // clear → inherit
+            if (!on && hasOverride) {
+              try {
+                await onWrite("user_workspace", { default_model: null, approval_mode: null }); // clear → inherit
+              } catch {
+                setPerWorkspace(true); // the override still applies: keep the UI truthful
+              }
+            }
           }} />
         Override for <code className="font-medium">{workspaceRef}</code> only
         <span className="ml-auto text-xs text-muted-foreground">{perWorkspace ? "edits write your per-workspace override" : "edits write your defaults for every workspace"}</span>
@@ -54,14 +63,14 @@ export function SettingsFields({ workspaceRef, effective, override, aliases, onW
 
       <div className="grid gap-3 md:grid-cols-2">
         <Row label="Default model" k="default_model" source={f.default_model?.source}>
-          <select aria-label="Default model" className="w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={valueOf("default_model")}
-            onChange={(e) => void onWrite(level, { default_model: e.target.value })}>
+          <select aria-label="Default model" disabled={pending} className="w-full rounded-md border bg-card px-2 py-1.5 text-sm disabled:opacity-60" value={valueOf("default_model")}
+            onChange={(e) => onWrite(level, { default_model: e.target.value }).catch(() => undefined)}>
             {[valueOf("default_model"), ...aliases.filter((a) => a !== valueOf("default_model"))].map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
         </Row>
         <Row label="Approval mode" k="approval_mode" source={f.approval_mode?.source}>
-          <select aria-label="Approval mode" className="w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={valueOf("approval_mode")}
-            onChange={(e) => void onWrite(level, { approval_mode: e.target.value as SettingsPatch["approval_mode"] })}>
+          <select aria-label="Approval mode" disabled={pending} className="w-full rounded-md border bg-card px-2 py-1.5 text-sm disabled:opacity-60" value={valueOf("approval_mode")}
+            onChange={(e) => onWrite(level, { approval_mode: e.target.value as SettingsPatch["approval_mode"] }).catch(() => undefined)}>
             {APPROVAL_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
           <p className="text-xs text-muted-foreground">Stricter wins across levels: a workspace `ask-all` cannot be relaxed here.</p>

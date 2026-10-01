@@ -36,6 +36,8 @@ export function emptyDraft(): AgentDraft {
 }
 
 const splitList = (text: string): string[] => text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+/** Globs may contain commas (`read_{a,b}`): one per line, nothing else. */
+const splitGlobs = (text: string): string[] => text.split("\n").map((s) => s.trim()).filter(Boolean);
 
 export type DraftErrors = Partial<Record<keyof AgentDraft, string>>;
 
@@ -43,22 +45,22 @@ export type DraftErrors = Partial<Record<keyof AgentDraft, string>>;
 export function validateDraft(d: AgentDraft, aliases: readonly string[] | null): DraftErrors {
   const e: DraftErrors = {};
   if (!SLUG_RE.test(d.slug)) e.slug = "slug must be lowercase letters, digits, _ or -, start with a letter or digit, max 128";
-  if (!d.name.trim()) e.name = "name is required";
-  else if (d.name.length > LIMITS.name) e.name = `name must be at most ${LIMITS.name} characters`;
-  if (d.description.length > LIMITS.description) e.description = `description must be at most ${LIMITS.description} characters`;
-  if (!d.model.trim()) e.model = "model alias is required";
-  else if (d.model.length > LIMITS.model) e.model = `model alias must be at most ${LIMITS.model} characters`;
-  else if (aliases && !aliases.includes(d.model)) e.model = `model alias '${d.model}' is not in the gateway catalog`;
+  const name = d.name.trim(), model = d.model.trim(), description = d.description.trim();
+  if (!name) e.name = "name is required";
+  else if (name.length > LIMITS.name) e.name = `name must be at most ${LIMITS.name} characters`;
+  if (description.length > LIMITS.description) e.description = `description must be at most ${LIMITS.description} characters`;
+  if (!model) e.model = "model alias is required";
+  else if (model.length > LIMITS.model) e.model = `model alias must be at most ${LIMITS.model} characters`;
+  else if (aliases && !aliases.includes(model)) e.model = `model alias '${model}' is not in the gateway catalog`;
   const skills = splitList(d.skills);
   if (skills.length > LIMITS.skills || skills.some((s) => !REF_RE.test(s))) e.skills = "skills must be references like my-skill (letters, digits, _ . : -), at most 100";
   const servers = splitList(d.mcpServers);
   if (servers.length > LIMITS.mcpServers || servers.some((s) => !REF_RE.test(s))) e.mcpServers = "MCP servers must be ids like catalyst or srv:1, at most 50";
   for (const [key, text] of [["toolsAllow", d.toolsAllow], ["toolsDeny", d.toolsDeny]] as const) {
-    const globs = splitList(text);
-    if (globs.length > LIMITS.tools || globs.some((g) => g.length > 256)) e[key] = "one tool glob per line (max 256 chars), at most 200";
+    if (splitGlobs(text).length > LIMITS.tools) e[key] = "one tool glob per line, at most 200";
   }
   if (!APPROVAL_MODES.includes(d.approval)) e.approval = "approval must be ask-on-write, ask-all or auto (there is no bypass)";
-  if (d.icon.length > LIMITS.icon) e.icon = `icon must be at most ${LIMITS.icon} characters`;
+  if (d.icon.trim().length > LIMITS.icon) e.icon = `icon must be at most ${LIMITS.icon} characters`;
   if (d.prompt.length > LIMITS.prompt) e.prompt = `system prompt must be at most ${LIMITS.prompt} characters`;
   return e;
 }
@@ -75,7 +77,7 @@ export function draftToPayload(d: AgentDraft): DefinitionPayload {
     frontmatter: {
       name: d.name.trim(), description: d.description.trim(), model: d.model.trim(),
       skills: splitList(d.skills), mcp_servers: splitList(d.mcpServers),
-      tools: { allow: splitList(d.toolsAllow), deny: splitList(d.toolsDeny) },
+      tools: { allow: splitGlobs(d.toolsAllow), deny: splitGlobs(d.toolsDeny) },
       approval: d.approval, icon: d.icon.trim() || null,
     },
     system_prompt: d.prompt,
@@ -98,6 +100,9 @@ export function definitionToDraft(def: DefinitionLike): AgentDraft {
     approval, icon: str(fm.icon), prompt: def.system_prompt ?? "",
   };
 }
+
+export const isDirty = (a: AgentDraft, b: AgentDraft): boolean =>
+  (Object.keys(a) as Array<keyof AgentDraft>).some((k) => a[k] !== b[k]);
 
 /** A personal copy of a gallery/shared agent: unique slug + name suffix, everything else kept. */
 export function forkDraft(def: DefinitionLike, suffix: string): AgentDraft {
