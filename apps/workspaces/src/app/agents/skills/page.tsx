@@ -57,15 +57,18 @@ export default function AgentSkillsPage() {
 
   /** Per-user toggle (user-global level): the enabled list is the full set of skill ids. */
   const toggle = useCallback(async (skill: SkillRow, on: boolean) => {
+    const previous = enabledIds;
+    setEnabledIds(toggleSkillIds(previous, skill, on)); // optimistic: the box flips at once
     setBusy(true);
     try {
       // re-read right before writing so another tab's change is not overwritten by a stale snapshot
-      const fresh = workspaceRef ? (await getEffectiveSettings(workspaceRef)).fields.enabled_skills?.value : enabledIds;
-      const current = Array.isArray(fresh) ? fresh.map(String) : enabledIds;
+      const fresh = workspaceRef ? (await getEffectiveSettings(workspaceRef)).fields.enabled_skills?.value : previous;
+      const current = Array.isArray(fresh) ? fresh.map(String) : previous;
       await putUserSettings(null, { enabled_skills: toggleSkillIds(current, skill, on) });
       toast.success(`${skill.name} ${on ? "enabled" : "disabled"} for you`);
       reload();
     } catch (e) {
+      setEnabledIds(previous); // the write failed: show the truth
       fail(e);
     } finally {
       setBusy(false);
