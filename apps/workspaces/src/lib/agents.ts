@@ -115,6 +115,116 @@ export interface SettingsPatch {
   default_model?: string | null;
   approval_mode?: "ask-on-write" | "ask-all" | "auto" | null;
   enabled_skills?: string[] | null;
+  enabled_connections?: string[] | null;
+}
+
+// ── MCP connections (D7) ─────────────────────────────────────────────────────
+export type McpAuthKind = "oauth" | "api_key" | "none";
+export type McpConnectionStatus = "connected" | "needs_reconsent" | "revoked" | "error";
+export interface McpToolRisk { readOnly: boolean; destructive: boolean; openWorld: boolean; hintsPresent: boolean }
+export interface McpConsentTool {
+  name: string;
+  description: string;
+  risk: McpToolRisk;
+  annotations: Record<string, unknown> | null;
+  exposed: boolean;
+  changed: boolean;
+  added: boolean;
+}
+export interface McpConsent {
+  tools_hash: string;
+  tools: McpConsentTool[];
+  default_exposed: string[];
+  changed: string[];
+  added: string[];
+  removed: string[];
+}
+export interface McpConnection {
+  id: string;
+  registration_id: string;
+  status: McpConnectionStatus;
+  has_access_token: boolean;
+  has_refresh_token: boolean;
+  has_api_key: boolean;
+  scopes: string[];
+  expires_at: string | null;
+  consented_tools_hash: string | null;
+  exposed_tools: string[];
+}
+export interface McpRegistration {
+  id: string;
+  scope: "workspace" | "personal";
+  owner_ref: string;
+  workspace_ref: string;
+  name: string;
+  url: string;
+  auth_kind: McpAuthKind;
+  tools_hash: string | null;
+  tool_count: number;
+  connection: McpConnection | null;
+}
+export interface McpConnectionView extends McpConnection {
+  registration: { id: string; name: string; url: string; auth_kind: McpAuthKind; scope: string; tools_hash: string | null } | null;
+  consent: McpConsent;
+}
+export interface McpConnectReply { connection: McpConnection; consent: McpConsent }
+
+export const listMcpRegistrations = (workspaceRef: string) =>
+  bff<{ registrations: McpRegistration[] }>(`/agents/mcp/registrations?workspace_ref=${enc(workspaceRef)}`).then((r) => r.registrations);
+export const registerMcpServer = (workspaceRef: string, body: { name: string; url: string; auth_kind: McpAuthKind; scope: "workspace" | "personal" }) =>
+  bff<McpRegistration>("/agents/mcp/registrations", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, ...body }) });
+export const deleteMcpRegistration = (id: string, workspaceRef: string) =>
+  bff<void>(`/agents/mcp/registrations/${enc(id)}`, { method: "DELETE", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+export const connectMcpApiKey = (id: string, workspaceRef: string, apiKey: string, header: "Authorization" | "X-API-Key" = "Authorization") =>
+  bff<McpConnectReply>(`/agents/mcp/registrations/${enc(id)}/connect/api-key`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, api_key: apiKey, header }) });
+export const startMcpOAuth = (id: string, workspaceRef: string, scope?: string) =>
+  bff<{ authorize_url: string; state: string; issuer: string; scope: string | null }>(`/agents/mcp/registrations/${enc(id)}/connect/oauth/start`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, ...(scope ? { scope } : {}) }) });
+export const completeMcpOAuth = (id: string, workspaceRef: string, state: string, code: string, iss?: string | null) =>
+  bff<McpConnectReply>(`/agents/mcp/registrations/${enc(id)}/connect/oauth/callback`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, state, code, ...(iss ? { iss } : {}) }) });
+export const listMcpConnections = (workspaceRef: string) =>
+  bff<{ connections: McpConnectionView[] }>(`/agents/mcp/connections?workspace_ref=${enc(workspaceRef)}`).then((r) => r.connections);
+export const consentMcp = (id: string, workspaceRef: string, toolsHash: string, exposedTools?: string[]) =>
+  bff<McpConnectReply>(`/agents/mcp/connections/${enc(id)}/consent`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, tools_hash: toolsHash, ...(exposedTools ? { exposed_tools: exposedTools } : {}) }) });
+export const recheckMcp = (id: string, workspaceRef: string) =>
+  bff<McpConnectReply & { changed: boolean }>(`/agents/mcp/connections/${enc(id)}/recheck`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+export const revokeMcp = (id: string, workspaceRef: string) =>
+  bff<void>(`/agents/mcp/connections/${enc(id)}`, { method: "DELETE", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+
+/** The next enabled-connection list after toggling one connection. */
+export function toggleConnectionIds(enabledIds: readonly string[], connectionId: string, on: boolean): string[] {
+  const rest = enabledIds.filter((id) => id !== connectionId);
+  return on ? [...rest, connectionId] : rest;
+}
+
+/** What the OAuth callback page needs to finish a flow started on the connections page. */
+export interface PendingOAuth { registration_id: string; workspace_ref: string; state: string; name: string }
+export const PENDING_OAUTH_KEY = "foundry.mcp.oauth";
+export function readPendingOAuth(raw: string | null): PendingOAuth | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Partial<PendingOAuth>;
+    return v && typeof v.registration_id === "string" && typeof v.workspace_ref === "string" && typeof v.state === "string"
+      ? { registration_id: v.registration_id, workspace_ref: v.workspace_ref, state: v.state, name: typeof v.name === "string" ? v.name : "" }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Human label + tone for a connection row. */
+export function connectionBadge(c: McpConnection | null | undefined): { label: string; tone: "success" | "warning" | "error" | "neutral" } {
+  if (!c) return { label: "not connected", tone: "neutral" };
+  if (c.status === "needs_reconsent") return { label: "needs re-consent", tone: "warning" };
+  if (c.status === "error") return { label: "error", tone: "error" };
+  if (c.status === "revoked") return { label: "revoked", tone: "neutral" };
+  return c.consented_tools_hash ? { label: `connected · ${c.exposed_tools.length} tool${c.exposed_tools.length === 1 ? "" : "s"} exposed`, tone: "success" } : { label: "connected · consent pending", tone: "warning" };
+}
+
+/** Risk label for one tool, mirroring the pod policy (unannotated = destructive + open-world). */
+export function toolRiskLabel(risk: McpToolRisk): { label: string; cls: string } {
+  if (risk.readOnly) return { label: "read-only", cls: "text-status-success" };
+  if (!risk.hintsPresent) return { label: "unannotated · treated as destructive", cls: "text-status-error" };
+  return { label: `${risk.destructive ? "destructive" : "write"}${risk.openWorld ? " · open-world" : ""}`, cls: "text-status-warning" };
 }
 
 export const getEffectiveSettings = (workspaceRef: string) =>

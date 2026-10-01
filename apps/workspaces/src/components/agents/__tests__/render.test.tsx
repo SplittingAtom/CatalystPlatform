@@ -5,6 +5,8 @@ import { SessionView } from "@/components/agents/session-view";
 import { makeApprovalCard } from "@/components/agents/approval-card";
 import { ToolCard, toolRisk } from "@/components/agents/tool-card";
 import { ArtifactPanel } from "@/components/agents/artifact-panel";
+import { ConnectionList } from "@/components/agents/connection-list";
+import { ConsentPanel } from "@/components/agents/consent-panel";
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 
 const noop = () => {};
@@ -200,5 +202,30 @@ describe("skills", () => {
     expect(html).toMatch(/data-error-for="SKILL.md"[^>]*>SKILL.md is required/);
     expect(html).toContain('data-path="scripts/go.sh"');
     expect(html).toMatch(/<button[^>]*disabled[^>]*data-testid="save-skill"/);
+  });
+});
+
+describe("MCP connections (D7)", () => {
+  const reg = { id: "r1", scope: "workspace" as const, owner_ref: "acme", workspace_ref: "acme", name: "notes", url: "https://n.example.com/mcp", auth_kind: "oauth" as const, tools_hash: "h", tool_count: 3,
+    connection: { id: "c1", registration_id: "r1", status: "connected" as const, has_access_token: true, has_refresh_token: true, has_api_key: false, scopes: ["read"], expires_at: null, consented_tools_hash: "h", exposed_tools: ["echo_read"] } };
+  const noop = () => undefined;
+
+  test("list shows the enable box, badge and actions per registration", () => {
+    const html = renderToStaticMarkup(<ConnectionList registrations={[reg, { ...reg, id: "r2", name: "keyed", auth_kind: "api_key", connection: null }]} enabledIds={["c1"]} busy={false}
+      canManage={() => true} onConnect={noop} onToggle={noop} onRecheck={noop} onRevoke={noop} onDelete={noop} onReview={noop} />);
+    expect(html).toContain('aria-label="Enable notes"'); expect(html).toContain("checked");
+    expect(html).toContain("connected · 1 tool exposed · 3 tools offered");
+    expect(html).toContain('aria-label="Connect keyed"'); expect(html).toContain('aria-label="Disconnect notes"');
+    expect(html).toMatch(/data-name="keyed"[^>]*data-status="none"/);
+  });
+
+  test("consent panel pre-selects read-only tools and flags changed ones", () => {
+    const consent = { tools_hash: "h2", default_exposed: ["echo_read"], changed: ["echo_read"], added: [], removed: [],
+      tools: [{ name: "echo_read", description: "Echo", risk: { readOnly: true, destructive: false, openWorld: false, hintsPresent: true }, annotations: {}, exposed: false, changed: true, added: false },
+              { name: "write_note", description: "Write", risk: { readOnly: false, destructive: true, openWorld: false, hintsPresent: true }, annotations: {}, exposed: false, changed: false, added: false }] };
+    const html = renderToStaticMarkup(<ConsentPanel serverName="notes" consent={consent} busy={false} onAllow={noop} onCancel={noop} />);
+    expect(html).toMatch(/aria-label="Expose echo_read"[^>]*checked/);
+    expect(html).not.toMatch(/aria-label="Expose write_note"[^>]*checked/);
+    expect(html).toContain("1 tool changed upstream"); expect(html).toContain("read-only"); expect(html).toContain("destructive");
   });
 });

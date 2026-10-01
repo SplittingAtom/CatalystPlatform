@@ -120,6 +120,80 @@ async def deprecate_skill(skill_id: str, request: Request, user: CatalystUser = 
     return await _forward(request, "POST", f"/agents/skills/{skill_id}/deprecate", await _json_body(request))
 
 
+# ── MCP connections (D7): pure proxy; compute owns SSRF, OAuth, consent, crypto ──
+# The client-metadata document (CIMD) must be fetchable by third-party authorization
+# servers WITHOUT a Catalyst session, so it is the one unauthenticated route here.
+
+@router.get("/mcp/client-metadata.json")
+async def mcp_client_metadata(request: Request):
+    try:
+        resp = await get_client().get(f"{COMPUTE_SERVICE_URL}/agents/mcp/client-metadata.json", timeout=JSON_TIMEOUT_S)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"compute service unavailable: {e.__class__.__name__}")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="client metadata unavailable")
+    return resp.json()
+
+
+@router.get("/mcp/registrations")
+async def mcp_list_registrations(request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/mcp/registrations{qs}")
+
+
+@router.post("/mcp/registrations", status_code=201)
+async def mcp_create_registration(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", "/agents/mcp/registrations", await _json_body(request))
+
+
+@router.delete("/mcp/registrations/{registration_id}", status_code=204)
+async def mcp_delete_registration(registration_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    await _forward_no_content(request, "DELETE", f"/agents/mcp/registrations/{registration_id}", await _json_body(request))
+    return None
+
+
+@router.post("/mcp/registrations/{registration_id}/connect/{flow:path}")
+async def mcp_connect(registration_id: str, flow: str, request: Request, user: CatalystUser = Depends(require_user)):
+    if flow not in ("api-key", "oauth/start", "oauth/callback"):
+        raise HTTPException(status_code=404, detail="unknown connect flow")
+    return await _forward(request, "POST", f"/agents/mcp/registrations/{registration_id}/connect/{flow}", await _json_body(request))
+
+
+@router.get("/mcp/connections")
+async def mcp_list_connections(request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/mcp/connections{qs}")
+
+
+@router.post("/mcp/connections/{connection_id}/{action}")
+async def mcp_connection_action(connection_id: str, action: str, request: Request, user: CatalystUser = Depends(require_user)):
+    if action not in ("consent", "recheck"):
+        raise HTTPException(status_code=404, detail="unknown connection action")
+    return await _forward(request, "POST", f"/agents/mcp/connections/{connection_id}/{action}", await _json_body(request))
+
+
+@router.delete("/mcp/connections/{connection_id}", status_code=204)
+async def mcp_revoke_connection(connection_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    await _forward_no_content(request, "DELETE", f"/agents/mcp/connections/{connection_id}", await _json_body(request))
+    return None
+
+
+async def _forward_no_content(request: Request, method: str, path: str, body: Any = None) -> None:
+    """Like _forward for 204 replies (no JSON to relay)."""
+    token = request.headers.get("Authorization", "")
+    try:
+        resp = await get_client().request(method, f"{COMPUTE_SERVICE_URL}{path}", headers={"Authorization": token}, json=body, timeout=JSON_TIMEOUT_S)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"compute service unavailable: {e.__class__.__name__}")
+    if resp.status_code >= 400:
+        detail = f"compute returned {resp.status_code}"
+        try:
+            detail = resp.json().get("detail", detail)
+        except ValueError:
+            pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+
+
 # ── Agent settings (D8): pure proxy ─────────────────────────────────────────
 
 _SETTINGS_PATH = re.compile(r"^(user|effective|workspace/[a-z0-9][a-z0-9._-]{0,511})$")

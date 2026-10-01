@@ -82,7 +82,7 @@ export function SettingsFields({ workspaceRef, effective, override, aliases, onW
           <p className="text-sm">{valueOf("enabled_skills") || "none"} <a href="/agents/skills" className="text-xs text-primary">manage skills</a></p>
         </Row>
         <Row label="Enabled MCP connections" k="enabled_connections" source={f.enabled_connections?.source}>
-          <p className="text-sm">{valueOf("enabled_connections") || "none"} <span className="text-xs text-muted-foreground">(managed in phase 4)</span></p>
+          <p className="text-sm">{valueOf("enabled_connections") || "none"} <a href="/agents/connections" className="text-xs text-primary">manage connections</a></p>
         </Row>
       </div>
       <p className="text-xs text-muted-foreground">Precedence: {effective.precedence.join(" › ")}</p>

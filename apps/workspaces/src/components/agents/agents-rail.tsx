@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, MessageSquarePlus, Pencil, Play, Puzzle, Search, Settings as SettingsIcon, Sparkles } from "lucide-react";
+import { Bot, MessageSquarePlus, Pencil, Play, Plug, Puzzle, Search, Settings as SettingsIcon, Sparkles } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { RailSection } from "@/components/left-rail";
 import { agentPresence, definitionName, sessionLabel, type AgentDefinition, type AgentRuntime, type AgentSession } from "@/lib/agents";
@@ -62,6 +62,7 @@ export function AgentsRail(p: AgentsRailProps) {
           <span className="inline-flex gap-1">
             <a href="/agents/editor" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Agent editor"><Pencil className="h-3.5 w-3.5" /> Edit</a>
             <a href="/agents/skills" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Skills"><Puzzle className="h-3.5 w-3.5" /></a>
+            <a href="/agents/connections" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="MCP connections"><Plug className="h-3.5 w-3.5" /></a>
             <a href="/agents/settings" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Agent settings"><SettingsIcon className="h-3.5 w-3.5" /></a>
           </span>
         }

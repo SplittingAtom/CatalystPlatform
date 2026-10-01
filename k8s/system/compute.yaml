@@ -243,6 +243,13 @@ spec:
           value: catalyst/code
         - name: AGENTS_DEFAULT_APPROVAL_MODE
           value: ask-on-write
+        # Catalyst Agents D7 (MCP connections): the public Foundry URL the control-plane
+        # OAuth client advertises (redirect_uri + CIMD document), and the lab allow-list for
+        # the SSRF filter (public names here resolve to RFC-1918 ingress addresses).
+        - name: AGENTS_PUBLIC_FOUNDRY_URL
+          value: https://foundry.atom.splittingatom.io
+        - name: AGENTS_MCP_ALLOWED_HOSTS
+          value: "*.atom.splittingatom.io"
         # Env-var subsystem (WS 2e20b90c). Compute owns ALL authz, so it needs
         # its own Forgejo admin token to check workspace-admin (org Owners) and
         # project-admin (repo admin). Reuses the BFF's token + Forgejo service.

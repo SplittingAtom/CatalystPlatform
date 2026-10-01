@@ -141,3 +141,29 @@ def test_skills_routes_are_relayed(app, auth_headers, compute):
     assert c.put("/agents/skills/abc?workspace_ref=acme", json={"files": {}}, headers=auth_headers).json()["path"] == "/agents/skills/abc"
     assert c.post("/agents/skills/abc/deprecate", json={"workspace_ref": "acme"}, headers=auth_headers).json()["path"] == "/agents/skills/abc/deprecate"
     assert c.get("/agents/skills?workspace_ref=acme").status_code == 401
+
+
+def test_mcp_routes_forward_and_client_metadata_is_public(app, auth_headers, compute):
+    c = TestClient(app)
+    # public CIMD document: no session needed
+    assert c.get("/agents/mcp/client-metadata.json").status_code == 200
+    assert compute["calls"][-1]["path"] == "/agents/mcp/client-metadata.json" and compute["calls"][-1]["auth"] is None
+    assert c.get("/agents/mcp/registrations?workspace_ref=acme").status_code == 401
+    r = c.post("/agents/mcp/registrations", json={"workspace_ref": "acme", "name": "n", "url": "https://x/mcp"}, headers=auth_headers)
+    assert r.status_code == 201 and compute["calls"][-1]["json"]["name"] == "n"
+    assert c.get("/agents/mcp/registrations?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/mcp/registrations"
+    assert c.post("/agents/mcp/registrations/r1/connect/api-key", json={"workspace_ref": "acme", "api_key": "k"}, headers=auth_headers).status_code == 200
+    assert compute["calls"][-1]["path"] == "/agents/mcp/registrations/r1/connect/api-key"
+    assert c.post("/agents/mcp/registrations/r1/connect/oauth/start", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 200
+    assert c.post("/agents/mcp/registrations/r1/connect/oauth/callback", json={"workspace_ref": "acme", "state": "s", "code": "c"}, headers=auth_headers).status_code == 200
+    assert c.post("/agents/mcp/registrations/r1/connect/nope", json={}, headers=auth_headers).status_code == 404
+    assert c.get("/agents/mcp/connections?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/mcp/connections"
+    assert c.post("/agents/mcp/connections/c1/consent", json={"workspace_ref": "acme", "tools_hash": "h"}, headers=auth_headers).status_code == 200
+    assert c.post("/agents/mcp/connections/c1/recheck", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 200
+    assert c.post("/agents/mcp/connections/c1/other", json={}, headers=auth_headers).status_code == 404
+    assert c.request("DELETE", "/agents/mcp/connections/c1", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 204
+    assert compute["calls"][-1]["method"] == "DELETE" and compute["calls"][-1]["json"] == {"workspace_ref": "acme"}
+    assert c.request("DELETE", "/agents/mcp/registrations/r1", json={"workspace_ref": "acme"}, headers=auth_headers).status_code == 204
+    compute["state"]["status"] = 409
+    r = c.request("DELETE", "/agents/mcp/connections/c1", json={"workspace_ref": "acme"}, headers=auth_headers)
+    assert r.status_code == 409 and r.json()["detail"] == "nope"
