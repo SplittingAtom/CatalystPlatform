@@ -297,3 +297,24 @@ def test_lift_memory_validates():
     assert _lift_memory("bash", ok) is None
     assert _lift_memory("remember", {"details": {"memory": {"type": "nope", "title": "T", "body": "b"}}}) is None
     assert _lift_memory("remember", {"details": {"memory": {"type": "user", "title": "", "body": "b"}}}) is None
+
+
+async def test_policy_denied_tool_results_become_explicit_deny_events(mgr):
+    """D12: a call the policy extension blocked (no dialog) is still an approval.resolved deny on the wire."""
+    runner = TurnRunner(mgr)
+    s = await mgr.create(headless=True)
+    events = await _collect(runner.run(s.id, "policy-deny please"))
+    kinds = [e.event for e in events]
+    assert kinds.index("tool.result") < kinds.index("approval.resolved") < kinds.index("turn.end")
+    d = next(e for e in events if e.event == "approval.resolved")
+    assert d.data["decision"] == "deny" and d.data["tool"] == "write" and d.data["source"] == "policy" and "headless" in d.data["reason"]
+
+
+def test_policy_denial_parser():
+    from foundry_agent_adapter.turns import _policy_denial
+    r = {"content": [{"type": "text", "text": "bash denied: denied by platform policy (bash)"}]}
+    assert _policy_denial("bash", r, True) == "denied by platform policy (bash)"
+    assert _policy_denial("bash", {"content": [{"type": "text", "text": "bash was not approved (tool is not read-only)"}]}, True) == "tool is not read-only"
+    assert _policy_denial("read", r, True) is None  # another tool's text never counts
+    assert _policy_denial("bash", r, False) is None  # only error results
+    assert _policy_denial("bash", {"content": [{"type": "text", "text": "command failed: denied"}]}, True) is None

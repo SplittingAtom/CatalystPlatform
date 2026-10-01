@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -49,6 +50,25 @@ def _summarize_artifact_args(tool: Any, args: Any) -> Any:
     if tool != ARTIFACT_TOOL or not isinstance(args, dict):
         return args
     return {k: v for k, v in args.items() if k != "content"}
+
+
+_POLICY_DENIAL_RE = re.compile(r"^(?P<tool>[A-Za-z0-9_.:-]+) (?:denied: (?P<reason>.+)|was not approved \((?P<reason2>.+)\))$", re.S)
+
+
+def _policy_denial(tool: Any, result: Any, is_error: bool) -> Optional[str]:
+    """The approval extension blocks a call by returning an error result whose text is
+    ``<tool> denied: <reason>`` (policy / headless deny) or ``<tool> was not approved (<reason>)``.
+    Those never pass through a confirm dialog, so the runner lifts them into an explicit
+    ``approval.resolved`` deny event — D12: denials are logged, never silent."""
+    if not is_error or not isinstance(result, dict):
+        return None
+    content = result.get("content")
+    texts = [c.get("text") for c in content if isinstance(c, dict) and c.get("type") == "text"] if isinstance(content, list) else []
+    for text in texts:
+        m = _POLICY_DENIAL_RE.match(str(text or "").strip())
+        if m and m.group("tool") == str(tool):
+            return (m.group("reason") or m.group("reason2") or "denied").strip()
+    return None
 
 
 def _lift_memory(tool: Any, result: Any) -> Optional[dict[str, Any]]:
@@ -340,6 +360,10 @@ class TurnRunner:
                     memory = _lift_memory(rec.get("toolName"), rec.get("result"))
                     if memory is not None and not rec.get("isError"):
                         yield ProtocolEvent("memory", {**base, "tool_call_id": rec.get("toolCallId"), **memory})
+                    denied = _policy_denial(rec.get("toolName"), rec.get("result"), bool(rec.get("isError")))
+                    if denied is not None:
+                        yield ProtocolEvent("approval.resolved", {**base, "tool_call_id": rec.get("toolCallId"), "approval_id": None,
+                                                                  "tool": rec.get("toolName"), "decision": "deny", "reason": denied, "source": "policy"})
                 elif kind == "agent_settled":
                     for ev in expire_pending():
                         yield ev

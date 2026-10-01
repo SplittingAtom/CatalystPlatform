@@ -192,3 +192,8 @@ def test_invoke_takes_an_agent_spec_and_reports_headless_denials(client):
     assert body["denials"] == ["bash"] and body["status"] == "completed_denied" and "blocked" in body["output"]
     plain = client.post("/invoke", json={"input": "hi there"}).json()
     assert plain["denials"] == [] and plain["status"] == "completed"
+
+
+def test_invoke_reports_policy_denials_that_never_reached_a_dialog(client):
+    r = client.post("/invoke", json={"input": "policy-deny please", "agent": {"policy": {"v": 1, "mode": "auto", "rules": [], "headless": True}}})
+    assert r.status_code == 200 and r.json()["denials"] == ["write"] and r.json()["status"] == "completed_denied"

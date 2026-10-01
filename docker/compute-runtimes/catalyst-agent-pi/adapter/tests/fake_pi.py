@@ -108,6 +108,13 @@ def run_turn(message):
             emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "bash",
                   "result": {"content": [{"type": "text", "text": "bash was not approved"}], "details": {}}, "isError": True})
             stream_text("tool blocked for " + SESSION_ID)
+    elif message.startswith("policy-deny"):
+        call_id = "call_pd_" + SESSION_ID[:4]
+        emit({"type": "tool_execution_start", "toolCallId": call_id, "toolName": "write", "args": {"path": "/home/workspace/x.txt", "content": "x"}})
+        emit({"type": "tool_execution_end", "toolCallId": call_id, "toolName": "write",
+              "result": {"content": [{"type": "text", "text": "write denied: write is not allow-listed; headless sessions deny instead of asking"}], "details": {}},
+              "isError": True})
+        stream_text("done")
     elif message.startswith("remember"):
         call_id = "call_mem_" + SESSION_ID[:4]
         note = {"type": "project", "title": "Perf", "body": "p95 is 1 s"}
