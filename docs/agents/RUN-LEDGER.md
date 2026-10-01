@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
-- **Active ticket:** `518a13c8` P2 schema migration (claiming)
-- **NEXT ACTION:** read 518a13c8 AC; design the compute-schema migration for agent_definitions, agent_sessions, agent_messages(parent_message_id, kind, content jsonb, blob_ref, usage, tsv), skills, mcp_registrations, mcp_connections, agent_user_settings, agent_workspace_defaults, tool_rules, approval_requests, memory_files — all tenant-scoped (workspace_id + user_id/service_account_id), with cross-tenant probe tests per table; apply live with SET search_path TO compute, public.
+- **Active ticket:** `6ab42b01` session record (claimed 2026-10-01)
+- **NEXT ACTION:** deploy api+bff (digest pins) + agent image v5; then live verify through the BFF: ac-1 hibernate pod → GET /sessions + /sessions/search (no agent.runtime.woke event); ac-2 stop pod, `kubectl delete pvc` in catalyst-ws-4255d26561, turn → runtime.waking → pod rebuilds JSONL from Postgres → model answers with context; ac-3 fork {from_message_id} mid-session → turn in the child sees ancestry. Complete 6ab42b01; next ticket per tickets/next (2d1c96e0 definitions / cd20ee52 settings / 7c0c73f9 approvals / 45224610 materializer). Disposable PG for integration tests still running on compute1: container agents-pgtest (127.0.0.1:55432, supabase/pgtest).
 
 ## Phase 1 tickets
 | id | title | status |
@@ -18,14 +18,16 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 ## Phase 2 tickets
 | id | title | status |
 |---|---|---|
-| 518a13c8 | schema | ready |
-| 6ab42b01 | session record | ready |
+| 518a13c8 | schema | in_review |
+| 6ab42b01 | session record | in_progress |
 | 2d1c96e0 | agent definitions | ready |
 | cd20ee52 | settings | ready |
 | 7c0c73f9 | approval pipeline | ready |
 | 45224610 | materializer | ready |
 
 ## Decisions taken unattended
+- 2026-10-01 518a13c8: tenant column is `workspace_ref` (Foundry org slug, the platform's identifier) not a workspace_id UUID; gallery/catalog/platform rows carry no tenant. Fresh-install init chain has 3 pre-existing failures (06/16/18) → ticket e88f40c9.
+- 2026-10-01 6ab42b01: forks happen in the record (copy ancestry) and the pod rebuilds the child's Pi session from the record on first turn — no pod /fork call; approvals/turn events are record-only (not model context).
 - 2026-10-01 1b39b744: Pi RPC mode is single-active-session per process (prompt/switch_session), so "one Pi process hosts many sessions" cannot interleave turns concurrently. Driver runs ONE `pi --mode rpc` subprocess PER ACTIVE SESSION inside the one per-user pod (lazily spawned, idle-reaped, bounded by FOUNDRY_PI_MAX_PROCESSES); sessions resume via `--session <id>` from the PV. Satisfies ac-3 (true interleaving, no cross-talk) within the per-(user, workspace) pod topology (D1/D2). Flagged on the ticket.
 - 2026-10-01 751b402f: agents idle on RUNS not CPU (long turns are network-bound; CPU-idle would hibernate mid-turn). Development keeps the CPU reaper.
 - 2026-10-01 751b402f: persistent agents accept `workspace_ref` instead of a Project (D2 pod per (user, workspace)); Applications/Models unchanged. Deterministic pod name `agent--<ws>--<principal>`; `POST /agents/ensure` is the find-or-create primitive the session routes will use.
@@ -39,6 +41,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 518a13c8: commit 4681ab1; fresh postgres:15-alpine on compute1 + live apply; integration test 4 pass (cross-tenant probe 0); GIN tsv index.
 - cc1ee5af: commits 62c6d50/59757d2/ac334f5; api@7ba905df, bff@40183c75, agent v4; Gate 1 PASS through the BFF — docs/agents/evidence/gate1.md. Known phase-1 quirk: a pod-side 409 during a turn surfaces as an `error` event (status 409) inside the 200 SSE stream.
 - 1b39b744: commits 3ffe3b1/091fd87/10d6e75/+ids; image v3 (Kaniko, gzip-inlined seed); live ac-1..3 on pod 0f7830f4 against catalyst/code — see Hadron ticket verification; evidence file scratchpad verify-driver.out.
 - 751b402f: commits a014680 + 5bed8a9; api@sha256:ff2b0fdc deployed; live pod 0f7830f4 (`agent--foundry-demo--admin-splittingatom-com--41859be7`, ns catalyst-ws-4255d26561) — ensure idempotent, no Ingress, 1-min idle hibernate (PVC kept) → agent.runtime.hibernated, /agents/{id}/chat woke it in 21s → agent.runtime.woke{wake_ms:20849}. Pod kept for driver testing (idle reset to 30).
