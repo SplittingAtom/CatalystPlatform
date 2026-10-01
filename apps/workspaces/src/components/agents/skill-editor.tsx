@@ -18,7 +18,8 @@ export interface SkillEditorProps {
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
-const PATH_RE = /^(SKILL\.md|(scripts|resources)\/[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*)$/;
+// mirrors core/compute/agent_skills._check_path: plain names (no hidden entries, no traversal), at most 6 deep
+const PATH_RE = /^(SKILL\.md|[A-Za-z0-9_][A-Za-z0-9._-]*(\/[A-Za-z0-9_][A-Za-z0-9._-]*){0,5})$/;
 /** `---` block, then at least one non-blank instruction line. */
 const hasInstructions = (md: string): boolean => {
   const parts = md.split(/\n---[ \t]*(?:\n|$)/);
@@ -35,7 +36,7 @@ export function validateSkillDraft(d: SkillDraft): Record<string, string> {
   else if (!/\nname:\s*\S/.test(md) || !/\ndescription:\s*\S/.test(md)) errors["SKILL.md"] = "frontmatter needs name and description";
   else if (!hasInstructions(md)) errors["SKILL.md"] = "add instructions after the frontmatter";
   for (const path of Object.keys(d.files)) {
-    if (!PATH_RE.test(path)) errors[path] = "only SKILL.md, scripts/… and resources/… (plain names)";
+    if (!PATH_RE.test(path)) errors[path] = "plain file and directory names only (no hidden entries, no traversal, at most 6 levels)";
   }
   if (Object.keys(d.files).length > 50) errors.files = "at most 50 files";
   return errors;

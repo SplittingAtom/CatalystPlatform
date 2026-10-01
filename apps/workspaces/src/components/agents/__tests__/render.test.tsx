@@ -171,6 +171,7 @@ describe("AgentsRail actions", () => {
 
 import { SkillList } from "@/components/agents/skill-list";
 import { SkillEditor, validateSkillDraft } from "@/components/agents/skill-editor";
+import { SkillViewer, orderSkillFiles } from "@/components/agents/skill-viewer";
 import { effectiveSkills, forkSkillSlug, isSkillEnabled, toggleDisabledSkillIds } from "@/lib/agents";
 
 describe("skills", () => {
@@ -203,6 +204,11 @@ describe("skills", () => {
     const e = validateSkillDraft({ slug: "Bad", files: { "SKILL.md": "---\nname: x\n---\nbody", "../x": "y" } });
     expect(e.slug).toBeDefined(); expect(e["SKILL.md"]).toContain("description"); expect(e["../x"]).toBeDefined();
     expect(validateSkillDraft({ slug: "ok", files: {} })["SKILL.md"]).toContain("required");
+    // Anthropic's layout is accepted client-side too; hidden entries and deep nesting are not
+    const anth = validateSkillDraft({ slug: "ok", files: { "SKILL.md": "---\nname: x\ndescription: d\n---\nbody\n", "LICENSE.txt": "a", "references/schemas.md": "#", "scripts/__init__.py": "" } });
+    expect(anth).toEqual({});
+    const deep = validateSkillDraft({ slug: "ok", files: { "SKILL.md": "---\nname: x\ndescription: d\n---\nbody\n", ".git/x": "y", "a/b/c/d/e/f/g": "y" } });
+    expect(deep[".git/x"]).toBeDefined(); expect(deep["a/b/c/d/e/f/g"]).toBeDefined();
   });
   test("the editor renders file rows with inline errors and disables Create while invalid", () => {
     const html = renderToStaticMarkup(<SkillEditor draft={{ slug: "", files: { "SKILL.md": "", "scripts/go.sh": "#!/bin/sh" } }} slugLocked={false} busy={false} onChange={noop} onSave={noop} onCancel={noop} />);
@@ -256,5 +262,26 @@ describe("default-on skills", () => {
     expect(html).not.toMatch(/aria-label="Enable Lake recipes"[^>]*checked/);
     expect(html).toContain('data-testid="default-on"');
     expect(html).toContain('aria-label="Fork skill-creator"');
+  });
+});
+
+describe("SkillViewer", () => {
+  const skill = { id: "sc", scope: "catalog" as const, slug: "skill-creator", version: 1, name: "skill-creator", description: "Create skills",
+                  frontmatter: { default_enabled: true }, bundle_ref: "r", source: "seed", created_at: "2026-10-01T00:00:00Z" };
+  const files = { "scripts/run_eval.py": "print(1)", "SKILL.md": "---\nname: skill-creator\ndescription: d\n---\n# Skill Creator\n\nBody text", "LICENSE.txt": "Apache", "references/schemas.md": "# Schemas" };
+  test("lists every bundled file with SKILL.md first and renders its markdown by default", () => {
+    expect(orderSkillFiles(files)).toEqual(["SKILL.md", "LICENSE.txt", "references/schemas.md", "scripts/run_eval.py"]);
+    const html = renderToStaticMarkup(<SkillViewer skill={skill} files={files} onClose={noop} onFork={noop} />);
+    for (const p of Object.keys(files)) expect(html).toContain(p);
+    expect(html).toContain('data-testid="skill-rendered"');
+    expect(html).toContain("Skill Creator");
+    expect(html).toContain("4 files");
+    expect(html).toContain("</svg> Fork</button>");
+    expect(html).not.toContain("</svg> Edit</button>");
+    expect(html).toContain("default on");
+  });
+  test("the list offers View on every skill", () => {
+    const html = renderToStaticMarkup(<SkillList skills={[skill]} enabledIds={[]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} onView={noop} />);
+    expect(html).toContain('aria-label="View skill-creator"');
   });
 });

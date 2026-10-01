@@ -6,10 +6,11 @@ import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
-import { SkillList } from "@/components/agents/skill-list";
+import { SkillList, isSkillEditable } from "@/components/agents/skill-list";
+import { SkillViewer } from "@/components/agents/skill-viewer";
 import {
   createSkill, deprecateSkill, effectiveSkills, forkSkillSlug, getEffectiveSettings, getSkill, isSkillDefaultOn, listSkills, newSkillVersion, putUserSettings, toggleDisabledSkillIds, toggleSkillIds,
-  type SkillRow,
+  type SkillFiles, type SkillRow,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
 import { SessionError, catalystLoginUrl } from "@/lib/session";
@@ -26,6 +27,7 @@ export default function AgentSkillsPage() {
   const [enabledIds, setEnabledIds] = useState<string[]>([]);
   const [disabledIds, setDisabledIds] = useState<string[]>([]); // default-on skills the user turned off
   const [editing, setEditing] = useState<SkillRow | null>(null);
+  const [viewing, setViewing] = useState<{ skill: SkillRow; files: SkillFiles } | null>(null);
   const [draft, setDraft] = useState<SkillDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +87,7 @@ export default function AgentSkillsPage() {
 
   const openEditor = useCallback(async (skill: SkillRow | null) => {
     if (!workspaceRef) return;
+    setViewing(null);
     if (!skill) { setEditing(null); setDraft(EMPTY); return; }
     try {
       const full = await getSkill(skill.id, workspaceRef);
@@ -95,11 +98,37 @@ export default function AgentSkillsPage() {
     }
   }, [workspaceRef, fail]);
 
+  // read-only: every file of the bundle, for any skill the user can see (?view=<id> deep-links it)
+  const openViewer = useCallback(async (skill: SkillRow) => {
+    if (!workspaceRef) return;
+    try {
+      const full = await getSkill(skill.id, workspaceRef);
+      setDraft(null); setEditing(null);
+      setViewing({ skill, files: full.files });
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href); url.searchParams.set("view", skill.id); window.history.replaceState(null, "", url);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  }, [workspaceRef, fail]);
+  const closeViewer = useCallback(() => {
+    setViewing(null);
+    if (typeof window !== "undefined") { const url = new URL(window.location.href); url.searchParams.delete("view"); window.history.replaceState(null, "", url); }
+  }, []);
+  useEffect(() => {
+    if (viewing || draft || typeof window === "undefined") return;
+    const id = new URL(window.location.href).searchParams.get("view");
+    const hit = id ? skills.find((s) => s.id === id) : undefined;
+    if (hit) void openViewer(hit);
+  }, [skills, viewing, draft, openViewer]);
+
   // a read-only skill (catalog/repo) becomes an editable personal copy: same files, a fresh slug, created on save
   const openFork = useCallback(async (skill: SkillRow) => {
     if (!workspaceRef) return;
     try {
       const full = await getSkill(skill.id, workspaceRef);
+      setViewing(null);
       setEditing(null);
       setDraft({ slug: forkSkillSlug(skill.slug), files: full.files });
       toast.success(`Forking ${skill.name}: edit the copy and save to create your own skill`);
@@ -167,9 +196,13 @@ export default function AgentSkillsPage() {
       />
       {error && <p className="mb-3 rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error" data-testid="skills-error">{error}</p>}
       <div className="grid gap-4 lg:grid-cols-[24rem_1fr]">
-        <SkillList skills={skills} enabledIds={enabledIds} disabledIds={disabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} onFork={(s) => void openFork(s)} />
+        <SkillList skills={skills} enabledIds={enabledIds} disabledIds={disabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} onFork={(s) => void openFork(s)} onView={(s) => void openViewer(s)} />
         {draft ? (
           <SkillEditor draft={draft} slugLocked={Boolean(editing)} busy={busy} onChange={setDraft} onSave={save} onCancel={() => { setDraft(null); setEditing(null); }} />
+        ) : viewing ? (
+          <SkillViewer skill={viewing.skill} files={viewing.files} onClose={closeViewer}
+                       onEdit={isSkillEditable(viewing.skill) ? (s) => void openEditor(s) : undefined}
+                       onFork={isSkillEditable(viewing.skill) ? undefined : (s) => void openFork(s)} />
         ) : (
           <p className="text-sm text-muted-foreground">Edit one of your skills, fork a catalog skill into a copy you can change, or create a new one.</p>
         )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { GitFork, Pencil, Trash2 } from "lucide-react";
+import { Eye, GitFork, Pencil, Trash2 } from "lucide-react";
 import { isSkillDefaultOn, isSkillEnabled, type SkillRow } from "@/lib/agents";
 
 export interface SkillListProps {
@@ -14,6 +14,8 @@ export interface SkillListProps {
   onDeprecate: (skill: SkillRow) => void;
   /** Copy a read-only skill (catalog, repo-sourced) into a personal skill the user can edit. */
   onFork?: (skill: SkillRow) => void;
+  /** Open the read-only viewer (every file of the bundle). */
+  onView?: (skill: SkillRow) => void;
 }
 
 /** Catalog skills are seeded by the platform and repo-sourced ones are owned by git: neither is edited here. */
@@ -26,7 +28,7 @@ const ACTION = "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 t
 const SCOPE_LABEL = { personal: "mine", workspace: "shared", catalog: "catalog" } as const;
 
 /** Effective skills by scope with the per-user enable toggle (D6). */
-export function SkillList({ skills, enabledIds, disabledIds = [], busy, onToggle, onEdit, onDeprecate, onFork }: SkillListProps) {
+export function SkillList({ skills, enabledIds, disabledIds = [], busy, onToggle, onEdit, onDeprecate, onFork, onView }: SkillListProps) {
   if (skills.length === 0) return <p className="text-sm text-muted-foreground" data-testid="skill-list">No skills yet — the catalog seeds one at startup.</p>;
   return (
     <ul className="space-y-2" data-testid="skill-list">
@@ -41,6 +43,9 @@ export function SkillList({ skills, enabledIds, disabledIds = [], busy, onToggle
               <span className="rounded-full border border-primary/40 px-1.5 text-[10px] uppercase tracking-wider text-primary" title="On for every user until they turn it off" data-testid="default-on">default on</span>
             )}
             <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground">{SCOPE_LABEL[s.scope]} · v{s.version}</span>
+            {onView && (
+              <button type="button" onClick={() => onView(s)} aria-label={`View ${s.name}`} title="Read SKILL.md and every bundled file" className={ACTION}><Eye className="h-3.5 w-3.5" /> View</button>
+            )}
             {isSkillEditable(s) ? (
               <>
                 <button type="button" onClick={() => onEdit(s)} aria-label={`Edit ${s.name}`} title="Edit as a new version" className={ACTION}><Pencil className="h-3.5 w-3.5" /> Edit</button>
