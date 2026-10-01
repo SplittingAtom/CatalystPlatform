@@ -114,7 +114,8 @@ test("item 2: hibernated pod lists and searches instantly; open shows the wake s
   await send(page, "Once more: what is my favourite colour? One word.");
   await expect(page.getByTestId("waking")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('[data-role="assistant"]').last()).toContainText(/teal/i, { timeout: 300_000 });
-  const rebuilt = ssh(`for p in $(sudo kubectl get pods -n catalyst -l app=compute -o name); do sudo kubectl logs $p -n catalyst --since=20m 2>/dev/null | grep -c "rebuilt pod session"; done | paste -sd+ | bc`);
+  // compute pods carry no app= label: select them by name
+  const rebuilt = ssh(`for p in $(sudo kubectl get pods -n catalyst --no-headers | awk '/^compute-/{print $1}'); do sudo kubectl logs $p -n catalyst --since=30m 2>/dev/null | grep "rebuilt pod session"; done | wc -l`);
   expect(Number(rebuilt.trim())).toBeGreaterThan(0);
   await page.screenshot({ path: `${SHOTS}/gate3-item2-after-pv-delete.png`, fullPage: true });
 });
