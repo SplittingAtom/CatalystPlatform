@@ -16,6 +16,8 @@ export interface AgentsRailProps {
   selectedSessionId: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
+  /** A workspace is selected, so a session can be started (the pod is created on demand). */
+  canStart: boolean;
   query: string;
   onQuery: (q: string) => void;
   loading: boolean;
@@ -46,7 +48,7 @@ export function AgentsRail(p: AgentsRailProps) {
         <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground" data-testid="agent-presence">
           <StatusDot status={presence.dot} pulse={presence.pulse} label={`agent ${presence.label}`} />
           <span>
-            {p.agent ? `your agent is ${presence.label}` : p.workspaceRef ? "preparing your agent…" : "no workspace selected"}
+            {p.agent ? `your agent is ${presence.label}` : p.loading ? "looking for your agent…" : p.workspaceRef ? "no agent yet — start a session to create one" : "no workspace selected"}
           </span>
         </div>
       </RailSection>
@@ -73,7 +75,7 @@ export function AgentsRail(p: AgentsRailProps) {
           <button
             type="button"
             onClick={p.onNewSession}
-            disabled={!p.agent}
+            disabled={!p.canStart}
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10 disabled:opacity-50"
             title="New session"
           >

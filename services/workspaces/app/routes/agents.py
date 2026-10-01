@@ -113,6 +113,12 @@ async def put_settings(path: str, request: Request, user: CatalystUser = Depends
     return await _forward(request, "PUT", f"/agents/settings/{_settings_path(path)}{qs}", await _json_body(request))
 
 
+@router.get("/lookup")
+async def lookup(request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/lookup{qs}")
+
+
 @router.post("/ensure")
 async def ensure(request: Request, user: CatalystUser = Depends(require_user)):
     return await _forward(request, "POST", "/agents/ensure", await _json_body(request))

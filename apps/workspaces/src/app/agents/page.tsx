@@ -1,13 +1,13 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AppNav } from "@/components/app-nav";
 import { AgentsRail } from "@/components/agents/agents-rail";
 import { ArtifactPanel } from "@/components/agents/artifact-panel";
 import { SessionView } from "@/components/agents/session-view";
 import {
-  createSession, ensureAgent, getSession, listDefinitions, listSessions, searchSessions, turnPath,
+  createSession, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, searchSessions, turnPath,
   type AgentDefinition, type AgentRuntime, type AgentSession,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -17,6 +17,7 @@ import { usePersistentState } from "@/lib/use-persistent-state";
 import { useTurnStream } from "@/lib/use-turn-stream";
 
 const WORKSPACE_KEY = "foundry.agents.workspace";
+const SEARCH_DEBOUNCE_MS = 250;
 
 export default function AgentsPage() {
   return (
@@ -29,9 +30,11 @@ export default function AgentsPage() {
 function AgentsSection() {
   const router = useRouter();
   const params = useSearchParams();
-  const selectedSessionId = params.get("session");
+  const rawSession = params.get("session");
+  // only compute-minted ids reach a request path (a crafted link must not become a traversal)
+  const selectedSessionId = isSessionId(rawSession) ? rawSession : null;
 
-  const [workspaces, setWorkspaces] = useState<string[]>([]);
+  const [workspaces, setWorkspaces] = useState<string[] | null>(null);
   const [workspaceRef, setWorkspaceRef] = usePersistentState<string | null>(WORKSPACE_KEY, null);
   const [agent, setAgent] = useState<AgentRuntime | null>(null);
   const [agentStatus, setAgentStatus] = useState<string | undefined>(undefined);
@@ -51,31 +54,33 @@ function AgentsSection() {
     else setError(e instanceof Error ? e.message : String(e));
   }, []);
 
-  // 1. workspaces the user belongs to (pick the first when nothing is remembered)
+  // 1. workspaces the user belongs to
   useEffect(() => {
-    getWorkspaces()
-      .then((ws) => {
-        const names = ws.map((w) => w.name);
-        setWorkspaces(names);
-        if (!workspaceRef && names.length > 0) setWorkspaceRef(names[0]);
-      })
-      .catch(fail);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once; the remembered workspace is read after mount
-  }, []);
+    getWorkspaces().then((ws) => setWorkspaces(ws.map((w) => w.name))).catch(fail);
+  }, [fail]);
 
-  // 2. the workspace selects the pod (one per user+workspace) and the effective agent set
+  // 1b. the remembered workspace is hydrated after mount; once the list is known,
+  // keep it when it is still a membership, otherwise fall back to the first one.
+  useEffect(() => {
+    if (!workspaces || workspaces.length === 0) return;
+    if (!workspaceRef || !workspaces.includes(workspaceRef)) setWorkspaceRef(workspaces[0]);
+  }, [workspaces, workspaceRef, setWorkspaceRef]);
+
+  // 2. the workspace selects the pod (one per user+workspace, READ-ONLY lookup: opening
+  // the page never provisions) and the effective agent set
   useEffect(() => {
     if (!workspaceRef) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
     setAgent(null);
+    setAgentStatus(undefined);
     setSessions([]);
-    Promise.all([ensureAgent(workspaceRef), listDefinitions(workspaceRef)])
+    Promise.all([lookupAgent(workspaceRef), listDefinitions(workspaceRef)])
       .then(([rt, defs]) => {
         if (cancelled) return;
         setAgent(rt);
-        setAgentStatus(rt.status);
+        setAgentStatus(rt?.status);
         setDefinitions(defs.definitions);
       })
       .catch((e) => { if (!cancelled) fail(e); })
@@ -83,15 +88,35 @@ function AgentsSection() {
     return () => { cancelled = true; };
   }, [workspaceRef, fail]);
 
-  // 3. sessions (list or search) come from Postgres and never wake the pod
+  // 3. sessions (list or search) come from Postgres and never wake the pod. Requests are
+  // sequenced so a slow older reply can never overwrite a newer list; typing is debounced.
+  const listSeq = useRef(0);
   const refreshSessions = useCallback(() => {
     if (!agent) return;
+    const seq = ++listSeq.current;
     const q = query.trim();
     (q ? searchSessions(agent.id, q) : listSessions(agent.id))
-      .then((r) => { setSessions(r.sessions); setAgentStatus(r.agent_status); })
-      .catch(fail);
+      .then((r) => {
+        if (seq !== listSeq.current) return;
+        setSessions(r.sessions);
+        setAgentStatus(r.agent_status);
+      })
+      .catch((e) => { if (seq === listSeq.current) fail(e); });
   }, [agent, query, fail]);
-  useEffect(refreshSessions, [refreshSessions]);
+  useEffect(() => {
+    const timer = setTimeout(refreshSessions, query ? SEARCH_DEBOUNCE_MS : 0);
+    return () => clearTimeout(timer);
+  }, [refreshSessions, query]);
+
+  /** The pod is created (not woken) only from an explicit action. */
+  const agentForAction = useCallback(async (): Promise<AgentRuntime | null> => {
+    if (agent) return agent;
+    if (!workspaceRef) return null;
+    const rt = await ensureAgent(workspaceRef);
+    setAgent(rt);
+    setAgentStatus(rt.status);
+    return rt;
+  }, [agent, workspaceRef]);
 
   // 4. opening a session seeds the transcript from the record
   useEffect(() => {
@@ -110,15 +135,16 @@ function AgentsSection() {
   }, [router]);
 
   const newSession = useCallback(async () => {
-    if (!agent) return;
     try {
-      const s = await createSession(agent.id);
+      const rt = await agentForAction();
+      if (!rt) return;
+      const s = await createSession(rt.id);
       setSessions((prev) => [s, ...prev]);
       openSession(s.id);
     } catch (e) {
       fail(e);
     }
-  }, [agent, openSession, fail]);
+  }, [agentForAction, openSession, fail]);
 
   const onSend = useCallback(async (message: string) => {
     setError(null);
@@ -139,7 +165,7 @@ function AgentsSection() {
 
   const rail = (
     <AgentsRail
-      workspaces={workspaces}
+      workspaces={workspaces ?? []}
       workspaceRef={workspaceRef}
       onWorkspace={(ref) => { setWorkspaceRef(ref); router.replace("/agents"); }}
       agent={agent}
@@ -149,6 +175,7 @@ function AgentsSection() {
       selectedSessionId={selectedSessionId}
       onSelectSession={openSession}
       onNewSession={newSession}
+      canStart={Boolean(workspaceRef)}
       query={query}
       onQuery={setQuery}
       loading={loading}

@@ -47,6 +47,14 @@ describe("runTurn", () => {
     expect(end).toMatchObject({ status: "error", error: expect.stringContaining("ended before turn.end") });
   });
 
+  test("a final frame without its trailing blank line is still delivered", async () => {
+    const seen: string[] = [];
+    const fetcher = async () => sseResponse(['event: turn.started\ndata: {"turn_id": "t"}\n\nevent: turn.end\ndata: {"status": "completed", "usage": {}}\n']);
+    const end = await runTurn({ fetcher, path: "/p", message: "x", onEvent: (e) => seen.push(e) });
+    expect(seen).toEqual(["turn.started", "turn.end"]);
+    expect(end.status).toBe("completed");
+  });
+
   test("a thrown fetch surfaces as an error event, never as a rejection", async () => {
     const seen: string[] = [];
     const fetcher = async () => { throw new TypeError("Failed to fetch"); };

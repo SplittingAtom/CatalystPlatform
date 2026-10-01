@@ -55,11 +55,7 @@ export async function runTurn({ fetcher, path, message, onEvent, signal }: RunTu
   const decoder = new TextDecoder();
   const parser = createSseParser();
   let ended: TurnSummary | null = null;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      for (const ev of parser.feed(decoder.decode(value, { stream: true }))) {
+  const handle = (ev: { event: string; data: Record<string, unknown> }) => {
         onEvent(ev.event, ev.data);
         if (ev.event === "turn.end") {
           const d = ev.data;
@@ -72,8 +68,16 @@ export async function runTurn({ fetcher, path, message, onEvent, signal }: RunTu
           const message = ev.data.message;
           ended = { status: "error", error: typeof message === "string" ? message : "stream error" };
         }
-      }
+  };
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      parser.feed(decoder.decode(value, { stream: true })).forEach(handle);
     }
+    // a final partial UTF-8 sequence and an event without its trailing blank line
+    parser.feed(decoder.decode()).forEach(handle);
+    parser.end().forEach(handle);
   } catch (e) {
     if (ended) return ended;
     return fail(e instanceof Error ? e.message : String(e));

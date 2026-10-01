@@ -21,9 +21,10 @@ export interface SessionViewProps {
 export function SessionView({ agent, agentStatus, sessionId, state, loading, onSend }: SessionViewProps) {
   const [draft, setDraft] = useState("");
   const hibernated = agentStatus === "stopped" && !state.running;
+  const busy = state.running || loading;
   const submit = () => {
     const text = draft.trim();
-    if (!text || state.running || !sessionId) return;
+    if (!text || busy || !sessionId) return;
     setDraft("");
     onSend(text);
   };
@@ -71,15 +72,15 @@ export function SessionView({ agent, agentStatus, sessionId, state, loading, onS
         <textarea
           aria-label="Message"
           className="min-h-[2.5rem] max-h-40 w-full resize-y bg-transparent text-sm outline-none"
-          placeholder={state.running ? "Your agent is working…" : "Message your agent"}
+          placeholder={state.running ? "Your agent is working…" : loading ? "Loading session…" : "Message your agent"}
           value={draft}
-          disabled={state.running}
+          disabled={busy}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
         />
         <button
           type="submit"
-          disabled={state.running || !draft.trim()}
+          disabled={busy || !draft.trim()}
           className="inline-flex h-9 items-center gap-1 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground disabled:opacity-50"
         >
           <Send className="h-4 w-4" /> Send

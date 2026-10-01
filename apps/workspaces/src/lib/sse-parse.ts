@@ -15,6 +15,8 @@ export interface SseEvent {
 
 export interface SseParser {
   feed: (chunk: string) => SseEvent[];
+  /** Flush an event left open when the stream closes without its blank line. */
+  end: () => SseEvent[];
 }
 
 function parsePayload(raw: string): Record<string, unknown> {
@@ -57,6 +59,17 @@ export function createSseParser(): SseParser {
         else if (line.startsWith("data:")) data = [...data, line.slice(5).replace(/^ /, "")];
         nl = buffer.indexOf("\n");
       }
+      return out;
+    },
+    end(): SseEvent[] {
+      const out: SseEvent[] = [];
+      if (buffer !== "") {
+        const line = buffer.replace(/\r$/, "");
+        buffer = "";
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data = [...data, line.slice(5).replace(/^ /, "")];
+      }
+      flush(out);
       return out;
     },
   };

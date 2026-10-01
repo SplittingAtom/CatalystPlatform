@@ -11,7 +11,7 @@ const railProps = {
   agent: { id: "a1", slug: "x", status: "stopped" }, agentStatus: "stopped",
   definitions: [{ id: "d1", scope: "gallery" as const, slug: "lake-analyst", version: 2, frontmatter: { name: "Lake Analyst" } }],
   sessions: [{ id: "s1", title: "Top namespaces", created_at: "2026-10-01T05:00:00Z" }, { id: "s2", title: null, created_at: "2026-10-01T04:00:00Z" }],
-  selectedSessionId: "s1", onSelectSession: noop, onNewSession: noop, query: "", onQuery: noop, loading: false, error: null,
+  selectedSessionId: "s1", onSelectSession: noop, onNewSession: noop, canStart: true, query: "", onQuery: noop, loading: false, error: null,
 };
 
 describe("AgentsRail", () => {
@@ -30,7 +30,7 @@ describe("AgentsRail", () => {
     expect(html).toContain("No agents yet");
     expect(html).toContain("No sessions yet");
     expect(html).toContain("compute returned 503");
-    expect(html).toContain("preparing your agent");
+    expect(html).toContain("no agent yet");
   });
 });
 
@@ -40,6 +40,11 @@ describe("SessionView", () => {
     const html = renderToStaticMarkup(<SessionView agent={railProps.agent} agentStatus="stopped" sessionId="s1" state={state} loading={false} onSend={noop} />);
     expect(html).toContain("Waking your agent");
     expect(html).not.toContain('data-testid="hibernated"');
+  });
+
+  test("the composer is disabled while the session record is still loading", () => {
+    const html = renderToStaticMarkup(<SessionView agent={railProps.agent} agentStatus="ready" sessionId="s1" state={initialTurnState()} loading={true} onSend={noop} />);
+    expect(html).toMatch(/<textarea[^>]*disabled/);
   });
 
   test("renders the hibernated hint when idle on a stopped pod, and the empty state without a session", () => {

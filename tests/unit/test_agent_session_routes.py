@@ -710,3 +710,16 @@ def test_first_turn_titles_an_untitled_session_from_the_message(harness, ws):
     harness.record.sessions[UUID(sid)] = harness.record.sessions[UUID(sid)].model_copy(update={"title": "Kept"})
     harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "another"})
     assert seen[-1] is None
+
+
+def test_lookup_is_read_only_and_finds_only_the_callers_pod(harness, ws):
+    """Browse paths use GET /agents/lookup: it never provisions (no create call) and returns null when absent."""
+    from core.compute.agent_pods import agent_pod_name
+    r = harness.client.get("/agents/lookup?workspace_ref=acme")
+    assert r.status_code == 200 and r.json()["runtime"] is None
+    assert harness.prov.started == []
+    mine = SimpleNamespace(**{**vars(ws), "name": agent_pod_name("acme", harness.user.email), "owner_id": harness.user.id})
+    harness.repo.list_workspaces_for_user = lambda uid, include_terminated=False: [mine]
+    found = harness.client.get("/agents/lookup?workspace_ref=ACME").json()["runtime"]
+    assert found["id"] == str(ws.id)
+    assert harness.client.get("/agents/lookup?workspace_ref=%20").status_code == 400

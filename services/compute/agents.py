@@ -327,6 +327,21 @@ def start_approval_sweeper() -> "asyncio.Task | None":
         return None
 
 
+@router.get("/lookup")
+async def lookup_agent_runtime(workspace_ref: str, user: CurrentUser = Depends(get_current_user),
+                               _: None = Depends(require_workspaces_enabled)):
+    """Read-only twin of ``/ensure`` for browse paths (D4: browsing never provisions
+    or wakes a pod): the caller's agent pod for the Workspace, or ``runtime: null``."""
+    from core.compute.agent_pods import find_agent_runtime
+
+    ref = workspace_ref.strip().lower()
+    if not ref:
+        raise HTTPException(status_code=400, detail="workspace_ref is required")
+    principal = getattr(user, "email", None) or str(user.id)
+    runtime = find_agent_runtime(get_repository(), user.id, ref, principal)
+    return {"runtime": runtime}
+
+
 @router.post("/ensure", status_code=200)
 async def ensure_agent_runtime(body: dict = Body(default={}),
                                user: CurrentUser = Depends(get_current_user),

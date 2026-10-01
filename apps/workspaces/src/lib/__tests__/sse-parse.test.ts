@@ -19,6 +19,13 @@ describe("createSseParser", () => {
     ]);
   });
 
+  test("end() flushes a final event that lacks its trailing blank line", () => {
+    const p = createSseParser();
+    expect(p.feed('event: turn.end\ndata: {"status": "completed"}\n')).toEqual([]);
+    expect(p.end()).toEqual([{ event: "turn.end", data: { status: "completed" } }]);
+    expect(p.end()).toEqual([]);
+  });
+
   test("a data block without an event name is a 'message'", () => {
     expect(createSseParser().feed('data: {"x": 1}\n\n')).toEqual([{ event: "message", data: { x: 1 } }]);
   });

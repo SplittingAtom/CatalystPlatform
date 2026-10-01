@@ -58,6 +58,8 @@ def test_json_routes_forward_jwt_and_body(app, auth_headers, compute):
     assert compute["calls"][-1]["json"] == {"type": "abort"}
     assert c.post(f"/agents/{RID}/sessions/s1/fork", headers=auth_headers).status_code == 201
     assert c.post("/agents/ensure", json={"workspace_ref": "acme"}, headers=auth_headers).json()["echo"] == {"workspace_ref": "acme"}
+    looked = c.get("/agents/lookup?workspace_ref=acme", headers=auth_headers)
+    assert looked.status_code == 200 and looked.json()["path"] == "/agents/lookup"
 
 
 def test_compute_errors_are_relayed_with_detail(app, auth_headers, compute):

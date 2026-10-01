@@ -42,7 +42,7 @@ describe("applyTurnEvent", () => {
       ["turn.end", { status: "completed", usage: {} }],
     ]);
     expect(s.entries.map((e) => e.kind)).toEqual(["assistant", "tool", "assistant"]);
-    expect(s.entries[1]).toMatchObject({ kind: "tool", id: "c1", tool: "bash", args: { command: "ls" }, result: "a.txt", isError: false, done: true });
+    expect(s.entries[1]).toMatchObject({ kind: "tool", id: "t:c1", tool: "bash", args: { command: "ls" }, result: "a.txt", isError: false, done: true });
   });
 
   test("approvals: requested → pending card (with hash/expiry from approval.recorded) → resolved / expired", () => {
@@ -74,6 +74,47 @@ describe("applyTurnEvent", () => {
     expect(s.lastTurn?.status).toBe("error");
   });
 
+  test("entry ids stay unique across turns even when turn.started carries no turn_id", () => {
+    const one = run([["turn.started", {}], ["text.delta", { delta: "a" }], ["turn.end", { status: "completed" }]]);
+    const two = run([["turn.started", {}], ["text.delta", { delta: "b" }]], one);
+    const ids = two.entries.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("tool ids are scoped by turn, an orphan result still surfaces, and turn end closes open tools", () => {
+    const first = run([
+      ["turn.started", { turn_id: "t1" }],
+      ["tool.call", { tool_call_id: "c1", tool: "bash", args: {} }],
+      ["tool.result", { tool_call_id: "c1", result: "one", is_error: false }],
+      ["turn.end", { status: "completed" }],
+    ]);
+    const second = run([
+      ["turn.started", { turn_id: "t2" }],
+      ["tool.call", { tool_call_id: "c1", tool: "bash", args: {} }],   // same provider id, new turn
+      ["tool.result", { tool_call_id: "zzz", tool: "write", result: "late", is_error: true }], // never announced
+      ["tool.call", { tool_call_id: "c2", tool: "read", args: {} }],
+      ["error", { message: "stream interrupted" }],
+    ], first);
+    const tools = second.entries.filter((e) => e.kind === "tool");
+    expect(tools.map((e) => e.id)).toEqual(["t1:c1", "t2:c1", "t2:zzz", "t2:c2"]);
+    expect(tools[0]).toMatchObject({ result: "one", done: true });
+    expect(tools[2]).toMatchObject({ tool: "write", result: "late", isError: true, done: true });
+    // the turn ended (error) while t2:c1 / t2:c2 were running: they are closed, not left spinning
+    expect(tools[1]).toMatchObject({ done: true, isError: true, result: "turn error before the tool finished" });
+    expect(tools[3]).toMatchObject({ done: true, isError: true });
+  });
+
+  test("approval.recorded arriving before approval.requested still yields one pending card", () => {
+    const s = run([
+      ["turn.started", { turn_id: "t" }],
+      ["approval.recorded", { approval_id: "ui-1", tool: "write", args_hash: "h", expires_at: "x", ttl_seconds: 5 }],
+      ["approval.requested", { approval_id: "ui-1", tool: "write", args: { path: "/x" } }],
+    ]);
+    const cards = s.entries.filter((e) => e.kind === "approval");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ id: "ui-1", status: "pending", argsHash: "h", args: { path: "/x" } });
+  });
+
   test("thinking deltas are counted but not rendered", () => {
     const s = run([["turn.started", { turn_id: "t" }], ["thinking.delta", { delta: "hmm" }]]);
     expect(s.entries).toEqual([]);
@@ -92,9 +133,12 @@ describe("historyToEntries", () => {
       { id: "m6", seq: 6, role: "assistant", kind: "text", content: { text: "done" } },
       { id: "m7", seq: 7, role: "system", kind: "event", content: { event: "turn.end", status: "completed" }, usage: { tokens_in: 1, tokens_out: 2 } },
       { id: "m8", seq: 8, role: "assistant", kind: "text", content: { blob: true, preview: "big…", bytes: 99999 }, blob_ref: "agents-blobs/x" },
+      { id: "m9", seq: 9, role: "system", kind: "approval", content: { event: "approval.recorded", approval_id: "ui-1", args_hash: "h" } }, // not a decision
+      { id: "m10", seq: 10, role: "tool", kind: "tool_result", content: { tool_call_id: "orphan", tool: "read", result: "r" } },
     ];
     const entries = historyToEntries(rows);
-    expect(entries.map((e) => e.kind)).toEqual(["user", "tool", "approval", "assistant", "turn", "assistant"]);
+    expect(entries.map((e) => e.kind)).toEqual(["user", "tool", "approval", "assistant", "turn", "assistant", "tool"]);
+    expect(entries[6]).toMatchObject({ id: "orphan", tool: "read", result: "r", done: true });
     expect(entries[1]).toMatchObject({ id: "c1", tool: "bash", result: "x", done: true });
     expect(entries[2]).toMatchObject({ id: "ui-1", status: "allowed" });
     expect(entries[4]).toMatchObject({ kind: "turn", status: "completed", usage: { tokens_in: 1, tokens_out: 2 } });

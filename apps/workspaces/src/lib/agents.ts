@@ -47,28 +47,41 @@ export interface SessionDetail extends AgentSession {
   next_seq: number;
 }
 
+const enc = encodeURIComponent;
+
+/** Read-only: the caller's pod for the Workspace, or null. Browsing never provisions (D4). */
+export const lookupAgent = (workspaceRef: string) =>
+  bff<{ runtime: AgentRuntime | null }>(`/agents/lookup?workspace_ref=${enc(workspaceRef)}`).then((r) => r.runtime);
+
+/** Find-or-create the pod — only from an explicit action (new session / first send). */
 export const ensureAgent = (workspaceRef: string) =>
-  bff<AgentRuntime>("/agents/ensure", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+  bff<{ runtime: AgentRuntime; created: boolean }>("/agents/ensure", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) })
+    .then((r) => r.runtime);
 
 export const listDefinitions = (workspaceRef: string) =>
-  bff<{ definitions: AgentDefinition[] }>(`/agents/definitions?workspace_ref=${encodeURIComponent(workspaceRef)}`);
+  bff<{ definitions: AgentDefinition[] }>(`/agents/definitions?workspace_ref=${enc(workspaceRef)}`);
 
 export const listSessions = (agentId: string, limit = 50) =>
-  bff<SessionListResponse>(`/agents/${agentId}/sessions?limit=${limit}`);
+  bff<SessionListResponse>(`/agents/${enc(agentId)}/sessions?limit=${limit}`);
 
 export const searchSessions = (agentId: string, q: string, limit = 50) =>
-  bff<SessionListResponse>(`/agents/${agentId}/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+  bff<SessionListResponse>(`/agents/${enc(agentId)}/sessions/search?q=${enc(q)}&limit=${limit}`);
 
 export const getSession = (agentId: string, sessionId: string) =>
-  bff<SessionDetail>(`/agents/${agentId}/sessions/${sessionId}`);
+  bff<SessionDetail>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}`);
 
 export const createSession = (agentId: string, agent: Record<string, unknown> = {}) =>
-  bff<AgentSession>(`/agents/${agentId}/sessions`, { method: "POST", body: JSON.stringify({ agent }) });
+  bff<AgentSession>(`/agents/${enc(agentId)}/sessions`, { method: "POST", body: JSON.stringify({ agent }) });
 
 export const respond = (agentId: string, sessionId: string, body: Record<string, unknown>) =>
-  bff<Record<string, unknown>>(`/agents/${agentId}/sessions/${sessionId}/responses`, { method: "POST", body: JSON.stringify(body) });
+  bff<Record<string, unknown>>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}/responses`, { method: "POST", body: JSON.stringify(body) });
 
-export const turnPath = (agentId: string, sessionId: string) => `/agents/${agentId}/sessions/${sessionId}/turns`;
+export const turnPath = (agentId: string, sessionId: string) => `/agents/${enc(agentId)}/sessions/${enc(sessionId)}/turns`;
+
+const SESSION_ID_RE = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** Session ids come from the URL: only compute-minted shapes are accepted. */
+export const isSessionId = (value: string | null | undefined): value is string => typeof value === "string" && SESSION_ID_RE.test(value);
 
 // ── pure helpers ───────────────────────────────────────────────────────────
 
@@ -97,15 +110,6 @@ export function sessionLabel(s: Pick<AgentSession, "id" | "title" | "created_at"
   const d = new Date(s.created_at);
   const when = Number.isNaN(d.getTime()) ? s.id.slice(0, 8) : d.toISOString().slice(0, 16).replace("T", " ");
   return `Session · ${when}`;
-}
-
-export const SESSION_TITLE_MAX = 80;
-
-/** A rail title from the first user message: whitespace-collapsed, capped. */
-export function sessionTitleFrom(message: string): string | null {
-  const collapsed = message.replace(/\s+/g, " ").trim();
-  if (!collapsed) return null;
-  return collapsed.slice(0, SESSION_TITLE_MAX);
 }
 
 export function definitionName(d: AgentDefinition): string {

@@ -32,6 +32,8 @@ export interface TurnState {
   running: boolean;
   waking: boolean;
   turnId: string | null;
+  /** Turns seen in this view; the fallback turn id when the server sends none. */
+  turnSeq: number;
   /** Monotonic counters per turn so entry ids are stable for React keys. */
   counters: { assistant: number; notice: number };
   thinkingChars: number;
@@ -39,7 +41,7 @@ export interface TurnState {
 }
 
 export function initialTurnState(entries: Entry[] = []): TurnState {
-  return { entries, running: false, waking: false, turnId: null, counters: { assistant: 0, notice: 0 }, thinkingChars: 0, lastTurn: null };
+  return { entries, running: false, waking: false, turnId: null, turnSeq: 0, counters: { assistant: 0, notice: 0 }, thinkingChars: 0, lastTurn: null };
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : v == null ? fallback : String(v));
@@ -76,16 +78,25 @@ function appendSystem(state: TurnState, level: "info" | "error", text: string): 
   };
 }
 
+/** Tool ids are scoped by turn: providers reuse short call ids across turns. */
+const toolId = (turnId: string | null, callId: unknown, fallback: string): string =>
+  turnId ? `${turnId}:${str(callId, fallback)}` : str(callId, fallback);
+
 function endTurn(state: TurnState, summary: TurnSummary): TurnState {
-  return { ...state, running: false, waking: false, lastTurn: summary };
+  // A turn that ended (completed, error, dropped) cannot still be running tools.
+  const entries = state.entries.map((e) =>
+    e.kind === "tool" && !e.done ? { ...e, done: true, isError: true, result: `turn ${summary.status} before the tool finished` } : e);
+  return { ...state, entries, running: false, waking: false, lastTurn: summary };
 }
 
 export function applyTurnEvent(state: TurnState, event: string, data: Record<string, unknown>): TurnState {
   switch (event) {
     case "runtime.waking":
       return { ...state, waking: true, running: true };
-    case "turn.started":
-      return { ...state, waking: false, running: true, turnId: str(data.turn_id, state.turnId ?? "t"), counters: { assistant: 0, notice: 0 } };
+    case "turn.started": {
+      const turnSeq = state.turnSeq + 1;
+      return { ...state, waking: false, running: true, turnSeq, turnId: str(data.turn_id, `turn-${turnSeq}`), counters: { assistant: 0, notice: 0 } };
+    }
     case "text.delta":
       return appendText(state, str(data.delta));
     case "thinking.delta":
@@ -93,28 +104,41 @@ export function applyTurnEvent(state: TurnState, event: string, data: Record<str
     case "tool.call":
       return {
         ...state,
-        entries: [...state.entries, { kind: "tool", id: str(data.tool_call_id, `call-${state.entries.length}`), tool: str(data.tool), args: data.args, done: false }],
+        entries: [...state.entries, { kind: "tool", id: toolId(state.turnId, data.tool_call_id, `call-${state.entries.length}`), tool: str(data.tool), args: data.args, done: false }],
       };
-    case "tool.result":
+    case "tool.result": {
+      const id = toolId(state.turnId, data.tool_call_id, `call-${state.entries.length}`);
+      const known = state.entries.some((e) => e.kind === "tool" && e.id === id);
+      const finished = { result: data.result, isError: Boolean(data.is_error), done: true as const };
       return {
         ...state,
-        entries: updateById(state.entries, str(data.tool_call_id), "tool", (e) =>
-          e.kind === "tool" ? { ...e, result: data.result, isError: Boolean(data.is_error), done: true } : e),
+        entries: known
+          ? updateById(state.entries, id, "tool", (e) => (e.kind === "tool" ? { ...e, ...finished } : e))
+          : [...state.entries, { kind: "tool", id, tool: str(data.tool, "tool"), args: undefined, ...finished }], // a result we never saw announced still surfaces
       };
-    case "approval.requested":
+    }
+    case "approval.requested": {
+      const id = str(data.approval_id);
+      const requested = { tool: str(data.tool), args: data.args, risk: obj(data.risk), reason: data.reason === undefined ? undefined : str(data.reason) };
+      const known = state.entries.some((e) => e.kind === "approval" && e.id === id);
       return {
         ...state,
-        entries: [...state.entries, {
-          kind: "approval", id: str(data.approval_id), tool: str(data.tool), args: data.args, risk: obj(data.risk),
-          reason: data.reason === undefined ? undefined : str(data.reason), status: "pending",
-        }],
+        entries: known
+          ? updateById(state.entries, id, "approval", (e) => (e.kind === "approval" ? { ...e, ...requested } : e)) // recorded arrived first
+          : [...state.entries, { kind: "approval", id, ...requested, status: "pending" }],
       };
-    case "approval.recorded":
+    }
+    case "approval.recorded": {
+      const id = str(data.approval_id);
+      const recorded = { argsHash: str(data.args_hash), expiresAt: str(data.expires_at), ttlSeconds: Number(data.ttl_seconds) || undefined };
+      const known = state.entries.some((e) => e.kind === "approval" && e.id === id);
       return {
         ...state,
-        entries: updateById(state.entries, str(data.approval_id), "approval", (e) =>
-          e.kind === "approval" ? { ...e, argsHash: str(data.args_hash), expiresAt: str(data.expires_at), ttlSeconds: Number(data.ttl_seconds) || undefined } : e),
+        entries: known
+          ? updateById(state.entries, id, "approval", (e) => (e.kind === "approval" ? { ...e, ...recorded } : e))
+          : [...state.entries, { kind: "approval", id, tool: str(data.tool, "tool"), args: undefined, status: "pending", ...recorded }],
       };
+    }
     case "approval.resolved": {
       const decision = str(data.decision);
       return {
@@ -144,6 +168,7 @@ export function applyTurnEvent(state: TurnState, event: string, data: Record<str
 export interface RecordMessage {
   id: string;
   seq: number;
+  turn_id?: string | null;
   role: string;
   kind: string;
   content: Record<string, unknown>;
@@ -162,15 +187,20 @@ export function historyToEntries(rows: RecordMessage[]): Entry[] {
         return [...entries, { kind: "assistant", id: row.id, text, ...(offloaded ? { blobRef: row.blob_ref ?? undefined, truncated: true } : {}) }];
       }
       case "tool_call":
-        return [...entries, { kind: "tool", id: str(c.tool_call_id, row.id), tool: str(c.tool), args: c.args, done: false }];
-      case "tool_result":
-        return updateById(entries, str(c.tool_call_id, row.id), "tool", (e) =>
-          e.kind === "tool" ? { ...e, result: c.result, isError: Boolean(c.is_error), done: true } : e);
+        return [...entries, { kind: "tool", id: toolId(row.turn_id ?? null, c.tool_call_id, row.id), tool: str(c.tool), args: c.args, done: false }];
+      case "tool_result": {
+        const id = toolId(row.turn_id ?? null, c.tool_call_id, row.id);
+        const finished = { result: c.result, isError: Boolean(c.is_error), done: true as const };
+        return entries.some((e) => e.kind === "tool" && e.id === id)
+          ? updateById(entries, id, "tool", (e) => (e.kind === "tool" ? { ...e, ...finished } : e))
+          : [...entries, { kind: "tool", id, tool: str(c.tool, "tool"), args: undefined, ...finished }];
+      }
       case "approval": {
         const id = str(c.approval_id, row.id);
         if (c.event === "approval.requested") {
           return [...entries, { kind: "approval", id, tool: str(c.tool), args: c.args, risk: obj(c.risk), reason: c.reason === undefined ? undefined : str(c.reason), status: "pending", argsHash: c.args_hash === undefined ? undefined : str(c.args_hash) }];
         }
+        if (c.event !== "approval.resolved" && c.event !== "approval.expired") return entries; // bookkeeping rows are not decisions
         const status: ApprovalStatus = c.event === "approval.expired" ? "expired" : str(c.decision) === "allow" ? "allowed" : "denied";
         return updateById(entries, id, "approval", (e) => (e.kind === "approval" ? { ...e, status, decision: c.decision === undefined ? undefined : str(c.decision) } : e));
       }
