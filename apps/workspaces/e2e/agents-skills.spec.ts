@@ -142,7 +142,7 @@ test("ac-3: an agent with skills_mode: exclusive loads only its own skills", asy
   await page.locator("#name").fill(`Exclusive ${tag}`);
   await page.locator("#skills").fill("lake-recipes");
   await page.locator("#skillsExclusive").check();
-  await page.locator("#prompt").fill("Reply with exactly: exclusive ready");
+  await page.locator("#prompt").fill(`You are Exclusive ${tag}. When asked to identify yourself, reply with exactly: EXCLUSIVE-${tag} READY`);
   await page.getByTestId("save").click();
   await expect(page).toHaveURL(/editor\?id=/, { timeout: 30_000 });
   hibernate();
@@ -151,8 +151,8 @@ test("ac-3: an agent with skills_mode: exclusive loads only its own skills", asy
   await expect(mine).toBeVisible({ timeout: 60_000 });
   await mine.getByRole("button", { name: `Use Exclusive ${tag}` }).click();
   await expect(page.getByText("Say hello — this session is empty.")).toBeVisible({ timeout: 30_000 });
-  await send(page, "Hello");
-  await expect(page.locator('[data-role="assistant"]').last()).toContainText("exclusive ready", { timeout: 240_000 });
+  await send(page, "Identify yourself.");
+  await expect(page.locator('[data-role="assistant"]').last()).toContainText(`EXCLUSIVE-${tag} READY`, { timeout: 240_000 });
   const { dirs, args } = podSkills();
   expect(dirs).toEqual(expect.arrayContaining(["lake-recipes", `noise-${tag}`])); // both materialized (declared + enabled)
   const skillArgs = [...args.matchAll(/--skill (\S+)/g)].map((m) => m[1]);
