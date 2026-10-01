@@ -68,3 +68,5 @@ TTL restored to 3600
 - ac-4 HMAC: tampered `args_hash` → 409 `approval args_hash mismatch`; the correct hash is accepted. PASS
 
 State restored afterwards: `AGENTS_APPROVAL_TTL_SECONDS=3600`, claude's user-workspace `approval_mode` null, user `tool_rules` for foundry-demo deleted.
+
+Addendum 2026-10-01 (6c6717c5): Pi's built-in tools (read/grep/find/ls/bash/write/edit/powershell) carry no MCP annotations, so ask-on-write had been prompting for `read` as well; `BUILTIN_HINTS` in catalyst-policy.ts (agent image v18) rates the four read-only built-ins as such — explicit MCP hints still win and unknown tools stay destructive/open-world. See docs/agents/evidence/skills.md.

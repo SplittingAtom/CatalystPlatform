@@ -42,13 +42,15 @@ for i in $(seq 1 40); do ST=$($K curl -s http://compute:8000/workspaces/${POD_ID
   expect(out).toContain("pod: stopped");
 }
 
-/** Contents of the pod's skills dir and the --skill args of the live Pi processes. */
-function podSkills(): { dirs: string[]; args: string } {
+/** Contents of the pod's skills dir, and the skills Pi actually registered for the newest session (its
+ *  system prompt's <available_skills> locations). Pi retitles its process, so argv is not observable. */
+function podSkills(): { dirs: string[]; loaded: string[] } {
   const out = ssh(`P=$(sudo kubectl get pods -n ${NS} --no-headers | awk '/Running/{print $1; exit}')
 echo "DIRS: $(sudo kubectl exec -n ${NS} $P -- sh -c 'ls /home/workspace/.pi/skills 2>/dev/null | tr "\\n" " "')"
-echo "ARGS: $(sudo kubectl exec -n ${NS} $P -- sh -c 'ps -eo args 2>/dev/null | grep -- "--mode rpc" | grep -v grep | tr "\\n" "|"')"`);
+echo "LOADED: $(sudo kubectl exec -n ${NS} $P -- sh -c 'cd /home/workspace/.pi/sessions && grep -o "<location>[^<]*</location>" "$(ls -t *.jsonl | head -1)" | head -20 | tr "\\n" " "')"`);
   const dirs = (/DIRS: (.*)/.exec(out)?.[1] ?? "").split(/\s+/).filter((d) => d && !d.startsWith("."));
-  return { dirs, args: /ARGS: (.*)/.exec(out)?.[1] ?? "" };
+  const loaded = [...(/LOADED: (.*)/.exec(out)?.[1] ?? "").matchAll(/<location>([^<]*)<\/location>/g)].map((m) => m[1]);
+  return { dirs, loaded };
 }
 
 async function setSkillEnabled(page: Page, name: string, on: boolean) {
@@ -75,6 +77,25 @@ async function allowUntil(page: Page, expected: string) {
     await expect(card).toContainText("Approval for bash"); // only the script's bash call may ask
     await card.getByRole("button", { name: "Allow" }).click();
     await expect(page.locator('[data-role="approval"][data-status="allowed"]').first()).toBeVisible({ timeout: 60_000 });
+  }
+}
+
+/** Earlier runs leave personal `exclusive-*` agents (which declare the catalog skill, keeping it on the PV)
+ *  and `noise-*` skills behind; deprecate them so ac-2's "nothing declares it" premise holds. */
+async function cleanupLeftovers(page: Page, baseURL: string) {
+  const headers = { Authorization: `Bearer ${token}` };
+  const ws = encodeURIComponent(WORKSPACE);
+  const defs = (await (await page.request.get(`${baseURL}/bff/agents/definitions?workspace_ref=${ws}`, { headers })).json()) as
+    { definitions: Array<{ id: string; slug: string; deprecated_at?: string | null }> };
+  for (const d of defs.definitions.filter((x) => x.slug.startsWith("exclusive-") && !x.deprecated_at)) {
+    const r = await page.request.post(`${baseURL}/bff/agents/definitions/${d.id}/deprecate`, { headers, data: { workspace_ref: WORKSPACE } });
+    expect(r.ok(), `deprecate agent ${d.slug}: ${r.status()}`).toBeTruthy();
+  }
+  const skills = (await (await page.request.get(`${baseURL}/bff/agents/skills?workspace_ref=${ws}`, { headers })).json()) as
+    { skills: Array<{ id: string; slug: string; deprecated_at?: string | null }> };
+  for (const sk of skills.skills.filter((x) => x.slug.startsWith("noise-") && !x.deprecated_at)) {
+    const r = await page.request.post(`${baseURL}/bff/agents/skills/${sk.id}/deprecate`, { headers, data: { workspace_ref: WORKSPACE } });
+    expect(r.ok(), `deprecate skill ${sk.slug}: ${r.status()}`).toBeTruthy();
   }
 }
 
@@ -113,6 +134,7 @@ test("ac-1: an enabled catalog skill's script runs inside the pod", async ({ pag
 test("ac-2: a user who disabled the skill has no .pi/skills/<slug> after the next wake", async ({ page, baseURL }) => {
   test.setTimeout(600_000);
   await signIn(page, baseURL!);
+  await cleanupLeftovers(page, baseURL!);
   await setSkillEnabled(page, CATALOG_SKILL, false);
   hibernate();
   await newSession(page);
@@ -153,16 +175,15 @@ test("ac-3: an agent with skills_mode: exclusive loads only its own skills", asy
   await expect(page.getByText("Say hello — this session is empty.")).toBeVisible({ timeout: 30_000 });
   await send(page, "Identify yourself.");
   await expect(page.locator('[data-role="assistant"]').last()).toContainText(`EXCLUSIVE-${tag} READY`, { timeout: 240_000 });
-  const { dirs, args } = podSkills();
+  const { dirs, loaded } = podSkills();
   expect(dirs).toEqual(expect.arrayContaining(["lake-recipes", `noise-${tag}`])); // both materialized (declared + enabled)
-  const skillArgs = [...args.matchAll(/--skill (\S+)/g)].map((m) => m[1]);
-  expect(skillArgs.some((a) => a.endsWith("/lake-recipes"))).toBe(true);
-  expect(skillArgs.some((a) => a.includes(`noise-${tag}`))).toBe(false); // exclusive: the user-enabled skill is NOT loaded
-  expect(args).toContain("--no-skills");
+  expect(loaded.some((l) => l.endsWith("/lake-recipes/SKILL.md"))).toBe(true);
+  expect(loaded.some((l) => l.includes(`noise-${tag}`))).toBe(false); // exclusive: the user-enabled skill is NOT registered
   await page.screenshot({ path: `${SHOTS}/skills-ac3-exclusive.png`, fullPage: true });
-  // cleanup: disable + deprecate the noise skill
+  // cleanup through the UI: disable + deprecate the noise skill; then the exclusive agent via the BFF
   await setSkillEnabled(page, `Noise ${tag}`, false);
   await page.goto("/agents/skills");
   await page.getByLabel(`Deprecate Noise ${tag}`).click();
   await expect(page.getByText(`Deprecated Noise ${tag}`)).toBeVisible({ timeout: 30_000 });
+  await cleanupLeftovers(page, baseURL!);
 });
