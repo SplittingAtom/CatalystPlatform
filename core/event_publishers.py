@@ -340,6 +340,27 @@ def publish_compute_event(
 
 
 AGENT_RUNTIME_VERBS = ("woke", "hibernated")
+AGENT_TOOL_VERBS = ("approved", "denied", "expired")
+
+
+def publish_agent_tool_event(
+    verb: str,
+    workspace_slug: str,
+    workspace_id: Any,
+    *,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish ``agent.tool.<verb>`` on ``events:compute`` (fc2ee8af D9) — metadata
+    only: session, approval id, tool name, decider. Never the arguments."""
+    if verb not in AGENT_TOOL_VERBS:
+        raise ValueError(f"unknown agent tool verb: {verb!r}")
+    payload = {"workspace_id": str(workspace_id), "runtime_type": "agent", **(data or {})}
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"agent.tool.{verb}", source="compute", subject_type="runtime",
+        subject_identifier=workspace_slug, user_id=user_id, user_email=user_email, module="compute", data=payload,
+    ))
 
 
 def publish_agent_runtime_event(

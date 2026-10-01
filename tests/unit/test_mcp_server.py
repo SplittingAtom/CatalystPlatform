@@ -244,3 +244,23 @@ class TestFlagGatedApp:
                 None,
             )
         assert called["scope"]["path"] == "/"
+
+
+class TestToolAnnotations:
+    """Catalyst Agents (fc2ee8af D9): the approval pipeline reads these hints from tools/list."""
+
+    @pytest.mark.anyio
+    async def test_read_only_tools_are_annotated_and_lake_sql_is_not(self):
+        mcp = build_mcp()
+        by_name = {t.name: t for t in await mcp.list_tools()}
+        for name in ("list_namespaces", "list_tables", "describe_table", "search_features", "query_event_log"):
+            a = by_name[name].annotations
+            assert a is not None and a.read_only_hint is True and a.destructive_hint is False and a.open_world_hint is False, name
+        sql = by_name["query_sql"].annotations
+        assert sql is not None and sql.read_only_hint is False and sql.destructive_hint is True
+        pub = by_name["publish_message"].annotations
+        assert pub is not None and pub.read_only_hint is False and pub.destructive_hint is False
+        assert all(t.annotations is not None for t in by_name.values()), "every tool declares its hints"
+        # on the wire (tools/list) the hints are camelCase, which is what Pi reads
+        wire = by_name["list_namespaces"].annotations.model_dump(by_alias=True, exclude_none=True)
+        assert wire.get("readOnlyHint") is True

@@ -40,6 +40,7 @@ logger = logging.getLogger("foundry_agent_adapter")
 
 AGENT_NAME = "catalyst-agent-pi"
 REAP_INTERVAL_S = 30.0
+SSE_KEEPALIVE_S = float(os.getenv("FOUNDRY_SSE_KEEPALIVE_SECONDS", "15"))
 MAX_CHAT_CHARS = 200_000
 
 
@@ -216,10 +217,22 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         async def stream() -> AsyncIterator[str]:
             # Closing the generator on any exit (client gone, error) runs the
             # turn's finally: abort Pi, cancel dialogs, release the session.
+            # An SSE comment keeps the connection alive while a turn is parked
+            # on an approval (up to the TTL).
             try:
                 yield to_sse(first)
-                async for ev in gen:
+                pending = asyncio.ensure_future(gen.__anext__())
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=SSE_KEEPALIVE_S)
+                    if not done:
+                        yield ": keepalive\n\n"
+                        continue
+                    try:
+                        ev = pending.result()
+                    except StopAsyncIteration:
+                        break
                     yield to_sse(ev)
+                    pending = asyncio.ensure_future(gen.__anext__())
             finally:
                 await gen.aclose()
 

@@ -253,6 +253,7 @@ def harness(ws, owner, monkeypatch):
     monkeypatch.setattr("core.compute.agent_wake.DEFAULT_POLL_S", 0.01)
     emitted = []
     monkeypatch.setattr(agents, "_emit", lambda event, w, rid, data: emitted.append((event, data)))
+    monkeypatch.setattr(agents, "_emit_tool_event", lambda verb, w, data: emitted.append((f"agent.tool.{verb}", data)))
     app = FastAPI(); app.include_router(agents.router)
     user = SimpleNamespace(id=owner, email="u@x", is_super_admin=False)
     app.dependency_overrides[get_current_user] = lambda: user
@@ -569,3 +570,25 @@ def test_bad_remember_is_422(harness, ws):
     rec = next(d for k, d in _events(r.text) if k == "approval.recorded")
     bad = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/responses", json={"type": "approval", "approval_id": "ui-1", "decision": "allow", "args_hash": rec["args_hash"], "remember": {"scope": "platform"}})
     assert bad.status_code == 422
+
+
+async def test_with_keepalive_inserts_comments_while_source_is_silent():
+    import asyncio as _a
+    from core.compute import agent_sessions as s2
+
+    async def slow():
+        yield b"a"
+        await _a.sleep(0.12)
+        yield b"b"
+    out = [c async for c in agents._with_keepalive(slow(), interval_s=0.05)]
+    assert out[0] == b"a" and out[-1] == b"b" and s2.KEEPALIVE in out and out.count(s2.KEEPALIVE) >= 1
+
+
+def test_agent_tool_events_use_the_spec_names(monkeypatch):
+    from core import event_publishers as ep
+    sent = []
+    monkeypatch.setattr(ep, "_safe_publish", lambda stream, env: sent.append((stream, env.event_type, env.data)))
+    ep.publish_agent_tool_event("expired", "slug", uuid4(), data={"tool": "bash", "approval_id": "x"})
+    assert sent[0][0] == "events:compute" and sent[0][1] == "agent.tool.expired" and "args" not in sent[0][2]
+    with pytest.raises(ValueError):
+        ep.publish_agent_tool_event("bypassed", "slug", uuid4())

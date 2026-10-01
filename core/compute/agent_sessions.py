@@ -46,6 +46,9 @@ def pod_base_url(ws: Any) -> str:
     return f"http://{svc}.{ws.namespace}.svc.cluster.local:{POD_PORT}"
 
 
+KEEPALIVE = b": keepalive\n\n"
+
+
 def sse_event(event: str, data: dict[str, Any]) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n".encode("utf-8")
 

@@ -199,6 +199,14 @@ def _upload_transcript(run_id: str, payload: dict) -> "str | None":
         return None
 
 
+def _emit_tool_event(verb: str, ws, data: dict):
+    try:
+        from core.event_publishers import publish_agent_tool_event
+        publish_agent_tool_event(verb, ws.slug, ws.id, data=data)
+    except Exception as e:
+        logger.warning("agent.tool.%s event not published: %s", verb, e)
+
+
 def _emit(event: str, ws, run_id, data: dict):
     try:
         from core.event_publishers import publish_runtime_event
@@ -586,7 +594,10 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                     return
                 accepted = False
                 try:
-                    async for chunk in sess.relay_turn(client, base, session_id, body.message, on_turn_end=finish):
+                    async for chunk in _with_keepalive(sess.relay_turn(client, base, session_id, body.message, on_turn_end=finish)):
+                        if chunk is sess.KEEPALIVE:
+                            yield chunk
+                            continue
                         if not accepted:
                             # The pod accepted the turn: the user message enters the record
                             # first, so a pod-side rejection never leaves an orphan.
@@ -648,7 +659,7 @@ async def session_response(agent_id: UUID, session_id: str, body: dict = Body(de
             raise HTTPException(status_code=409, detail="approval expired")
         presented = str(body.get("args_hash") or "")
         if not approvals.hash_matches(cfg, row.tool, row.args, presented):
-            _emit("agent.tool.denied", ws, "-", {"session_id": session_id, "approval_id": approval_id, "tool": row.tool, "reason": "args_hash mismatch"})
+            _emit_tool_event("denied", ws, {"session_id": session_id, "approval_id": approval_id, "tool": row.tool, "reason": "args_hash mismatch"})
             raise HTTPException(status_code=409, detail="approval args_hash mismatch: the request shown does not match the record")
         decision = "allow" if body.get("decision") == "allow" else "deny"
         remember = body.get("remember")
@@ -692,6 +703,34 @@ async def session_fork(agent_id: UUID, session_id: str, body: ForkIn = Body(defa
     return {**child.model_dump(mode="json"), "agent_id": str(ws.id)}
 
 
+SSE_KEEPALIVE_S = float(os.getenv("AGENTS_SSE_KEEPALIVE_SECONDS", "15"))
+
+
+async def _with_keepalive(source, interval_s: float = None):
+    """Yield the source's chunks, inserting an SSE comment whenever the pod is
+    silent for ``interval_s`` (a parked approval can wait up to the TTL; proxies
+    and browsers drop idle streams otherwise)."""
+    interval = interval_s or SSE_KEEPALIVE_S
+    it = source.__aiter__()
+    pending = asyncio.ensure_future(it.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield sess.KEEPALIVE
+                continue
+            try:
+                chunk = pending.result()
+            except StopAsyncIteration:
+                return
+            yield chunk
+            pending = asyncio.ensure_future(it.__anext__())
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await source.aclose()
+
+
 async def _record_approval_request(record, scope: Scope, ws, sid: UUID, turn_id: UUID, data: dict, cfg) -> bytes:
     """approval.requested from the pod → approval_requests row (HMAC(args), TTL) and the
     ``approval.recorded`` event the client needs to answer (args_hash, expires_at)."""
@@ -718,8 +757,8 @@ async def _settle_approval(record, scope: Scope, ws, sid: UUID, approval_id: str
     if row is None:
         return
     verb = {"allowed": "approved", "denied": "denied", "expired": "expired"}[status]
-    _emit(f"agent.tool.{verb}", ws, "-", {"session_id": str(sid), "approval_id": approval_id, "tool": row.tool,
-                                          "decided_by": str(decided_by) if decided_by else None})
+    _emit_tool_event(verb, ws, {"session_id": str(sid), "approval_id": approval_id, "tool": row.tool,
+                                "decided_by": str(decided_by) if decided_by else None})
 
 
 async def _pinned_agent_spec(record, scope: Scope, session_row) -> dict:

@@ -16,6 +16,15 @@ from typing import Any, Optional
 
 import httpx
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import ToolAnnotations
+
+# Tool annotations (MCP spec hints). Catalyst Agents' approval pipeline (spec
+# fc2ee8af D9) reads these from tools/list: read-only tools run without a
+# prompt in ask-on-write mode; everything else asks. query_sql can write the
+# shared lake, so it is NOT read-only (DDL/DML through it always asks).
+_READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+_LAKE_SQL = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+_ADDITIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 from mcp.server.transport_security import TransportSecuritySettings
 
 # The API this server proxies to. In-process mounting targets localhost;
@@ -123,12 +132,12 @@ def build_mcp() -> MCPServer:
 
     # -- eventing ----------------------------------------------------------
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_streams(ctx: Context) -> dict[str, Any]:
         """List Event Hub streams with retention policy and current length."""
         return await _proxy(ctx, "GET", "/event-hub/streams")
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def poll_events(
         ctx: Context,
         stream: str,
@@ -162,7 +171,7 @@ def build_mcp() -> MCPServer:
             ctx, "GET", f"/event-hub/streams/{stream}/events", params=params
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=_ADDITIVE)
     async def read_group(
         ctx: Context,
         stream: str,
@@ -184,7 +193,7 @@ def build_mcp() -> MCPServer:
             params={"consumer": consumer, "count": count},
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=_ADDITIVE)
     async def ack_group(
         ctx: Context,
         stream: str,
@@ -199,7 +208,7 @@ def build_mcp() -> MCPServer:
             json_body={"entry_ids": entry_ids},
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=_ADDITIVE)
     async def subscribe_webhook(
         ctx: Context,
         streams: list[str],
@@ -228,17 +237,17 @@ def build_mcp() -> MCPServer:
 
     # -- discovery -----------------------------------------------------------
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_namespaces(ctx: Context) -> dict[str, Any]:
         """List all namespaces in the lake (catalog.namespace, with tier)."""
         return await _proxy(ctx, "GET", "/namespaces")
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_tables(ctx: Context) -> dict[str, Any]:
         """List all tables across all namespaces."""
         return await _proxy(ctx, "GET", "/tables")
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def describe_table(
         ctx: Context, namespace: str, table_name: str
     ) -> dict[str, Any]:
@@ -249,7 +258,7 @@ def build_mcp() -> MCPServer:
 
     # -- feature store (spec 3f95f4fa P3, CAT-144) ---------------------------
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def list_entities(ctx: Context) -> dict[str, Any]:
         """List feature-store entities (named join keys with key columns).
 
@@ -258,7 +267,7 @@ def build_mcp() -> MCPServer:
         """
         return await _proxy(ctx, "GET", "/features/entities")
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def search_features(ctx: Context, text: str) -> dict[str, Any]:
         """Search feature views by name, description, entity, column, or tag.
 
@@ -267,7 +276,7 @@ def build_mcp() -> MCPServer:
         """
         return await _proxy(ctx, "GET", "/features/search", params={"q": text})
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_feature_view(ctx: Context, name: str) -> dict[str, Any]:
         """Read one feature view's contract: entity, key columns, feature
         columns, TTL, and freshness (max event time from column stats)."""
@@ -278,7 +287,7 @@ def build_mcp() -> MCPServer:
             params={"include_freshness": "true"},
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=_ADDITIVE)
     async def build_training_set(
         ctx: Context,
         name: str,
@@ -313,13 +322,13 @@ def build_mcp() -> MCPServer:
             },
         })
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_training_dataset(ctx: Context, dataset_id: str) -> dict[str, Any]:
         """Poll a training-dataset build: status, row count, snapshot pins
         with liveness, error message, and the generated SQL."""
         return await _proxy(ctx, "GET", f"/features/training-datasets/{dataset_id}")
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_entity_features(
         ctx: Context, entity: str, keys: dict[str, Any]
     ) -> dict[str, Any]:
@@ -337,7 +346,7 @@ def build_mcp() -> MCPServer:
 
     # -- query ----------------------------------------------------------------
 
-    @mcp.tool()
+    @mcp.tool(annotations=_LAKE_SQL)
     async def query_sql(ctx: Context, sql: str) -> dict[str, Any]:
         """Execute SQL against the lake (DuckDB dialect).
 
@@ -346,7 +355,7 @@ def build_mcp() -> MCPServer:
         """
         return await _proxy(ctx, "POST", "/query/sql", json_body={"sql": sql})
 
-    @mcp.tool()
+    @mcp.tool(annotations=_READ_ONLY)
     async def query_event_log(
         ctx: Context,
         where: Optional[str] = None,
@@ -375,7 +384,7 @@ def build_mcp() -> MCPServer:
 
     # -- agent topics -----------------------------------------------------------
 
-    @mcp.tool()
+    @mcp.tool(annotations=_ADDITIVE)
     async def publish_message(
         ctx: Context,
         topic: str,
