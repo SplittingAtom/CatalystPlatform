@@ -333,3 +333,78 @@ ON CONFLICT DO NOTHING;
 GRANT USAGE ON SCHEMA compute TO supabase;
 GRANT ALL ON ALL TABLES IN SCHEMA compute TO supabase;
 COMMIT;
+
+-- ============================================================================
+-- Later increments, mirrored for fresh installs (each is idempotent):
+--   migrations/catalyst_agents_turn_claim.sql (6ab42b01 review)
+--   migrations/catalyst_agents_mcp.sql        (570fa7aa, D7)
+--   migrations/catalyst_agents_headless.sql   (8ab9f985, D12)
+-- ============================================================================
+-- Catalyst Agents (fc2ee8af, 6ab42b01 review): one turn at a time per session,
+-- enforced in the record across compute replicas. A turn atomically claims the
+-- session (active_turn_id NULL → id) and releases it when it ends; a claim
+-- older than the turn budget is treated as stale and may be taken over.
+-- Mirrored in docker/supabase/init/22-catalyst-agents.sql. Idempotent.
+ALTER TABLE compute.agent_sessions
+    ADD COLUMN IF NOT EXISTS active_turn_id UUID,
+    ADD COLUMN IF NOT EXISTS active_turn_started_at TIMESTAMPTZ;
+
+-- Catalyst Agents — MCP connections (spec fc2ee8af D7, ticket 570fa7aa).
+-- Adds per-connection consent state and the control-plane OAuth client tables.
+-- Idempotent; applied on top of catalyst_agents_schema.sql.
+
+-- Consent (D7): which tools the user exposed (readOnlyHint-only by default) and the
+-- tools/list snapshot they consented to, so changed/added tools stay hidden until re-consent.
+ALTER TABLE compute.mcp_connections ADD COLUMN IF NOT EXISTS exposed_tools TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE compute.mcp_connections ADD COLUMN IF NOT EXISTS consented_snapshot JSONB;
+
+-- One OAuth client per (registration, authorization server): CIMD needs none, DCR
+-- yields a client_id (+ secret, envelope-encrypted like every other credential here).
+CREATE TABLE IF NOT EXISTS compute.mcp_oauth_clients (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    registration_id     UUID NOT NULL REFERENCES compute.mcp_registrations(id) ON DELETE CASCADE,
+    issuer              VARCHAR(2048) NOT NULL,
+    client_id           TEXT NOT NULL,
+    client_secret_enc   TEXT,
+    auth_method         VARCHAR(32) NOT NULL DEFAULT 'none',
+    metadata            JSONB,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_mcp_oauth_clients UNIQUE (registration_id, issuer)
+);
+
+-- In-flight authorization requests: single-use, user-bound, short-lived. The PKCE
+-- verifier is stored encrypted; the row is deleted when the callback consumes it.
+CREATE TABLE IF NOT EXISTS compute.mcp_oauth_states (
+    state                   VARCHAR(128) PRIMARY KEY,
+    registration_id         UUID NOT NULL REFERENCES compute.mcp_registrations(id) ON DELETE CASCADE,
+    workspace_ref           VARCHAR(512) NOT NULL,
+    user_id                 UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    code_verifier_enc       TEXT NOT NULL,
+    resource                VARCHAR(2048),
+    scope_requested         TEXT,
+    issuer                  VARCHAR(2048),
+    token_endpoint          TEXT,
+    redirect_uri            TEXT NOT NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at              TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_oauth_states_expires ON compute.mcp_oauth_states (expires_at);
+
+-- Catalyst Agents — headless parity (spec fc2ee8af D12, ticket 8ab9f985).
+-- A Workspace's headless Agent Runtime runs under the Workspace's service account:
+-- the SA's API key (sealed with the env-var wrapping key) is the pod's lake/MCP
+-- credential and the SA id is the run/session principal. Idempotent.
+
+CREATE TABLE IF NOT EXISTS compute.agent_service_accounts (
+    workspace_ref        VARCHAR(512) PRIMARY KEY,
+    service_account_id   UUID NOT NULL REFERENCES public.service_accounts(id) ON DELETE CASCADE,
+    api_key_enc          TEXT NOT NULL,
+    created_by           UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- The pod row remembers which service account it runs as (NULL for every other Runtime),
+-- so a resume re-injects the SA's credential instead of minting the owner's.
+ALTER TABLE compute_workspaces
+    ADD COLUMN IF NOT EXISTS headless_service_account_id UUID;

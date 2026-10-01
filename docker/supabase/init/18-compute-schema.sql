@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS compute_runtimes (
     source_image VARCHAR(500),                       -- for imported runtimes: the original image
     dockerfile TEXT,                                 -- for built runtimes: the Dockerfile content
     status compute_runtime_status NOT NULL DEFAULT 'ready',
+    -- Whether the image's supervisor survives SIGSTOP (mirror of
+    -- migrations/workload_pause.sql for fresh installs; the seed INSERTs below use it).
+    supports_pause BOOLEAN NOT NULL DEFAULT TRUE,
     owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW(),

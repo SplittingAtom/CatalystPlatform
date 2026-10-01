@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 4 (Extensions) — Gate 1 PASSED (gate1.md); Gate 2 PASSED (gate2.md); Gate 3 PASSED 2026-10-01 (docs/agents/evidence/gate3.md; Hadron log on 5afdf9e0)
-- **Active ticket:** none — all 18 build tickets in_review; Gate 4 + `summary` ticket next
-- **NEXT ACTION:** Gate 4 — walk the nine Critical Mass items (PROMPT.md §8) against the evidence docs (items 1,2,3,6,7 from earlier gates; 4 skills.md, 5 mcp.md, 8 headless.md, 9 memory.md), close issue e88f40c9 (fresh-install init chain) first, then post the `summary` ticket (labels `agents`,`summary`, left in_review) and push.
+- **Active ticket:** none — spec COMPLETE: 18 build tickets + issue e88f40c9 in_review, Gate 4 passed (`evidence/gate4.md`), `summary` ticket posted (see evidence log)
+- **NEXT ACTION:** none for the agent — a human reviews the in_review tickets (incl. the `summary` ticket) and merges `feat/catalyst-agents`. If resumed: re-run `evidence/verify-headless.sh` / the Playwright specs against the live cluster to re-confirm, nothing else is outstanding.
 
 ## Phase 4 tickets
 | id | title | status |
@@ -102,3 +102,5 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 - e6cf22fd: Kaniko build v1 → `workspace-catalyst-agent-pi@sha256:3e55e49f…` (v1 active); compute1 `docker inspect`/`history` clean; live pod `ws-3ee4a47057` /healthz ok pi 0.99.2, in-cluster svc reachable from api pod, no Ingress, external 404; no plaintext key in /opt/pi/agent. Smoke instance deleted.
 - e6cf22fd: commit bfe268e; adapter tests 37 pass / 96% cov (`.venv/bin/python -m pytest docker/compute-runtimes/catalyst-agent-pi/adapter/tests --rootdir=docker/compute-runtimes/catalyst-agent-pi/adapter -c /dev/null -o asyncio_mode=auto`); root `tests/unit/test_catalyst_agent_pi_image.py` 8 pass; migration applied live → row fdd4c924 `{agent}`.
 - 2026-10-01 8ab9f985 headless parity: evidence `docs/agents/evidence/headless.md` (verify-headless.sh ac-1/2/3 PASS after a hibernate; SA `foundry-agent-foundry-demo`, pod key `sk_live`, `completed_denied` + `agent.tool.denied`, `reaction.spawned` → SA run); api@sha256:a7b972be…, agent image v24; unit 2803 / adapter 141.
+- 2026-10-01 e88f40c9 fresh-install init chain: fixed the 3 pre-existing failures (`module_type`/`audit_event_type` enum values, `compute_runtimes.supports_pause`), dropped legacy module grants in 16 + registry cleanup before the FKs in 19, and mirrored turn-claim/MCP/headless migrations into `22-catalyst-agents.sql`; `docker run postgres:15-alpine` with `docker/supabase/init` mounted → `PostgreSQL init process complete`, 0 ERROR lines (run on compute1).
+- 2026-10-01 Gate 4: all nine Critical Mass items PASS — `docs/agents/evidence/gate4.md`; `summary` ticket posted in Hadron (labels agents, summary; left in_review).

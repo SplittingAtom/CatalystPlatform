@@ -39,14 +39,13 @@ BEGIN
         WHERE id = v_role_id;
     END IF;
 
-    -- Data Shepherd permissions (upsert)
+    -- Data Shepherd permissions (upsert). Only registered modules (19-module-registry.sql)
+    -- are granted: legacy wrangling/bi/functions/gists rows would violate its FK on a fresh install.
     INSERT INTO role_permissions (role_id, module, access) VALUES
         (v_role_id, 'shield', 'contributor'),
         (v_role_id, 'catalog', 'reader'),
         (v_role_id, 'ingestion', 'none'),
-        (v_role_id, 'wrangling', 'none'),
         (v_role_id, 'query', 'reader'),
-        (v_role_id, 'bi', 'none'),
         (v_role_id, 'logs', 'reader'),
         (v_role_id, 'scheduler', 'none'),
         (v_role_id, 'configurations', 'none'),
