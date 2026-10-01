@@ -40,12 +40,13 @@ MAX_SKILLS = 200
 MAX_SKILL_FILES = 50
 MAX_SKILL_FILE_BYTES = 256 * 1024
 MAX_SKILLS_TOTAL_BYTES = 32 * 1024 * 1024  # one push
-_SKILL_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SKILL_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 MAX_AGENTS = 200
 MAX_AGENT_BYTES = 65_536
 MAX_SETTINGS_BYTES = 16_384
 # What the control plane's settings resolver can set (models.agents.AgentSettings).
 SETTINGS_KEYS = frozenset({"default_agent_id", "default_model", "approval_mode", "enabled_skills",
+                           "disabled_skills",
                            "enabled_connections", "ui_prefs"})
 # The reserved system tier (core/compute/reserved_env.py) as seen from inside the pod.
 SYSTEM_ENV_NAMES: tuple[str, ...] = (
@@ -233,11 +234,16 @@ def _parse_mcp(raw: Any) -> dict[str, dict[str, Any]] | None:
     return out
 
 
+SKILL_MAX_DEPTH = 6
+
+
 def _check_skill_path(path: str) -> None:
+    """Plain relative paths only (Anthropic's layout: scripts/, references/, assets/, … or a
+    root LICENSE.txt): no hidden entries, no traversal, bounded depth."""
     parts = path.split("/")
     if path == "SKILL.md":
         return
-    if len(parts) < 2 or parts[0] not in ("scripts", "resources") or any(not _SKILL_PATH_SEGMENT_RE.match(seg) for seg in parts):
+    if not parts or len(parts) > SKILL_MAX_DEPTH or any(not _SKILL_PATH_SEGMENT_RE.match(seg) or seg in (".", "..") for seg in parts):
         raise MaterializeError(f"invalid skill file path {path!r}")
 
 

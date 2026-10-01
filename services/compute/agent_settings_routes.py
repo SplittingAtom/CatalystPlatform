@@ -90,6 +90,7 @@ class SettingsIn(BaseModel):
     default_model: Optional[str] = Field(default=None, max_length=128)
     approval_mode: Optional[ApprovalMode] = None
     enabled_skills: Optional[list[UUID]] = Field(default=None, max_length=200)
+    disabled_skills: Optional[list[UUID]] = Field(default=None, max_length=200)
     enabled_connections: Optional[list[UUID]] = Field(default=None, max_length=200)
     ui_prefs: Optional[dict[str, Any]] = None
 

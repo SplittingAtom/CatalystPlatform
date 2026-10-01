@@ -143,3 +143,12 @@ def test_enabled_connections_must_be_the_callers_in_that_workspace(harness):
     r = c.put("/agents/settings/user?workspace_ref=acme", json={"enabled_connections": [str(mine)]})
     assert r.status_code == 200 and r.json()["settings"]["enabled_connections"] == [str(mine)]
     assert c.put("/agents/settings/user?workspace_ref=acme", json={"enabled_connections": []}).status_code == 200
+
+
+def test_disabled_skills_is_a_settings_field_with_platform_default_empty():
+    from core.compute import agent_settings as st
+    from models.agents import AgentSettings
+    eff = st.resolve_effective(st.PlatformDefaults.from_env({}).as_settings(), None, None, AgentSettings(disabled_skills=[]))
+    assert "disabled_skills" in st.FIELDS and eff["disabled_skills"].source == "user_workspace"
+    eff = st.resolve_effective(st.PlatformDefaults.from_env({}).as_settings(), None, None, None)
+    assert (eff["disabled_skills"].value, eff["disabled_skills"].source) == ([], "platform")

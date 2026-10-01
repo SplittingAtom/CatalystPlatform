@@ -161,6 +161,10 @@ def test_shipped_catalog_skills_are_valid_bundles():
     assert "lake-recipes" in dirs
     meta, files = sk.validate_bundle(dirs["lake-recipes"])
     assert meta.name == "Lake recipes" and "scripts/lake_hello.sh" in files
+    # Anthropic's skill-creator (Apache-2.0, vendored): nested dirs + root LICENSE, default-on for every user
+    meta, files = sk.validate_bundle(dirs["skill-creator"])
+    assert meta.name == "skill-creator" and meta.default_enabled is True
+    assert {"LICENSE.txt", "references/schemas.md", "scripts/run_eval.py", "eval-viewer/viewer.html", "agents/grader.md"} <= set(files)
 
 
 def test_failed_upload_leaves_no_orphan_and_catalog_slugs_are_protected(harness, monkeypatch):

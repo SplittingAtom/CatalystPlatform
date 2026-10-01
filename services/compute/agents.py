@@ -22,6 +22,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from core.compute.agent_skills import enabled_skill_slugs
 from core.compute import agent_sessions as sess
 from core.compute import agent_approvals as approvals
 from core.compute.agent_blobs import BlobConfig, BlobStore
@@ -671,6 +672,7 @@ def _skill_slugs_for_ids(skill_rows, ids) -> list[str]:
     return [r.slug for r in skill_rows if str(r.id) in wanted]
 
 
+
 async def _remember_from_pod(record, scope: Scope, payload: dict, client, base: str) -> str:
     """Persist one remember() note from the pod and push the memory files back; returns the notice text."""
     from core.compute import agent_memory as mem
@@ -712,7 +714,7 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
             asyncio.to_thread(record.list_skills, scope),
         )
         # ac-2: only skills the owner enabled or a visible agent declares reach the PV
-        wanted = set(_skill_slugs_for_ids(skill_rows, settings.enabled_skills))
+        wanted = set(enabled_skill_slugs(skill_rows, settings.enabled_skills, settings.disabled_skills))
         for d in rows:
             declared = (d.frontmatter or {}).get("skills")
             wanted.update(x for x in (declared if isinstance(declared, list) else []) if isinstance(x, str))
@@ -772,7 +774,7 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
     from core.compute.agent_skills import effective_skill_slugs
     try:
         skill_rows = await asyncio.to_thread(record.list_skills, scope)
-        enabled_slugs = _skill_slugs_for_ids(skill_rows, effective.enabled_skills)
+        enabled_slugs = enabled_skill_slugs(skill_rows, effective.enabled_skills, effective.disabled_skills)
     except Exception as e:
         logger.error("skills lookup failed for session %s: %s", sid, e)
         enabled_slugs = []

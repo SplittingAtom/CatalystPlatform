@@ -16,7 +16,7 @@ from typing import Any, Mapping, Optional
 
 from models.agents import AgentSettings, ApprovalMode
 
-FIELDS = ("default_agent_id", "default_model", "approval_mode", "enabled_skills", "enabled_connections", "ui_prefs")
+FIELDS = ("default_agent_id", "default_model", "approval_mode", "enabled_skills", "disabled_skills", "enabled_connections", "ui_prefs")
 LEVELS = ("platform", "workspace", "user_global", "user_workspace")
 
 
@@ -43,7 +43,7 @@ class PlatformDefaults:
 
     def as_settings(self) -> AgentSettings:
         return AgentSettings(default_model=self.default_model, approval_mode=self.approval_mode,
-                             enabled_skills=[], enabled_connections=[], ui_prefs={})
+                             enabled_skills=[], disabled_skills=[], enabled_connections=[], ui_prefs={})
 
 
 @dataclass(frozen=True)

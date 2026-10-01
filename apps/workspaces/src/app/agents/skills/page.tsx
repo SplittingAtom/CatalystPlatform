@@ -8,7 +8,7 @@ import { AppNav } from "@/components/app-nav";
 import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
 import { SkillList } from "@/components/agents/skill-list";
 import {
-  createSkill, deprecateSkill, effectiveSkills, forkSkillSlug, getEffectiveSettings, getSkill, listSkills, newSkillVersion, putUserSettings, toggleSkillIds,
+  createSkill, deprecateSkill, effectiveSkills, forkSkillSlug, getEffectiveSettings, getSkill, isSkillDefaultOn, listSkills, newSkillVersion, putUserSettings, toggleDisabledSkillIds, toggleSkillIds,
   type SkillRow,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -24,6 +24,7 @@ export default function AgentSkillsPage() {
   const [workspaceRef, setWorkspaceRef] = usePersistentState<string | null>(WORKSPACE_KEY, null);
   const [rows, setRows] = useState<SkillRow[]>([]);
   const [enabledIds, setEnabledIds] = useState<string[]>([]);
+  const [disabledIds, setDisabledIds] = useState<string[]>([]); // default-on skills the user turned off
   const [editing, setEditing] = useState<SkillRow | null>(null);
   const [draft, setDraft] = useState<SkillDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,6 +50,8 @@ export default function AgentSkillsPage() {
         setRows(skills);
         const v = eff.fields.enabled_skills?.value;
         setEnabledIds(Array.isArray(v) ? v.map(String) : []);
+        const d = eff.fields.disabled_skills?.value;
+        setDisabledIds(Array.isArray(d) ? d.map(String) : []);
       })
       .catch(fail);
   }, [workspaceRef, fail]);
@@ -58,23 +61,27 @@ export default function AgentSkillsPage() {
 
   /** Per-user toggle (user-global level): the enabled list is the full set of skill ids. */
   const toggle = useCallback(async (skill: SkillRow, on: boolean) => {
-    const previous = enabledIds;
-    setEnabledIds(toggleSkillIds(previous, skill, on)); // optimistic: the box flips at once
+    // a default-on skill is governed by the opt-out list; everything else by the enabled list
+    const defaultOn = isSkillDefaultOn(skill);
+    const previous = defaultOn ? disabledIds : enabledIds;
+    if (defaultOn) setDisabledIds(toggleDisabledSkillIds(previous, skill, on)); // optimistic: the box flips at once
+    else setEnabledIds(toggleSkillIds(previous, skill, on));
     setBusy(true);
     try {
       // re-read right before writing so another tab's change is not overwritten by a stale snapshot
-      const fresh = workspaceRef ? (await getEffectiveSettings(workspaceRef)).fields.enabled_skills?.value : previous;
+      const field = defaultOn ? "disabled_skills" : "enabled_skills";
+      const fresh = workspaceRef ? (await getEffectiveSettings(workspaceRef)).fields[field]?.value : previous;
       const current = Array.isArray(fresh) ? fresh.map(String) : previous;
-      await putUserSettings(null, { enabled_skills: toggleSkillIds(current, skill, on) });
+      await putUserSettings(null, defaultOn ? { disabled_skills: toggleDisabledSkillIds(current, skill, on) } : { enabled_skills: toggleSkillIds(current, skill, on) });
       toast.success(`${skill.name} ${on ? "enabled" : "disabled"} for you`);
       reload();
     } catch (e) {
-      setEnabledIds(previous); // the write failed: show the truth
+      if (defaultOn) setDisabledIds(previous); else setEnabledIds(previous); // the write failed: show the truth
       fail(e);
     } finally {
       setBusy(false);
     }
-  }, [workspaceRef, enabledIds, reload, fail, toast]);
+  }, [workspaceRef, enabledIds, disabledIds, reload, fail, toast]);
 
   const openEditor = useCallback(async (skill: SkillRow | null) => {
     if (!workspaceRef) return;
@@ -160,7 +167,7 @@ export default function AgentSkillsPage() {
       />
       {error && <p className="mb-3 rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error" data-testid="skills-error">{error}</p>}
       <div className="grid gap-4 lg:grid-cols-[24rem_1fr]">
-        <SkillList skills={skills} enabledIds={enabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} onFork={(s) => void openFork(s)} />
+        <SkillList skills={skills} enabledIds={enabledIds} disabledIds={disabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} onFork={(s) => void openFork(s)} />
         {draft ? (
           <SkillEditor draft={draft} slugLocked={Boolean(editing)} busy={busy} onChange={setDraft} onSave={save} onCancel={() => { setDraft(null); setEditing(null); }} />
         ) : (

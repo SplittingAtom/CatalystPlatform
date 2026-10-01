@@ -171,7 +171,7 @@ describe("AgentsRail actions", () => {
 
 import { SkillList } from "@/components/agents/skill-list";
 import { SkillEditor, validateSkillDraft } from "@/components/agents/skill-editor";
-import { effectiveSkills, forkSkillSlug } from "@/lib/agents";
+import { effectiveSkills, forkSkillSlug, isSkillEnabled, toggleDisabledSkillIds } from "@/lib/agents";
 
 describe("skills", () => {
   const rows = [
@@ -235,5 +235,26 @@ describe("MCP connections (D7)", () => {
     expect(html).toMatch(/aria-label="Expose echo_read"[^>]*checked/);
     expect(html).not.toMatch(/aria-label="Expose write_note"[^>]*checked/);
     expect(html).toContain("1 tool changed upstream"); expect(html).toContain("read-only"); expect(html).toContain("destructive");
+  });
+});
+
+describe("default-on skills", () => {
+  const creator = { id: "sc2", scope: "catalog" as const, slug: "skill-creator", version: 2, name: "skill-creator", description: "d",
+                    frontmatter: { default_enabled: true }, bundle_ref: "r", source: "seed", created_at: "2026-10-01T00:00:00Z", family_ids: ["sc1", "sc2"] };
+  const plain = { ...creator, id: "l1", slug: "lake-recipes", name: "Lake recipes", frontmatter: {}, family_ids: ["l1"] };
+  test("a default-on skill is enabled until any version of it is in the disabled list; others need an explicit enable", () => {
+    expect(isSkillEnabled(creator, [], [])).toBe(true);
+    expect(isSkillEnabled(creator, [], ["sc1"])).toBe(false);
+    expect(isSkillEnabled(creator, ["sc2"], ["sc1"])).toBe(true);
+    expect(isSkillEnabled(plain, [], [])).toBe(false);
+    expect(toggleDisabledSkillIds([], creator, false)).toEqual(["sc2"]);
+    expect(toggleDisabledSkillIds(["sc1", "l1"], creator, true)).toEqual(["l1"]);
+  });
+  test("the list shows the default-on badge and the checked box without any user choice", () => {
+    const html = renderToStaticMarkup(<SkillList skills={[creator, plain]} enabledIds={[]} disabledIds={[]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} onFork={noop} />);
+    expect(html).toMatch(/aria-label="Enable skill-creator"[^>]*checked/);
+    expect(html).not.toMatch(/aria-label="Enable Lake recipes"[^>]*checked/);
+    expect(html).toContain('data-testid="default-on"');
+    expect(html).toContain('aria-label="Fork skill-creator"');
   });
 });

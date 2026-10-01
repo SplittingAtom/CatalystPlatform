@@ -213,3 +213,15 @@ def test_materialize_memory_refuses_symlinked_targets(tmp_path: Path):
     with pytest.raises(OSError, match="escapes"):
         materialize_memory(tmp_path, parse_memory([{"path": "MEMORY.md", "content": "# m\n"}]))
     assert outside.read_text() == "x"
+
+
+def test_materialize_accepts_anthropic_skill_layout_and_rejects_unsafe_paths(tmp_path: Path):
+    req = parse_request({"agents": [], "settings": {}, "skills": [
+        {"slug": "skill-creator", "files": {"SKILL.md": SKILL_MD, "LICENSE.txt": "Apache", "references/schemas.md": "#",
+                                            "eval-viewer/viewer.html": "<p>", "scripts/__init__.py": ""}}]})
+    materialize(tmp_path, req, ENV)
+    root = tmp_path / SKILLS_SUBDIR / "skill-creator"
+    assert (root / "references" / "schemas.md").read_text() == "#" and (root / "LICENSE.txt").exists() and (root / "scripts" / "__init__.py").exists()
+    for bad in (".hidden/x", "../x", "a/b/c/d/e/f/g/h", "/abs"):
+        with pytest.raises(MaterializeError):
+            parse_request({"agents": [], "settings": {}, "skills": [{"slug": "s", "files": {"SKILL.md": SKILL_MD, bad: "x"}}]})

@@ -196,8 +196,8 @@ def test_upsert_user_settings_casts_uuid_arrays(repo):
                                      enabled_skills=[], enabled_connections=[], ui_prefs={})
     repo.upsert_user_settings(uuid4(), "acme", _settings_with_ids())
     sql, params = repo.cur.calls[-1]
-    assert sql.count("%s::uuid[]") == 2
-    assert all(isinstance(x, str) for x in params[5]) and all(isinstance(x, str) for x in params[6])
+    assert sql.count("%s::uuid[]") == 3  # enabled_skills, disabled_skills, enabled_connections
+    assert all(isinstance(x, str) for x in params[5]) and all(isinstance(x, str) for x in params[7])
 
 
 def test_upsert_workspace_defaults_casts_uuid_arrays(repo):
@@ -205,7 +205,7 @@ def test_upsert_workspace_defaults_casts_uuid_arrays(repo):
                                      enabled_skills=[], enabled_connections=[], ui_prefs={})
     repo.upsert_workspace_defaults("acme", _settings_with_ids(), set_by=uuid4())
     sql, _ = repo.cur.calls[-1]
-    assert sql.count("%s::uuid[]") == 2
+    assert sql.count("%s::uuid[]") == 3
 
 
 def test_settings_reads_return_uuid_arrays_as_lists(repo):

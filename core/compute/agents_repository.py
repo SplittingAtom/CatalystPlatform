@@ -571,7 +571,7 @@ class AgentsRepository(BaseRepository):
     # ------------------------------------------------------------------ settings
     # uuid[] columns are read as text[] so psycopg2 (no uuid array typecaster) yields a list, not "{…}"
     _SETTINGS_COLS = ("default_agent_id, default_model, approval_mode, enabled_skills::text[] AS enabled_skills, "
-                      "enabled_connections::text[] AS enabled_connections, ui_prefs")
+                      "disabled_skills::text[] AS disabled_skills, enabled_connections::text[] AS enabled_connections, ui_prefs")
 
     def get_user_settings(self, user_id: UUID, workspace_ref: Optional[str]) -> Optional[AgentSettings]:
         with self._get_cursor() as cur:
@@ -586,9 +586,10 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(
                 "INSERT INTO agent_user_settings (user_id, workspace_ref, default_agent_id, default_model, approval_mode, "
-                "enabled_skills, enabled_connections, ui_prefs) VALUES (%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s) "
+                "enabled_skills, disabled_skills, enabled_connections, ui_prefs) VALUES (%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s::uuid[],%s) "
                 "ON CONFLICT (user_id, COALESCE(workspace_ref, '')) DO UPDATE SET default_agent_id = EXCLUDED.default_agent_id, "
                 "default_model = EXCLUDED.default_model, approval_mode = EXCLUDED.approval_mode, enabled_skills = EXCLUDED.enabled_skills, "
+                "disabled_skills = EXCLUDED.disabled_skills, "
                 f"enabled_connections = EXCLUDED.enabled_connections, ui_prefs = EXCLUDED.ui_prefs RETURNING {self._SETTINGS_COLS}",
                 (str(user_id), workspace_ref, *_settings_params(settings)),
             )
@@ -604,9 +605,10 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(
                 "INSERT INTO agent_workspace_defaults (workspace_ref, default_agent_id, default_model, approval_mode, enabled_skills, "
-                "enabled_connections, ui_prefs, set_by) VALUES (%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s) "
+                "disabled_skills, enabled_connections, ui_prefs, set_by) VALUES (%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s::uuid[],%s,%s) "
                 "ON CONFLICT (workspace_ref) DO UPDATE SET default_agent_id = EXCLUDED.default_agent_id, default_model = EXCLUDED.default_model, "
-                "approval_mode = EXCLUDED.approval_mode, enabled_skills = EXCLUDED.enabled_skills, enabled_connections = EXCLUDED.enabled_connections, "
+                "approval_mode = EXCLUDED.approval_mode, enabled_skills = EXCLUDED.enabled_skills, disabled_skills = EXCLUDED.disabled_skills, "
+                "enabled_connections = EXCLUDED.enabled_connections, "
                 f"ui_prefs = EXCLUDED.ui_prefs, set_by = EXCLUDED.set_by RETURNING {self._SETTINGS_COLS}",
                 (workspace_ref, *_settings_params(settings), str(set_by) if set_by else None),
             )
@@ -737,6 +739,7 @@ def _settings_params(s: AgentSettings) -> tuple:
         s.default_model,
         s.approval_mode.value if s.approval_mode else None,
         [str(x) for x in s.enabled_skills] if s.enabled_skills is not None else None,
+        [str(x) for x in s.disabled_skills] if s.disabled_skills is not None else None,
         [str(x) for x in s.enabled_connections] if s.enabled_connections is not None else None,
         Json(s.ui_prefs) if s.ui_prefs is not None else None,
     )

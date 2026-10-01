@@ -1,11 +1,13 @@
 "use client";
 
 import { GitFork, Pencil, Trash2 } from "lucide-react";
-import { isSkillEnabled, type SkillRow } from "@/lib/agents";
+import { isSkillDefaultOn, isSkillEnabled, type SkillRow } from "@/lib/agents";
 
 export interface SkillListProps {
   skills: SkillRow[];
   enabledIds: string[];
+  /** Default-on skills this user turned off (any version id of the family). */
+  disabledIds?: string[];
   busy: boolean;
   onToggle: (skill: SkillRow, on: boolean) => void;
   onEdit: (skill: SkillRow) => void;
@@ -24,7 +26,7 @@ const ACTION = "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 t
 const SCOPE_LABEL = { personal: "mine", workspace: "shared", catalog: "catalog" } as const;
 
 /** Effective skills by scope with the per-user enable toggle (D6). */
-export function SkillList({ skills, enabledIds, busy, onToggle, onEdit, onDeprecate, onFork }: SkillListProps) {
+export function SkillList({ skills, enabledIds, disabledIds = [], busy, onToggle, onEdit, onDeprecate, onFork }: SkillListProps) {
   if (skills.length === 0) return <p className="text-sm text-muted-foreground" data-testid="skill-list">No skills yet — the catalog seeds one at startup.</p>;
   return (
     <ul className="space-y-2" data-testid="skill-list">
@@ -32,9 +34,12 @@ export function SkillList({ skills, enabledIds, busy, onToggle, onEdit, onDeprec
         <li key={s.id} className="rounded-md border bg-card p-3" data-testid={`skill-${s.scope}`} data-slug={s.slug}>
           <div className="flex items-center gap-2">
             <label className="inline-flex items-center gap-2 text-sm font-medium">
-              <input type="checkbox" checked={isSkillEnabled(s, enabledIds)} disabled={busy} aria-label={`Enable ${s.name}`} onChange={(e) => onToggle(s, e.target.checked)} />
+              <input type="checkbox" checked={isSkillEnabled(s, enabledIds, disabledIds)} disabled={busy} aria-label={`Enable ${s.name}`} onChange={(e) => onToggle(s, e.target.checked)} />
               {s.name}
             </label>
+            {isSkillDefaultOn(s) && (
+              <span className="rounded-full border border-primary/40 px-1.5 text-[10px] uppercase tracking-wider text-primary" title="On for every user until they turn it off" data-testid="default-on">default on</span>
+            )}
             <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground">{SCOPE_LABEL[s.scope]} · v{s.version}</span>
             {isSkillEditable(s) ? (
               <>

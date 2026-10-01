@@ -81,6 +81,9 @@ export function SettingsFields({ workspaceRef, effective, override, aliases, onW
         <Row label="Enabled skills" k="enabled_skills" source={f.enabled_skills?.source}>
           <p className="text-sm">{valueOf("enabled_skills") || "none"} <a href="/agents/skills" className="text-xs text-primary">manage skills</a></p>
         </Row>
+        <Row label="Default-on skills you turned off" k="disabled_skills" source={f.disabled_skills?.source}>
+          <p className="text-sm">{valueOf("disabled_skills") || "none"} <a href="/agents/skills" className="text-xs text-primary">manage skills</a></p>
+        </Row>
         <Row label="Enabled MCP connections" k="enabled_connections" source={f.enabled_connections?.source}>
           <p className="text-sm">{valueOf("enabled_connections") || "none"} <a href="/agents/connections" className="text-xs text-primary">manage connections</a></p>
         </Row>

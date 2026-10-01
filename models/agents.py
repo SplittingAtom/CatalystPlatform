@@ -256,6 +256,8 @@ class AgentSettings(_Row):
     default_model: Optional[str] = None
     approval_mode: Optional[ApprovalMode] = None
     enabled_skills: Optional[list[UUID]] = None
+    # skills the user turned OFF although their SKILL.md says default_enabled (any version id of the family)
+    disabled_skills: Optional[list[UUID]] = None
     enabled_connections: Optional[list[UUID]] = None
     ui_prefs: Optional[dict[str, Any]] = None
 

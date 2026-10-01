@@ -1,11 +1,14 @@
 """Skills (spec fc2ee8af D6, ticket 6c6717c5): Agent Skills bundles.
 
 A skill is a directory with ``SKILL.md`` (YAML frontmatter ``name`` +
-``description``; body = instructions) plus optional ``scripts/`` and
-``resources/``. Bundles are text-only in v1 (uploaded as a path→text map),
-validated here, stored as ``tar.gz`` in MinIO and indexed in ``skills``.
-The effective set for a session is ``agent.skills ∪ user.enabled`` unless the
-agent's frontmatter says ``skills_mode: exclusive`` (then its own only).
+``description``; body = instructions) plus any supporting files in plain-named
+subdirectories (Anthropic's layout: ``scripts/``, ``references/``, ``assets/``,
+… and e.g. a root ``LICENSE.txt``). Bundles are text-only in v1 (uploaded as a
+path→text map), validated here, stored as ``tar.gz`` in MinIO and indexed in
+``skills``. The effective set for a session is ``agent.skills ∪ user.enabled``
+unless the agent's frontmatter says ``skills_mode: exclusive`` (then its own
+only); ``user.enabled`` includes every skill whose SKILL.md declares
+``metadata.catalyst.default_enabled: true`` unless the user turned it off.
 Pure functions and immutable results; nothing here touches the network.
 """
 
@@ -21,14 +24,15 @@ import yaml
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 SKILL_MD = "SKILL.md"
-ALLOWED_DIRS = ("scripts", "resources")
+EXECUTABLE_DIR = "scripts"   # scripts/* are chmod +x on the pod
+MAX_DEPTH = 6
 MAX_FILES = 50
 MAX_FILE_BYTES = 256 * 1024
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 MAX_NAME = 120
 MAX_DESCRIPTION = 1024
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.S)
-_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 EXCLUSIVE = "exclusive"
 
 
@@ -41,6 +45,16 @@ class SkillMeta:
     name: str
     description: str
     disable_model_invocation: bool = False
+    # ``metadata.catalyst.default_enabled`` (or top-level ``default-enabled``): on for every
+    # user who can see the skill until they turn it off (catalog "enabled for all users")
+    default_enabled: bool = False
+
+
+def _default_enabled(data: Mapping[str, Any]) -> bool:
+    meta = data.get("metadata")
+    catalyst = meta.get("catalyst") if isinstance(meta, dict) else None
+    flag = catalyst.get("default_enabled") if isinstance(catalyst, dict) else data.get("default-enabled")
+    return flag is True
 
 
 def parse_skill_md(text: str) -> tuple[SkillMeta, str]:
@@ -64,15 +78,18 @@ def parse_skill_md(text: str) -> tuple[SkillMeta, str]:
     if not body:
         raise SkillError("SKILL.md needs instructions after the frontmatter")
     return SkillMeta(name=name, description=description,
-                     disable_model_invocation=bool(data.get("disable-model-invocation", False))), body
+                     disable_model_invocation=bool(data.get("disable-model-invocation", False)),
+                     default_enabled=_default_enabled(data)), body
 
 
 def _check_path(path: str) -> None:
+    """Plain relative paths only: every segment a simple name (no hidden/dot entries, no
+    traversal, no absolute paths), at most MAX_DEPTH deep."""
     if path == SKILL_MD:
         return
     parts = path.split("/")
-    if len(parts) < 2 or parts[0] not in ALLOWED_DIRS or any(not _PATH_SEGMENT_RE.match(p) or p in (".", "..") for p in parts):
-        raise SkillError(f"invalid bundle path '{path}': only SKILL.md, scripts/… and resources/… (plain names, no traversal)")
+    if (not parts or len(parts) > MAX_DEPTH or any(not _PATH_SEGMENT_RE.match(p) or p in (".", "..") for p in parts)):
+        raise SkillError(f"invalid bundle path '{path}': plain file and directory names only (no hidden entries, no traversal)")
 
 
 def validate_bundle(files: Mapping[str, Any]) -> tuple[SkillMeta, dict[str, str]]:
@@ -110,7 +127,7 @@ def pack_bundle(files: Mapping[str, str]) -> bytes:
             info = tarfile.TarInfo(name=path)
             info.size = len(data)
             info.mtime = 0
-            info.mode = 0o755 if path.startswith("scripts/") else 0o644
+            info.mode = 0o755 if path.startswith(EXECUTABLE_DIR + "/") else 0o644
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
@@ -130,6 +147,27 @@ def unpack_bundle(blob: bytes) -> dict[str, str]:
         raise SkillError(f"bundle is not a valid tar.gz: {e}") from e
     validate_bundle(files)
     return files
+
+
+def enabled_skill_slugs(rows: Iterable[Any], enabled_ids: Optional[Iterable[Any]], disabled_ids: Optional[Iterable[Any]] = None) -> list[str]:
+    """The slugs a user has on: every row whose id is in ``enabled_ids`` plus every
+    default-enabled row (``frontmatter.default_enabled``) unless any version of that
+    family is in ``disabled_ids``. Families = (scope, owner_ref, slug)."""
+    enabled = {str(i) for i in (enabled_ids or [])}
+    disabled = {str(i) for i in (disabled_ids or [])}
+    family_of = {}
+    for r in rows:
+        family_of.setdefault((str(getattr(r, "scope", "")), getattr(r, "owner_ref", None) or "", r.slug), []).append(str(r.id))
+    out: set[str] = set()
+    for r in rows:
+        if str(r.id) in enabled:
+            out.add(r.slug)
+            continue
+        if (getattr(r, "frontmatter", None) or {}).get("default_enabled") is True:
+            family = family_of[(str(getattr(r, "scope", "")), getattr(r, "owner_ref", None) or "", r.slug)]
+            if not any(i in disabled for i in family):
+                out.add(r.slug)
+    return sorted(out)
 
 
 def effective_skill_slugs(agent_frontmatter: Optional[Mapping[str, Any]], enabled_slugs: Iterable[str]) -> list[str]:

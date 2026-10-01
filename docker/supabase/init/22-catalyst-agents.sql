@@ -408,3 +408,10 @@ CREATE TABLE IF NOT EXISTS compute.agent_service_accounts (
 -- so a resume re-injects the SA's credential instead of minting the owner's.
 ALTER TABLE compute_workspaces
     ADD COLUMN IF NOT EXISTS headless_service_account_id UUID;
+
+-- migrations/catalyst_agents_default_skills.sql (default-on skills opt-out)
+-- Catalyst Agents — default-on skills (D6 follow-up): a skill whose SKILL.md declares
+-- metadata.catalyst.default_enabled is on for every user who can see it; this column
+-- records the users (or workspace defaults) that turned such a skill off. Idempotent.
+ALTER TABLE compute.agent_user_settings ADD COLUMN IF NOT EXISTS disabled_skills UUID[];
+ALTER TABLE compute.agent_workspace_defaults ADD COLUMN IF NOT EXISTS disabled_skills UUID[];

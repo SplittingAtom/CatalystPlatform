@@ -172,7 +172,8 @@ async def _store_bundle(repo, row: Skill, files: dict[str, str]) -> Skill:
 def _insert(repo, scope: Scope, *, skill_scope: SkillScope, slug: str, meta: sk.SkillMeta, files: dict[str, str], version: int, created_by) -> Skill:
     try:
         return repo.create_skill(scope, skill_scope=skill_scope, slug=slug,
-                                 frontmatter={"name": meta.name, "description": meta.description, "files": sorted(files)},
+                                 frontmatter={"name": meta.name, "description": meta.description, "files": sorted(files),
+                                              "default_enabled": meta.default_enabled},
                                  bundle_ref=None, version=version, created_by=created_by)
     except VersionConflict as e:
         raise HTTPException(status_code=409, detail=str(e))

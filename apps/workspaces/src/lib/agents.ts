@@ -67,9 +67,23 @@ export interface SkillRow {
 }
 export type SkillFiles = Record<string, string>;
 
-/** A family counts as enabled when any of its version ids is in the user's list. */
-export const isSkillEnabled = (skill: SkillRow, enabledIds: readonly string[]): boolean =>
-  (skill.family_ids ?? [skill.id]).some((id) => enabledIds.includes(id));
+/** SKILL.md declared `metadata.catalyst.default_enabled: true`: on for everyone until they turn it off. */
+export const isSkillDefaultOn = (skill: Pick<SkillRow, "frontmatter">): boolean => skill.frontmatter?.default_enabled === true;
+
+/** A family counts as enabled when any of its version ids is in the user's list — or when it is
+ * default-on and no version id is in the user's disabled list. */
+export const isSkillEnabled = (skill: SkillRow, enabledIds: readonly string[], disabledIds: readonly string[] = []): boolean => {
+  const family = skill.family_ids ?? [skill.id];
+  if (family.some((id) => enabledIds.includes(id))) return true;
+  return isSkillDefaultOn(skill) && !family.some((id) => disabledIds.includes(id));
+};
+
+/** The next disabled-id list after toggling a default-on family: off adds the latest id, on drops every version id. */
+export function toggleDisabledSkillIds(disabledIds: readonly string[], skill: SkillRow, on: boolean): string[] {
+  const family = new Set(skill.family_ids ?? [skill.id]);
+  const rest = disabledIds.filter((id) => !family.has(id));
+  return on ? rest : [...rest, skill.id];
+}
 
 /** The next enabled-id list after toggling one family: enabling adds the latest id, disabling drops every version id. */
 export function toggleSkillIds(enabledIds: readonly string[], skill: SkillRow, on: boolean): string[] {
@@ -120,6 +134,7 @@ export interface SettingsPatch {
   default_model?: string | null;
   approval_mode?: "ask-on-write" | "ask-all" | "auto" | null;
   enabled_skills?: string[] | null;
+  disabled_skills?: string[] | null;
   enabled_connections?: string[] | null;
 }
 
