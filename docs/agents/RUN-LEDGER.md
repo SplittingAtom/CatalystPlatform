@@ -3,9 +3,17 @@
 Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from main @ 63ac5b9). Spec: `fc2ee8af-a1ea-4429-96ba-f05f17c51fc7` (Hadron project WS).
 
 ## Status
-- **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
-- **Active ticket:** (none) — Gate 2 in progress
-- **NEXT ACTION:** Gate 2 — Critical Mass items 1, 2, 3, 6 via API. Items 2 (record.md: hibernated list/search, resume, fork, PV-delete rebuild), 3 (definitions.md: personal from Lake Analyst → publish → another member uses it → pinned version) and 6 (approvals.md) already have live evidence; item 1 needs **10 users across 2 workspaces** (foundry-demo + analytics-team) chatting concurrently on their own pods + cross-tenant probe = 0 rows. Recipe: GoTrue admin create (service key inside the api pod) → /auth/login → POST /auth/sync → POST /groups/7ac68a30…/members/{uid} (agents-e2e) → Forgejo membership (BFF `PUT /bff/workspaces/{org}/members {email, role:Member}` needs a `members` team and an Owners caller: analytics-team has `members`; foundry-demo only `agents-members`(30) — add via Forgejo admin API from the bff pod, admin@'s shadow user is `admin-cat`) → `POST /bff/agents/ensure {workspace_ref}` → concurrent turns → each `GET sessions` sees only its own; cross-tenant GET → 404; SQL probe 0 rows. Write docs/agents/evidence/gate2.md, Hadron note on 45224610, then promote Phase 3 (aec79f83, 0c3c9b67, 6a7a0021, 5afdf9e0) to ready and claim aec79f83.
+- **Phase:** 3 (UI) — Gate 1 PASSED 2026-10-01 (docs/agents/evidence/gate1.md); Gate 2 PASSED 2026-10-01 (docs/agents/evidence/gate2.md; Hadron log on 45224610)
+- **Active ticket:** `aec79f83` Agents section skeleton (claimed 2026-10-01)
+- **NEXT ACTION:** aec79f83 — Agents section in apps/workspaces: top-nav item `Agents` (NavKey + route `/agents`), 3-pane layout (left rail: workspace switcher → `POST /bff/agents/ensure {workspace_ref}` → agents = effective definitions (`GET /bff/agents/definitions?workspace_ref=`) + sessions (`GET /bff/agents/{id}/sessions`, `/sessions/search?q=`) from Postgres with hibernated indicator from `agent_status`; center: session view that opens a session (`GET …/sessions/{sid}` paginated) and streams a turn over SSE with the `runtime.waking` state rendered; empty states), `lib/agents.ts` typed BFF client + `use-turn-stream.ts` (reuse `streamSse` style: Bearer from getFreshToken, keepalive-aware), vitest for lib/hooks (add vitest config to apps/workspaces), Playwright evidence for ac-1..3 (admin@ login, disable-web-security pattern). Auto-title sessions from the first user message (touch_session title). Then 0c3c9b67 Thread (adds @assistant-ui/react).
+
+## Phase 3 tickets
+| id | title | status |
+|---|---|---|
+| aec79f83 | Agents section skeleton | in_progress |
+| 0c3c9b67 | assistant-ui Thread + approvals | ready |
+| 6a7a0021 | artifact panel | ready |
+| 5afdf9e0 | agent editor + Settings page | ready |
 
 ## Phase 1 tickets
 | id | title | status |
@@ -49,6 +57,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- Gate 2: docs/agents/evidence/gate2.md — item 1 live (10 users g2u01–10, 2 workspaces, 10 pods, 57 s concurrent, cross-tenant 403/404 + SQL 0 rows); items 2/3/6 from record.md, definitions.md, approvals.md. Test users + stopped pods kept for Gate 3.
 - 45224610: commits a82f489/857fbbe; agent image v12; live ac-1..3 via BFF — docs/agents/evidence/materializer.md (PVC-delete rebuild, reserved-env 422s, idempotent re-wake).
 - 7c0c73f9: commits 24e9f57/ff043cd/ae0c6fd; live ac-1..4 via BFF — docs/agents/evidence/approvals.md. Found+fixed: platform MCP tools lacked annotations (every tool prompted), `agent.tool.*` published under the generic runtime prefix, SSE cut during silent approval waits (15 s keepalives), TTL sweep expired rows without an event.
 - cd20ee52: commit 08fe510; live ac-1..3 via BFF — docs/agents/evidence/settings.md (test settings levels reset to null afterwards).
