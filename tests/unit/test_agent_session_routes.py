@@ -861,3 +861,30 @@ def test_exclusive_agent_loads_only_its_own_skills(harness, ws):
     harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
     spec = json.loads(next(c[2] for c in harness.state["calls"] if c[1] == "/sessions" and "definition_id" in c[2]))["agent"]
     assert spec["skills"] == ["lake-sql"]
+
+
+def test_a_session_whose_skill_is_not_on_the_pv_yet_triggers_a_skills_materialization(harness, ws, monkeypatch):
+    from core.compute import agent_skills as sk
+    from models.agents import AgentSettings
+    from services.compute import agent_skills_routes as skills_routes
+    lake = _skill("lake-recipes")
+    harness.record.skills = [lake]
+    blobs = {lake.bundle_ref: sk.pack_bundle({"SKILL.md": "---\nname: s\ndescription: d\n---\nbody\n"})}
+
+    class Store:
+        def get(self, ref): return blobs[ref]
+    monkeypatch.setattr(skills_routes, "get_skill_store", lambda: Store())
+    agents._bundle_cache.clear(); agents._materialized_skills.clear()
+    harness.state["materialized"] = True  # the pod says it was materialized (before the user enabled anything)
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "one"})
+    assert [c for c in harness.state["calls"] if c[1] == "/materialize"] == []  # nothing needed yet
+    # the user enables the skill: the next turn pushes it before relaying, with reason 'skills'
+    harness.record.user_settings[(harness.user.id, None)] = AgentSettings(enabled_skills=[lake.id])
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "two"})
+    pushes = [c for c in harness.state["calls"] if c[1] == "/materialize"]
+    assert len(pushes) == 1 and [k["slug"] for k in json.loads(pushes[0][2])["skills"]] == ["lake-recipes"]
+    assert [d["reason"] for k, d in harness.emitted if k == "agent.runtime.materialized"] == ["skills"]
+    # a third turn with the same skills does not push again
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "three"})
+    assert len([c for c in harness.state["calls"] if c[1] == "/materialize"]) == 1
