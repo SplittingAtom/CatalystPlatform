@@ -225,3 +225,27 @@ def test_materialize_accepts_anthropic_skill_layout_and_rejects_unsafe_paths(tmp
     for bad in (".hidden/x", "../x", "a/b/c/d/e/f/g/h", "/abs"):
         with pytest.raises(MaterializeError):
             parse_request({"agents": [], "settings": {}, "skills": [{"slug": "s", "files": {"SKILL.md": SKILL_MD, bad: "x"}}]})
+
+
+def test_scan_and_read_pod_authored_skills(tmp_path: Path):
+    from foundry_agent_adapter.materialize import read_skill_dir, scan_skill_dirs, skill_digest
+    materialize(tmp_path, parse_request({"agents": [], "settings": {}, "skills": [{"slug": "lake-sql", "files": {"SKILL.md": SKILL_MD}}]}), ENV)
+    root = tmp_path / SKILLS_SUBDIR
+    (root / "profile-table" / "scripts").mkdir(parents=True)
+    (root / "profile-table" / "SKILL.md").write_text(SKILL_MD); (root / "profile-table" / "scripts" / "go.sh").write_text("#!/bin/sh")
+    (root / "profile-table" / ".hidden").write_text("x")  # ignored
+    (root / "broken").mkdir(); (root / "broken" / "notes.md").write_text("no SKILL.md")
+    (root / "Bad Name").mkdir()
+    listing = {e["slug"]: e for e in scan_skill_dirs(tmp_path)}
+    assert listing["lake-sql"]["managed"] is True and listing["profile-table"]["managed"] is False
+    assert listing["profile-table"]["files"] == 2 and listing["profile-table"]["digest"] == skill_digest({"SKILL.md": SKILL_MD, "scripts/go.sh": "#!/bin/sh"})
+    assert "invalid" in listing["broken"] and "invalid skill slug" in listing["Bad Name"]["invalid"]
+    assert read_skill_dir(tmp_path, "profile-table") == {"SKILL.md": SKILL_MD, "scripts/go.sh": "#!/bin/sh"}
+    for bad in ("missing", "broken", "../x"):
+        with pytest.raises(MaterializeError):
+            read_skill_dir(tmp_path, bad)
+    # the digest matches the control plane's bundle_digest contract (sha256 over sorted path\0content\0)
+    import hashlib
+    h = hashlib.sha256(); h.update(b"SKILL.md\0" + SKILL_MD.encode() + b"\0" + b"scripts/go.sh\0#!/bin/sh\0")
+    assert skill_digest({"scripts/go.sh": "#!/bin/sh", "SKILL.md": SKILL_MD}) == h.hexdigest()
+

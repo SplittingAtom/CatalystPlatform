@@ -14,6 +14,7 @@ Pure functions and immutable results; nothing here touches the network.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import tarfile
@@ -116,6 +117,15 @@ def validate_bundle(files: Mapping[str, Any]) -> tuple[SkillMeta, dict[str, str]
         raise SkillError("a skill bundle needs SKILL.md at its root")
     meta, _ = parse_skill_md(out[SKILL_MD])
     return meta, out
+
+
+def bundle_digest(files: Mapping[str, str]) -> str:
+    """Content identity of a bundle (sha256 over sorted path\\0content\\0): the pod adapter computes
+    the same, so a pod-authored or pod-edited skill is recognised without shipping its files."""
+    h = hashlib.sha256()
+    for path in sorted(files):
+        h.update(path.encode("utf-8")); h.update(b"\0"); h.update(files[path].encode("utf-8")); h.update(b"\0")
+    return h.hexdigest()
 
 
 def pack_bundle(files: Mapping[str, str]) -> bytes:

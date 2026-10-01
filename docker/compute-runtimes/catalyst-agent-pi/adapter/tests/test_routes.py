@@ -197,3 +197,16 @@ def test_invoke_takes_an_agent_spec_and_reports_headless_denials(client):
 def test_invoke_reports_policy_denials_that_never_reached_a_dialog(client):
     r = client.post("/invoke", json={"input": "policy-deny please", "agent": {"policy": {"v": 1, "mode": "auto", "rules": [], "headless": True}}})
     assert r.status_code == 200 and r.json()["denials"] == ["write"] and r.json()["status"] == "completed_denied"
+
+
+def test_skills_authored_routes_expose_pod_written_skills(client, base_env):
+    root = Path(base_env["FOUNDRY_WORKSPACE_DIR"]) / ".pi" / "skills" / "profile-table"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: Profile\ndescription: d\n---\nbody\n")
+    listing = client.get("/skills/authored").json()["skills"]
+    assert [e["slug"] for e in listing] == ["profile-table"] and listing[0]["managed"] is False and len(listing[0]["digest"]) == 64
+    one = client.get("/skills/authored/profile-table").json()
+    assert one["files"] == {"SKILL.md": "---\nname: Profile\ndescription: d\n---\nbody\n"} and one["digest"] == listing[0]["digest"]
+    assert client.get("/skills/authored/nope").status_code == 404
+    assert client.get("/skills/authored/..").status_code in (404, 422)
+

@@ -399,6 +399,70 @@ def _materialize_memory_locked(workspace_dir: Path, entries: tuple[MemoryEntry, 
     return written, unchanged, removed
 
 
+SKILL_MAX_FILES = 50
+SKILL_MAX_FILE_BYTES = 256 * 1024
+SKILL_MAX_BUNDLE_BYTES = 2 * 1024 * 1024
+
+
+def skill_digest(files: Mapping[str, str]) -> str:
+    """Same as core.compute.agent_skills.bundle_digest (sha256 over sorted path\\0content\\0)."""
+    import hashlib
+    h = hashlib.sha256()
+    for path in sorted(files):
+        h.update(path.encode("utf-8")); h.update(b"\0"); h.update(files[path].encode("utf-8")); h.update(b"\0")
+    return h.hexdigest()
+
+
+def read_skill_dir(workspace_dir: Path, slug: str) -> dict[str, str]:
+    """Every text file of ``.pi/skills/<slug>/`` as a bundle (same path rules as a pushed bundle).
+    Raises MaterializeError when the dir is missing, has no SKILL.md, or breaks the bundle rules."""
+    if not SLUG_RE.fullmatch(slug):
+        raise MaterializeError(f"invalid skill slug {slug!r}")
+    skill_dir = (workspace_dir / SKILLS_SUBDIR / slug)
+    if not skill_dir.is_dir() or skill_dir.is_symlink():
+        raise MaterializeError(f"no skill directory {slug!r}")
+    files: dict[str, str] = {}
+    total = 0
+    for p in sorted(skill_dir.rglob("*")):
+        if not p.is_file() or p.is_symlink() or any(part.startswith(".") for part in p.relative_to(skill_dir).parts):
+            continue
+        rel = p.relative_to(skill_dir).as_posix()
+        _check_skill_path(rel)
+        size = p.stat().st_size
+        if size > SKILL_MAX_FILE_BYTES:
+            raise MaterializeError(f"{slug}/{rel} exceeds {SKILL_MAX_FILE_BYTES} bytes")
+        total += size
+        if total > SKILL_MAX_BUNDLE_BYTES or len(files) >= SKILL_MAX_FILES:
+            raise MaterializeError(f"skill {slug!r} exceeds the bundle limits")
+        try:
+            files[rel] = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            raise MaterializeError(f"{slug}/{rel} is not text") from e
+    if "SKILL.md" not in files:
+        raise MaterializeError(f"skill {slug!r} has no SKILL.md")
+    return files
+
+
+def scan_skill_dirs(workspace_dir: Path) -> list[dict[str, Any]]:
+    """Every skill directory on the PV with its digest and whether the control plane wrote it
+    (``managed``: in the manifest) — a pod-authored or pod-edited skill is one the record does not
+    have at that digest. Invalid dirs are reported with a reason instead of raising."""
+    root = workspace_dir / SKILLS_SUBDIR
+    if not root.is_dir():
+        return []
+    managed = set(_read_skill_manifest(workspace_dir / SKILLS_MANIFEST_SUBPATH))
+    out: list[dict[str, Any]] = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        entry: dict[str, Any] = {"slug": d.name, "managed": d.name in managed}
+        try:
+            files = read_skill_dir(workspace_dir, d.name)
+            entry.update(digest=skill_digest(files), files=len(files), bytes=sum(len(v.encode("utf-8")) for v in files.values()))
+        except MaterializeError as e:
+            entry.update(invalid=str(e))
+        out.append(entry)
+    return out
+
+
 def _read_skill_manifest(path: Path) -> tuple[str, ...]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

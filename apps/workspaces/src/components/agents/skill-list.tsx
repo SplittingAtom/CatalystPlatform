@@ -39,6 +39,9 @@ export function SkillList({ skills, enabledIds, disabledIds = [], busy, onToggle
               <input type="checkbox" checked={isSkillEnabled(s, enabledIds, disabledIds)} disabled={busy} aria-label={`Enable ${s.name}`} onChange={(e) => onToggle(s, e.target.checked)} />
               {s.name}
             </label>
+            {s.source === "agent" && (
+              <span className="rounded-full border px-1.5 text-[10px] uppercase tracking-wider text-muted-foreground" title="Written by your agent on its pod and imported here" data-testid="by-agent">by your agent</span>
+            )}
             {isSkillDefaultOn(s) && (
               <span className="rounded-full border border-primary/40 px-1.5 text-[10px] uppercase tracking-wider text-primary" title="On for every user until they turn it off" data-testid="default-on">default on</span>
             )}

@@ -319,6 +319,11 @@ export const lookupAgent = (workspaceRef: string) =>
   bff<{ runtime: AgentRuntime | null }>(`/agents/lookup?workspace_ref=${enc(workspaceRef)}`).then((r) => r.runtime);
 
 /** Find-or-create the pod — only from an explicit action (new session / first send). */
+export interface SkillSyncReport { runtime_id: string; created: string[]; updated: string[]; skipped: Array<{ slug: string; reason: string }> }
+/** Import skills the agent wrote on its pod (needs an awake pod; 409 when hibernated). */
+export const syncPodSkills = (agentId: string) =>
+  bff<SkillSyncReport>(`/agents/${enc(agentId)}/skills/sync`, { method: "POST" });
+
 export const ensureAgent = (workspaceRef: string) =>
   bff<{ runtime: AgentRuntime; created: boolean }>("/agents/ensure", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) })
     .then((r) => r.runtime);

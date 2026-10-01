@@ -339,8 +339,10 @@ def test_turn_records_every_event_and_relays(harness, ws):
     sid = _sid(harness, ws)
     r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
     assert r.status_code == 200 and [k for k, _ in _events(r.text)] == ["turn.started", "text.delta", "turn.end"]
-    # pod was told the id (file absent, but no prior history → single ensure), then the turn
-    assert [c[:2] for c in harness.state["calls"]] == [("POST", "/sessions"), ("POST", f"/sessions/{sid}/turns")]
+    # pod was told the id (file absent, but no prior history → single ensure), then the turn; the
+    # turn-end skill sync (GET /skills/authored, fail-soft) is the only other pod call
+    assert [c[:2] for c in harness.state["calls"] if c[0] != "GET"] == [("POST", "/sessions"), ("POST", f"/sessions/{sid}/turns")]
+    assert ("GET", "/skills/authored") in [c[:2] for c in harness.state["calls"]]
     rows = harness.record.messages[UUID(sid)]
     assert [(m.role, m.kind.value) for m in rows] == [("user", "text"), ("assistant", "text"), ("system", "event")]
     assert harness.record.sessions[UUID(sid)]._claim is None

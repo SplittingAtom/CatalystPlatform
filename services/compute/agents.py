@@ -667,6 +667,17 @@ async def _owner_skill_bundles(skill_rows) -> list:
     return out
 
 
+async def _sync_pod_skills_safe(client, base: str, record, scope: Scope, user_id: UUID, *, reason: str):
+    """Fail-soft pod → record skill sync; returns the report (None when the pod could not be asked)."""
+    from services.compute.agent_skill_sync import sync_pod_skills
+    from services.compute.agent_skills_routes import get_skill_store
+    try:
+        return await sync_pod_skills(record, get_skill_store(), scope, user_id, client, base)
+    except Exception as e:
+        logger.warning("pod skill sync skipped (%s): %s", reason, e)
+        return None
+
+
 def _skill_slugs_for_ids(skill_rows, ids) -> list[str]:
     wanted = {str(i) for i in (ids or [])}
     return [r.slug for r in skill_rows if str(r.id) in wanted]
@@ -707,6 +718,8 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
     agent spec travels inline), so a PV hiccup never blocks a conversation."""
     from core.compute import agent_materialize as am
     from services.compute.agent_settings_routes import effective_settings_for
+    # skills the agent wrote on its pod reach the record (and the owner's enabled set) before we decide what to push
+    await _sync_pod_skills_safe(client, base, record, scope, user_id, reason=reason)
     try:
         rows, settings, skill_rows = await asyncio.gather(
             asyncio.to_thread(record.list_definitions, scope),
@@ -744,6 +757,26 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
     logger.info("materialized agent pod %s (%s): agents=%s settings=%s written=%d removed=%d", ws.slug, reason,
                 payload["agents"], payload["settings_keys"], payload["written"], payload["removed"])
     return None
+
+
+@router.post("/{agent_id}/skills/sync")
+async def sync_skills(agent_id: UUID, user: CurrentUser = Depends(get_current_user),
+                      _: None = Depends(require_workspaces_enabled)):
+    """Import the skills the agent wrote on its pod into the owner's personal skills (needs an awake pod;
+    a hibernated pod syncs on its next wake/turn)."""
+    from services.compute.agent_skill_sync import sync_pod_skills
+    from services.compute.agent_skills_routes import get_skill_store
+    ws = _own_agent_or_403(agent_id, user)
+    if ws.status != WorkspaceStatus.READY:
+        raise HTTPException(status_code=409, detail="your agent is hibernated — its skills sync automatically on your next message")
+    scope = Scope(workspace_ref=_scope_for(ws, user).workspace_ref, principal=Principal(user_id=ws.owner_id))
+    base = sess.pod_base_url(ws)
+    async with _http_client() as client:
+        try:
+            report = await sync_pod_skills(get_agents_repository(), get_skill_store(), scope, ws.owner_id, client, base)
+        except sess.PodError as e:
+            raise HTTPException(status_code=502, detail=f"agent pod: {e.detail}")
+    return {"runtime_id": str(ws.id), **report.as_dict()}
 
 
 @router.post("/{agent_id}/sessions/{session_id}/turns")
@@ -824,6 +857,13 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                 await note(message)
                 out.append(sess.sse_event("notice", {"session_id": str(sid), "message": message}))
                 continue
+            if event == "turn.end" and pod_ctx.get("client") is not None:
+                # D6 follow-up: a skill the agent wrote during this turn becomes the owner's personal skill now
+                report = await _sync_pod_skills_safe(pod_ctx["client"], pod_ctx["base"], record, pod_ctx["scope"],
+                                                     pod_ctx["scope"].principal.id, reason="turn")
+                if report is not None and report.changed:
+                    await note(report.notice())
+                    out.append(sess.sse_event("notice", {"session_id": str(sid), "message": report.notice()}))
             if event == "artifact":
                 # D10: validated, body to MinIO, row by reference, client gets the body + ids
                 art = _valid_artifact(payload)

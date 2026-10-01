@@ -98,7 +98,7 @@ def seed_catalog_skills(repo, store: Optional[BlobStore], root: Path = CATALOG_S
             try:
                 existing = repo.create_skill(scope, skill_scope=SkillScope.CATALOG, slug=slug,
                                              frontmatter={"name": meta.name, "description": meta.description, "files": sorted(clean),
-                                                          "default_enabled": meta.default_enabled},
+                                                          "default_enabled": meta.default_enabled, "digest": sk.bundle_digest(clean)},
                                              bundle_ref=None, version=1, source="seed")
             except VersionConflict:  # another replica won the race; it will upload
                 counts["skipped"] += 1
@@ -170,12 +170,13 @@ async def _store_bundle(repo, row: Skill, files: dict[str, str]) -> Skill:
     return await asyncio.to_thread(repo.set_skill_bundle, row.id, ref)
 
 
-def _insert(repo, scope: Scope, *, skill_scope: SkillScope, slug: str, meta: sk.SkillMeta, files: dict[str, str], version: int, created_by) -> Skill:
+def _insert(repo, scope: Scope, *, skill_scope: SkillScope, slug: str, meta: sk.SkillMeta, files: dict[str, str], version: int, created_by,
+            source: str = "db") -> Skill:
     try:
         return repo.create_skill(scope, skill_scope=skill_scope, slug=slug,
                                  frontmatter={"name": meta.name, "description": meta.description, "files": sorted(files),
-                                              "default_enabled": meta.default_enabled},
-                                 bundle_ref=None, version=version, created_by=created_by)
+                                              "default_enabled": meta.default_enabled, "digest": sk.bundle_digest(files)},
+                                 bundle_ref=None, version=version, source=source, created_by=created_by)
     except VersionConflict as e:
         raise HTTPException(status_code=409, detail=str(e))
 

@@ -69,3 +69,12 @@ def test_enabled_skill_slugs_unions_explicit_and_default_on_minus_opt_outs():
     assert sk.enabled_skill_slugs(rows, ["l1"], ["c1"]) == ["lake-recipes"]   # any version id of the family opts out
     assert sk.enabled_skill_slugs(rows, ["c2"], ["c1"]) == ["skill-creator"]  # an explicit enable wins over an opt-out
     assert sk.enabled_skill_slugs([], ["x"], ["y"]) == []
+
+
+def test_bundle_digest_is_content_identity_independent_of_order():
+    a = {"SKILL.md": MD, "scripts/x.sh": "echo"}
+    b = {"scripts/x.sh": "echo", "SKILL.md": MD}
+    assert sk.bundle_digest(a) == sk.bundle_digest(b) and len(sk.bundle_digest(a)) == 64
+    assert sk.bundle_digest({**a, "scripts/x.sh": "echo 2"}) != sk.bundle_digest(a)
+    assert sk.bundle_digest({"a": "bc"}) != sk.bundle_digest({"ab": "c"})  # path/content boundary is part of the identity
+

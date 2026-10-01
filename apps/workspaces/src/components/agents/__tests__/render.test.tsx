@@ -288,5 +288,7 @@ describe("SkillViewer", () => {
   test("the list offers View on every skill", () => {
     const html = renderToStaticMarkup(<SkillList skills={[skill]} enabledIds={[]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} onView={noop} />);
     expect(html).toContain('aria-label="View skill-creator"');
+    const mine = renderToStaticMarkup(<SkillList skills={[{ ...skill, id: "p1", scope: "personal", slug: "profile-table", name: "Profile table", source: "agent", frontmatter: {} }]} enabledIds={[]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} />);
+    expect(mine).toContain('data-testid="by-agent"');
   });
 });

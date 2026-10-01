@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .history import HistoryError, find_session_file, write_session_file
-from .materialize import MaterializeError, materialize, materialize_memory, parse_memory, parse_request
+from .materialize import MaterializeError, materialize, materialize_memory, parse_memory, parse_request, scan_skill_dirs, read_skill_dir, skill_digest
 from .pi_config import write_mcp_json
 from .settings import ConfigError
 from .pi_config import PiConfigReport, write_pi_config
@@ -298,6 +298,21 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
                     len(req.agents), len(report.agents_written), len(report.agents_removed), report.settings,
                     "untouched" if req.mcp is None else len(req.mcp))
         return report.as_dict()
+
+    @app.get("/skills/authored")
+    async def skills_authored(request: Request) -> dict[str, Any]:
+        """Every skill dir on the PV with its digest + managed flag (the control plane imports the rest)."""
+        st = request.app.state
+        return {"skills": await asyncio.to_thread(scan_skill_dirs, st.settings.workspace_dir)}
+
+    @app.get("/skills/authored/{slug}")
+    async def skill_authored(slug: str, request: Request) -> dict[str, Any]:
+        st = request.app.state
+        try:
+            files = await asyncio.to_thread(read_skill_dir, st.settings.workspace_dir, slug)
+        except MaterializeError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        return {"slug": slug, "digest": skill_digest(files), "files": files}
 
     @app.post("/memory")
     async def push_memory(body: dict[str, Any], request: Request) -> dict[str, Any]:

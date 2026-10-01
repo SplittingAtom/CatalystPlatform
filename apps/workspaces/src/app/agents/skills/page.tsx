@@ -12,6 +12,7 @@ import {
   createSkill, deprecateSkill, effectiveSkills, forkSkillSlug, getEffectiveSettings, getSkill, isSkillDefaultOn, listSkills, newSkillVersion, putUserSettings, toggleDisabledSkillIds, toggleSkillIds,
   type SkillFiles, type SkillRow,
 } from "@/lib/agents";
+import { ensureAgent, syncPodSkills } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
 import { SessionError, catalystLoginUrl } from "@/lib/session";
 import { usePersistentState } from "@/lib/use-persistent-state";
@@ -154,6 +155,27 @@ export default function AgentSkillsPage() {
     }
   }, [workspaceRef, editing, reload, fail, toast]);
 
+  // skills the agent wrote on its pod (e.g. with skill-creator) → the library; also automatic at wake + after every turn
+  const syncFromAgent = useCallback(async () => {
+    if (!workspaceRef) return;
+    setBusy(true);
+    try {
+      const runtime = await ensureAgent(workspaceRef);
+      const r = await syncPodSkills(runtime.id);
+      const n = r.created.length + r.updated.length;
+      if (n === 0 && r.skipped.length === 0) toast.success("Your agent has no new skills");
+      else {
+        if (n > 0) toast.success(`Synced from your agent: ${[...r.created, ...r.updated].join(", ")}`);
+        for (const s of r.skipped) toast.error(`${s.slug}: ${s.reason}`);
+      }
+      reload();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }, [workspaceRef, reload, fail, toast]);
+
   const remove = useCallback(async (skill: SkillRow) => {
     if (!workspaceRef) return;
     setBusy(true);
@@ -190,6 +212,8 @@ export default function AgentSkillsPage() {
             <select aria-label="Workspace" className="rounded-md border bg-card px-2 py-1.5 text-sm" value={workspaceRef ?? ""} onChange={(e) => setWorkspaceRef(e.target.value)}>
               {(workspaces ?? []).map((w) => <option key={w} value={w}>{w}</option>)}
             </select>
+            <button type="button" onClick={() => void syncFromAgent()} disabled={busy} title="Import skills your agent wrote on its pod (this also happens automatically after every turn)"
+                    className="rounded-md border px-3 py-1.5 text-sm disabled:opacity-50" data-testid="sync-skills">Sync from my agent</button>
             <button type="button" onClick={() => void openEditor(null)} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground" data-testid="new-skill">New skill</button>
           </>
         }

@@ -299,6 +299,11 @@ async def respond(runtime_id: str, session_id: str, request: Request, user: Cata
     return await _forward(request, "POST", f"/agents/{runtime_id}/sessions/{session_id}/responses", await _json_body(request))
 
 
+@router.post("/{runtime_id}/skills/sync")
+async def sync_skills(runtime_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", f"/agents/{runtime_id}/skills/sync")
+
+
 @router.post("/{runtime_id}/sessions/{session_id}/fork", status_code=201)
 async def fork(runtime_id: str, session_id: str, request: Request, user: CatalystUser = Depends(require_user)):
     return await _forward(request, "POST", f"/agents/{runtime_id}/sessions/{session_id}/fork", await _json_body(request))
