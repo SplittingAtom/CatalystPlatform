@@ -64,8 +64,23 @@ export const listDefinitions = (workspaceRef: string) =>
 export const listSessions = (agentId: string, limit = 50) =>
   bff<SessionListResponse>(`/agents/${enc(agentId)}/sessions?limit=${limit}`);
 
-export const searchSessions = (agentId: string, q: string, limit = 50) =>
-  bff<SessionListResponse>(`/agents/${enc(agentId)}/sessions/search?q=${enc(q)}&limit=${limit}`);
+/** Full-text hits are message rows (compute `agent_messages`), each naming its session. */
+export interface SearchHit {
+  session_id: string;
+  id?: string;
+  seq?: number;
+  kind?: string;
+  content?: Record<string, unknown>;
+}
+
+export const searchSessions = (agentId: string, q: string, limit = 100) =>
+  bff<{ query: string; hits: SearchHit[] }>(`/agents/${enc(agentId)}/sessions/search?q=${enc(q)}&limit=${limit}`).then((r) => r.hits);
+
+/** The sessions (in list order) that a search hit; a search with no hits shows none. */
+export function matchSessions<T extends { id: string }>(sessions: readonly T[], hits: readonly SearchHit[]): T[] {
+  const ids = new Set(hits.map((h) => h.session_id));
+  return sessions.filter((s) => ids.has(s.id));
+}
 
 export const getSession = (agentId: string, sessionId: string) =>
   bff<SessionDetail>(`/agents/${enc(agentId)}/sessions/${enc(sessionId)}`);

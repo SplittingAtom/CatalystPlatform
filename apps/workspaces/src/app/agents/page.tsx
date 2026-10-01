@@ -7,8 +7,8 @@ import { AgentsRail } from "@/components/agents/agents-rail";
 import { ArtifactPanel } from "@/components/agents/artifact-panel";
 import { SessionView } from "@/components/agents/session-view";
 import {
-  createSession, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, searchSessions, turnPath,
-  type AgentDefinition, type AgentRuntime, type AgentSession,
+  createSession, ensureAgent, getSession, isSessionId, listDefinitions, listSessions, lookupAgent, matchSessions, searchSessions, turnPath,
+  type AgentDefinition, type AgentRuntime, type AgentSession, type SearchHit,
 } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
 import { SessionError, catalystLoginUrl } from "@/lib/session";
@@ -40,6 +40,7 @@ function AgentsSection() {
   const [agentStatus, setAgentStatus] = useState<string | undefined>(undefined);
   const [definitions, setDefinitions] = useState<AgentDefinition[]>([]);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [hits, setHits] = useState<SearchHit[] | null>(null); // null = not searching
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -88,25 +89,36 @@ function AgentsSection() {
     return () => { cancelled = true; };
   }, [workspaceRef, fail]);
 
-  // 3. sessions (list or search) come from Postgres and never wake the pod. Requests are
-  // sequenced so a slow older reply can never overwrite a newer list; typing is debounced.
+  // 3. sessions come from Postgres and never wake the pod. Requests are sequenced so a
+  // slow older reply can never overwrite a newer list.
   const listSeq = useRef(0);
   const refreshSessions = useCallback(() => {
     if (!agent) return;
     const seq = ++listSeq.current;
-    const q = query.trim();
-    (q ? searchSessions(agent.id, q) : listSessions(agent.id))
+    listSessions(agent.id)
       .then((r) => {
         if (seq !== listSeq.current) return;
         setSessions(r.sessions);
         setAgentStatus(r.agent_status);
       })
       .catch((e) => { if (seq === listSeq.current) fail(e); });
-  }, [agent, query, fail]);
+  }, [agent, fail]);
+  useEffect(refreshSessions, [refreshSessions]);
+
+  // 3b. full-text search (message hits → their sessions), debounced and sequenced
+  const searchSeq = useRef(0);
   useEffect(() => {
-    const timer = setTimeout(refreshSessions, query ? SEARCH_DEBOUNCE_MS : 0);
+    const q = query.trim();
+    if (!agent || !q) { setHits(null); return; }
+    const seq = ++searchSeq.current;
+    const timer = setTimeout(() => {
+      searchSessions(agent.id, q)
+        .then((h) => { if (seq === searchSeq.current) setHits(h); })
+        .catch((e) => { if (seq === searchSeq.current) fail(e); });
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [refreshSessions, query]);
+  }, [agent, query, fail]);
+  const shownSessions = useMemo(() => (hits === null ? sessions : matchSessions(sessions, hits)), [sessions, hits]);
 
   /** The pod is created (not woken) only from an explicit action. */
   const agentForAction = useCallback(async (): Promise<AgentRuntime | null> => {
@@ -171,7 +183,7 @@ function AgentsSection() {
       agent={agent}
       agentStatus={agentStatus}
       definitions={definitions}
-      sessions={sessions}
+      sessions={shownSessions}
       selectedSessionId={selectedSessionId}
       onSelectSession={openSession}
       onNewSession={newSession}

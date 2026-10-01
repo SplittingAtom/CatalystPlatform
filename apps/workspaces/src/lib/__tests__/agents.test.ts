@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { agentPresence, isSessionId, sessionLabel, turnPath } from "@/lib/agents";
+import { agentPresence, isSessionId, matchSessions, sessionLabel, turnPath } from "@/lib/agents";
 
 describe("agentPresence", () => {
   test("maps runtime status onto the rail indicator", () => {
@@ -26,5 +26,20 @@ describe("sessionLabel", () => {
   test("uses the title, else a dated placeholder", () => {
     expect(sessionLabel({ id: "a", title: "Lake check", created_at: "2026-10-01T05:00:00Z" })).toBe("Lake check");
     expect(sessionLabel({ id: "a", title: null, created_at: "2026-10-01T05:00:00Z" })).toMatch(/^Session · /);
+  });
+});
+
+describe("matchSessions", () => {
+  const sessions = [
+    { id: "s1", title: "one", created_at: "2026-10-01T05:00:00Z" },
+    { id: "s2", title: "two", created_at: "2026-10-01T04:00:00Z" },
+    { id: "s3", title: "three", created_at: "2026-10-01T03:00:00Z" },
+  ];
+  test("keeps the sessions that have a hit, in list order, without duplicates", () => {
+    const hits = [{ session_id: "s3" }, { session_id: "s1" }, { session_id: "s3" }, { session_id: "other-pod" }];
+    expect(matchSessions(sessions, hits).map((s) => s.id)).toEqual(["s1", "s3"]);
+  });
+  test("no hits → empty list (never the full list)", () => {
+    expect(matchSessions(sessions, [])).toEqual([]);
   });
 });
