@@ -1,19 +1,42 @@
 import { describe, expect, test } from "vitest";
 import { ARTIFACT_CSP, buildSrcDoc, downloadName, highlight, SANDBOX } from "@/lib/artifact-view";
 
+const CSP_TAG = `<meta http-equiv="Content-Security-Policy"`;
+
 describe("buildSrcDoc", () => {
-  test("html gets a CSP meta as the first head child and keeps its body", () => {
+  test("the document ALWAYS starts with our head + CSP, before anything the artifact supplies", () => {
     const doc = buildSrcDoc("html", "<html><head><title>t</title></head><body><script>parent.x=1</script>hi</body></html>");
-    expect(doc.indexOf(`<meta http-equiv="Content-Security-Policy"`)).toBeGreaterThan(-1);
-    expect(doc.indexOf(`<meta http-equiv="Content-Security-Policy"`)).toBeLessThan(doc.indexOf("<title>"));
-    expect(doc).toContain("hi</body>");
+    expect(doc.startsWith(`<!doctype html><html><head>${CSP_TAG}`)).toBe(true);
+    expect(doc.indexOf(CSP_TAG)).toBeLessThan(doc.indexOf("<script"));
+    expect(doc).toContain("hi");
     expect(ARTIFACT_CSP).toContain("default-src 'none'");
     expect(ARTIFACT_CSP).toContain("connect-src 'none'");
     expect(ARTIFACT_CSP).not.toContain("http");
   });
+  test("markup that tries to get ahead of the CSP cannot: comments, early scripts, <header>, <htmlx>", () => {
+    for (const evil of [
+      "<!--<head>--><script>new Image().src='https://evil/'</script>",
+      "<script>fetch('https://evil/')</script><head></head>",
+      "<header><script>1</script></header>",
+      "<htmlx><head><script>1</script></head></htmlx>",
+    ]) {
+      const doc = buildSrcDoc("html", evil);
+      expect(doc.indexOf(CSP_TAG)).toBeGreaterThan(-1);
+      expect(doc.indexOf(CSP_TAG)).toBeLessThan(doc.indexOf("<script"));
+      expect(doc.match(new RegExp(CSP_TAG, "g"))!.length).toBe(1);
+    }
+  });
+  test("an artifact-supplied CSP / refresh / base meta is stripped, as is its doctype", () => {
+    const doc = buildSrcDoc("html", `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><meta http-equiv="refresh" content="0;url=https://evil"><base href="https://evil/"></head><body>x</body></html>`);
+    expect(doc.match(/http-equiv/gi)!.length).toBe(1);
+    expect(doc).not.toContain("default-src *");
+    expect(doc).not.toContain("refresh");
+    expect(doc).not.toContain("<base");
+    expect(doc.match(/<!doctype/gi)!.length).toBe(1);
+  });
   test("a fragment without <head> is wrapped so the CSP still applies first", () => {
     const doc = buildSrcDoc("html", "<h1>frag</h1>");
-    expect(doc.startsWith("<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\"")).toBe(true);
+    expect(doc.startsWith(`<!doctype html><html><head>${CSP_TAG}`)).toBe(true);
     expect(doc).toContain("<h1>frag</h1>");
   });
   test("svg is embedded inline in a CSP'd document", () => {

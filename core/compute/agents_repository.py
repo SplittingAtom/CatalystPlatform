@@ -237,6 +237,15 @@ class AgentsRepository(BaseRepository):
             row = cur.fetchone()
             return AgentMessage(**row) if row else None
 
+    def list_artifacts(self, scope: Scope, session_id: UUID, *, limit: int = 500) -> list[AgentMessage]:
+        """A session's artifact rows (D10), oldest first; filtered in SQL, not in Python."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"SELECT * FROM agent_messages WHERE session_id = %s AND kind = 'artifact' AND {_TENANT} ORDER BY seq LIMIT %s",
+                (str(session_id), *_tenant_params(scope), limit),
+            )
+            return [AgentMessage(**r) for r in cur.fetchall()]
+
     def list_messages(self, scope: Scope, session_id: UUID, *, since_seq: int = 0, limit: int = 1000) -> list[AgentMessage]:
         with self._get_cursor() as cur:
             cur.execute(

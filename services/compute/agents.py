@@ -94,6 +94,12 @@ def get_blob_store() -> "BlobStore | None":
 
 _artifact_store: "BlobStore | None | bool" = None
 ARTIFACTS_BUCKET = os.getenv("AGENTS_ARTIFACTS_BUCKET", "agents-artifacts")
+ARTIFACTS_RETENTION_DAYS = int(os.getenv("AGENTS_ARTIFACTS_RETENTION_DAYS", "3650"))  # artifacts outlive tool-output blobs
+ARTIFACT_KINDS = ("html", "svg", "code", "markdown")
+ARTIFACT_MAX_BYTES = int(os.getenv("AGENTS_ARTIFACT_MAX_BYTES", str(2_000_000)))
+ARTIFACT_MAX_TITLE = 200
+# When the store is unavailable the body stays in the row, but never beyond this size.
+ARTIFACT_INLINE_MAX_BYTES = int(os.getenv("AGENTS_ARTIFACT_INLINE_MAX_BYTES", str(256_000)))
 # kind → (object suffix, stored media type). Served back by the API as text/plain regardless.
 ARTIFACT_MEDIA = {"html": (".html", "text/html; charset=utf-8"), "svg": (".svg", "image/svg+xml"),
                   "markdown": (".md", "text/markdown; charset=utf-8"), "code": (".txt", "text/plain; charset=utf-8")}
@@ -109,24 +115,42 @@ def get_artifact_store() -> "BlobStore | None":
             _artifact_store = False
         else:
             from dataclasses import replace
-            _artifact_store = BlobStore(replace(cfg, bucket=ARTIFACTS_BUCKET))
+            _artifact_store = BlobStore(replace(cfg, bucket=ARTIFACTS_BUCKET, retention_days=ARTIFACTS_RETENTION_DAYS))
     return _artifact_store or None
 
 
-async def _store_artifact(sid: UUID, payload: dict) -> tuple[UUID, Optional[str]]:
-    """Upload the artifact body to MinIO under the session; returns (message_id, blob_ref or None)."""
+def _valid_artifact(payload: dict) -> Optional[dict]:
+    """The pod's artifact event, validated server-side (kind, title, size recomputed); None if unusable."""
+    content, kind, title = payload.get("content"), payload.get("kind"), payload.get("title")
+    if not isinstance(content, str) or not content or kind not in ARTIFACT_KINDS:
+        return None
+    if not isinstance(title, str) or not title.strip() or len(title) > ARTIFACT_MAX_TITLE:
+        return None
+    size = len(content.encode("utf-8"))
+    if size > ARTIFACT_MAX_BYTES:
+        return None
+    language = payload.get("language")
+    return {"tool_call_id": payload.get("tool_call_id"), "kind": kind, "title": title.strip(), "bytes": size,
+            "language": language if isinstance(language, str) and language else None, "content": content}
+
+
+async def _store_artifact(sid: UUID, art: dict) -> tuple[UUID, Optional[str], dict]:
+    """Upload the body to MinIO under the session. Returns (message_id, blob_ref, payload-for-the-record):
+    with a reference the row holds metadata only; without one the body stays inline, capped."""
     message_id = uuid4()
     store = get_artifact_store()
-    content = payload.get("content")
-    if store is None or not isinstance(content, str):
-        return message_id, None
-    suffix, media = ARTIFACT_MEDIA.get(str(payload.get("kind")), (".txt", "text/plain; charset=utf-8"))
-    try:
-        ref = await asyncio.to_thread(store.put, f"{sid}/{message_id}{suffix}", content.encode("utf-8"), content_type=media)
-    except Exception as e:  # keep the artifact (inline) rather than lose it
-        logger.error("artifact upload failed for session %s: %s", sid, e)
-        return message_id, None
-    return message_id, ref
+    content: str = art["content"]
+    if store is not None:
+        suffix, media = ARTIFACT_MEDIA.get(art["kind"], (".txt", "text/plain; charset=utf-8"))
+        try:
+            ref = await asyncio.to_thread(store.put, f"{sid}/{message_id}{suffix}", content.encode("utf-8"), content_type=media)
+            return message_id, ref, art
+        except Exception as e:  # fall through to the bounded inline copy rather than lose it
+            logger.error("artifact upload failed for session %s: %s", sid, e)
+    if art["bytes"] > ARTIFACT_INLINE_MAX_BYTES:
+        return message_id, None, {**art, "content": content.encode("utf-8")[:ARTIFACT_INLINE_MAX_BYTES].decode("utf-8", "ignore"),
+                                  "truncated": True, "storage": "unavailable"}
+    return message_id, None, {**art, "storage": "inline"}
 
 
 def _own_agent_or_403(agent_id: UUID, user: CurrentUser):
@@ -549,10 +573,10 @@ async def list_artifacts(agent_id: UUID, session_id: str, user: CurrentUser = De
     sid = _session_uuid(session_id)
     repo = get_agents_repository()
     _session_on_agent_or_404(repo, scope, ws, sid)
-    rows = await asyncio.to_thread(repo.list_messages, scope, sid, limit=MESSAGE_PAGE_MAX * 100)
-    items = [{"message_id": str(m.id), "seq": m.seq, "created_at": m.created_at, "blob_ref": m.blob_ref,
+    rows = await asyncio.to_thread(repo.list_artifacts, scope, sid)
+    items = [{"message_id": str(m.id), "seq": m.seq, "created_at": m.created_at, "stored": bool(m.blob_ref),
               **{k: m.content.get(k) for k in ("tool_call_id", "kind", "title", "bytes", "language")}}
-             for m in rows if getattr(m.kind, "value", m.kind) == "artifact"]
+             for m in rows]
     return {"session_id": str(sid), "artifacts": items}
 
 
@@ -674,10 +698,16 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         for event, data in parser.feed(raw):
             payload = data if isinstance(data, dict) else {}
             if event == "artifact":
-                # D10: the body goes to MinIO, the row keeps a reference, the client gets both
-                message_id, blob_ref = await _store_artifact(sid, payload)
-                payload = {**payload, "message_id": str(message_id), "blob_ref": blob_ref}
-                data = payload
+                # D10: validated, body to MinIO, row by reference, client gets the body + ids
+                art = _valid_artifact(payload)
+                if art is None:
+                    logger.warning("session %s: dropping an invalid artifact event from the pod", sid)
+                    out.append(sess.sse_event("notice", {"session_id": str(sid), "message": "the agent produced an artifact that could not be stored (invalid or too large)"}))
+                    continue
+                message_id, blob_ref, stored = await _store_artifact(sid, art)
+                payload = {**stored, "message_id": str(message_id), "blob_ref": blob_ref}
+                data = {**art, "message_id": str(message_id), "blob_ref": blob_ref,
+                        **({"truncated": True} if stored.get("truncated") else {})}
             try:
                 await asyncio.to_thread(recorder.event, event, payload)
             except Exception as e:  # the record must never break the live stream

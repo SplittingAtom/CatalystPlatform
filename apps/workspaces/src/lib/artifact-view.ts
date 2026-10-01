@@ -16,15 +16,26 @@ export const ARTIFACT_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
 
+/**
+ * Policy-bearing tags the artifact may not supply: a second CSP meta (only the
+ * first in <head> would count, but ours is first anyway), meta refresh (navigation
+ * exfil), and <base> (URL rebasing). Removed textually; the HTML parser then sees
+ * only our head.
+ */
+const STRIP_RE = /<meta\b[^>]*http-equiv[^>]*>|<base\b[^>]*>|<!doctype\b[^>]*>/gi;
+
+/**
+ * The frame document is ALWAYS our own wrapper: our <head> with the CSP meta
+ * comes first, and the artifact markup is appended after it. The HTML parser
+ * ignores a second <html>/<head> (merging them into ours), so nothing the
+ * artifact contains — comments, early scripts, look-alike tags — can precede
+ * the policy. Head-only elements of the artifact (title, style, script) still
+ * work from the body.
+ */
 export function buildSrcDoc(kind: ArtifactKind, content: string): string {
-  if (kind === "svg") {
-    return `<!doctype html><html><head>${CSP_META}<meta charset="utf-8"><style>html,body{margin:0;background:transparent}svg{max-width:100%;height:auto}</style></head><body>${content}</body></html>`;
-  }
-  const head = /<head[^>]*>/i.exec(content);
-  if (head) return content.slice(0, head.index + head[0].length) + CSP_META + content.slice(head.index + head[0].length);
-  const html = /<html[^>]*>/i.exec(content);
-  if (html) return content.slice(0, html.index + html[0].length) + `<head>${CSP_META}</head>` + content.slice(html.index + html[0].length);
-  return `<!doctype html><html><head>${CSP_META}<meta charset="utf-8"></head><body>${content}</body></html>`;
+  const body = content.replace(STRIP_RE, "");
+  const svgStyle = kind === "svg" ? "<style>html,body{margin:0;background:transparent}svg{max-width:100%;height:auto}</style>" : "";
+  return `<!doctype html><html><head>${CSP_META}<meta charset="utf-8">${svgStyle}</head><body>${body}</body></html>`;
 }
 
 export type TokenKind = "keyword" | "string" | "comment" | "number" | "plain";

@@ -204,6 +204,9 @@ class _Record:
                            kind=kind, content=content, blob_ref=blob_ref, usage=usage, created_at=datetime.now(timezone.utc))
         self.messages[session_id].append(row); return row
 
+    def list_artifacts(self, scope, sid, *, limit=500):
+        return [m for m in self.messages.get(sid, []) if self.get_session(scope, sid) and m.kind.value == "artifact"][:limit]
+
     def list_messages(self, scope, sid, *, since_seq=0, limit=1000):
         if self.get_session(scope, sid) is None:
             return []
@@ -761,10 +764,11 @@ def test_artifact_event_is_stored_in_minio_recorded_by_reference_and_forwarded_w
     assert key.startswith(f"{sid}/") and key.endswith(".html") and body == b"<html><body>hi</body></html>" and ctype == "text/html; charset=utf-8"
     row = next(m for m in harness.record.messages[UUID(sid)] if m.kind.value == "artifact")
     assert row.blob_ref == art["blob_ref"] and "content" not in row.content
-    assert row.content == {"tool_call_id": "c9", "kind": "html", "title": "Chart", "bytes": 27, "language": None}
+    assert row.content == {"tool_call_id": "c9", "kind": "html", "title": "Chart", "bytes": 28, "language": None}  # size recomputed server-side (pod said 27)
     # the session's artifacts list and the blob come from the record, never the pod
     lst = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/artifacts").json()
     assert [a["title"] for a in lst["artifacts"]] == ["Chart"] and lst["artifacts"][0]["message_id"] == art["message_id"]
+    assert lst["artifacts"][0]["stored"] is True and "blob_ref" not in lst["artifacts"][0]
     blob = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/messages/{art['message_id']}/blob")
     assert blob.status_code == 200 and blob.text == "<html><body>hi</body></html>"
     assert blob.headers["content-type"].startswith("text/plain")  # never served as html from the API origin
@@ -781,3 +785,26 @@ def test_artifact_without_a_store_is_still_recorded_and_forwarded(harness, ws, m
     assert row.blob_ref is None and row.content["content"].startswith("<html>")  # inline fallback keeps it reopenable
     blob = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/messages/{art['message_id']}/blob")
     assert blob.status_code == 200 and blob.text == "<html><body>hi</body></html>"
+
+
+def test_invalid_or_oversized_artifacts_from_the_pod_are_dropped_with_a_notice(harness, ws, monkeypatch):
+    monkeypatch.setattr(agents, "get_artifact_store", lambda: None)
+    monkeypatch.setattr(agents, "ARTIFACT_MAX_BYTES", 10)
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "make an artifact"})  # body is 27 bytes > 10
+    kinds = [k for k, _ in _events(r.text)]
+    assert "artifact" not in kinds and "notice" in kinds
+    assert not [m for m in harness.record.messages[UUID(sid)] if m.kind.value == "artifact"]
+
+
+def test_inline_fallback_is_bounded_when_the_store_is_down(harness, ws, monkeypatch):
+    class Down:
+        def put(self, *a, **k): raise RuntimeError("minio unreachable")
+    monkeypatch.setattr(agents, "get_artifact_store", lambda: Down())
+    monkeypatch.setattr(agents, "ARTIFACT_INLINE_MAX_BYTES", 8)
+    sid = _sid(harness, ws)
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "make an artifact"})
+    art = next(d for k, d in _events(r.text) if k == "artifact")
+    assert art["content"].startswith("<html>") and art["blob_ref"] is None and art["truncated"] is True  # the client still gets the full body live
+    row = next(m for m in harness.record.messages[UUID(sid)] if m.kind.value == "artifact")
+    assert row.blob_ref is None and row.content["content"] == "<html><b" and row.content["truncated"] is True and row.content["storage"] == "unavailable"

@@ -35,6 +35,9 @@ ABORT_TIMEOUT_S = 30.0
 
 
 ARTIFACT_TOOL = "create_artifact"
+ARTIFACT_KINDS = ("html", "svg", "code", "markdown")
+ARTIFACT_MAX_BYTES = 2_000_000
+ARTIFACT_MAX_TITLE = 200
 
 
 def _summarize_artifact_args(tool: Any, args: Any) -> Any:
@@ -50,11 +53,22 @@ def _lift_artifact(tool: Any, result: Any) -> tuple[Any, Optional[dict[str, Any]
         return result, None
     details = result.get("details") if isinstance(result.get("details"), dict) else {}
     art = details.get("artifact") if isinstance(details.get("artifact"), dict) else None
-    if art is None or not isinstance(art.get("content"), str):
+    if art is None:
         return result, None
-    summary = {"kind": art.get("kind"), "title": art.get("title"), "bytes": int(art.get("bytes") or len(art["content"].encode("utf-8")))}
+    content, kind, title, language = art.get("content"), art.get("kind"), art.get("title"), art.get("language")
+    # Validate what the pod produced (never trust the tool's own bookkeeping); a malformed
+    # artifact degrades to a plain tool result with the body dropped, never a crashed turn.
+    if (not isinstance(content, str) or not content or kind not in ARTIFACT_KINDS
+            or not isinstance(title, str) or not title.strip() or len(title) > ARTIFACT_MAX_TITLE):
+        logger.warning("create_artifact produced an invalid artifact (kind=%r); body dropped", kind)
+        return {**result, "details": {**details, "artifact": {"invalid": True}}}, None
+    size = len(content.encode("utf-8"))
+    if size > ARTIFACT_MAX_BYTES:
+        logger.warning("create_artifact body is %d bytes (limit %d); dropped", size, ARTIFACT_MAX_BYTES)
+        return {**result, "details": {**details, "artifact": {"invalid": True, "bytes": size}}}, None
+    summary = {"kind": kind, "title": title.strip(), "bytes": size}
     slim = {**result, "details": {**details, "artifact": summary}}
-    payload = {**summary, "language": art.get("language"), "content": art["content"]}
+    payload = {**summary, "language": language if isinstance(language, str) and language else None, "content": content}
     return slim, payload
 
 

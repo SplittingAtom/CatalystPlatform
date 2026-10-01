@@ -66,7 +66,7 @@ class SessionRecorder:
         self._seq += 1
         message_id = message_id or uuid.uuid4()
         stored = content
-        if blob_ref is None and self.blobs is not None and _size(content) > self.blobs.threshold_bytes:
+        if blob_ref is None and kind is not MessageKind.ARTIFACT and self.blobs is not None and _size(content) > self.blobs.threshold_bytes:
             key = f"{self.session_id}/{message_id}.json"
             try:
                 blob_ref = self.blobs.put(key, json.dumps(content, default=str).encode("utf-8"))

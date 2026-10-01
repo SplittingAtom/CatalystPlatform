@@ -256,10 +256,25 @@ async def test_create_artifact_result_becomes_an_artifact_event_and_is_not_dupli
     assert kinds.index("tool.call") < kinds.index("tool.result") < kinds.index("artifact") < kinds.index("turn.end")
     art = next(e for e in events if e.event == "artifact")
     assert art.data["tool_call_id"] == "call_art_" + s.id[:4]
-    assert art.data["kind"] == "html" and art.data["title"] == "Chart" and art.data["bytes"] == 41
+    assert art.data["kind"] == "html" and art.data["title"] == "Chart" and art.data["bytes"] == 40  # recomputed, not the tool's 41
     assert art.data["content"].startswith("<html>") and art.data["language"] is None
     res = next(e for e in events if e.event == "tool.result")
     assert "content" not in json.dumps(res.data["result"]["details"])  # the body travels once, in the artifact event
-    assert res.data["result"]["details"]["artifact"] == {"kind": "html", "title": "Chart", "bytes": 41}
+    assert res.data["result"]["details"]["artifact"] == {"kind": "html", "title": "Chart", "bytes": 40}
     call = next(e for e in events if e.event == "tool.call")
     assert "content" not in call.data["args"] and call.data["args"]["title"] == "Chart"  # args summarized too
+
+
+def test_lift_artifact_validates_and_recomputes_size():
+    from foundry_agent_adapter.turns import ARTIFACT_MAX_BYTES, _lift_artifact
+    ok = {"content": [], "details": {"artifact": {"kind": "svg", "title": " Logo ", "content": "<svg/>", "bytes": "nope", "language": 7}}}
+    slim, art = _lift_artifact("create_artifact", ok)
+    assert art == {"kind": "svg", "title": "Logo", "bytes": 6, "language": None, "content": "<svg/>"}
+    assert slim["details"]["artifact"] == {"kind": "svg", "title": "Logo", "bytes": 6}
+    for bad in ({"kind": "exe", "title": "x", "content": "y"}, {"kind": "html", "title": "", "content": "y"},
+                {"kind": "html", "title": "x", "content": ""}, {"kind": "html", "title": "x" * 201, "content": "y"},
+                {"kind": "html", "title": "x", "content": "z" * (ARTIFACT_MAX_BYTES + 1)}):
+        slim, art = _lift_artifact("create_artifact", {"content": [], "details": {"artifact": bad}})
+        assert art is None and slim["details"]["artifact"]["invalid"] is True
+        assert bad["content"][:5] not in json.dumps(slim["details"]) if bad["content"] else True  # the body never leaks through the result
+    assert _lift_artifact("bash", {"details": {"artifact": {"kind": "html", "title": "x", "content": "y"}}}) == ({"details": {"artifact": {"kind": "html", "title": "x", "content": "y"}}}, None)
