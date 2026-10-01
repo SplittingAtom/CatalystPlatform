@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 3 (UI) — Gate 1 PASSED 2026-10-01 (docs/agents/evidence/gate1.md); Gate 2 PASSED 2026-10-01 (docs/agents/evidence/gate2.md; Hadron log on 45224610)
-- **Active ticket:** `5afdf9e0` agent editor + Settings page (claiming 2026-10-01)
-- **NEXT ACTION:** 5afdf9e0 — agent editor + Settings page in apps/workspaces. Editor route `/agents/editor[?id=]`: frontmatter form (name, description, model alias from `GET /bff/agents/settings/effective`'s catalog? — no: fetch aliases from the gateway catalog via a BFF proxy of compute `GET /agents/definitions/models` (add if missing), skills[] / mcp_servers[] as tag inputs (wired fully in P4), tools allow/deny lists, approval mode select, icon) + prompt body textarea; client-side validation mirroring `AgentFrontmatter` (zod-free: a pure `validateFrontmatter()` in lib with tests) showing inline errors BEFORE save (ac-3); save = `POST /bff/agents/definitions` (personal) or `PUT …/{id}` (new version); Publish → `POST …/{id}/publish`; gallery browse + Fork (create personal from a gallery definition). Rail gets Edit/Fork actions. Settings page `/agents/settings`: `GET /bff/agents/settings/effective?workspace_ref=` renders every field with a provenance badge (platform/workspace/user_global/user_workspace); per-workspace override toggle writes `PUT /bff/agents/settings/user?workspace_ref=` (null clears → inherits); enabled skills/connections lists shown read-only. Playwright ac-1 create→publish→other member (admin@ via compute? use the 10 g2u test users: g2u01 creates+publishes, g2u02 sees and runs it), ac-2 provenance badges + override persists across reload, ac-3 invalid frontmatter (bad model alias, slug) blocks save with inline errors. Then Gate 3 (items 2, 3, 6, 7 through the browser).
+- **Active ticket:** (none) — Gate 3 in progress
+- **NEXT ACTION:** Gate 3 — Critical Mass items 2, 3, 6, 7 through the browser (Playwright). Already covered by ticket specs: 3 (agents-editor.spec ac-1), 7 (agents-artifacts.spec), most of 2 (agents-skeleton.spec: list/search on a hibernated pod, wake state, resume) and parts of 6 (agents-thread.spec ac-2: approval deny/allow/remember). Missing for the gate: (a) a **Fork** action in the UI (session rail/thread: fork from a mid-session message → child session opens) — add `onFork` → `POST /bff/agents/{id}/sessions/{sid}/fork {from_message_id}`; (b) a `gate3.spec.ts` that: deletes the pod's PVC via ssh while hibernated and shows history still renders + the next turn resumes with context (item 2); sets approval_mode `auto` in the Settings UI, asks for a lake INSERT via query_sql → approval card appears (ask floor), approve-and-remember → tool_rules row, then with compute `AGENTS_APPROVAL_TTL_SECONDS=45` an unanswered card flips to expired and the turn ends visibly, and `agent.tool.*` events are on events:compute (item 6); then write docs/agents/evidence/gate3.md, Hadron note, promote Phase 4 (6c6717c5 skills, 570fa7aa MCP, acdd983d memory, 8ab9f985 headless) and claim 6c6717c5.
 
 ## Phase 3 tickets
 | id | title | status |
@@ -13,7 +13,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 | aec79f83 | Agents section skeleton | in_review |
 | 0c3c9b67 | assistant-ui Thread + approvals | in_review |
 | 6a7a0021 | artifact panel | in_review |
-| 5afdf9e0 | agent editor + Settings page | in_progress |
+| 5afdf9e0 | agent editor + Settings page | in_review |
 
 ## Phase 1 tickets
 | id | title | status |
@@ -61,6 +61,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 5afdf9e0: commits 75e9589/a7e2299/810729b (+dcc35c1 spec); Playwright 3/3 with two test members — docs/agents/evidence/editor.md (+ screenshots). Gotchas: catalyst-api login limiter (5/min per IP) breaks back-to-back multi-account runs; settings user level comes wrapped in {level, workspace_ref, settings}.
 - 6a7a0021: commits ab8a474/c3a2bba/85ad49b; agent image v14; Playwright 3/3 (sandbox probe, reopen from record/MinIO, highlighted code + copy/download) — docs/agents/evidence/artifacts.md (+ screenshots). Security review drove the CSP-first wrapper, dual validation, bounded inline fallback, own retention.
 - 0c3c9b67: commits 70ae45a/b9be18b/390f686; Playwright 6/6 (thread ac-1..3 + skeleton regression) against the shipped build — docs/agents/evidence/thread.md (+ screenshots). Review fixes: typed transport drops, abortable record resume, poll-failure tolerance, open-turn flag, strict approval answers.
 - aec79f83: commits 5df4e31/12f41fd/d107162/3176e1d; Playwright ac-1..3 PASS against the shipped build — docs/agents/evidence/skeleton.md (+ screenshots). Found+fixed: search returns message hits (not sessions), rail must dedupe families, lookup vs ensure.
