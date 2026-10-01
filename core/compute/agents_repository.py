@@ -538,15 +538,16 @@ class AgentsRepository(BaseRepository):
             return AgentServiceAccount(**row) if row else None
 
     def create_agent_service_account(self, *, workspace_ref: str, service_account_id: UUID, api_key_enc: str,
-                                     created_by: Optional[UUID]) -> AgentServiceAccount:
+                                     created_by: Optional[UUID]) -> Optional[AgentServiceAccount]:
+        """Seal the Workspace's SA key once: None when another seal already landed (the caller lost the race)."""
         with self._get_cursor() as cur:
             cur.execute(
                 "INSERT INTO agent_service_accounts (workspace_ref, service_account_id, api_key_enc, created_by) VALUES (%s,%s,%s,%s) "
-                "ON CONFLICT (workspace_ref) DO UPDATE SET service_account_id = EXCLUDED.service_account_id, api_key_enc = EXCLUDED.api_key_enc "
-                "RETURNING *",
+                "ON CONFLICT (workspace_ref) DO NOTHING RETURNING *",
                 (workspace_ref, str(service_account_id), api_key_enc, str(created_by) if created_by else None),
             )
-            return AgentServiceAccount(**cur.fetchone())
+            row = cur.fetchone()
+            return AgentServiceAccount(**row) if row else None
 
     def get_published_definition(self, definition_id: UUID) -> Optional[AgentDefinition]:
         """A gallery or workspace-published definition by id (never personal): what a headless run or a

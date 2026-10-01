@@ -33,6 +33,8 @@ from models.agents import AgentDefinition, ApprovalMode, Principal, Scope
 from models.auth import CurrentUser
 from services.compute.agent_definitions_routes import _require_member, _scope
 
+DEFAULT_SERVICE_ACCOUNT_ROLE = "Viewer"
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agents/definitions", tags=["agents-headless"])
 INVOKE_TIMEOUT_S = float(os.getenv("AGENTS_HEADLESS_INVOKE_TIMEOUT_SECONDS", "1800"))
@@ -60,12 +62,18 @@ def _wrapping_key() -> bytes:
     return get_mcp_key()
 
 
+async def _create_pod(payload, user: CurrentUser, service_account_id: UUID):
+    """In-process create: the only path that may bind a pod to a service account."""
+    from api.routes.workspaces import _create_workspace
+    return await _create_workspace(payload, user, headless_service_account_id=service_account_id)
+
+
 async def _ensure_pod(workspace_ref: str, user: CurrentUser, service_account_id: UUID):
-    """The Workspace's shared headless pod (found by name across owners; created by this caller)."""
-    from api.routes.workspaces import create_workspace
+    """The Workspace's shared headless pod (bound to this Workspace + its SA, whoever owns the row;
+    created by this caller when missing)."""
     from models.compute import RuntimeType, WorkspaceCreate
     repo = _compute_repo()
-    existing = hl.find_shared_agent_runtime(repo, workspace_ref)
+    existing = hl.find_shared_agent_runtime(repo, workspace_ref, service_account_id)
     if existing is not None:
         return existing
     slug = os.getenv("COMPUTE_AGENT_CONTAINER_SLUG", "catalyst-agent-pi")
@@ -73,12 +81,11 @@ async def _ensure_pod(workspace_ref: str, user: CurrentUser, service_account_id:
     if runtime is None:
         raise HTTPException(status_code=503, detail=f"agent Container '{slug}' is not registered")
     payload = WorkspaceCreate(name=hl.headless_pod_name(workspace_ref), type=RuntimeType.AGENT, runtime_id=runtime.id,
-                              workspace_ref=workspace_ref, storage_gb=int(os.getenv("COMPUTE_AGENT_STORAGE_GB", "2")),
-                              headless_service_account_id=service_account_id)
+                              workspace_ref=workspace_ref, storage_gb=int(os.getenv("COMPUTE_AGENT_STORAGE_GB", "2")))
     try:
-        return await create_workspace(payload, user)
+        return await _create_pod(payload, user, service_account_id)
     except Exception:
-        raced = hl.find_shared_agent_runtime(repo, workspace_ref)
+        raced = hl.find_shared_agent_runtime(repo, workspace_ref, service_account_id)
         if raced is not None:
             return raced
         raise
@@ -113,22 +120,59 @@ def _upload_transcript(run_id: str, payload: dict) -> Optional[str]:
 
 
 # ── service account ────────────────────────────────────────────────────────────
+def _default_role_id(auth_repo) -> Optional[UUID]:
+    """The least-privileged lake role a Workspace service account gets (AGENTS_SERVICE_ACCOUNT_ROLE,
+    default Viewer); None when the role does not exist (the SA then has no lake permissions)."""
+    wanted = (os.getenv("AGENTS_SERVICE_ACCOUNT_ROLE", DEFAULT_SERVICE_ACCOUNT_ROLE) or "").strip().lower()
+    if not wanted:
+        return None
+    try:
+        for role in auth_repo.get_all_roles():
+            if (getattr(role, "name", "") or "").strip().lower() == wanted:
+                return role.id
+    except Exception as e:
+        logger.warning("service account role lookup failed: %s", e)
+    logger.warning("service account role %r not found; the Workspace service account gets no role", wanted)
+    return None
+
+
 def ensure_workspace_service_account(record, auth_repo, workspace_ref: str, actor_id: Optional[UUID], key: bytes) -> tuple[UUID, str]:
-    """Get-or-create the Workspace's service account; its key is sealed at creation (shown to nobody)."""
+    """Get-or-create the Workspace's service account; its key is sealed at creation (shown to nobody).
+    Race-safe: when two first invocations collide, the sealed row is inserted once (DO NOTHING) and the
+    loser revokes the service account it created; a failed seal also revokes it, so no SA is ever left
+    with a live key nobody holds."""
     name = hl.service_account_name(workspace_ref)
     row = record.get_agent_service_account(workspace_ref)
     if row is not None:
         return row.service_account_id, name
     from models.auth import ServiceAccountCreate
     created = auth_repo.create_service_account(
-        ServiceAccountCreate(name=name, description=f"Catalyst Foundry headless agents for workspace {workspace_ref}"), created_by=actor_id)
-    api_key = getattr(created, "api_key", None) or getattr(created, "key", None)
-    if not api_key:
-        raise RuntimeError("service account created without a key")
-    record.create_agent_service_account(workspace_ref=workspace_ref, service_account_id=created.id,
-                                        api_key_enc=env_crypto.encrypt(str(api_key), key), created_by=actor_id)
+        ServiceAccountCreate(name=name, description=f"Catalyst Foundry headless agents for workspace {workspace_ref}",
+                             role_id=_default_role_id(auth_repo)), created_by=actor_id)
+    try:
+        api_key = getattr(created, "api_key", None) or getattr(created, "key", None)
+        if not api_key:
+            raise RuntimeError("service account created without a key")
+        sealed = record.create_agent_service_account(workspace_ref=workspace_ref, service_account_id=created.id,
+                                                     api_key_enc=env_crypto.encrypt(str(api_key), key), created_by=actor_id)
+    except Exception:
+        _revoke_service_account(auth_repo, created.id, actor_id)
+        raise
+    if sealed is None or sealed.service_account_id != created.id:  # lost the race: another seal landed first
+        _revoke_service_account(auth_repo, created.id, actor_id)
+        winner = record.get_agent_service_account(workspace_ref)
+        if winner is None:
+            raise RuntimeError("workspace service account vanished during creation")
+        return winner.service_account_id, name
     logger.info("workspace service account %s created for %s", name, workspace_ref)
     return created.id, name
+
+
+def _revoke_service_account(auth_repo, account_id: UUID, actor_id: Optional[UUID]) -> None:
+    try:
+        auth_repo.delete_service_account(account_id, actor_id)
+    except Exception as e:  # never mask the original failure
+        logger.warning("could not revoke orphaned workspace service account %s: %s", account_id, e)
 
 
 # ── the headless spec ──────────────────────────────────────────────────────────
@@ -161,6 +205,9 @@ async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str,
     from services.compute.agent_settings_routes import effective_settings_for
     record, repo = _record(), _compute_repo()
     scope_ws = _scope(workspace_ref, user).workspace_ref
+    # tenancy: every caller (the route AND the Reactions dispatcher acting for a Reaction's owner)
+    # must be a member of the Workspace whose service account and pod will run the definition
+    await _require_member(scope_ws, user)
     definition = await asyncio.to_thread(record.get_published_definition, definition_id)
     if definition is None:
         raise HTTPException(status_code=404, detail="published agent definition not found (personal agents must be published first)")
@@ -214,6 +261,5 @@ async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str,
 async def invoke_definition(definition_id: UUID, body: InvokeIn, user: CurrentUser = Depends(get_current_user),
                             _: None = Depends(require_workspaces_enabled)):
     scope = _scope(body.workspace_ref, user)
-    await _require_member(scope.workspace_ref, user)
     return await invoke_definition_headless(definition_id=definition_id, workspace_ref=scope.workspace_ref, input_text=body.input,
                                             user=user, correlation_id=body.correlation_id)

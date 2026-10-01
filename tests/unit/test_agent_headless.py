@@ -33,14 +33,20 @@ def test_names_are_deterministic_and_bounded():
     assert hl.denial_summary(["write", "bash", "write"]) == "denied (auto mode, not allow-listed): bash, write" and hl.denial_summary([]) is None
 
 
-def test_find_shared_runtime_matches_by_name_across_owners():
-    name = hl.headless_pod_name("acme")
-    live = SimpleNamespace(name=name, type=RuntimeType.AGENT, status=WorkspaceStatus.STOPPED, owner_id=uuid4())
-    gone = SimpleNamespace(name=name, type=RuntimeType.AGENT, status=WorkspaceStatus.TERMINATED, owner_id=uuid4())
-    other = SimpleNamespace(name="agent--acme--u", type=RuntimeType.AGENT, status=WorkspaceStatus.READY, owner_id=uuid4())
+def test_find_shared_runtime_matches_by_name_across_owners_but_only_the_bound_row():
+    name, sa = hl.headless_pod_name("acme"), uuid4()
+    live = SimpleNamespace(name=name, type=RuntimeType.AGENT, status=WorkspaceStatus.STOPPED, owner_id=uuid4(), workspace_ref="acme", headless_service_account_id=sa)
+    gone = SimpleNamespace(name=name, type=RuntimeType.AGENT, status=WorkspaceStatus.TERMINATED, owner_id=uuid4(), workspace_ref="acme", headless_service_account_id=sa)
+    other = SimpleNamespace(name="agent--acme--u", type=RuntimeType.AGENT, status=WorkspaceStatus.READY, owner_id=uuid4(), workspace_ref="acme", headless_service_account_id=None)
+    # a same-named row nobody bound to the SA (a squatter from the public API) or bound to another Workspace is ignored
+    squat = SimpleNamespace(name=name, type=RuntimeType.AGENT, status=WorkspaceStatus.READY, owner_id=uuid4(), workspace_ref="acme", headless_service_account_id=None)
+    foreign = SimpleNamespace(name=name, type=RuntimeType.AGENT, status=WorkspaceStatus.READY, owner_id=uuid4(), workspace_ref="other", headless_service_account_id=sa)
     calls = []
-    repo = SimpleNamespace(list_workspaces_for_user=lambda uid, **kw: calls.append(kw) or [gone, other, live])
-    assert hl.find_shared_agent_runtime(repo, "acme") is live and calls[0]["is_super_admin"] is True
+    repo = SimpleNamespace(list_workspaces_for_user=lambda uid, **kw: calls.append(kw) or [gone, other, squat, foreign, live])
+    assert hl.find_shared_agent_runtime(repo, "acme", sa) is live and calls[0]["is_super_admin"] is True
+    assert hl.find_shared_agent_runtime(SimpleNamespace(list_workspaces_for_user=lambda uid, **kw: [squat, foreign]), "acme", sa) is None
+    assert hl.is_headless_pod_name(name) and hl.is_headless_pod_name(name.upper())
+    assert not hl.is_headless_pod_name("agent--acme--u") and not hl.is_headless_pod_name("foundry-agent-acme") and not hl.is_headless_pod_name(None)
 
 
 def _definition(scope: DefinitionScope, ws="acme", deprecated=False):
@@ -65,11 +71,18 @@ class _Record:
     def list_rules(self, scope): return list(self.rules)
 
 
+VIEWER_ROLE = uuid4()
+
+
 class _Auth:
-    def __init__(self): self.created = []
+    def __init__(self): self.created, self.deleted = [], []
+    def get_all_roles(self): return [SimpleNamespace(id=uuid4(), name="Data Engineer"), SimpleNamespace(id=VIEWER_ROLE, name="Viewer")]
     def create_service_account(self, account, created_by=None):
         self.created.append((account.name, created_by))
+        self.roles = getattr(self, "roles", []) + [account.role_id]
         return SimpleNamespace(id=uuid4(), name=account.name, api_key="sk_live_headless_secret")
+    def delete_service_account(self, account_id, actor_id=None):
+        self.deleted.append(account_id); return True
 
 
 class _Compute:
@@ -84,7 +97,7 @@ class _Compute:
 @pytest.fixture
 def harness(monkeypatch):
     ws = SimpleNamespace(id=uuid4(), slug="hl1", namespace="catalyst-ws-hl1", type=RuntimeType.AGENT, status=WorkspaceStatus.STOPPED,
-                         owner_id=uuid4(), name=hl.headless_pod_name("acme"), workspace_ref="acme")
+                         owner_id=uuid4(), name=hl.headless_pod_name("acme"), workspace_ref="acme", headless_service_account_id=None)
     record, auth, compute = _Record(), _Auth(), _Compute(ws)
     monkeypatch.setattr(routes, "_record", lambda: record)
     monkeypatch.setattr(routes, "_auth_repo", lambda: auth)
@@ -93,6 +106,14 @@ def harness(monkeypatch):
     async def member(workspace_ref, user):
         if workspace_ref != "acme": raise HTTPException(status_code=403, detail="not a member of this Workspace")
     monkeypatch.setattr(routes, "_require_member", member)
+    created_pods = []
+    async def create_pod(payload, user_, service_account_id):
+        # the in-process create binds the pod row to the SA (the public model has no such field)
+        assert "headless_service_account_id" not in type(payload).model_fields
+        created_pods.append((payload.name, service_account_id))
+        ws.headless_service_account_id = service_account_id
+        return ws
+    monkeypatch.setattr(routes, "_create_pod", create_pod)
     woke, invoked, events = [], [], []
     async def wake(w, owner): woke.append(w.id); return SimpleNamespace(**{**vars(w), "status": WorkspaceStatus.READY})
     async def pod_invoke(w, body):
@@ -115,7 +136,8 @@ def harness(monkeypatch):
     user = SimpleNamespace(id=uuid4(), email="alice@example.com", is_super_admin=False)
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[ws_routes.require_workspaces_enabled] = lambda: None
-    return SimpleNamespace(client=TestClient(app), record=record, auth=auth, compute=compute, ws=ws, user=user, woke=woke, invoked=invoked, events=events)
+    return SimpleNamespace(client=TestClient(app), record=record, auth=auth, compute=compute, ws=ws, user=user, woke=woke, invoked=invoked, events=events,
+                           created_pods=created_pods)
 
 
 def test_invoke_runs_a_published_definition_under_the_workspace_service_account(harness):
@@ -126,7 +148,9 @@ def test_invoke_runs_a_published_definition_under_the_workspace_service_account(
     assert body["status"] == "completed" and body["output"] == "HEADLESS-OK" and body["denials"] == []
     assert body["principal"] == {"kind": "service_account", "service_account_id": body["principal"]["service_account_id"], "name": "foundry-agent-acme"}
     # the SA was created once, its key sealed (decryptable only with the wrapping key) and never returned
-    assert harness.auth.created == [("foundry-agent-acme", harness.user.id)]
+    assert harness.auth.created == [("foundry-agent-acme", harness.user.id)] and harness.auth.roles == [VIEWER_ROLE]
+    # the pod was created in process, bound to the SA; a second invoke finds it (no second create)
+    assert harness.created_pods == [(hl.headless_pod_name("acme"), harness.ws.headless_service_account_id)]
     row = harness.record.sas["acme"]
     assert row.api_key_enc.startswith("gcm1:") and env_crypto.decrypt(row.api_key_enc, KEY) == "sk_live_headless_secret" and "sk_live" not in r.text
     # the pod got the definition as a headless + auto spec
@@ -177,7 +201,16 @@ def test_provisioner_uses_the_sealed_service_account_key_for_headless_pods(monke
     row = AgentServiceAccount(workspace_ref="acme", service_account_id=sa_id, api_key_enc=env_crypto.encrypt("sk_live_abc", KEY), created_by=None, created_at=NOW)
     import services.compute.agents as ag
     monkeypatch.setattr(ag, "get_agents_repository", lambda: SimpleNamespace(get_agent_service_account_by_id=lambda sid: row if sid == sa_id else None))
-    assert prov._headless_lake_key(sa_id, "hl1") == "sk_live_abc"
-    assert prov._headless_lake_key(uuid4(), "hl1") == ""  # unknown → no credential, never a crash
-    env = prov._lake_env(prov._headless_lake_key(sa_id, "hl1"))
+    assert prov._headless_lake_key(sa_id, "hl1", "acme") == "sk_live_abc"
+    assert prov._headless_lake_key(uuid4(), "hl1", "acme") == ""  # unknown → no credential, never a crash
+    assert prov._headless_lake_key(sa_id, "hl1", "other") == ""  # another Workspace's SA → refused
+    assert prov._headless_lake_key(sa_id, "hl1", None) == ""
+    env = prov._lake_env(prov._headless_lake_key(sa_id, "hl1", "acme"))
     assert env["CATALYST_API_KEY"] == "sk_live_abc"
+
+
+def test_a_second_invoke_reuses_the_bound_headless_pod(harness):
+    d = _definition(DefinitionScope.WORKSPACE); harness.record.defs[d.id] = d
+    for _ in range(2):
+        assert harness.client.post(f"/agents/definitions/{d.id}/invoke", json={"workspace_ref": "acme", "input": "again"}).status_code == 200
+    assert len(harness.created_pods) == 1 and len(harness.auth.created) == 1 and harness.woke == [harness.ws.id, harness.ws.id]

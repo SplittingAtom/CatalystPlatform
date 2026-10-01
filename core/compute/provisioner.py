@@ -473,16 +473,21 @@ class WorkspaceProvisioner:
             logger.warning("lake credential mint failed for %s: %s", slug, e)
             return "", None
 
-    def _headless_lake_key(self, service_account_id: UUID, slug: str) -> str:
+    def _headless_lake_key(self, service_account_id: UUID, slug: str, workspace_ref: Optional[str]) -> str:
         """The Workspace service account's sealed API key (fc2ee8af D12) — opened only here, for the
-        pod env. Fail-soft like the user-key mint: a missing/unreadable key boots the pod without a
-        lake credential (every lake call then fails loudly as unauthenticated)."""
+        pod env, and only when the sealed row belongs to the pod's own Workspace. Fail-soft like the
+        user-key mint: a missing/unreadable/foreign key boots the pod without a lake credential
+        (every lake call then fails loudly as unauthenticated)."""
         try:
             from core.compute import env_crypto
             from services.compute.agents import get_agents_repository
             row = get_agents_repository().get_agent_service_account_by_id(service_account_id)
             if row is None:
                 logger.warning("headless pod %s: service account %s has no sealed key", slug, service_account_id)
+                return ""
+            if not workspace_ref or row.workspace_ref != workspace_ref:
+                logger.warning("headless pod %s: service account %s belongs to workspace %r, not %r — refused",
+                               slug, service_account_id, row.workspace_ref, workspace_ref)
                 return ""
             return env_crypto.decrypt(row.api_key_enc, env_crypto.normalize_key(self._settings.env_wrapping_key))
         except Exception as e:
@@ -901,7 +906,7 @@ class WorkspaceProvisioner:
         return ResolvedWorkspaceConfig(
 
             workspace_ref=(workspace_ref or '').strip().lower() or None,
-            headless_service_account_id=headless_service_account_id if runtime_type == "agent" else None,
+            headless_service_account_id=headless_service_account_id if (runtime_type == "agent" and workspace_ref) else None,
             slug=slug,
             name=name,
             description=description,
@@ -1284,7 +1289,7 @@ class WorkspaceProvisioner:
             # Model pods serve a frozen artifact — no lake or gateway access.
             if cfg.headless_service_account_id is not None:
                 # D12: the pod runs AS the Workspace service account — its sealed key, no owner key.
-                lake_key, lake_key_id = self._headless_lake_key(cfg.headless_service_account_id, slug), None
+                lake_key, lake_key_id = self._headless_lake_key(cfg.headless_service_account_id, slug, cfg.workspace_ref), None
                 self._repo.update_workspace_headless_sa(workspace.id, cfg.headless_service_account_id)
             else:
                 lake_key, lake_key_id = ("", None) if is_model else \
@@ -1605,7 +1610,8 @@ class WorkspaceProvisioner:
             # pre-hibernate key is revoked and a fresh one injected.
             self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
             if getattr(workspace, "headless_service_account_id", None):
-                lake_key, lake_key_id = self._headless_lake_key(workspace.headless_service_account_id, workspace.slug), None
+                lake_key, lake_key_id = self._headless_lake_key(workspace.headless_service_account_id, workspace.slug,
+                                                                getattr(workspace, "workspace_ref", None)), None
             else:
                 lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
             # a headless pod records no instance key (the revoked pre-hibernate id must not linger)

@@ -478,6 +478,18 @@ async def create_workspace(
     _: None = Depends(require_workspaces_enabled),
 ):
     """Provision a new workspace for the caller."""
+    return await _create_workspace(payload, user)
+
+
+async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
+                            headless_service_account_id: Optional[UUID] = None) -> Workspace:
+    """The create path. ``headless_service_account_id`` (Catalyst Agents D12) is in-process only:
+    the public route never accepts it (a caller could otherwise boot a pod holding another
+    Workspace's sealed service-account key) and the reserved headless pod name is refused from
+    the public path so nobody can squat the Workspace's shared headless pod."""
+    from core.compute.agent_headless import is_headless_pod_name
+    if headless_service_account_id is None and is_headless_pod_name(payload.name):
+        raise HTTPException(status_code=400, detail="that Runtime name is reserved for Workspace headless agents")
     _require_module_edit(user)
     repo = get_repository()
     settings = get_compute_settings()
@@ -616,7 +628,7 @@ async def create_workspace(
             model_pull_token=payload.model_pull_token,
             model_version_label=payload.model_version_label,
             workspace_ref=payload.workspace_ref,
-            headless_service_account_id=payload.headless_service_account_id,
+            headless_service_account_id=headless_service_account_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

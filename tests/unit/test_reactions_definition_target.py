@@ -32,6 +32,9 @@ async def test_dispatcher_routes_a_definition_target_to_the_headless_invoke(monk
         calls.append(kw); return {"runtime_id": str(ws.id), "run_id": str(uuid4()), "status": "completed_denied", "denials": ["write"]}
     import services.compute.agent_headless as h
     monkeypatch.setattr(h, "invoke_definition_headless", fake_invoke)
+    import core.reactions.dispatcher as dmod
+    owner_email = "alice@example.com"
+    monkeypatch.setattr(dmod, "_owner_principal", lambda oid: SimpleNamespace(id=oid, email=owner_email, is_super_admin=False))
     compute = SimpleNamespace(get_workspace=lambda wid: ws if wid == ws.id else None)
     disp = ReactionDispatcher(reaction_repo=SimpleNamespace(_connection_string="x"), compute_repo=compute, provisioner=object(), hub=object())
     did = uuid4()
@@ -45,6 +48,7 @@ async def test_dispatcher_routes_a_definition_target_to_the_headless_invoke(monk
     kw = calls[0]
     assert kw["definition_id"] == did and kw["workspace_ref"] == "acme" and kw["source"] == "reaction" and kw["correlation_id"] == "corr-1"
     assert kw["user"].id == reaction.owner_id and "sales.raw.orders" in kw["input_text"]
+    assert kw["user"].email == owner_email  # the real owner: the helper re-checks their membership on every dispatch
 
 
 def test_dispatch_with_a_definition_id_serializes_to_json_for_the_record():

@@ -45,11 +45,26 @@ def headless_pod_name(workspace_ref: str) -> str:
     return agent_pod_name(workspace_ref, principal_tag(service_account_name(workspace_ref)))
 
 
-def find_shared_agent_runtime(repo: Any, workspace_ref: str) -> Optional[Any]:
-    """The Workspace's live headless pod, whoever owns the row."""
+_HEADLESS_NAME_RE = re.compile(r"^agent--[a-z0-9._-]+--" + re.escape(PRINCIPAL_TAG_PREFIX.replace(":", "-") + SERVICE_ACCOUNT_PREFIX))
+
+
+def is_headless_pod_name(name: Optional[str]) -> bool:
+    """Whether a Runtime name is one the platform reserves for a Workspace's shared headless pod
+    (the public create path refuses it)."""
+    return bool(_HEADLESS_NAME_RE.match((name or "").strip().lower()))
+
+
+def find_shared_agent_runtime(repo: Any, workspace_ref: str, service_account_id: UUID) -> Optional[Any]:
+    """The Workspace's live headless pod, whoever owns the row — but only a row that compute itself
+    bound to this Workspace AND its service account (a same-named row from the public API is a
+    squatter and is ignored)."""
     name = headless_pod_name(workspace_ref)
     for ws in repo.list_workspaces_for_user(_SYSTEM_USER, is_super_admin=True, include_terminated=False):
         if getattr(ws, "name", None) != name:
+            continue
+        if getattr(ws, "workspace_ref", None) != workspace_ref:
+            continue
+        if getattr(ws, "headless_service_account_id", None) != service_account_id:
             continue
         if getattr(getattr(ws, "type", None), "value", getattr(ws, "type", None)) != "agent":
             continue

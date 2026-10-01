@@ -364,9 +364,10 @@ class WorkspaceCreate(BaseModel):
     # ``reaction_id`` / ``correlation_id`` are passthrough (null for manual
     # Phase-1 spawns; the Phase-2 dispatcher populates them). Ignored for
     # non-agent Runtimes.
-    headless_service_account_id: Optional[UUID] = Field(
-        default=None,
-        description="Headless Agent Runtime (fc2ee8af D12): run as this Workspace service account (its key is the pod's lake credential).")
+    # NOTE: ``headless_service_account_id`` (fc2ee8af D12) is deliberately NOT a create field —
+    # only compute's headless helper may bind a pod to a Workspace service account, in process
+    # (api.routes.workspaces._create_workspace); a public field would let any caller boot a pod
+    # holding another Workspace's sealed key.
     agent_prompt: Optional[str] = Field(
         default=None, max_length=100_000,
         description="Opening instruction for a headless Agent Runtime; its presence makes a type:agent Runtime run-to-completion.",
