@@ -42,17 +42,25 @@ class MaterializedAgent:
 
 
 @dataclass(frozen=True)
+class MaterializedSkill:
+    slug: str
+    files: dict[str, str]
+
+
+@dataclass(frozen=True)
 class Materialization:
     agents: tuple[MaterializedAgent, ...]
     settings: dict[str, Any]
+    skills: tuple[MaterializedSkill, ...] = ()
 
     def wire(self) -> dict[str, Any]:
         """The pod request body (carries content; goes to the pod only)."""
-        return {"agents": [{"slug": a.slug, "content": a.content} for a in self.agents], "settings": dict(self.settings)}
+        return {"agents": [{"slug": a.slug, "content": a.content} for a in self.agents], "settings": dict(self.settings),
+                "skills": [{"slug": k.slug, "files": dict(k.files)} for k in self.skills]}
 
     def keys(self) -> dict[str, list[str]]:
         """Names only, for logs and events."""
-        return {"agents": [a.slug for a in self.agents], "settings_keys": sorted(self.settings)}
+        return {"agents": [a.slug for a in self.agents], "settings_keys": sorted(self.settings), "skills": [k.slug for k in self.skills]}
 
 
 def select_effective_agents(rows: Iterable[AgentDefinition]) -> tuple[MaterializedAgent, ...]:
@@ -76,9 +84,11 @@ def select_effective_agents(rows: Iterable[AgentDefinition]) -> tuple[Materializ
     )
 
 
-def build_materialization(rows: Iterable[AgentDefinition], settings: AgentSettings) -> Materialization:
+def build_materialization(rows: Iterable[AgentDefinition], settings: AgentSettings,
+                          skills: Iterable[MaterializedSkill] = ()) -> Materialization:
     return Materialization(agents=select_effective_agents(rows),
-                           settings=settings.model_dump(mode="json", exclude_none=True))
+                           settings=settings.model_dump(mode="json", exclude_none=True),
+                           skills=tuple(sorted(skills, key=lambda k: k.slug)))
 
 
 async def materialize_pod(client: httpx.AsyncClient, base: str, m: Materialization) -> dict[str, Any]:
@@ -95,6 +105,7 @@ def event_payload(m: Materialization, report: Mapping[str, Any], *, reason: str,
                   session_file: Optional[str]) -> dict[str, Any]:
     """The aggregated ``agent.runtime.materialized`` data: keys and counts, no values."""
     agents = report.get("agents") if isinstance(report.get("agents"), dict) else {}
+    skills = report.get("skills") if isinstance(report.get("skills"), dict) else {}
     settings_state = report.get("settings")
     return {
         "reason": reason,
@@ -105,5 +116,7 @@ def event_payload(m: Materialization, report: Mapping[str, Any], *, reason: str,
         "written": len(_names(agents.get("written"))),
         "unchanged": len(_names(agents.get("unchanged"))),
         "removed": len(_names(agents.get("removed"))),
+        "skills_written": len(_names(skills.get("written"))),
+        "skills_removed": len(_names(skills.get("removed"))),
         "settings": settings_state if isinstance(settings_state, str) else "unknown",
     }

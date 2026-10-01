@@ -130,3 +130,14 @@ def test_artifacts_list_and_blob_are_relayed_with_safe_headers(app, auth_headers
     assert blob.status_code == 200 and blob.content == b"<html>hi</html>"
     assert blob.headers["content-type"].startswith("text/plain") and blob.headers["x-content-type-options"] == "nosniff"
     assert c.get("/agents/r1/sessions/s1/messages/m1/blob").status_code == 401
+
+
+def test_skills_routes_are_relayed(app, auth_headers, compute):
+    c = TestClient(app)
+    assert c.get("/agents/skills?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/skills"
+    r = c.post("/agents/skills", json={"workspace_ref": "acme", "slug": "s", "files": {"SKILL.md": "x"}}, headers=auth_headers)
+    assert r.status_code == 201 and r.json()["echo"]["slug"] == "s"
+    assert c.get("/agents/skills/abc?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/skills/abc"
+    assert c.put("/agents/skills/abc?workspace_ref=acme", json={"files": {}}, headers=auth_headers).json()["path"] == "/agents/skills/abc"
+    assert c.post("/agents/skills/abc/deprecate", json={"workspace_ref": "acme"}, headers=auth_headers).json()["path"] == "/agents/skills/abc/deprecate"
+    assert c.get("/agents/skills?workspace_ref=acme").status_code == 401

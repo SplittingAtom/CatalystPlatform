@@ -48,13 +48,20 @@ def test_build_materialization_wire_and_keys_carry_no_values():
     assert wire["settings"]["approval_mode"] == "ask-all" and isinstance(wire["settings"]["enabled_skills"][0], str)
     assert "default_agent_id" not in wire["settings"]  # unset fields are omitted, not written as null
     keys = m.keys()
-    assert keys == {"agents": ["lake-analyst"], "settings_keys": ["approval_mode", "default_model", "enabled_skills"]}
+    assert keys == {"agents": ["lake-analyst"], "settings_keys": ["approval_mode", "default_model", "enabled_skills"], "skills": []}
     payload = am.event_payload(m, {"agents": {"written": ["lake-analyst"], "unchanged": [], "removed": ["old"]}, "settings": "written",
                                    "env": ["OPENAI_API_KEY", "CATALYST_API_KEY"]}, reason="wake", session_id="s1", session_file="rebuilt")
-    assert payload == {"reason": "wake", "session_id": "s1", "session_file": "rebuilt", "agents": ["lake-analyst"],
+    assert payload == {"reason": "wake", "session_id": "s1", "session_file": "rebuilt", "agents": ["lake-analyst"], "skills": [],
                        "settings_keys": ["approval_mode", "default_model", "enabled_skills"], "env": ["OPENAI_API_KEY", "CATALYST_API_KEY"],
-                       "written": 1, "unchanged": 0, "removed": 1, "settings": "written"}
+                       "written": 1, "unchanged": 0, "removed": 1, "skills_written": 0, "skills_removed": 0, "settings": "written"}
     assert "SECRET PROMPT" not in repr(payload) and "catalyst/code" not in repr(payload)
+
+
+def test_skill_bundles_ride_in_the_wire_body_but_only_slugs_in_keys():
+    m = am.build_materialization([], AgentSettings(), skills=[am.MaterializedSkill(slug="zeta", files={"SKILL.md": "SECRET"}),
+                                                              am.MaterializedSkill(slug="alpha", files={"SKILL.md": "a"})])
+    assert [k["slug"] for k in m.wire()["skills"]] == ["alpha", "zeta"] and "SECRET" in str(m.wire())
+    assert m.keys()["skills"] == ["alpha", "zeta"] and "SECRET" not in str(m.keys())
 
 
 def test_event_payload_tolerates_a_malformed_pod_report():

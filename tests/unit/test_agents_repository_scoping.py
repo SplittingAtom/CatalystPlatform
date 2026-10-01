@@ -82,6 +82,8 @@ READS = {
     "last_message": lambda r, s: r.last_message(s, uuid4()),
     "search_messages": lambda r, s: r.search_messages(s, "hello"),
     "list_skills": lambda r, s: r.list_skills(s),
+    "get_skill": lambda r, s: r.get_skill(s, uuid4()),
+    "deprecate_skill": lambda r, s: r.deprecate_skill(s, uuid4()),
     "list_registrations": lambda r, s: r.list_registrations(s),
     "list_connections": lambda r, s: r.list_connections(s),
     "connection_ciphertext": lambda r, s: r.connection_ciphertext(s, uuid4()),
@@ -112,7 +114,7 @@ def test_all_public_read_methods_are_covered():
               "upsert_memory_file",
               # family-keyed lookups: (scope, owner_ref, slug[, version]) of a definition the
               # caller already resolved through the tenant-scoped get_definition
-              "latest_definition", "get_definition_version"}
+              "latest_definition", "get_definition_version", "latest_skill", "set_skill_bundle"}
     assert public - writes == set(READS), "new repository method without a tenancy guard test"
 
 

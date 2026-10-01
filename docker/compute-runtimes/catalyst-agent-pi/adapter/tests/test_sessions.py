@@ -196,3 +196,18 @@ async def test_spawn_loads_every_configured_extension(base_env):
         assert exts == ["/opt/pi/template/extensions/catalyst-approval.ts", "/opt/pi/template/extensions/catalyst-artifacts.ts"]
     finally:
         await m.close_all()
+
+
+async def test_session_skills_select_pi_skill_dirs_exclusively(mgr, settings):
+    """D6 registration: a spec with `skills` loads ONLY those bundles (--no-skills + one --skill per slug)."""
+    root = settings.workspace_dir / ".pi" / "skills"
+    for slug in ("lake-sql", "other"):
+        (root / slug).mkdir(parents=True); (root / slug / "SKILL.md").write_text("---\nname: x\ndescription: d\n---\nb\n")
+    s = await mgr.create(agent={"skills": ["lake-sql", "missing"]})
+    args = mgr._spawn_args(s)
+    assert "--no-skills" in args
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--skill"] == [str(root / "lake-sql")]  # missing dirs are skipped
+    plain = await mgr.create(agent={})
+    assert "--no-skills" not in mgr._spawn_args(plain) and "--skill" not in mgr._spawn_args(plain)
+    none = await mgr.create(agent={"skills": []})
+    assert "--no-skills" in mgr._spawn_args(none) and "--skill" not in mgr._spawn_args(none)

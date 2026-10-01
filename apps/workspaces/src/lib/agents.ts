@@ -48,6 +48,46 @@ export const newDefinitionVersion = (id: string, workspaceRef: string, body: Omi
 export const publishDefinition = (id: string, workspaceRef: string) =>
   bff<AgentDefinition>(`/agents/definitions/${enc(id)}/publish`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
 
+// ── skills (D6) ────────────────────────────────────────────────────────────
+export interface SkillRow {
+  id: string;
+  scope: "personal" | "workspace" | "catalog";
+  slug: string;
+  version: number;
+  name: string;
+  description: string;
+  frontmatter: Record<string, unknown>;
+  bundle_ref: string | null;
+  source: string;
+  created_at: string;
+  deprecated_at?: string | null;
+}
+export type SkillFiles = Record<string, string>;
+
+export const listSkills = (workspaceRef: string) =>
+  bff<{ skills: SkillRow[] }>(`/agents/skills?workspace_ref=${enc(workspaceRef)}`).then((r) => r.skills);
+export const getSkill = (id: string, workspaceRef: string) =>
+  bff<SkillRow & { files: SkillFiles }>(`/agents/skills/${enc(id)}?workspace_ref=${enc(workspaceRef)}`);
+export const createSkill = (workspaceRef: string, slug: string, files: SkillFiles, scope: "personal" | "workspace" = "personal") =>
+  bff<SkillRow>("/agents/skills", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef, scope, slug, files }) });
+export const newSkillVersion = (id: string, workspaceRef: string, files: SkillFiles) =>
+  bff<SkillRow>(`/agents/skills/${enc(id)}?workspace_ref=${enc(workspaceRef)}`, { method: "PUT", body: JSON.stringify({ files }) });
+export const deprecateSkill = (id: string, workspaceRef: string) =>
+  bff<SkillRow>(`/agents/skills/${enc(id)}/deprecate`, { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+
+/** The latest live version per (scope, slug), finest scope first within a slug. */
+export function effectiveSkills(rows: readonly SkillRow[]): SkillRow[] {
+  const rank = { personal: 0, workspace: 1, catalog: 2 } as const;
+  const latest = new Map<string, SkillRow>();
+  for (const r of rows) {
+    if (r.deprecated_at) continue;
+    const key = `${r.scope}/${r.slug}`;
+    const cur = latest.get(key);
+    if (!cur || r.version > cur.version) latest.set(key, r);
+  }
+  return [...latest.values()].sort((a, b) => a.name.localeCompare(b.name) || rank[a.scope] - rank[b.scope]);
+}
+
 // ── settings (D8) ──────────────────────────────────────────────────────────
 export type SettingsSource = "platform" | "workspace" | "user_global" | "user_workspace";
 export interface EffectiveField { value: unknown; source: SettingsSource }
@@ -60,6 +100,7 @@ export interface SettingsPatch {
   default_agent_id?: string | null;
   default_model?: string | null;
   approval_mode?: "ask-on-write" | "ask-all" | "auto" | null;
+  enabled_skills?: string[] | null;
 }
 
 export const getEffectiveSettings = (workspaceRef: string) =>

@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from foundry_agent_adapter.materialize import (AGENTS_SUBDIR, MANIFEST_SUBPATH, SETTINGS_SUBPATH, MaterializeError,
-                                               materialize, parse_request)
+from foundry_agent_adapter.materialize import (AGENTS_SUBDIR, MANIFEST_SUBPATH, SETTINGS_SUBPATH, SKILLS_MANIFEST_SUBPATH, SKILLS_SUBDIR,
+                                               MaterializeError, materialize, parse_request)
 
 AGENT_A = "---\nname: Lake Analyst\nmodel: catalyst/code\n---\nYou analyse the lake.\n"
 AGENT_B = "---\nname: Steward\n---\nRead-only.\n"
@@ -109,5 +109,44 @@ def test_materialize_rewrites_changed_content(tmp_path: Path):
     ({"agents": "nope", "settings": {}}, "agents must be"),
 ])
 def test_parse_request_rejects_bad_input(body, msg):
+    with pytest.raises(MaterializeError, match=msg):
+        parse_request(body)
+
+
+SKILL_MD = "---\nname: Lake SQL\ndescription: d\n---\nUse scripts/row_count.sh\n"
+
+
+def test_materialize_writes_skill_bundles_with_executable_scripts_and_removes_dropped_ones(tmp_path: Path):
+    req = parse_request({"agents": [], "settings": {}, "skills": [
+        {"slug": "lake-sql", "files": {"SKILL.md": SKILL_MD, "scripts/row_count.sh": "#!/bin/sh\necho 42\n", "resources/notes.md": "n"}},
+        {"slug": "other", "files": {"SKILL.md": SKILL_MD}},
+    ]})
+    first = materialize(tmp_path, req, ENV)
+    root = tmp_path / SKILLS_SUBDIR
+    assert (root / "lake-sql" / "SKILL.md").read_text() == SKILL_MD
+    assert (root / "lake-sql" / "scripts" / "row_count.sh").stat().st_mode & 0o111  # executable
+    assert first.skills_written == ("lake-sql", "other") and first.skills_removed == ()
+    assert json.loads((tmp_path / SKILLS_MANIFEST_SUBPATH).read_text())["skills"] == ["lake-sql", "other"]
+    # a user's hand-made skill survives; a dropped one we wrote is removed; a changed file is rewritten
+    (root / "mine").mkdir(); (root / "mine" / "SKILL.md").write_text(SKILL_MD)
+    second = materialize(tmp_path, parse_request({"agents": [], "settings": {}, "skills": [
+        {"slug": "lake-sql", "files": {"SKILL.md": SKILL_MD, "scripts/row_count.sh": "#!/bin/sh\necho 43\n"}}]}), ENV)
+    assert second.skills_written == ("lake-sql",) and second.skills_removed == ("other",)
+    assert not (root / "other").exists() and (root / "mine" / "SKILL.md").exists()
+    assert not (root / "lake-sql" / "resources").exists()  # files that left the bundle are gone too
+    third = materialize(tmp_path, parse_request({"agents": [], "settings": {}, "skills": [
+        {"slug": "lake-sql", "files": {"SKILL.md": SKILL_MD, "scripts/row_count.sh": "#!/bin/sh\necho 43\n"}}]}), ENV)
+    assert third.skills_written == () and third.skills_unchanged == ("lake-sql",)
+
+
+@pytest.mark.parametrize("body, msg", [
+    ({"agents": [], "settings": {}, "skills": [{"slug": "../x", "files": {"SKILL.md": "x"}}]}, "slug"),
+    ({"agents": [], "settings": {}, "skills": [{"slug": "ok", "files": {"SKILL.md": "x", "../evil.md": "x"}}]}, "path"),
+    ({"agents": [], "settings": {}, "skills": [{"slug": "ok", "files": {"SKILL.md": "x", "scripts/../x": "x"}}]}, "path"),
+    ({"agents": [], "settings": {}, "skills": [{"slug": "ok", "files": {}}]}, "SKILL.md"),
+    ({"agents": [], "settings": {}, "skills": [{"slug": "ok", "files": {"SKILL.md": 1}}]}, "text"),
+    ({"agents": [], "settings": {}, "skills": "nope"}, "skills must be"),
+])
+def test_parse_request_rejects_bad_skill_bundles(body, msg):
     with pytest.raises(MaterializeError, match=msg):
         parse_request(body)

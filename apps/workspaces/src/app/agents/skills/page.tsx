@@ -1,0 +1,153 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Puzzle } from "lucide-react";
+import { PageHeader, useToast } from "@catalyst/ui";
+import { AppNav } from "@/components/app-nav";
+import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
+import { SkillList } from "@/components/agents/skill-list";
+import {
+  createSkill, deprecateSkill, effectiveSkills, getEffectiveSettings, getSkill, listSkills, newSkillVersion, putUserSettings,
+  type SkillRow,
+} from "@/lib/agents";
+import { getWorkspaces } from "@/lib/api";
+import { SessionError, catalystLoginUrl } from "@/lib/session";
+import { usePersistentState } from "@/lib/use-persistent-state";
+
+const WORKSPACE_KEY = "foundry.agents.workspace";
+const EMPTY: SkillDraft = { slug: "", files: { "SKILL.md": "---\nname: \ndescription: \n---\n" } };
+
+export default function AgentSkillsPage() {
+  const toast = useToast();
+  const [workspaces, setWorkspaces] = useState<string[] | null>(null);
+  const [workspaceRef, setWorkspaceRef] = usePersistentState<string | null>(WORKSPACE_KEY, null);
+  const [rows, setRows] = useState<SkillRow[]>([]);
+  const [enabledIds, setEnabledIds] = useState<string[]>([]);
+  const [editing, setEditing] = useState<SkillRow | null>(null);
+  const [draft, setDraft] = useState<SkillDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [authed, setAuthed] = useState(true);
+
+  const fail = useCallback((e: unknown) => {
+    if (e instanceof SessionError) setAuthed(false);
+    else setError(e instanceof Error ? e.message : String(e));
+  }, []);
+
+  useEffect(() => { getWorkspaces().then((ws) => setWorkspaces(ws.map((w) => w.name))).catch(fail); }, [fail]);
+  useEffect(() => {
+    if (!workspaces || workspaces.length === 0) return;
+    if (!workspaceRef || !workspaces.includes(workspaceRef)) setWorkspaceRef(workspaces[0]);
+  }, [workspaces, workspaceRef, setWorkspaceRef]);
+
+  const reload = useCallback(() => {
+    if (!workspaceRef) return;
+    setError(null);
+    Promise.all([listSkills(workspaceRef), getEffectiveSettings(workspaceRef)])
+      .then(([skills, eff]) => {
+        setRows(skills);
+        const v = eff.fields.enabled_skills?.value;
+        setEnabledIds(Array.isArray(v) ? v.map(String) : []);
+      })
+      .catch(fail);
+  }, [workspaceRef, fail]);
+  useEffect(reload, [reload]);
+
+  const skills = useMemo(() => effectiveSkills(rows), [rows]);
+
+  /** Per-user toggle (user-global level): the enabled list is the full set of skill ids. */
+  const toggle = useCallback(async (skill: SkillRow, on: boolean) => {
+    const next = on ? [...new Set([...enabledIds, skill.id])] : enabledIds.filter((id) => id !== skill.id);
+    setBusy(true);
+    try {
+      await putUserSettings(null, { enabled_skills: next });
+      toast.success(`${skill.name} ${on ? "enabled" : "disabled"} for you`);
+      reload();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }, [enabledIds, reload, fail, toast]);
+
+  const openEditor = useCallback(async (skill: SkillRow | null) => {
+    if (!workspaceRef) return;
+    if (!skill) { setEditing(null); setDraft(EMPTY); return; }
+    try {
+      const full = await getSkill(skill.id, workspaceRef);
+      setEditing(skill);
+      setDraft({ slug: skill.slug, files: full.files });
+    } catch (e) {
+      fail(e);
+    }
+  }, [workspaceRef, fail]);
+
+  const save = useCallback(async (d: SkillDraft) => {
+    if (!workspaceRef) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = editing ? await newSkillVersion(editing.id, workspaceRef, d.files) : await createSkill(workspaceRef, d.slug, d.files);
+      toast.success(editing ? `Saved ${saved.name} v${saved.version}` : `Created ${saved.name}`);
+      setEditing(null);
+      setDraft(null);
+      reload();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }, [workspaceRef, editing, reload, fail, toast]);
+
+  const remove = useCallback(async (skill: SkillRow) => {
+    if (!workspaceRef) return;
+    setBusy(true);
+    try {
+      await deprecateSkill(skill.id, workspaceRef);
+      toast.success(`Deprecated ${skill.name}`);
+      reload();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }, [workspaceRef, reload, fail, toast]);
+
+  if (!authed) {
+    return (
+      <AppNav active="agents">
+        <div className="rounded-lg border bg-card p-8 text-center max-w-md mx-auto">
+          <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
+          <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
+        </div>
+      </AppNav>
+    );
+  }
+
+  return (
+    <AppNav active="agents">
+      <a href="/agents" className="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Back to Agents</a>
+      <PageHeader
+        title={<span className="inline-flex items-center gap-2"><Puzzle className="h-6 w-6 text-primary" /> Skills</span>}
+        description="Agent Skills bundles (SKILL.md + scripts + resources). Enable the ones you want every agent to have; agents can also declare their own."
+        actions={
+          <>
+            <select aria-label="Workspace" className="rounded-md border bg-card px-2 py-1.5 text-sm" value={workspaceRef ?? ""} onChange={(e) => setWorkspaceRef(e.target.value)}>
+              {(workspaces ?? []).map((w) => <option key={w} value={w}>{w}</option>)}
+            </select>
+            <button type="button" onClick={() => void openEditor(null)} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground" data-testid="new-skill">New skill</button>
+          </>
+        }
+      />
+      {error && <p className="mb-3 rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error" data-testid="skills-error">{error}</p>}
+      <div className="grid gap-4 lg:grid-cols-[24rem_1fr]">
+        <SkillList skills={skills} enabledIds={enabledIds} busy={busy} onToggle={toggle} onEdit={(s) => void openEditor(s)} onDeprecate={remove} />
+        {draft ? (
+          <SkillEditor draft={draft} slugLocked={Boolean(editing)} busy={busy} onChange={setDraft} onSave={save} onCancel={() => { setDraft(null); setEditing(null); }} />
+        ) : (
+          <p className="text-sm text-muted-foreground">Pick a skill to edit, or create a new one.</p>
+        )}
+      </div>
+    </AppNav>
+  );
+}

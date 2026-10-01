@@ -121,6 +121,10 @@ class _Record:
         self.sessions = {}; self.messages = {}
         self.workspace_defaults = {}; self.user_settings = {}; self.rules = []; self.approvals = {}
         self.definitions = {}
+        self.skills = []
+
+    def list_skills(self, scope):
+        return [r for r in self.skills if r.deprecated_at is None]
 
     def list_definitions(self, scope, *, include_deprecated=False):
         return [d for d in self.definitions.values() if include_deprecated or d.deprecated_at is None]
@@ -808,3 +812,52 @@ def test_inline_fallback_is_bounded_when_the_store_is_down(harness, ws, monkeypa
     assert art["content"].startswith("<html>") and art["blob_ref"] is None and art["truncated"] is True  # the client still gets the full body live
     row = next(m for m in harness.record.messages[UUID(sid)] if m.kind.value == "artifact")
     assert row.blob_ref is None and row.content["content"] == "<html><b" and row.content["truncated"] is True and row.content["storage"] == "unavailable"
+
+
+def _skill(slug, *, scope="catalog", version=1, bundle_ref=None):
+    from models.agents import Skill, SkillScope
+    from datetime import datetime, timezone
+    return Skill(id=uuid4(), scope=SkillScope(scope), owner_ref=None if scope == "catalog" else "acme", workspace_ref=None if scope == "catalog" else "acme",
+                 slug=slug, version=version, frontmatter={"name": slug, "description": "d"}, bundle_ref=bundle_ref or f"agents-skills/{slug}/v{version}.tar.gz",
+                 source="seed" if scope == "catalog" else "db", created_at=datetime.now(timezone.utc), deprecated_at=None)
+
+
+def test_session_skills_spec_is_agent_union_enabled_and_wake_materializes_bundles(harness, ws, monkeypatch):
+    """D6: the pod gets every visible bundle on wake; the session spec names the ones Pi loads."""
+    from core.compute import agent_skills as sk
+    from models.agents import AgentSettings
+    from services.compute import agent_skills_routes as skills_routes
+    lake, other, old, unused = _skill("lake-sql"), _skill("other", scope="workspace"), _skill("lake-sql", version=2), _skill("unused")
+    harness.record.skills = [lake, other, old, unused]
+    harness.record.user_settings[(harness.user.id, None)] = AgentSettings(enabled_skills=[other.id])
+    d = _definition(harness, ws, skills=["lake-sql"])
+    files = {"SKILL.md": "---\nname: s\ndescription: d\n---\nbody\n", "scripts/go.sh": "#!/bin/sh\necho hi\n"}
+    blobs = {lake.bundle_ref: sk.pack_bundle(files), other.bundle_ref: sk.pack_bundle(files), old.bundle_ref: sk.pack_bundle({**files, "SKILL.md": files["SKILL.md"] + "v2\n"})}
+
+    class Store:
+        def get(self, ref): return blobs[ref]
+    monkeypatch.setattr(skills_routes, "get_skill_store", lambda: Store())
+    agents._bundle_cache.clear()
+    sid = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}}).json()["id"]
+    harness.state["materialized"] = False
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert "turn.end" in r.text
+    body = harness.state["materialized_bodies"][0]
+    assert sorted(k["slug"] for k in body["skills"]) == ["lake-sql", "other"]  # latest per family; 'unused' (neither enabled nor declared) stays off the PV
+    assert body["skills"][0]["files"]["SKILL.md"].endswith("v2\n") if body["skills"][0]["slug"] == "lake-sql" else True
+    spec = json.loads(next(c[2] for c in harness.state["calls"] if c[1] == "/sessions" and "definition_id" in c[2]))["agent"]
+    assert spec["skills"] == ["lake-sql", "other"]  # agent's own ∪ user-enabled
+    ev = next(data for k, data in harness.emitted if k == "agent.runtime.materialized")
+    assert ev["skills"] == ["lake-sql", "other"] and "body" not in json.dumps(ev)
+
+
+def test_exclusive_agent_loads_only_its_own_skills(harness, ws):
+    from models.agents import AgentSettings
+    lake, other = _skill("lake-sql"), _skill("other", scope="workspace")
+    harness.record.skills = [lake, other]
+    harness.record.user_settings[(harness.user.id, None)] = AgentSettings(enabled_skills=[other.id])
+    d = _definition(harness, ws, skills=["lake-sql"], skills_mode="exclusive")
+    sid = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}}).json()["id"]
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    spec = json.loads(next(c[2] for c in harness.state["calls"] if c[1] == "/sessions" and "definition_id" in c[2]))["agent"]
+    assert spec["skills"] == ["lake-sql"]

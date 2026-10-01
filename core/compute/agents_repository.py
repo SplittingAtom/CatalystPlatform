@@ -280,6 +280,47 @@ class AgentsRepository(BaseRepository):
             )
             return Skill(**cur.fetchone())
 
+    def get_skill(self, scope: Scope, skill_id: UUID) -> Optional[Skill]:
+        """One skill visible to the principal (catalog, this Workspace's, or their personal one)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "SELECT * FROM skills WHERE id = %s AND (scope = 'catalog' "
+                f"OR (scope = 'workspace' AND workspace_ref = %s) OR (scope = 'personal' AND {_TENANT}))",
+                (str(skill_id), scope.workspace_ref, *_tenant_params(scope)),
+            )
+            row = cur.fetchone()
+            return Skill(**row) if row else None
+
+    def latest_skill(self, skill_scope: SkillScope, owner_ref: Optional[str], slug: str) -> Optional[Skill]:
+        """Newest version of a skill family (caller already resolved the family through get_skill)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "SELECT * FROM skills WHERE scope = %s AND COALESCE(owner_ref, '') = %s AND slug = %s ORDER BY version DESC LIMIT 1",
+                (skill_scope.value, owner_ref or "", slug),
+            )
+            row = cur.fetchone()
+            return Skill(**row) if row else None
+
+    def deprecate_skill(self, scope: Scope, skill_id: UUID) -> Optional[Skill]:
+        """Soft-delete every version of a personal/workspace skill family the principal can see."""
+        base = self.get_skill(scope, skill_id)
+        if base is None or base.scope == SkillScope.CATALOG:
+            return None
+        with self._get_cursor() as cur:
+            cur.execute(
+                "UPDATE skills SET deprecated_at = NOW() WHERE scope = %s AND COALESCE(owner_ref, '') = %s AND slug = %s "
+                "AND deprecated_at IS NULL RETURNING *",
+                (base.scope.value, base.owner_ref or "", base.slug),
+            )
+            rows = cur.fetchall()
+            return Skill(**rows[-1]) if rows else base
+
+    def set_skill_bundle(self, skill_id: UUID, bundle_ref: str) -> Skill:
+        """Attach the stored bundle to a freshly inserted row (key embeds the row id)."""
+        with self._get_cursor() as cur:
+            cur.execute("UPDATE skills SET bundle_ref = %s WHERE id = %s RETURNING *", (bundle_ref, str(skill_id)))
+            return Skill(**cur.fetchone())
+
     def list_skills(self, scope: Scope) -> list[Skill]:
         """Catalog ∪ Workspace skills ∪ the principal's personal skills."""
         with self._get_cursor() as cur:

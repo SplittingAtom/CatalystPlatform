@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -32,6 +33,13 @@ MANIFEST_SUBPATH = ".pi/agents/.materialized.json"
 # Same rule as the control plane (core/compute/agent_definitions.SLUG_RE); pinned by a
 # platform test so a definition the platform accepts can never make the pod reject a push.
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
+# Skills (D6): Agent Skills bundles the control plane resolved for this pod's owner.
+SKILLS_SUBDIR = ".pi/skills"
+SKILLS_MANIFEST_SUBPATH = ".pi/skills/.materialized.json"
+MAX_SKILLS = 200
+MAX_SKILL_FILES = 50
+MAX_SKILL_FILE_BYTES = 256 * 1024
+_SKILL_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 MAX_AGENTS = 200
 MAX_AGENT_BYTES = 65_536
 MAX_SETTINGS_BYTES = 16_384
@@ -56,9 +64,16 @@ class AgentFile:
 
 
 @dataclass(frozen=True)
+class SkillBundle:
+    slug: str
+    files: dict[str, str]  # relative path → text (SKILL.md, scripts/…, resources/…)
+
+
+@dataclass(frozen=True)
 class MaterializeRequest:
     agents: tuple[AgentFile, ...]
     settings: dict[str, Any]
+    skills: tuple[SkillBundle, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,11 +84,16 @@ class MaterializeReport:
     settings: str  # written | unchanged
     env: tuple[str, ...]  # system env NAMES present in the pod
     materialized_at: float
+    skills_written: tuple[str, ...] = ()
+    skills_unchanged: tuple[str, ...] = ()
+    skills_removed: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "agents": {"written": list(self.agents_written), "unchanged": list(self.agents_unchanged),
                        "removed": list(self.agents_removed)},
+            "skills": {"written": list(self.skills_written), "unchanged": list(self.skills_unchanged),
+                       "removed": list(self.skills_removed)},
             "settings": self.settings,
             "env": list(self.env),
             "materialized_at": self.materialized_at,
@@ -113,7 +133,47 @@ def parse_request(body: Any) -> MaterializeRequest:
             raise MaterializeError(f"duplicate agent slug {slug!r}")
         seen.add(slug)
         files.append(AgentFile(slug=slug, content=content))
-    return MaterializeRequest(agents=tuple(files), settings=dict(settings))
+    return MaterializeRequest(agents=tuple(files), settings=dict(settings), skills=_parse_skills(body.get("skills", [])))
+
+
+def _check_skill_path(path: str) -> None:
+    parts = path.split("/")
+    if path == "SKILL.md":
+        return
+    if len(parts) < 2 or parts[0] not in ("scripts", "resources") or any(not _SKILL_PATH_SEGMENT_RE.match(seg) for seg in parts):
+        raise MaterializeError(f"invalid skill file path {path!r}")
+
+
+def _parse_skills(raw: Any) -> tuple[SkillBundle, ...]:
+    if not isinstance(raw, list):
+        raise MaterializeError("skills must be a list")
+    if len(raw) > MAX_SKILLS:
+        raise MaterializeError(f"at most {MAX_SKILLS} skills")
+    out: list[SkillBundle] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise MaterializeError("each skill must be an object with slug and files")
+        slug, files = item.get("slug"), item.get("files")
+        if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+            raise MaterializeError(f"invalid skill slug {slug!r}")
+        if not isinstance(files, dict) or "SKILL.md" not in files:
+            raise MaterializeError(f"skill {slug}: files must include SKILL.md")
+        if len(files) > MAX_SKILL_FILES:
+            raise MaterializeError(f"skill {slug}: at most {MAX_SKILL_FILES} files")
+        clean: dict[str, str] = {}
+        for path, content in files.items():
+            if not isinstance(content, str):
+                raise MaterializeError(f"skill {slug}: file {path!r} must be text")
+            if len(content.encode("utf-8")) > MAX_SKILL_FILE_BYTES:
+                raise MaterializeError(f"skill {slug}: file {path!r} exceeds {MAX_SKILL_FILE_BYTES} bytes")
+            _check_skill_path(str(path))
+            clean[str(path)] = content
+        if slug in seen:
+            raise MaterializeError(f"duplicate skill slug {slug!r}")
+        seen.add(slug)
+        out.append(SkillBundle(slug=slug, files=clean))
+    return tuple(out)
 
 
 _WRITE_LOCK = threading.Lock()  # one push at a time per pod; concurrent wakes must not interleave
@@ -183,10 +243,64 @@ def _materialize_locked(workspace_dir: Path, req: MaterializeRequest, env: Mappi
             stale.unlink()
             removed.append(slug)
     _write_if_changed(manifest_path, json.dumps({"v": 1, "agents": sorted(wanted)}, indent=2) + "\n")
+    s_written, s_unchanged, s_removed = _materialize_skills(workspace_dir, req.skills)
     settings_path = workspace_dir / SETTINGS_SUBPATH
     settings_text = json.dumps(req.settings, indent=2, sort_keys=True) + "\n"
     settings_state = "written" if _write_if_changed(settings_path, settings_text) else "unchanged"
     return MaterializeReport(
         agents_written=tuple(written), agents_unchanged=tuple(unchanged), agents_removed=tuple(removed),
         settings=settings_state, env=present_system_env(env), materialized_at=time.time(),
+        skills_written=tuple(s_written), skills_unchanged=tuple(s_unchanged), skills_removed=tuple(s_removed),
     )
+
+
+def _read_skill_manifest(path: Path) -> tuple[str, ...]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    slugs = data.get("skills") if isinstance(data, dict) else None
+    return tuple(s for s in slugs if isinstance(s, str) and SLUG_RE.fullmatch(s)) if isinstance(slugs, list) else ()
+
+
+def _write_skill(root: Path, bundle: SkillBundle) -> bool:
+    """Write one bundle dir exactly as given (stale files dropped). True when anything changed."""
+    skill_dir = root / bundle.slug
+    changed = False
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    wanted = set(bundle.files)
+    for existing in sorted(p for p in skill_dir.rglob("*") if p.is_file()):
+        rel = existing.relative_to(skill_dir).as_posix()
+        if rel not in wanted:
+            existing.unlink()
+            changed = True
+    for rel, content in bundle.files.items():
+        target = skill_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if _write_if_changed(target, content):
+            changed = True
+        if rel.startswith("scripts/"):
+            mode = target.stat().st_mode & 0o777
+            if mode & 0o111 != 0o111:
+                os.chmod(target, 0o755)
+    for empty in sorted((p for p in skill_dir.rglob("*") if p.is_dir()), reverse=True):
+        if not any(empty.iterdir()):
+            empty.rmdir()
+    return changed
+
+
+def _materialize_skills(workspace_dir: Path, bundles: tuple[SkillBundle, ...]) -> tuple[list[str], list[str], list[str]]:
+    root = workspace_dir / SKILLS_SUBDIR
+    root.mkdir(parents=True, exist_ok=True)
+    manifest_path = workspace_dir / SKILLS_MANIFEST_SUBPATH
+    written, unchanged, removed = [], [], []
+    wanted = {b.slug for b in bundles}
+    for bundle in bundles:
+        (written if _write_skill(root, bundle) else unchanged).append(bundle.slug)
+    for slug in _read_skill_manifest(manifest_path):
+        stale = root / slug
+        if slug not in wanted and stale.is_dir():
+            shutil.rmtree(stale, ignore_errors=True)
+            removed.append(slug)
+    _write_if_changed(manifest_path, json.dumps({"v": 1, "skills": sorted(wanted)}, indent=2) + "\n")
+    return written, unchanged, removed

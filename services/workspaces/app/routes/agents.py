@@ -90,6 +90,36 @@ async def deprecate_definition(definition_id: str, request: Request, user: Catal
     return await _forward(request, "POST", f"/agents/definitions/{definition_id}/deprecate", await _json_body(request))
 
 
+# ── Skills (D6): pure proxy, compute owns validation + bundles ───────────────
+
+@router.get("/skills")
+async def list_skills(request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/skills{qs}")
+
+
+@router.post("/skills", status_code=201)
+async def create_skill(request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", "/agents/skills", await _json_body(request))
+
+
+@router.get("/skills/{skill_id}")
+async def get_skill(skill_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/skills/{skill_id}{qs}")
+
+
+@router.put("/skills/{skill_id}")
+async def new_skill_version(skill_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "PUT", f"/agents/skills/{skill_id}{qs}", await _json_body(request))
+
+
+@router.post("/skills/{skill_id}/deprecate")
+async def deprecate_skill(skill_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    return await _forward(request, "POST", f"/agents/skills/{skill_id}/deprecate", await _json_body(request))
+
+
 # ── Agent settings (D8): pure proxy ─────────────────────────────────────────
 
 _SETTINGS_PATH = re.compile(r"^(user|effective|workspace/[a-z0-9][a-z0-9._-]{0,511})$")

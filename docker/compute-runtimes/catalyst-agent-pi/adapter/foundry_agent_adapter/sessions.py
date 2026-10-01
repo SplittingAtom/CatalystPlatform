@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 # Only these reach the Pi process (and, through Pi's bash tool, the agent).
 PI_ENV_EXACT = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER")
 # Pi session ids: letters, digits, '.', '_', '-'; must start and end alphanumeric.
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 SESSION_ID_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?")
 PI_ENV_PREFIXES = ("PI_", "OPENAI_", "ANTHROPIC_", "CATALYST_", "FOUNDRY_", "NODE_", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 
@@ -151,6 +152,15 @@ class SessionManager:
         model = str(agent.get("model") or "").strip()
         if model:
             args = [*args, "--model", model]
+        # D6 registration: a spec that names skills loads ONLY those bundles from the PV
+        # (materialized under .pi/skills/<slug>); a spec without `skills` keeps Pi's defaults.
+        skills = agent.get("skills")
+        if isinstance(skills, list):
+            args = [*args, "--no-skills"]
+            root = self._settings.workspace_dir / ".pi" / "skills"
+            for slug in skills:
+                if isinstance(slug, str) and SLUG_RE.fullmatch(slug) and (root / slug / "SKILL.md").is_file():
+                    args = [*args, "--skill", str(root / slug)]
         return args
 
     def policy_path(self, session_id: str) -> Path:

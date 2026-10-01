@@ -612,6 +612,53 @@ async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
     return Response(content=body, media_type="text/plain; charset=utf-8" if is_artifact else "application/json", headers=safe)
 
 
+_bundle_cache: dict[str, dict[str, str]] = {}  # bundle_ref → files (bundles are immutable per version)
+BUNDLE_CACHE_MAX = 256
+
+
+async def _owner_skill_bundles(skill_rows) -> list:
+    """Every skill the owner can see (latest live version per family) as bundle files for the PV.
+    The per-session `skills` spec then selects which ones Pi loads (D6)."""
+    from core.compute import agent_materialize as am
+    from core.compute.agent_skills import unpack_bundle
+    from services.compute.agent_skills_routes import get_skill_store
+    latest: dict[tuple[str, str, str], object] = {}
+    for row in skill_rows:
+        if row.deprecated_at is not None or not row.bundle_ref:
+            continue
+        key = (row.scope.value, row.owner_ref or "", row.slug)
+        if key not in latest or row.version > latest[key].version:
+            latest[key] = row
+    store = get_skill_store()
+    if store is None or not latest:
+        return []
+    rank = {"catalog": 0, "workspace": 1, "personal": 2}
+    by_slug: dict[str, object] = {}
+    for row in latest.values():  # finest scope wins a slug collision
+        cur = by_slug.get(row.slug)
+        if cur is None or rank.get(row.scope.value, -1) > rank.get(cur.scope.value, -1):
+            by_slug[row.slug] = row
+    out = []
+    for row in by_slug.values():
+        files = _bundle_cache.get(row.bundle_ref)
+        if files is None:
+            try:
+                files = unpack_bundle(await asyncio.to_thread(store.get, row.bundle_ref))
+            except Exception as e:
+                logger.error("skill bundle %s unreadable; skipped: %s", row.bundle_ref, e)
+                continue
+            if len(_bundle_cache) >= BUNDLE_CACHE_MAX:
+                _bundle_cache.clear()
+            _bundle_cache[row.bundle_ref] = files
+        out.append(am.MaterializedSkill(slug=row.slug, files=files))
+    return out
+
+
+def _skill_slugs_for_ids(skill_rows, ids) -> list[str]:
+    wanted = {str(i) for i in (ids or [])}
+    return [r.slug for r in skill_rows if str(r.id) in wanted]
+
+
 async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id: UUID, *, reason: str,
                            session_id: str, session_file: Optional[str]) -> Optional[str]:
     """45224610: push the effective agent set + settings to a pod that just woke (or
@@ -621,11 +668,18 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
     from core.compute import agent_materialize as am
     from services.compute.agent_settings_routes import effective_settings_for
     try:
-        rows, settings = await asyncio.gather(
+        rows, settings, skill_rows = await asyncio.gather(
             asyncio.to_thread(record.list_definitions, scope),
             effective_settings_for(record, user_id, scope.workspace_ref),
+            asyncio.to_thread(record.list_skills, scope),
         )
-        m = am.build_materialization(rows, settings)
+        # ac-2: only skills the owner enabled or a visible agent declares reach the PV
+        wanted = set(_skill_slugs_for_ids(skill_rows, settings.enabled_skills))
+        for d in rows:
+            declared = (d.frontmatter or {}).get("skills")
+            wanted.update(x for x in (declared if isinstance(declared, list) else []) if isinstance(x, str))
+        bundles = await _owner_skill_bundles([r for r in skill_rows if r.slug in wanted])
+        m = am.build_materialization(rows, settings, skills=bundles)
         report = await am.materialize_pod(client, base, m)
     except sess.PodError as e:
         logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e.detail)
@@ -664,10 +718,19 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         logger.error("effective settings failed for %s/%s: %s", scope.workspace_ref, user.id, e)
         raise HTTPException(status_code=503, detail="agent settings unavailable")
     # D9: the stricter of the definition's approval mode and the user's wins; never a bypass.
+    # D6: which skills this session's Pi process loads = agent.skills ∪ user.enabled (or the agent's own when exclusive)
+    from core.compute.agent_skills import effective_skill_slugs
+    try:
+        skill_rows = await asyncio.to_thread(record.list_skills, scope)
+        enabled_slugs = _skill_slugs_for_ids(skill_rows, effective.enabled_skills)
+    except Exception as e:
+        logger.error("skills lookup failed for session %s: %s", sid, e)
+        enabled_slugs = []
+    session_skills = effective_skill_slugs({"skills": agent_spec.get("agent_skills"), "skills_mode": agent_spec.get("skills_mode")}, enabled_slugs)
     mode = approvals.strictest_mode(agent_spec.get("approval"), effective.approval_mode)
     approval_cfg = get_approval_config()
     rules = await asyncio.to_thread(record.list_rules, scope)
-    agent_spec = {**agent_spec, "model": agent_spec.get("model") or effective.default_model, "approval": mode.value,
+    agent_spec = {**agent_spec, "model": agent_spec.get("model") or effective.default_model, "approval": mode.value, "skills": session_skills,
                   "policy": approvals.build_policy(mode, rules, headless=False, ttl_seconds=approval_cfg.ttl_seconds)}
     turn_id = uuid4()
     if not await asyncio.to_thread(record.claim_turn, scope, sid, turn_id, stale_after_seconds=RUN_WALL_CLOCK_S):
@@ -960,7 +1023,9 @@ async def _pinned_agent_spec(record, scope: Scope, session_row) -> dict:
         # tool policy and approval mode because the pin can no longer be resolved.
         raise HTTPException(status_code=409, detail=f"the session's pinned agent definition (v{version}) is no longer available")
     fm = definition.frontmatter
+    declared = fm.get("skills") if isinstance(fm.get("skills"), list) else []
     return {"definition_id": str(definition.id), "version": definition.version, "name": fm.get("name") or definition.slug,
+            "agent_skills": [s for s in declared if isinstance(s, str)], "skills_mode": fm.get("skills_mode"),
             "model": fm.get("model"), "system_prompt": definition.system_prompt,
             "tools": fm.get("tools") or {}, "approval": fm.get("approval")}
 

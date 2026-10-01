@@ -163,3 +163,42 @@ describe("AgentsRail actions", () => {
     expect(html).toContain('href="/agents/settings"');
   });
 });
+
+
+import { SkillList } from "@/components/agents/skill-list";
+import { SkillEditor, validateSkillDraft } from "@/components/agents/skill-editor";
+import { effectiveSkills } from "@/lib/agents";
+
+describe("skills", () => {
+  const rows = [
+    { id: "c1", scope: "catalog" as const, slug: "lake-recipes", version: 1, name: "Lake recipes", description: "d", frontmatter: { files: ["SKILL.md", "scripts/lake_hello.sh"] }, bundle_ref: "r", source: "seed", created_at: "2026-10-01T00:00:00Z" },
+    { id: "p1", scope: "personal" as const, slug: "mine", version: 1, name: "Mine", description: "d", frontmatter: {}, bundle_ref: "r", source: "db", created_at: "2026-10-01T00:00:00Z" },
+    { id: "p2", scope: "personal" as const, slug: "mine", version: 2, name: "Mine", description: "d", frontmatter: {}, bundle_ref: "r", source: "db", created_at: "2026-10-01T00:00:00Z" },
+    { id: "x", scope: "workspace" as const, slug: "gone", version: 1, name: "Gone", description: "d", frontmatter: {}, bundle_ref: "r", source: "db", created_at: "2026-10-01T00:00:00Z", deprecated_at: "2026-10-01T01:00:00Z" },
+  ];
+  test("effectiveSkills keeps the latest live version per family", () => {
+    expect(effectiveSkills(rows).map((s) => `${s.slug}@${s.version}`)).toEqual(["lake-recipes@1", "mine@2"]);
+  });
+  test("the list shows toggles, scope badges, and edit/deprecate only for editable scopes", () => {
+    const html = renderToStaticMarkup(<SkillList skills={effectiveSkills(rows)} enabledIds={["c1"]} busy={false} onToggle={noop} onEdit={noop} onDeprecate={noop} />);
+    expect(html).toMatch(/aria-label="Enable Lake recipes"[^>]*checked/);
+    expect(html).not.toMatch(/aria-label="Enable Mine"[^>]*checked/);
+    expect(html).toContain("catalog · v1");
+    expect(html).not.toContain('aria-label="Edit Lake recipes"');
+    expect(html).toContain('aria-label="Edit Mine"');
+    expect(html).toContain("scripts/lake_hello.sh");
+  });
+  test("validateSkillDraft mirrors the bundle rules", () => {
+    expect(validateSkillDraft({ slug: "ok", files: { "SKILL.md": "---\nname: x\ndescription: d\n---\nbody\n", "scripts/a.sh": "echo" } })).toEqual({});
+    const e = validateSkillDraft({ slug: "Bad", files: { "SKILL.md": "---\nname: x\n---\nbody", "../x": "y" } });
+    expect(e.slug).toBeDefined(); expect(e["SKILL.md"]).toContain("description"); expect(e["../x"]).toBeDefined();
+    expect(validateSkillDraft({ slug: "ok", files: {} })["SKILL.md"]).toContain("required");
+  });
+  test("the editor renders file rows with inline errors and disables Create while invalid", () => {
+    const html = renderToStaticMarkup(<SkillEditor draft={{ slug: "", files: { "SKILL.md": "", "scripts/go.sh": "#!/bin/sh" } }} slugLocked={false} busy={false} onChange={noop} onSave={noop} onCancel={noop} />);
+    expect(html).toMatch(/data-error-for="slug"/);
+    expect(html).toMatch(/data-error-for="SKILL.md"[^>]*>SKILL.md is required/);
+    expect(html).toContain('data-path="scripts/go.sh"');
+    expect(html).toMatch(/<button[^>]*disabled[^>]*data-testid="save-skill"/);
+  });
+});
