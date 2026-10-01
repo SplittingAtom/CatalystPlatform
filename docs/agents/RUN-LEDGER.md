@@ -55,6 +55,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 - 2026-10-01 aec79f83: browse paths use the read-only `GET /agents/lookup` (compute + BFF); `/agents/ensure` ({runtime, created}) only from an explicit action. The pod's `catalyst_token` cookie is how Playwright signs in to Foundry (login JWT from catalyst-api, then `/bff/auth/session`). Local Mac disk hit 100% (two local `next build`s + uv/npm caches) and killed a deploy mid-ssh with an EMPTY output file — always re-run the whole deploy script after such a failure; `.next` dirs and `uv cache clean` / `npm cache clean` are the safe reclaims.
 
+- 2026-10-01 6a7a0021: artifacts = Pi tool `create_artifact` (extension `catalyst-artifacts.ts`, plain JSON-schema params — Pi's jiti aliases `typebox` but a dependency-free schema keeps `node --test` runnable locally); the adapter lifts `details.artifact` into an `artifact` protocol event (body travels once); compute validates (kind/title/size recomputed, 2 MB), stores to MinIO bucket `agents-artifacts` (own retention, default 10 y) under `<session>/<message>.<ext>`, records by reference (bounded inline fallback), serves bodies as `text/plain + nosniff` only. Viewer = `<iframe sandbox="allow-scripts allow-forms" srcdoc>` where the srcdoc is ALWAYS our wrapper document with the CSP meta first and content-supplied CSP/refresh/base/doctype stripped (a regex splice into the artifact's own `<head>` was bypassable). Residual risk accepted: CSP cannot block in-frame self-navigation (`location=`), the sandbox blocks popups/top-navigation.
+
 ## Blocked items
 (none)
 
