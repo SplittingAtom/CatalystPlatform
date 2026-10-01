@@ -1397,6 +1397,18 @@ class WorkspaceProvisioner:
             workspace_id=workspace_id,
         )
 
+    async def _ensure_runtime_pvc(self, workspace: Workspace, labels: dict) -> bool:
+        """Recreate a persistent agent's PVC if it vanished while hibernated
+        (D4: the PV is a working copy). Returns True when a claim was created."""
+        name = names.workspace_app_name(workspace.slug)
+        if await self._k8s.pvc_exists(workspace.namespace, name):
+            return False
+        logger.warning("PVC %s/%s missing on resume of agent %s; recreating empty (%dGi)",
+                       workspace.namespace, name, workspace.slug, int(workspace.storage_gb))
+        await self._k8s.create_pvc(namespace=workspace.namespace, name=name,
+                                   storage_gb=int(workspace.storage_gb), labels=labels)
+        return True
+
     async def start_workspace(self, workspace_id: UUID, actor_id: UUID) -> Workspace:
         """Recreate workload against the retained PVC using current DB config."""
         workspace = self._repo.get_workspace(workspace_id)
@@ -1580,12 +1592,8 @@ class WorkspaceProvisioner:
             # cannot wedge on "persistentvolumeclaim not found"; the control
             # plane rebuilds what the pod needs from its records. Idempotent
             # (an existing claim is left untouched).
-            await self._k8s.create_pvc(
-                namespace=workspace.namespace,
-                name=names.workspace_app_name(workspace.slug),
-                storage_gb=int(workspace.storage_gb),
-                labels=labels,
-            )
+            if _wtype == "agent":
+                await self._ensure_runtime_pvc(workspace, labels)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,

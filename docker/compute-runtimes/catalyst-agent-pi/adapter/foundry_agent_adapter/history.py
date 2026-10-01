@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 SESSION_VERSION = 3
+# Pi names files <ISO-ish timestamp>_<id>.jsonl; ids may contain '_' so the
+# prefix must be a complete timestamp, never part of another id.
+import re
+_TIMESTAMP_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$")
 ROLES = ("user", "assistant", "toolResult", "custom")
 
 
@@ -29,12 +33,14 @@ def find_session_file(session_dir: Path, session_id: str) -> Optional[Path]:
     """Pi names files ``<timestamp>_<id>.jsonl``; the id is the suffix."""
     if not session_dir.is_dir():
         return None
-    matches = sorted(p for p in session_dir.glob(f"*_{session_id}.jsonl") if p.is_file())
+    suffix = f"_{session_id}.jsonl"
+    matches = sorted(p for p in session_dir.iterdir()
+                     if p.is_file() and p.name.endswith(suffix) and _TIMESTAMP_PREFIX.match(p.name[: -len(suffix)]))
     return matches[-1] if matches else None
 
 
 def _entry_id() -> str:
-    return secrets.token_hex(4)
+    return secrets.token_hex(8)
 
 
 def _validate(message: dict[str, Any]) -> dict[str, Any]:

@@ -161,11 +161,17 @@ def test_to_pi_history_round_trips_model_context(scope):
     assert not any("approval" in str(h) for h in hist)
 
 
-def test_to_pi_history_uses_previews_for_blobs(scope):
-    m = AgentMessage(id=uuid4(), session_id=uuid4(), parent_message_id=None, turn_id=None, seq=1, role="tool", kind=MessageKind.TOOL_RESULT,
-                     content={"blob": True, "preview": "big output...", "tool": "bash", "tool_call_id": "c9", "is_error": False},
-                     blob_ref="agents-blobs/x", usage=None, created_at=NOW)
-    assert rec.to_pi_history([m])[0]["content"] == [{"type": "text", "text": "big output..."}]
+def test_to_pi_history_uses_previews_for_blobs():
+    sid = uuid4()
+    call = AgentMessage(id=uuid4(), session_id=sid, parent_message_id=None, turn_id=None, seq=1, role="assistant", kind=MessageKind.TOOL_CALL,
+                        content={"tool_call_id": "c9", "tool": "bash", "args": {"command": "ls"}}, blob_ref=None, usage=None, created_at=NOW)
+    res = AgentMessage(id=uuid4(), session_id=sid, parent_message_id=call.id, turn_id=None, seq=2, role="tool", kind=MessageKind.TOOL_RESULT,
+                       content={"blob": True, "preview": "big output...", "tool": "bash", "tool_call_id": "c9", "is_error": False},
+                       blob_ref="agents-blobs/x", usage=None, created_at=NOW)
+    hist = rec.to_pi_history([call, res])
+    assert hist[1]["content"] == [{"type": "text", "text": "big output..."}]
+    # a stray result with no call is not model context
+    assert rec.to_pi_history([res]) == []
 
 
 def test_fork_copies_ancestry_up_to_message(scope):
@@ -184,3 +190,29 @@ def test_fork_copies_ancestry_up_to_message(scope):
         rec.fork_session(repo, scope, parent, from_message_id=uuid4())
     whole = rec.fork_session(repo, scope, parent)
     assert len(repo.rows[whole.id]) == 6 and whole.forked_from_message_id == repo.rows[sid][-1].id
+
+
+def test_to_pi_history_merges_parallel_calls_and_synthesizes_missing_results(scope):
+    repo = _Repo(); sid = uuid4()
+    r = rec.SessionRecorder(repo, scope, sid)
+    r.user_message("go")
+    _turn(r, [("tool.call", {"tool_call_id": "a", "tool": "read", "args": {"p": 1}}),
+              ("tool.call", {"tool_call_id": "b", "tool": "read", "args": {"p": 2}}),
+              ("tool.result", {"tool_call_id": "a", "tool": "read", "result": "A", "is_error": False}),
+              ("tool.result", {"tool_call_id": "b", "tool": "read", "result": "B", "is_error": False}),
+              ("tool.call", {"tool_call_id": "c", "tool": "bash", "args": {}}),
+              ("turn.end", {"status": "error", "error": "pod exited"})])
+    hist = rec.to_pi_history(repo.rows[sid])
+    assert [h["role"] for h in hist] == ["user", "assistant", "toolResult", "toolResult", "assistant", "toolResult"]
+    assert [b["id"] for b in hist[1]["content"]] == ["a", "b"] and hist[2]["toolCallId"] == "a" and hist[3]["toolCallId"] == "b"
+    assert hist[5]["toolCallId"] == "c" and hist[5]["isError"] is True and "no result" in hist[5]["content"][0]["text"]
+
+
+def test_flush_and_note_error(scope):
+    repo = _Repo(); sid = uuid4()
+    r = rec.SessionRecorder(repo, scope, sid)
+    r.event("text.delta", {"delta": "partial"})
+    r.flush()
+    r.note_error("wake failed")
+    rows = repo.rows[sid]
+    assert rows[0].content == {"text": "partial"} and rows[1].content == {"event": "error", "message": "wake failed"}

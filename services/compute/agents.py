@@ -14,7 +14,7 @@ import logging
 import os
 import time
 from typing import Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -76,6 +76,22 @@ def get_blob_store() -> "BlobStore | None":
         else:
             _blob_store = BlobStore(cfg)
     return _blob_store or None
+
+
+def _own_agent_or_403(agent_id: UUID, user: CurrentUser):
+    """Session routes run on the caller's OWN pod (D2: one pod per user and
+    workspace); workspace members never reach another user's pod."""
+    ws = _agent_or_403(agent_id, user)
+    if ws.owner_id != user.id and not getattr(user, "is_super_admin", False):
+        raise HTTPException(status_code=403, detail="sessions run only on your own agent pod")
+    return ws
+
+
+def _session_on_agent_or_404(record, scope: Scope, ws, session_id: UUID):
+    row = record.get_session(scope, session_id)
+    if row is None or (row.runtime_id is not None and row.runtime_id != ws.id):
+        raise HTTPException(status_code=404, detail="session not found")
+    return row
 
 
 def _scope_for(ws, user: CurrentUser) -> Scope:
@@ -312,7 +328,7 @@ async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=Se
                          user: CurrentUser = Depends(get_current_user),
                          _: None = Depends(require_workspaces_enabled)):
     """Create the session record. The pod learns the id on the first turn (never wakes here)."""
-    ws = _agent_or_403(agent_id, user)
+    ws = _own_agent_or_403(agent_id, user)
     scope = _scope_for(ws, user)
     row = get_agents_repository().create_session(
         scope, session_id=UUID(sess.new_session_id()), runtime_id=ws.id, project_ref=getattr(ws, "project_ref", None),
@@ -327,8 +343,9 @@ async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=Se
 async def list_sessions(agent_id: UUID, limit: int = 50, user: CurrentUser = Depends(get_current_user),
                         _: None = Depends(require_workspaces_enabled)):
     """Browse reads the record only — never wakes the pod (D4)."""
-    ws = _agent_or_403(agent_id, user)
-    rows = get_agents_repository().list_sessions(_scope_for(ws, user), limit=max(1, min(limit, 200)))
+    ws = _own_agent_or_403(agent_id, user)
+    scope = _scope_for(ws, user)
+    rows = await asyncio.to_thread(get_agents_repository().list_sessions, scope, limit=max(1, min(limit, 200)))
     return {"sessions": [r.model_dump(mode="json") for r in rows], "agent_status": getattr(ws.status, "value", ws.status)}
 
 
@@ -336,49 +353,86 @@ async def list_sessions(agent_id: UUID, limit: int = 50, user: CurrentUser = Dep
 async def search_sessions(agent_id: UUID, q: str, limit: int = 50, user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
     """Full-text search over the caller's messages (tsvector) — record only, never wakes."""
-    ws = _agent_or_403(agent_id, user)
+    ws = _own_agent_or_403(agent_id, user)
     if not q.strip():
         raise HTTPException(status_code=422, detail="q is required")
-    hits = get_agents_repository().search_messages(_scope_for(ws, user), q.strip(), limit=max(1, min(limit, 200)))
+    hits = await asyncio.to_thread(get_agents_repository().search_messages, _scope_for(ws, user), q.strip(), limit=max(1, min(limit, 200)))
     return {"query": q, "hits": [h.model_dump(mode="json") for h in hits]}
 
 
+MESSAGE_PAGE_MAX = 1000
+MESSAGE_PAGE_DEFAULT = 500
+
+
 @router.get("/{agent_id}/sessions/{session_id}")
-async def get_session(agent_id: UUID, session_id: str, since_seq: int = 0,
+async def get_session(agent_id: UUID, session_id: str, since_seq: int = 0, limit: int = MESSAGE_PAGE_DEFAULT,
                       user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
-    """Session + messages from the record. Never wakes the pod (D4)."""
-    ws = _agent_or_403(agent_id, user)
+    """Session + a page of messages from the record (``since_seq``/``limit``,
+    ``has_more`` + ``next_seq`` for the rest). Never wakes the pod (D4)."""
+    ws = _own_agent_or_403(agent_id, user)
     scope = _scope_for(ws, user)
     sid = _session_uuid(session_id)
     repo = get_agents_repository()
-    row = repo.get_session(scope, sid)
-    if row is None:
-        raise HTTPException(status_code=404, detail="session not found")
-    messages = repo.list_messages(scope, sid, since_seq=since_seq)
+    row = _session_on_agent_or_404(repo, scope, ws, sid)
+    page = max(1, min(limit, MESSAGE_PAGE_MAX))
+    messages = await asyncio.to_thread(repo.list_messages, scope, sid, since_seq=since_seq, limit=page + 1)
+    has_more = len(messages) > page
+    messages = messages[:page]
     return {**row.model_dump(mode="json"), "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status),
             "process": "live" if ws.status == WorkspaceStatus.READY else "hibernated",
-            "messages": [m.model_dump(mode="json") for m in messages]}
+            "messages": [m.model_dump(mode="json") for m in messages],
+            "has_more": has_more, "next_seq": messages[-1].seq if messages else since_seq}
+
+
+@router.get("/{agent_id}/sessions/{session_id}/messages/{message_id}/blob")
+async def get_message_blob(agent_id: UUID, session_id: str, message_id: UUID,
+                           user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
+    """The full offloaded payload of a message (scope-checked), as stored."""
+    from fastapi.responses import Response
+    ws = _own_agent_or_403(agent_id, user)
+    scope = _scope_for(ws, user)
+    sid = _session_uuid(session_id)
+    repo = get_agents_repository()
+    _session_on_agent_or_404(repo, scope, ws, sid)
+    rows = await asyncio.to_thread(repo.list_messages, scope, sid, limit=MESSAGE_PAGE_MAX * 100)
+    row = next((m for m in rows if m.id == message_id), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="message not found")
+    if not row.blob_ref:
+        return Response(content=json.dumps(row.content, default=str), media_type="application/json")
+    store = get_blob_store()
+    if store is None:
+        raise HTTPException(status_code=503, detail="blob store not configured")
+    from core.compute.agent_blobs import BlobStoreError
+    try:
+        body = await asyncio.to_thread(store.get, row.blob_ref)
+    except BlobStoreError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return Response(content=body, media_type="application/json")
 
 
 @router.post("/{agent_id}/sessions/{session_id}/turns")
 async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: Request,
                        user: CurrentUser = Depends(get_current_user),
                        _: None = Depends(require_workspaces_enabled)):
-    """SSE: records the turn, wakes a hibernated pod first (``runtime.waking``),
-    rebuilds the pod's Pi session from the record when its PV has none, then relays."""
+    """SSE: claims the session for one turn, wakes a hibernated pod first
+    (``runtime.waking``), rebuilds the pod's Pi session from the record when its
+    PV has none, relays the pod's stream and records every event."""
     repo = get_repository()
-    ws = _agent_or_403(agent_id, user)
+    ws = _own_agent_or_403(agent_id, user)
     scope = _scope_for(ws, user)
     sid = _session_uuid(session_id)
     record = get_agents_repository()
-    if record.get_session(scope, sid) is None:
-        raise HTTPException(status_code=404, detail="session not found")
+    _session_on_agent_or_404(record, scope, ws, sid)
     _guard_budget(repo, ws)
+    turn_id = uuid4()
+    if not await asyncio.to_thread(record.claim_turn, scope, sid, turn_id, stale_after_seconds=RUN_WALL_CLOCK_S):
+        raise HTTPException(status_code=409, detail="a turn is already running on this session")
     run_id = repo.create_agent_run(ws.id, ws.slug, user.id, "turn")
     _emit("agent.run.started", ws, run_id, {"kind": "turn", "session_id": session_id})
     started = time.time()
     finished = {"done": False}
-    recorder = SessionRecorder(record, scope, sid, blobs=get_blob_store())
+    recorder = SessionRecorder(record, scope, sid, turn_id=turn_id, blobs=get_blob_store())
 
     async def finish(status: str, usage: dict):
         if finished["done"]:
@@ -389,25 +443,26 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         ok = status == "completed"
         repo.finish_agent_run(run_id, "completed" if ok else "failed", tokens_in=ti, tokens_out=to,
                               duration_ms=dur, error=None if ok else f"turn {status}")
-        try:
-            record.touch_session(scope, sid)
-        except Exception as e:
-            logger.warning("touch_session failed for %s: %s", sid, e)
         _emit("agent.run.completed" if ok else "agent.run.failed", ws, run_id,
               {"kind": "turn", "session_id": session_id, "tokens_in": ti, "tokens_out": to, "duration_ms": dur, "status": status})
 
-    def record_event(raw: bytes, parser: sess.SseParser):
+    async def record_event(raw: bytes, parser: sess.SseParser):
         for event, data in parser.feed(raw):
             try:
-                recorder.event(event, data if isinstance(data, dict) else {})
+                await asyncio.to_thread(recorder.event, event, data if isinstance(data, dict) else {})
             except Exception as e:  # the record must never break the live stream
                 logger.error("record append failed for session %s (%s): %s", sid, event, e)
+
+    async def note(message: str):
+        try:
+            await asyncio.to_thread(recorder.note_error, message)
+        except Exception as e:
+            logger.error("record note failed for session %s: %s", sid, e)
 
     async def stream():
         parser = sess.SseParser()
         current = ws
         try:
-            recorder.user_message(body.message)
             if current.status != WorkspaceStatus.READY:
                 yield sess.sse_event("runtime.waking", {"agent_id": str(ws.id), "session_id": session_id,
                                                         "status": getattr(current.status, "value", current.status)})
@@ -417,6 +472,7 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                                               timeout_s=WAKE_TIMEOUT_S, reason="turn")
                 except AgentWakeError as e:
                     await finish("error", {})
+                    await note(f"wake failed: {e}")
                     yield sess.sse_event("error", {"session_id": session_id, "message": str(e)})
                     return
                 current = result.workspace
@@ -425,25 +481,46 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                 try:
                     view = await sess.ensure_pod_session(client, base, session_id)
                     if isinstance(view, dict) and view.get("session_file") == "absent":
-                        history = to_pi_history(record.list_messages(scope, sid, limit=100_000)[:-1])  # the pending user message is sent as the prompt
+                        prior = await asyncio.to_thread(record.list_messages, scope, sid, limit=MESSAGE_PAGE_MAX * 100)
+                        history = to_pi_history(prior)
                         if history:
                             await sess.ensure_pod_session(client, base, session_id, history=history)
                             logger.info("rebuilt pod session %s from the record (%d messages)", sid, len(history))
                 except sess.PodError as e:
                     await finish("error", {})
+                    await note(f"agent pod rejected the session: {e.detail}")
                     yield sess.sse_event("error", {"session_id": session_id, "message": f"agent pod rejected the session: {e.detail}"})
                     return
+                accepted = False
                 try:
                     async for chunk in sess.relay_turn(client, base, session_id, body.message, on_turn_end=finish):
-                        record_event(chunk, parser)
+                        if not accepted:
+                            # The pod accepted the turn: the user message enters the record
+                            # first, so a pod-side rejection never leaves an orphan.
+                            accepted = True
+                            try:
+                                await asyncio.to_thread(recorder.user_message, body.message)
+                            except Exception as e:
+                                logger.error("record user message failed for session %s: %s", sid, e)
+                        await record_event(chunk, parser)
                         yield chunk
                 except sess.PodError as e:
                     await finish("error", {})
                     err = sess.sse_event("error", {"session_id": session_id, "message": e.detail, "status": e.status})
-                    record_event(err, parser)
+                    if accepted:
+                        await record_event(err, parser)
                     yield err
         finally:
             await finish("error", {})  # no-op when turn.end already recorded
+            try:
+                await asyncio.to_thread(recorder.flush)
+                await asyncio.to_thread(record.touch_session, scope, sid)
+            except Exception as e:
+                logger.warning("record close-out failed for %s: %s", sid, e)
+            try:
+                await asyncio.to_thread(record.release_turn, scope, sid, turn_id)
+            except Exception as e:
+                logger.error("release_turn failed for %s (stale claim expires after %ss): %s", sid, RUN_WALL_CLOCK_S, e)
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -454,7 +531,7 @@ async def session_response(agent_id: UUID, session_id: str, body: dict = Body(de
                            user: CurrentUser = Depends(get_current_user),
                            _: None = Depends(require_workspaces_enabled)):
     """Approval decisions, steer, abort — forwarded to the running pod only."""
-    ws = _agent_or_403(agent_id, user)
+    ws = _own_agent_or_403(agent_id, user)
     _require_running(ws)
     async with _http_client() as client:
         try:
@@ -473,14 +550,12 @@ async def session_fork(agent_id: UUID, session_id: str, body: ForkIn = Body(defa
                        user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
     """Fork in the record: a new session sharing ancestry up to a message. The pod
     rebuilds the child's Pi session from the record on its first turn (no wake here)."""
-    ws = _agent_or_403(agent_id, user)
+    ws = _own_agent_or_403(agent_id, user)
     scope = _scope_for(ws, user)
     record = get_agents_repository()
-    parent = record.get_session(scope, _session_uuid(session_id))
-    if parent is None:
-        raise HTTPException(status_code=404, detail="session not found")
+    parent = _session_on_agent_or_404(record, scope, ws, _session_uuid(session_id))
     try:
-        child = fork_session(record, scope, parent, from_message_id=body.from_message_id, title=body.title)
+        child = await asyncio.to_thread(fork_session, record, scope, parent, from_message_id=body.from_message_id, title=body.title)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
     _emit("agent.session.created", ws, child.id, {"session_id": str(child.id), "forked_from": str(parent.id)})

@@ -334,10 +334,17 @@ def test_workspace_create_accepts_workspace_ref():
         WorkspaceCreate(name="n", type=RuntimeType.AGENT, workspace_ref="Not Valid!")
 
 
-def test_resume_recreates_a_missing_pvc_before_the_workload():
-    """D4: a PV lost while hibernated must not wedge the resume (PVC not found).
-    The idempotent create_pvc call precedes the workload creation in start_workspace."""
-    import inspect
+async def test_resume_recreates_a_missing_pvc_only_when_absent():
+    """D4: a PV lost while hibernated must not wedge the resume (PVC not found)."""
     from core.compute.provisioner import WorkspaceProvisioner
-    src = inspect.getsource(WorkspaceProvisioner.start_workspace)
-    assert src.index("self._k8s.create_pvc(") < src.index("self._k8s.create_workload") if "create_workload(" in src else src.index("self._k8s.create_pvc(") < src.index("self._k8s.create_workspace_workload(")
+
+    class K8s:
+        def __init__(self, exists): self.exists = exists; self.created = []
+        async def pvc_exists(self, ns, name): return self.exists
+        async def create_pvc(self, *, namespace, name, storage_gb, labels): self.created.append((namespace, name, storage_gb))
+
+    ws = SimpleNamespace(namespace="catalyst-ws-abc", slug="abc", storage_gb=2)
+    present = K8s(True); prov = WorkspaceProvisioner(SimpleNamespace(), k8s=present)
+    assert await prov._ensure_runtime_pvc(ws, {}) is False and present.created == []
+    missing = K8s(False); prov = WorkspaceProvisioner(SimpleNamespace(), k8s=missing)
+    assert await prov._ensure_runtime_pvc(ws, {}) is True and missing.created == [("catalyst-ws-abc", "ws-abc", 2)]

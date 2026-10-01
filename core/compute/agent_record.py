@@ -88,6 +88,15 @@ class SessionRecorder:
     def user_message(self, text: str) -> AgentMessage:
         return self._append(role="user", kind=MessageKind.TEXT, content={"text": text})
 
+    def flush(self) -> None:
+        """Persist any buffered assistant text (e.g. after a client disconnect)."""
+        self._flush_text()
+
+    def note_error(self, message: str) -> None:
+        """Record a control-plane failure (wake, pod rejection) so the record stays complete."""
+        self._flush_text()
+        self._append(role="system", kind=MessageKind.EVENT, content={"event": "error", "message": message})
+
     def event(self, event: str, data: dict[str, Any]) -> None:
         """Map one protocol event onto the record."""
         if event == "turn.started":
@@ -133,29 +142,52 @@ def to_pi_history(messages: list[AgentMessage]) -> list[dict[str, Any]]:
 
     Approval and turn events are control-plane bookkeeping and are not part of
     the model context. Offloaded blobs are represented by their preview.
+    Providers require every toolCall to be answered directly: consecutive tool
+    calls are merged into one assistant message and each call is followed by
+    its result (a synthesized error result when the record has none).
     """
     out: list[dict[str, Any]] = []
+    pending_calls: list[dict[str, Any]] = []  # toolCall blocks awaiting results
+    results: dict[str, dict[str, Any]] = {}
+
+    def flush_calls() -> None:
+        if not pending_calls:
+            return
+        out.append({"role": "assistant", "stopReason": "toolUse", "content": list(pending_calls)})
+        for call in pending_calls:
+            res = results.pop(call["id"], None) or {
+                "role": "toolResult", "toolCallId": call["id"], "toolName": call["name"],
+                "content": [{"type": "text", "text": "[no result recorded: the call did not complete]"}], "isError": True}
+            out.append(res)
+        pending_calls.clear()
+
     for m in messages:
         c = m.content
-        if m.kind == MessageKind.TEXT and m.role == "user":
-            out.append({"role": "user", "content": str(c.get("text", ""))})
-        elif m.kind == MessageKind.TEXT and m.role == "assistant":
-            text = str(c.get("preview") if c.get("blob") else c.get("text", ""))
-            out.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
-        elif m.kind == MessageKind.TOOL_CALL:
+        if m.kind == MessageKind.TOOL_CALL:
             args = c.get("args") if isinstance(c.get("args"), dict) else {}
-            out.append({"role": "assistant", "stopReason": "toolUse",
-                        "content": [{"type": "toolCall", "id": str(c.get("tool_call_id") or m.id), "name": str(c.get("tool") or "tool"), "arguments": args}]})
-        elif m.kind == MessageKind.TOOL_RESULT:
+            pending_calls.append({"type": "toolCall", "id": str(c.get("tool_call_id") or m.id), "name": str(c.get("tool") or "tool"), "arguments": args})
+            continue
+        if m.kind == MessageKind.TOOL_RESULT:
             result = c.get("preview") if c.get("blob") else c.get("result")
             if isinstance(result, dict) and isinstance(result.get("content"), list):
                 blocks = [b for b in result["content"] if isinstance(b, dict) and b.get("type") == "text"] or [{"type": "text", "text": json.dumps(result, default=str)[:PREVIEW_CHARS]}]
             else:
                 blocks = [{"type": "text", "text": result if isinstance(result, str) else json.dumps(result, default=str)}]
-            out.append({"role": "toolResult", "toolCallId": str(c.get("tool_call_id") or m.id), "toolName": str(c.get("tool") or "tool"),
-                        "content": blocks, "isError": bool(c.get("is_error"))})
+            call_id = str(c.get("tool_call_id") or m.id)
+            results[call_id] = {"role": "toolResult", "toolCallId": call_id, "toolName": str(c.get("tool") or "tool"), "content": blocks, "isError": bool(c.get("is_error"))}
+            if all(call["id"] in results for call in pending_calls):
+                flush_calls()
+            continue
+        flush_calls()
+        if m.kind == MessageKind.TEXT and m.role == "user":
+            out.append({"role": "user", "content": str(c.get("text", ""))})
+        elif m.kind == MessageKind.TEXT and m.role == "assistant":
+            text = str(c.get("preview") if c.get("blob") else c.get("text", ""))
+            out.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
         elif m.kind == MessageKind.ARTIFACT:
             out.append({"role": "assistant", "content": [{"type": "text", "text": f"[artifact: {c.get('title', '')} ({c.get('kind', '')})]"}]})
+    flush_calls()
+    # a stray result without a call is dropped (nothing to answer)
     return out
 
 

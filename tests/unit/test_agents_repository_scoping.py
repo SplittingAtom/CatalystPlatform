@@ -75,6 +75,8 @@ READS = {
     "get_session": lambda r, s: r.get_session(s, uuid4()),
     "list_sessions": lambda r, s: r.list_sessions(s),
     "touch_session": lambda r, s: r.touch_session(s, uuid4()),
+    "claim_turn": lambda r, s: r.claim_turn(s, uuid4(), uuid4(), stale_after_seconds=10),
+    "release_turn": lambda r, s: r.release_turn(s, uuid4(), uuid4()),
     "list_messages": lambda r, s: r.list_messages(s, uuid4()),
     "last_message": lambda r, s: r.last_message(s, uuid4()),
     "search_messages": lambda r, s: r.search_messages(s, "hello"),

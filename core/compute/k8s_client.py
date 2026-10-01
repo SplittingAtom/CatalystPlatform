@@ -517,6 +517,19 @@ class K8sClient:
             if e.status != 409:
                 raise
 
+    async def pvc_exists(self, namespace: str, name: str) -> bool:
+        """True when the claim exists and is not being deleted."""
+        if self._settings.dry_run:
+            return True
+        await self.load()
+        try:
+            pvc = await self._core().read_namespaced_persistent_volume_claim(name=name, namespace=namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return False
+            raise
+        return getattr(getattr(pvc, "metadata", None), "deletion_timestamp", None) is None
+
     async def delete_pvc(self, namespace: str, name: str) -> None:
         if self._settings.dry_run:
             return

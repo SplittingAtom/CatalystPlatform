@@ -112,6 +112,17 @@ class _Record:
     def touch_session(self, scope, sid, *, title=None):
         pass
 
+    def claim_turn(self, scope, sid, turn_id, *, stale_after_seconds):
+        s = self.get_session(scope, sid)
+        if s is None or getattr(s, "_claim", None):
+            return False
+        object.__setattr__(s, "_claim", turn_id); return True
+
+    def release_turn(self, scope, sid, turn_id):
+        s = self.sessions.get(sid)
+        if s is not None and getattr(s, "_claim", None) == turn_id:
+            object.__setattr__(s, "_claim", None)
+
     def last_message(self, scope, sid):
         rows = self.messages.get(sid, []); return rows[-1] if rows else None
 
@@ -228,6 +239,7 @@ def test_turn_records_every_event_and_relays(harness, ws):
     assert [c[:2] for c in harness.state["calls"]] == [("POST", "/sessions"), ("POST", f"/sessions/{sid}/turns")]
     rows = harness.record.messages[UUID(sid)]
     assert [(m.role, m.kind.value) for m in rows] == [("user", "text"), ("assistant", "text"), ("system", "event")]
+    assert harness.record.sessions[UUID(sid)]._claim is None
     assert rows[1].content == {"text": "hello"} and rows[2].usage == {"tokens_in": 12, "tokens_out": 3}
     run = next(iter(harness.repo.runs.values()))
     assert run["status"] == "completed" and run["tokens_in"] == 12 and run["kind"] == "turn"
@@ -271,12 +283,49 @@ def test_turn_wake_failure_is_a_visible_error_event(harness, ws, monkeypatch):
     assert harness.emitted[-1][0] == "agent.run.failed"
 
 
-def test_turn_pod_409_is_relayed_as_error_event(harness, ws):
+def test_turn_pod_409_is_relayed_as_error_event_without_orphan_user_message(harness, ws):
     sid = _sid(harness, ws)
     harness.state["pod_busy"] = True
     r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
     ev = _events(r.text)
     assert ev[-1][0] == "error" and ev[-1][1]["status"] == 409
+    assert harness.record.messages[UUID(sid)] == []  # nothing recorded for a rejected turn
+    assert harness.record.sessions[UUID(sid)]._claim is None  # claim released
+
+
+def test_second_turn_on_a_claimed_session_is_409(harness, ws):
+    sid = _sid(harness, ws)
+    harness.record.sessions[UUID(sid)]  # exists
+    assert harness.record.claim_turn(next(iter([s for s in [None]])) or SimpleNamespace(workspace_ref="acme", principal=SimpleNamespace(user_id=harness.user.id)), UUID(sid), uuid4(), stale_after_seconds=1) is True
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "again"}).status_code == 409
+    assert harness.state["calls"] == []
+
+
+def test_workspace_member_cannot_use_another_users_pod(harness, ws, monkeypatch):
+    other = SimpleNamespace(id=uuid4(), email="o@x", is_super_admin=False)
+    harness.repo.list_workspaces_for_user = lambda uid, include_terminated=False: [ws]  # member sees the pod
+    harness.app.dependency_overrides[get_current_user] = lambda: other
+    assert harness.client.post(f"/agents/{ws.id}/sessions", json={}).status_code == 403
+    assert harness.client.get(f"/agents/{ws.id}/sessions").status_code == 403
+
+
+def test_get_session_paginates(harness, ws):
+    sid = _sid(harness, ws)
+    for i in range(3):
+        harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": f"m{i}"}).read()
+    page = harness.client.get(f"/agents/{ws.id}/sessions/{sid}", params={"limit": 4}).json()
+    assert len(page["messages"]) == 4 and page["has_more"] is True and page["next_seq"] == 4
+    rest = harness.client.get(f"/agents/{ws.id}/sessions/{sid}", params={"since_seq": page["next_seq"], "limit": 100}).json()
+    assert len(rest["messages"]) == 5 and rest["has_more"] is False
+
+
+def test_message_blob_endpoint(harness, ws):
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"}).read()
+    m = harness.record.messages[UUID(sid)][0]
+    r = harness.client.get(f"/agents/{ws.id}/sessions/{sid}/messages/{m.id}/blob")
+    assert r.status_code == 200 and r.json() == {"text": "hi"}
+    assert harness.client.get(f"/agents/{ws.id}/sessions/{sid}/messages/{uuid4()}/blob").status_code == 404
 
 
 def test_turn_budget_guards(harness, ws):

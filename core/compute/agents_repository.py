@@ -118,6 +118,25 @@ class AgentsRepository(BaseRepository):
             )
             return [AgentSession(**r) for r in cur.fetchall()]
 
+    def claim_turn(self, scope: Scope, session_id: UUID, turn_id: UUID, *, stale_after_seconds: int) -> bool:
+        """Atomically mark the session as running ``turn_id``. False when another
+        turn holds it (unless that claim is older than ``stale_after_seconds``)."""
+        with self._get_cursor() as cur:
+            cur.execute(
+                "UPDATE agent_sessions SET active_turn_id = %s, active_turn_started_at = NOW() "
+                f"WHERE id = %s AND {_TENANT} AND (active_turn_id IS NULL "
+                "OR active_turn_started_at < NOW() - make_interval(secs => %s)) RETURNING id",
+                (str(turn_id), str(session_id), *_tenant_params(scope), stale_after_seconds),
+            )
+            return cur.fetchone() is not None
+
+    def release_turn(self, scope: Scope, session_id: UUID, turn_id: UUID) -> None:
+        with self._get_cursor() as cur:
+            cur.execute(
+                f"UPDATE agent_sessions SET active_turn_id = NULL, active_turn_started_at = NULL WHERE id = %s AND active_turn_id = %s AND {_TENANT}",
+                (str(session_id), str(turn_id), *_tenant_params(scope)),
+            )
+
     def touch_session(self, scope: Scope, session_id: UUID, *, title: Optional[str] = None) -> None:
         with self._get_cursor() as cur:
             cur.execute(

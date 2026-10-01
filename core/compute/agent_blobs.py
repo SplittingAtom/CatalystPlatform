@@ -42,11 +42,15 @@ class BlobConfig:
         secret = e.get("MINIO_SECRET_KEY") or e.get("S3_SECRET_KEY") or ""
         if not (endpoint and access and secret):
             return None
+        try:
+            retention = int(e.get("AGENTS_BLOB_RETENTION_DAYS", DEFAULT_RETENTION_DAYS))
+            threshold = int(e.get("AGENTS_BLOB_THRESHOLD_BYTES", DEFAULT_THRESHOLD_BYTES))
+        except ValueError as err:
+            raise BlobStoreError(f"invalid AGENTS_BLOB_* setting: {err}") from err
         return cls(
             endpoint=endpoint, access_key=access, secret_key=secret,
             bucket=e.get("AGENTS_BLOB_BUCKET", DEFAULT_BUCKET),
-            retention_days=int(e.get("AGENTS_BLOB_RETENTION_DAYS", DEFAULT_RETENTION_DAYS)),
-            threshold_bytes=int(e.get("AGENTS_BLOB_THRESHOLD_BYTES", DEFAULT_THRESHOLD_BYTES)),
+            retention_days=retention, threshold_bytes=threshold,
             region=e.get("S3_REGION", "us-east-1"),
         )
 
@@ -70,7 +74,8 @@ class BlobStore:
             self._client = boto3.client(
                 "s3", endpoint_url=self.config.endpoint, aws_access_key_id=self.config.access_key,
                 aws_secret_access_key=self.config.secret_key, region_name=self.config.region,
-                config=Config(s3={"addressing_style": "path"}),
+                config=Config(s3={"addressing_style": "path"}, connect_timeout=5, read_timeout=30,
+                              retries={"max_attempts": 2}),
             )
         return self._client
 
@@ -80,15 +85,20 @@ class BlobStore:
         s3 = self._s3()
         try:
             s3.head_bucket(Bucket=self.config.bucket)
-        except Exception:
+        except Exception as e:
+            # Only a missing bucket is created; auth/network errors propagate.
+            code = str(getattr(getattr(e, "response", None), "get", lambda *_: {})("Error", {}).get("Code", ""))
+            status = getattr(e, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode") if hasattr(e, "response") else None
+            if code not in ("404", "NoSuchBucket", "NotFound") and status != 404:
+                raise
             s3.create_bucket(Bucket=self.config.bucket)
-            try:
-                s3.put_bucket_lifecycle_configuration(
-                    Bucket=self.config.bucket,
-                    LifecycleConfiguration={"Rules": [{"ID": "expire-blobs", "Status": "Enabled", "Filter": {"Prefix": ""},
-                                                       "Expiration": {"Days": self.config.retention_days}}]})
-            except Exception as e:  # lifecycle is best-effort; the bucket still works
-                logger.warning("could not set lifecycle on %s: %s", self.config.bucket, e)
+        try:  # idempotent: (re)assert the retention rule on existing buckets too
+            s3.put_bucket_lifecycle_configuration(
+                Bucket=self.config.bucket,
+                LifecycleConfiguration={"Rules": [{"ID": "expire-blobs", "Status": "Enabled", "Filter": {"Prefix": ""},
+                                                   "Expiration": {"Days": self.config.retention_days}}]})
+        except Exception as e:  # lifecycle is best-effort; the bucket still works
+            logger.warning("could not set lifecycle on %s: %s", self.config.bucket, e)
         self._bucket_ready = True
 
     def put(self, key: str, body: bytes, *, content_type: str = "application/json") -> str:

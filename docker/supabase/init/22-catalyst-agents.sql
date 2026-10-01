@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS compute.agent_sessions (
     title                   VARCHAR(500),
     status                  VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived', 'deleted')),
     forked_from_message_id  UUID,
+    -- one turn at a time per session, claimed atomically across compute replicas
+    active_turn_id          UUID,
+    active_turn_started_at  TIMESTAMPTZ,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_turn_at            TIMESTAMPTZ,
     CONSTRAINT agent_sessions_principal CHECK (num_nonnulls(user_id, service_account_id) = 1)
@@ -76,6 +79,7 @@ CREATE TABLE IF NOT EXISTS compute.agent_sessions (
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_tenant
     ON compute.agent_sessions (workspace_ref, user_id, service_account_id, last_turn_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_runtime ON compute.agent_sessions (runtime_id);
+ALTER TABLE compute.agent_sessions ADD COLUMN IF NOT EXISTS active_turn_id UUID, ADD COLUMN IF NOT EXISTS active_turn_started_at TIMESTAMPTZ;
 
 -- ---------------------------------------------------------------------------
 -- agent_messages (D4/D11): every protocol event of a session, appended by
