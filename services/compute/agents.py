@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+from typing import Optional
 from uuid import UUID
 
 import httpx
@@ -21,6 +22,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.compute import agent_sessions as sess
+from core.compute.agent_blobs import BlobConfig, BlobStore
+from core.compute.agent_record import SessionRecorder, fork_session, to_pi_history
+from core.compute.agents_repository import AgentsRepository
+from models.agents import Principal, Scope
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import (get_provisioner, get_repository,
@@ -42,6 +47,43 @@ _transport: "httpx.AsyncBaseTransport | None" = None  # tests inject a MockTrans
 
 def _http_client(timeout: httpx.Timeout = TURN_TIMEOUT) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=timeout, transport=_transport)
+
+
+_agents_repo: "AgentsRepository | None" = None
+_blob_store: "BlobStore | None | bool" = None
+
+
+def get_agents_repository() -> AgentsRepository:
+    """Process-wide record repository (compute schema; pool search_path = compute,public)."""
+    global _agents_repo
+    if _agents_repo is None:
+        from config.settings import get_app_db_uri
+        uri = get_app_db_uri()
+        if not uri:
+            raise HTTPException(status_code=500, detail="Application database not configured")
+        _agents_repo = AgentsRepository(uri)
+    return _agents_repo
+
+
+def get_blob_store() -> "BlobStore | None":
+    """MinIO blob store for large payloads; None (logged once) when S3 is not configured."""
+    global _blob_store
+    if _blob_store is None:
+        cfg = BlobConfig.from_env()
+        if cfg is None:
+            logger.warning("agents blob store disabled: no S3/MinIO credentials in the environment")
+            _blob_store = False
+        else:
+            _blob_store = BlobStore(cfg)
+    return _blob_store or None
+
+
+def _scope_for(ws, user: CurrentUser) -> Scope:
+    """Tenancy of a request: the agent pod's Workspace + the caller as principal."""
+    workspace_ref = getattr(ws, "workspace_ref", None) or ((ws.project_ref or "").split("/", 1)[0] or None)
+    if not workspace_ref:
+        raise HTTPException(status_code=409, detail="agent has no Workspace scope (workspace_ref/project_ref)")
+    return Scope(workspace_ref=workspace_ref, principal=Principal(user_id=user.id))
 
 
 def _agent_or_403(agent_id: UUID, user: CurrentUser):
@@ -269,45 +311,74 @@ def _require_running(ws):
 async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=SessionCreateIn()),
                          user: CurrentUser = Depends(get_current_user),
                          _: None = Depends(require_workspaces_enabled)):
-    """Mint a session id. The pod learns it on the first turn (never wakes here)."""
+    """Create the session record. The pod learns the id on the first turn (never wakes here)."""
     ws = _agent_or_403(agent_id, user)
-    return {"id": sess.new_session_id(), "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status),
-            "agent": body.agent, "created_by": str(user.id)}
+    scope = _scope_for(ws, user)
+    row = get_agents_repository().create_session(
+        scope, session_id=UUID(sess.new_session_id()), runtime_id=ws.id, project_ref=getattr(ws, "project_ref", None),
+        title=str(body.agent.get("title") or "") or None,
+        agent_definition_id=_uuid_or_none(body.agent.get("definition_id")), agent_version=body.agent.get("version"),
+    )
+    _emit("agent.session.created", ws, row.id, {"session_id": str(row.id)})
+    return {**row.model_dump(mode="json"), "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status)}
+
+
+@router.get("/{agent_id}/sessions")
+async def list_sessions(agent_id: UUID, limit: int = 50, user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    """Browse reads the record only — never wakes the pod (D4)."""
+    ws = _agent_or_403(agent_id, user)
+    rows = get_agents_repository().list_sessions(_scope_for(ws, user), limit=max(1, min(limit, 200)))
+    return {"sessions": [r.model_dump(mode="json") for r in rows], "agent_status": getattr(ws.status, "value", ws.status)}
+
+
+@router.get("/{agent_id}/sessions/search")
+async def search_sessions(agent_id: UUID, q: str, limit: int = 50, user: CurrentUser = Depends(get_current_user),
+                          _: None = Depends(require_workspaces_enabled)):
+    """Full-text search over the caller's messages (tsvector) — record only, never wakes."""
+    ws = _agent_or_403(agent_id, user)
+    if not q.strip():
+        raise HTTPException(status_code=422, detail="q is required")
+    hits = get_agents_repository().search_messages(_scope_for(ws, user), q.strip(), limit=max(1, min(limit, 200)))
+    return {"query": q, "hits": [h.model_dump(mode="json") for h in hits]}
 
 
 @router.get("/{agent_id}/sessions/{session_id}")
-async def get_session(agent_id: UUID, session_id: str, user: CurrentUser = Depends(get_current_user),
-                      _: None = Depends(require_workspaces_enabled)):
+async def get_session(agent_id: UUID, session_id: str, since_seq: int = 0,
+                      user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
+    """Session + messages from the record. Never wakes the pod (D4)."""
     ws = _agent_or_403(agent_id, user)
-    cold = {"id": session_id, "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status),
-            "process": "hibernated", "messages": [], "pending_approvals": []}
-    if ws.status != WorkspaceStatus.READY:
-        return cold
-    async with _http_client() as client:
-        try:
-            view = await sess.pod_request(client, "GET", f"{sess.pod_base_url(ws)}/sessions/{session_id}")
-        except sess.PodError as e:
-            if e.status == 404:
-                return {**cold, "process": "cold"}
-            raise HTTPException(status_code=502, detail=e.detail)
-    return {**view, "agent_id": str(ws.id), "agent_status": "ready"}
+    scope = _scope_for(ws, user)
+    sid = _session_uuid(session_id)
+    repo = get_agents_repository()
+    row = repo.get_session(scope, sid)
+    if row is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    messages = repo.list_messages(scope, sid, since_seq=since_seq)
+    return {**row.model_dump(mode="json"), "agent_id": str(ws.id), "agent_status": getattr(ws.status, "value", ws.status),
+            "process": "live" if ws.status == WorkspaceStatus.READY else "hibernated",
+            "messages": [m.model_dump(mode="json") for m in messages]}
 
 
 @router.post("/{agent_id}/sessions/{session_id}/turns")
 async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: Request,
                        user: CurrentUser = Depends(get_current_user),
                        _: None = Depends(require_workspaces_enabled)):
-    """SSE: wakes a hibernated pod first (client sees ``runtime.waking``), then relays the pod's turn."""
-    import re as _re
-    if not _re.match(sess.SESSION_ID_RE, session_id):
-        raise HTTPException(status_code=422, detail="invalid session id")
+    """SSE: records the turn, wakes a hibernated pod first (``runtime.waking``),
+    rebuilds the pod's Pi session from the record when its PV has none, then relays."""
     repo = get_repository()
     ws = _agent_or_403(agent_id, user)
+    scope = _scope_for(ws, user)
+    sid = _session_uuid(session_id)
+    record = get_agents_repository()
+    if record.get_session(scope, sid) is None:
+        raise HTTPException(status_code=404, detail="session not found")
     _guard_budget(repo, ws)
     run_id = repo.create_agent_run(ws.id, ws.slug, user.id, "turn")
     _emit("agent.run.started", ws, run_id, {"kind": "turn", "session_id": session_id})
     started = time.time()
     finished = {"done": False}
+    recorder = SessionRecorder(record, scope, sid, blobs=get_blob_store())
 
     async def finish(status: str, usage: dict):
         if finished["done"]:
@@ -318,12 +389,25 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
         ok = status == "completed"
         repo.finish_agent_run(run_id, "completed" if ok else "failed", tokens_in=ti, tokens_out=to,
                               duration_ms=dur, error=None if ok else f"turn {status}")
+        try:
+            record.touch_session(scope, sid)
+        except Exception as e:
+            logger.warning("touch_session failed for %s: %s", sid, e)
         _emit("agent.run.completed" if ok else "agent.run.failed", ws, run_id,
               {"kind": "turn", "session_id": session_id, "tokens_in": ti, "tokens_out": to, "duration_ms": dur, "status": status})
 
+    def record_event(raw: bytes, parser: sess.SseParser):
+        for event, data in parser.feed(raw):
+            try:
+                recorder.event(event, data if isinstance(data, dict) else {})
+            except Exception as e:  # the record must never break the live stream
+                logger.error("record append failed for session %s (%s): %s", sid, event, e)
+
     async def stream():
+        parser = sess.SseParser()
         current = ws
         try:
+            recorder.user_message(body.message)
             if current.status != WorkspaceStatus.READY:
                 yield sess.sse_event("runtime.waking", {"agent_id": str(ws.id), "session_id": session_id,
                                                         "status": getattr(current.status, "value", current.status)})
@@ -339,17 +423,25 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
             base = sess.pod_base_url(current)
             async with _http_client() as client:
                 try:
-                    await sess.ensure_pod_session(client, base, session_id)
+                    view = await sess.ensure_pod_session(client, base, session_id)
+                    if isinstance(view, dict) and view.get("session_file") == "absent":
+                        history = to_pi_history(record.list_messages(scope, sid, limit=100_000)[:-1])  # the pending user message is sent as the prompt
+                        if history:
+                            await sess.ensure_pod_session(client, base, session_id, history=history)
+                            logger.info("rebuilt pod session %s from the record (%d messages)", sid, len(history))
                 except sess.PodError as e:
                     await finish("error", {})
                     yield sess.sse_event("error", {"session_id": session_id, "message": f"agent pod rejected the session: {e.detail}"})
                     return
                 try:
                     async for chunk in sess.relay_turn(client, base, session_id, body.message, on_turn_end=finish):
+                        record_event(chunk, parser)
                         yield chunk
                 except sess.PodError as e:
                     await finish("error", {})
-                    yield sess.sse_event("error", {"session_id": session_id, "message": e.detail, "status": e.status})
+                    err = sess.sse_event("error", {"session_id": session_id, "message": e.detail, "status": e.status})
+                    record_event(err, parser)
+                    yield err
         finally:
             await finish("error", {})  # no-op when turn.end already recorded
 
@@ -371,21 +463,42 @@ async def session_response(agent_id: UUID, session_id: str, body: dict = Body(de
             raise HTTPException(status_code=e.status if e.status in (404, 409, 422) else 502, detail=e.detail)
 
 
+class ForkIn(BaseModel):
+    from_message_id: Optional[UUID] = None
+    title: Optional[str] = Field(default=None, max_length=500)
+
+
 @router.post("/{agent_id}/sessions/{session_id}/fork", status_code=201)
-async def session_fork(agent_id: UUID, session_id: str, user: CurrentUser = Depends(get_current_user),
-                       _: None = Depends(require_workspaces_enabled)):
-    """Fork a session (wakes the pod: the fork needs the parent's PV file)."""
-    repo = get_repository()
+async def session_fork(agent_id: UUID, session_id: str, body: ForkIn = Body(default=ForkIn()),
+                       user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
+    """Fork in the record: a new session sharing ancestry up to a message. The pod
+    rebuilds the child's Pi session from the record on its first turn (no wake here)."""
     ws = _agent_or_403(agent_id, user)
-    ws = await _wake(ws, ws.owner_id, reason="fork")
-    base = sess.pod_base_url(ws)
-    async with _http_client() as client:
-        try:
-            await sess.ensure_pod_session(client, base, session_id)
-            child = await sess.pod_request(client, "POST", f"{base}/sessions/{session_id}/fork", json_body={})
-        except sess.PodError as e:
-            raise HTTPException(status_code=e.status if e.status == 404 else 502, detail=e.detail)
-    return {**child, "agent_id": str(ws.id)}
+    scope = _scope_for(ws, user)
+    record = get_agents_repository()
+    parent = record.get_session(scope, _session_uuid(session_id))
+    if parent is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    try:
+        child = fork_session(record, scope, parent, from_message_id=body.from_message_id, title=body.title)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    _emit("agent.session.created", ws, child.id, {"session_id": str(child.id), "forked_from": str(parent.id)})
+    return {**child.model_dump(mode="json"), "agent_id": str(ws.id)}
+
+
+def _session_uuid(session_id: str) -> UUID:
+    try:
+        return UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid session id")
+
+
+def _uuid_or_none(value) -> "UUID | None":
+    try:
+        return UUID(str(value)) if value else None
+    except ValueError:
+        return None
 
 
 @router.post("/{agent_id}/invoke")

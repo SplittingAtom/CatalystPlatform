@@ -64,6 +64,18 @@ async def create_session(runtime_id: str, request: Request, user: CatalystUser =
     return await _forward(request, "POST", f"/agents/{runtime_id}/sessions", await _json_body(request))
 
 
+@router.get("/{runtime_id}/sessions")
+async def list_sessions(runtime_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/{runtime_id}/sessions{qs}")
+
+
+@router.get("/{runtime_id}/sessions/search")
+async def search_sessions(runtime_id: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/{runtime_id}/sessions/search{qs}")
+
+
 @router.get("/{runtime_id}/sessions/{session_id}")
 async def get_session(runtime_id: str, session_id: str, request: Request, user: CatalystUser = Depends(require_user)):
     return await _forward(request, "GET", f"/agents/{runtime_id}/sessions/{session_id}")

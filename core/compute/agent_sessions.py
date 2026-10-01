@@ -104,10 +104,15 @@ async def pod_request(client: httpx.AsyncClient, method: str, url: str, *, json_
 
 
 async def ensure_pod_session(client: httpx.AsyncClient, base: str, session_id: str, *,
-                             headless: bool = False, agent: Optional[dict[str, Any]] = None) -> Any:
-    """Idempotently make the pod know ``session_id`` (resumes from the PV if the file exists)."""
-    return await pod_request(client, "POST", f"{base}/sessions",
-                             json_body={"id": session_id, "headless": headless, "agent": agent or {}})
+                             headless: bool = False, agent: Optional[dict[str, Any]] = None,
+                             history: Optional[list[dict[str, Any]]] = None) -> Any:
+    """Idempotently make the pod know ``session_id``. With ``history`` (Pi
+    AgentMessages from the record) the pod rebuilds its session file when the
+    PV has none; the response's ``session_file`` says present|rebuilt|absent."""
+    body: dict[str, Any] = {"id": session_id, "headless": headless, "agent": agent or {}}
+    if history is not None:
+        body["history"] = history
+    return await pod_request(client, "POST", f"{base}/sessions", json_body=body)
 
 
 UsageHook = Callable[[str, dict[str, Any]], Awaitable[None]]

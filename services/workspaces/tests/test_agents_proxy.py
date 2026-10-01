@@ -95,3 +95,12 @@ def test_turn_non_200_from_compute_is_not_a_stream(app, auth_headers, compute):
 def test_bad_json_body_is_422(app, auth_headers, compute):
     r = TestClient(app).post(f"/agents/{RID}/sessions", content=b"{not json", headers={**auth_headers, "Content-Type": "application/json"})
     assert r.status_code == 422
+
+
+def test_list_and_search_forward_query_strings(app, auth_headers, compute):
+    c = TestClient(app)
+    r = c.get(f"/agents/{RID}/sessions?limit=5", headers=auth_headers)
+    assert r.status_code == 200 and r.json()["path"] == f"/agents/{RID}/sessions"
+    assert compute["calls"][-1]["path"] == f"/agents/{RID}/sessions"
+    r = c.get(f"/agents/{RID}/sessions/search?q=walrus&limit=3", headers=auth_headers)
+    assert r.status_code == 200 and compute["calls"][-1]["path"] == f"/agents/{RID}/sessions/search"

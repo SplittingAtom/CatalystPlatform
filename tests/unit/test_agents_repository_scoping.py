@@ -76,6 +76,7 @@ READS = {
     "list_sessions": lambda r, s: r.list_sessions(s),
     "touch_session": lambda r, s: r.touch_session(s, uuid4()),
     "list_messages": lambda r, s: r.list_messages(s, uuid4()),
+    "last_message": lambda r, s: r.last_message(s, uuid4()),
     "search_messages": lambda r, s: r.search_messages(s, "hello"),
     "list_skills": lambda r, s: r.list_skills(s),
     "list_registrations": lambda r, s: r.list_registrations(s),

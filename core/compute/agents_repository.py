@@ -10,6 +10,7 @@ ciphertext never leaves this layer in an API-facing model.
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
@@ -127,15 +128,17 @@ class AgentsRepository(BaseRepository):
     # ------------------------------------------------------------------ messages
     def append_message(self, scope: Scope, *, session_id: UUID, seq: int, role: str, kind: MessageKind,
                        content: dict, turn_id: Optional[UUID] = None, parent_message_id: Optional[UUID] = None,
-                       blob_ref: Optional[str] = None, usage: Optional[dict] = None) -> AgentMessage:
+                       blob_ref: Optional[str] = None, usage: Optional[dict] = None,
+                       message_id: Optional[UUID] = None) -> AgentMessage:
         uid, said = _principal_cols(scope)
         with self._get_cursor() as cur:
             cur.execute(
-                "INSERT INTO agent_messages (session_id, workspace_ref, user_id, service_account_id, parent_message_id, turn_id, "
+                "INSERT INTO agent_messages (id, session_id, workspace_ref, user_id, service_account_id, parent_message_id, turn_id, "
                 "seq, role, kind, content, blob_ref, usage) "
-                f"SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s WHERE EXISTS (SELECT 1 FROM agent_sessions WHERE id = %s AND {_TENANT}) "
+                f"SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s WHERE EXISTS (SELECT 1 FROM agent_sessions WHERE id = %s AND {_TENANT}) "
                 "RETURNING *",
-                (str(session_id), scope.workspace_ref, uid, said, str(parent_message_id) if parent_message_id else None,
+                (str(message_id or uuid.uuid4()), str(session_id), scope.workspace_ref, uid, said,
+                 str(parent_message_id) if parent_message_id else None,
                  str(turn_id) if turn_id else None, seq, role, kind.value, Json(content), blob_ref,
                  Json(usage) if usage is not None else None, str(session_id), *_tenant_params(scope)),
             )
@@ -143,6 +146,13 @@ class AgentsRepository(BaseRepository):
             if row is None:
                 raise LookupError(f"session {session_id} not visible in this scope")
             return AgentMessage(**row)
+
+    def last_message(self, scope: Scope, session_id: UUID) -> Optional[AgentMessage]:
+        with self._get_cursor() as cur:
+            cur.execute(f"SELECT * FROM agent_messages WHERE session_id = %s AND {_TENANT} ORDER BY seq DESC LIMIT 1",
+                        (str(session_id), *_tenant_params(scope)))
+            row = cur.fetchone()
+            return AgentMessage(**row) if row else None
 
     def list_messages(self, scope: Scope, session_id: UUID, *, since_seq: int = 0, limit: int = 1000) -> list[AgentMessage]:
         with self._get_cursor() as cur:

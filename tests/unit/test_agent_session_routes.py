@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -56,7 +56,12 @@ def _pod_handler(state):
             sid = body.get("id")
             new = sid not in state["sessions"]
             state["sessions"].add(sid)
-            return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold"})
+            if body.get("history"):
+                state.setdefault("history", {})[sid] = body["history"]
+                state.setdefault("files", set()).add(sid)
+                return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold", "session_file": "rebuilt"})
+            present = sid in state.get("files", set())
+            return httpx.Response(201 if new else 200, json={"id": sid, "process": "cold", "session_file": "present" if present else "absent"})
         if path.endswith("/turns"):
             sid = path.split("/")[2]
             if sid not in state["sessions"]:
@@ -80,6 +85,52 @@ def _pod_handler(state):
             return httpx.Response(200, json={"id": sid, "messages": [{"role": "user", "content": "hi"}], "process": "live"})
         return httpx.Response(500, json={"detail": "unexpected"})
     return handle
+
+
+class _Record:
+    """In-memory stand-in for AgentsRepository (scope-checked)."""
+    def __init__(self):
+        self.sessions = {}; self.messages = {}
+
+    def _ok(self, scope, s):
+        return s.workspace_ref == scope.workspace_ref and s.user_id == scope.principal.user_id
+
+    def create_session(self, scope, *, session_id, runtime_id, agent_definition_id=None, agent_version=None, project_ref=None, title=None, forked_from_message_id=None):
+        from models.agents import AgentSession
+        from datetime import datetime, timezone
+        s = AgentSession(id=session_id, runtime_id=runtime_id, workspace_ref=scope.workspace_ref, user_id=scope.principal.user_id, service_account_id=None,
+                         agent_definition_id=agent_definition_id, agent_version=agent_version, project_ref=project_ref, title=title, status="active",
+                         forked_from_message_id=forked_from_message_id, created_at=datetime.now(timezone.utc), last_turn_at=None)
+        self.sessions[session_id] = s; self.messages[session_id] = []; return s
+
+    def get_session(self, scope, sid):
+        s = self.sessions.get(sid); return s if s and self._ok(scope, s) else None
+
+    def list_sessions(self, scope, *, limit=50, status="active"):
+        return [s for s in self.sessions.values() if self._ok(scope, s)][:limit]
+
+    def touch_session(self, scope, sid, *, title=None):
+        pass
+
+    def last_message(self, scope, sid):
+        rows = self.messages.get(sid, []); return rows[-1] if rows else None
+
+    def append_message(self, scope, *, session_id, seq, role, kind, content, turn_id=None, parent_message_id=None, blob_ref=None, usage=None, message_id=None):
+        from models.agents import AgentMessage
+        from datetime import datetime, timezone
+        if self.get_session(scope, session_id) is None:
+            raise LookupError("not visible")
+        row = AgentMessage(id=message_id or uuid4(), session_id=session_id, parent_message_id=parent_message_id, turn_id=turn_id, seq=seq, role=role,
+                           kind=kind, content=content, blob_ref=blob_ref, usage=usage, created_at=datetime.now(timezone.utc))
+        self.messages[session_id].append(row); return row
+
+    def list_messages(self, scope, sid, *, since_seq=0, limit=1000):
+        if self.get_session(scope, sid) is None:
+            return []
+        return [m for m in self.messages[sid] if m.seq > since_seq][:limit]
+
+    def search_messages(self, scope, q, *, limit=50):
+        return [m for sid, rows in self.messages.items() if self.get_session(scope, sid) for m in rows if q in json.dumps(m.content)][:limit]
 
 
 class _Repo:
@@ -125,17 +176,21 @@ def owner():
 @pytest.fixture
 def ws(owner):
     return SimpleNamespace(id=uuid4(), slug="abc123", namespace="catalyst-ws-abc123", type=RuntimeType.AGENT,
-                           status=WorkspaceStatus.READY, owner_id=owner, token_quota_monthly=None)
+                           status=WorkspaceStatus.READY, owner_id=owner, token_quota_monthly=None,
+                           workspace_ref="acme", project_ref=None)
 
 
 @pytest.fixture
 def harness(ws, owner, monkeypatch):
-    state = {"calls": [], "sessions": set()}
+    state = {"calls": [], "sessions": set(), "files": set(), "history": {}}
     repo = _Repo(ws); prov = _Prov(repo)
     monkeypatch.setattr(agents, "_transport", httpx.MockTransport(_pod_handler(state)))
     monkeypatch.setattr(agents, "WAKE_TIMEOUT_S", 2)
     monkeypatch.setattr(agents, "get_repository", lambda: repo)
     monkeypatch.setattr(agents, "get_provisioner", lambda: prov)
+    record = _Record()
+    monkeypatch.setattr(agents, "get_agents_repository", lambda: record)
+    monkeypatch.setattr(agents, "get_blob_store", lambda: None)
     monkeypatch.setattr("core.compute.agent_wake.DEFAULT_POLL_S", 0.01)
     emitted = []
     monkeypatch.setattr(agents, "_emit", lambda event, w, rid, data: emitted.append((event, data)))
@@ -143,7 +198,7 @@ def harness(ws, owner, monkeypatch):
     user = SimpleNamespace(id=owner, email="u@x", is_super_admin=False)
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[ws_routes.require_workspaces_enabled] = lambda: None
-    return SimpleNamespace(client=TestClient(app), state=state, repo=repo, prov=prov, emitted=emitted, user=user, app=app)
+    return SimpleNamespace(client=TestClient(app), state=state, repo=repo, prov=prov, emitted=emitted, user=user, app=app, record=record)
 
 
 def _events(text):
@@ -154,82 +209,108 @@ def _events(text):
 # routes
 # --------------------------------------------------------------------------- #
 
-def test_create_session_mints_id_without_touching_pod(harness, ws):
-    r = harness.client.post(f"/agents/{ws.id}/sessions", json={})
-    assert r.status_code == 201 and len(r.json()["id"]) == 32 and r.json()["agent_id"] == str(ws.id)
-    assert harness.state["calls"] == []
+def _sid(harness, ws):
+    return harness.client.post(f"/agents/{ws.id}/sessions", json={}).json()["id"]
 
 
-def test_turn_relays_sse_and_records_run(harness, ws):
-    sid = harness.client.post(f"/agents/{ws.id}/sessions", json={}).json()["id"]
+def test_create_session_records_without_touching_pod(harness, ws):
+    r = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"title": "My chat"}})
+    assert r.status_code == 201 and r.json()["agent_id"] == str(ws.id) and r.json()["title"] == "My chat"
+    assert harness.state["calls"] == [] and len(harness.record.sessions) == 1
+    assert harness.emitted[-1][0] == "agent.session.created"
+
+
+def test_turn_records_every_event_and_relays(harness, ws):
+    sid = _sid(harness, ws)
     r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
-    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
-    kinds = [k for k, _ in _events(r.text)]
-    assert kinds == ["turn.started", "text.delta", "turn.end"]
-    # the pod was told the session id first (idempotent ensure), then the turn
+    assert r.status_code == 200 and [k for k, _ in _events(r.text)] == ["turn.started", "text.delta", "turn.end"]
+    # pod was told the id (file absent, but no prior history → single ensure), then the turn
     assert [c[:2] for c in harness.state["calls"]] == [("POST", "/sessions"), ("POST", f"/sessions/{sid}/turns")]
-    assert json.loads(harness.state["calls"][0][2])["id"] == sid
+    rows = harness.record.messages[UUID(sid)]
+    assert [(m.role, m.kind.value) for m in rows] == [("user", "text"), ("assistant", "text"), ("system", "event")]
+    assert rows[1].content == {"text": "hello"} and rows[2].usage == {"tokens_in": 12, "tokens_out": 3}
     run = next(iter(harness.repo.runs.values()))
-    assert run["status"] == "completed" and run["tokens_in"] == 12 and run["tokens_out"] == 3 and run["kind"] == "turn"
-    assert [e for e, _ in harness.emitted] == ["agent.run.started", "agent.run.completed"]
+    assert run["status"] == "completed" and run["tokens_in"] == 12 and run["kind"] == "turn"
+
+
+def test_turn_rebuilds_pod_session_from_record_when_pv_lacks_it(harness, ws):
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "first"}).read()
+    harness.state["files"].discard(sid)  # the PV was lost → the pod has no file for this id
+    harness.state["sessions"].discard(sid)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "second"}).read()
+    ensures = [c for c in harness.state["calls"] if c[1] == "/sessions"]
+    assert len(ensures) == 3  # first turn: 1; second turn: probe (absent) + rebuild with history
+    hist = harness.state["history"][sid]
+    assert [h["role"] for h in hist] == ["user", "assistant"] and hist[0]["content"] == "first"
 
 
 def test_turn_on_hibernated_pod_emits_waking_then_turn(harness, ws):
+    sid = _sid(harness, ws)
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "status": WorkspaceStatus.STOPPED})
-    sid = "sess1"
     r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
-    kinds = [k for k, _ in _events(r.text)]
-    assert kinds == ["runtime.waking", "turn.started", "text.delta", "turn.end"]
+    assert [k for k, _ in _events(r.text)] == ["runtime.waking", "turn.started", "text.delta", "turn.end"]
     assert harness.prov.started == [ws.id]
 
 
+def test_turn_unknown_session_is_404_before_any_pod_traffic(harness, ws):
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{uuid4()}/turns", json={"message": "hi"}).status_code == 404
+    assert harness.state["calls"] == []
+
+
 def test_turn_wake_failure_is_a_visible_error_event(harness, ws, monkeypatch):
+    sid = _sid(harness, ws)
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "status": WorkspaceStatus.STOPPED})
 
     async def boom(ws_id, owner):
         raise RuntimeError("k8s down")
     harness.prov.start_workspace = boom
-    r = harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={"message": "hi"})
-    kinds = [k for k, d in _events(r.text)]
-    assert kinds == ["runtime.waking", "error"]
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert [k for k, d in _events(r.text)] == ["runtime.waking", "error"]
     assert next(iter(harness.repo.runs.values()))["status"] == "failed"
     assert harness.emitted[-1][0] == "agent.run.failed"
 
 
 def test_turn_pod_409_is_relayed_as_error_event(harness, ws):
+    sid = _sid(harness, ws)
     harness.state["pod_busy"] = True
-    r = harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={"message": "hi"})
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
     ev = _events(r.text)
     assert ev[-1][0] == "error" and ev[-1][1]["status"] == 409
 
 
 def test_turn_budget_guards(harness, ws):
+    sid = _sid(harness, ws)
     harness.repo.active = 11
-    assert harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={"message": "hi"}).status_code == 429
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"}).status_code == 429
     harness.repo.active = 0
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "token_quota_monthly": 10}); harness.repo.month_tokens = 10
-    assert harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={"message": "hi"}).status_code == 429
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"}).status_code == 429
 
 
 def test_turn_validates_session_id_and_message(harness, ws):
-    assert harness.client.post(f"/agents/{ws.id}/sessions/Bad%20Id/turns", json={"message": "hi"}).status_code == 422
-    assert harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={}).status_code == 422
+    assert harness.client.post(f"/agents/{ws.id}/sessions/not-a-uuid/turns", json={"message": "hi"}).status_code == 422
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{_sid(harness, ws)}/turns", json={}).status_code == 422
 
 
-def test_get_session_cold_and_live(harness, ws):
-    cold = harness.client.get(f"/agents/{ws.id}/sessions/never").json()
-    assert cold["process"] == "cold" and cold["messages"] == []
-    harness.state["sessions"].add("live1")
-    live = harness.client.get(f"/agents/{ws.id}/sessions/live1").json()
-    assert live["process"] == "live" and live["messages"]
+def test_browse_reads_the_record_and_never_wakes(harness, ws):
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "walrus question"}).read()
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "status": WorkspaceStatus.STOPPED})
-    hib = harness.client.get(f"/agents/{ws.id}/sessions/live1").json()
-    assert hib["process"] == "hibernated"  # browse never wakes (D4)
-    assert harness.prov.started == []
+    calls_before = len(harness.state["calls"])
+    g = harness.client.get(f"/agents/{ws.id}/sessions/{sid}").json()
+    assert g["process"] == "hibernated" and [m["kind"] for m in g["messages"]] == ["text", "text", "event"]
+    lst = harness.client.get(f"/agents/{ws.id}/sessions").json()
+    assert [s["id"] for s in lst["sessions"]] == [sid] and lst["agent_status"] == "stopped"
+    hits = harness.client.get(f"/agents/{ws.id}/sessions/search", params={"q": "walrus"}).json()["hits"]
+    assert hits and hits[0]["session_id"] == sid
+    assert harness.client.get(f"/agents/{ws.id}/sessions/search", params={"q": " "}).status_code == 422
+    assert harness.client.get(f"/agents/{ws.id}/sessions/{uuid4()}").status_code == 404
+    assert len(harness.state["calls"]) == calls_before and harness.prov.started == []
 
 
 def test_responses_forwarded_only_to_running_pod(harness, ws):
-    r = harness.client.post(f"/agents/{ws.id}/sessions/s1/responses", json={"type": "approval", "approval_id": "a1", "decision": "allow"})
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{_sid(harness, ws)}/responses", json={"type": "approval", "approval_id": "a1", "decision": "allow"})
     assert r.status_code == 200 and r.json()["decision"] == "allow"
     harness.state["responses_status"] = 404
     assert harness.client.post(f"/agents/{ws.id}/sessions/s1/responses", json={"type": "approval"}).status_code == 404
@@ -237,24 +318,33 @@ def test_responses_forwarded_only_to_running_pod(harness, ws):
     assert harness.client.post(f"/agents/{ws.id}/sessions/s1/responses", json={"type": "abort"}).status_code == 409
 
 
-def test_fork_wakes_and_returns_child(harness, ws):
+def test_fork_copies_ancestry_in_the_record_without_waking(harness, ws):
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "one"}).read()
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "two"}).read()
     harness.repo.ws = SimpleNamespace(**{**vars(ws), "status": WorkspaceStatus.STOPPED})
-    r = harness.client.post(f"/agents/{ws.id}/sessions/p1/fork")
-    assert r.status_code == 201 and r.json()["id"] == "child1" and r.json()["parent_id"] == "p1"
-    assert harness.prov.started == [ws.id]
+    mid = harness.record.messages[UUID(sid)][2]  # first turn.end
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/fork", json={"from_message_id": str(mid.id)})
+    assert r.status_code == 201
+    child = r.json()
+    assert child["forked_from_message_id"] == str(mid.id) and child["id"] != sid
+    assert [m.content for m in harness.record.messages[UUID(child["id"])]] == [m.content for m in harness.record.messages[UUID(sid)][:3]]
+    assert harness.prov.started == []
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{sid}/fork", json={"from_message_id": str(uuid4())}).status_code == 404
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{uuid4()}/fork").status_code == 404
 
 
 def test_non_member_is_403_and_never_reaches_pod(harness, ws):
     harness.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=uuid4(), email="x@y", is_super_admin=False)
     assert harness.client.post(f"/agents/{ws.id}/sessions", json={}).status_code == 403
-    assert harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={"message": "hi"}).status_code == 403
+    assert harness.client.post(f"/agents/{ws.id}/sessions/{uuid4()}/turns", json={"message": "hi"}).status_code == 403
     assert harness.state["calls"] == []
 
 
 def test_missing_bearer_is_401_at_compute(harness, ws):
     """Real auth dependency: no credentials → 401 before any pod traffic."""
     harness.app.dependency_overrides.pop(get_current_user)
-    r = harness.client.post(f"/agents/{ws.id}/sessions/s1/turns", json={"message": "hi"})
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{uuid4()}/turns", json={"message": "hi"})
     assert r.status_code == 401
     assert harness.state["calls"] == []
 
