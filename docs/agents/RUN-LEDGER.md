@@ -4,16 +4,16 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 3 (UI) — Gate 1 PASSED 2026-10-01 (docs/agents/evidence/gate1.md); Gate 2 PASSED 2026-10-01 (docs/agents/evidence/gate2.md; Hadron log on 45224610)
-- **Active ticket:** `6a7a0021` artifact panel (claiming 2026-10-01)
-- **NEXT ACTION:** 6a7a0021 — artifact panel. Driver: register `create_artifact(kind: html|svg|code|markdown, title, content[, language])` in a new Pi extension (`pi.registerTool` via `defineTool`, typebox params, exposure direct, annotations readOnly=false/destructive=false; execute returns a short text result + `details: {kind,title,bytes}`); the adapter maps its `tool_execution_end` into a new protocol event `artifact {artifact_id, kind, title, content, language, tool_call_id}` (add to EVENT_TYPES) in addition to tool.call/tool.result. Compute `record_event`: on `artifact` upload the body to MinIO `agents-artifacts/<session>/<artifact_id>.<ext>` (BlobStore with a second bucket/prefix + content_type), record an `artifact` row with `blob_ref` (content NOT inline), forward the event to the client WITH content; `GET …/sessions/{sid}/artifacts` (list from rows) and `GET …/messages/{id}/blob` (exists; add the BFF proxy, stream with the stored content type). UI: right pane lists the session's artifacts (from initial record + live events via adapter `onArtifact`), renders html/svg in `<iframe srcdoc sandbox="allow-scripts allow-forms">` (no allow-same-origin) with an injected `<meta http-equiv=Content-Security-Policy>` (default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:), code/markdown in a `<pre>` view with copy/download; reopen = fetch blob via BFF. ac-1 Playwright: iframe cannot read `parent.document` (postMessage probe), ac-2 reopen after reload from an old session (+ MinIO object listed), ac-3 code artifact highlighted (lightweight tokenizer, no new heavy dep) with copy/download.
+- **Active ticket:** `5afdf9e0` agent editor + Settings page (claiming 2026-10-01)
+- **NEXT ACTION:** 5afdf9e0 — agent editor + Settings page in apps/workspaces. Editor route `/agents/editor[?id=]`: frontmatter form (name, description, model alias from `GET /bff/agents/settings/effective`'s catalog? — no: fetch aliases from the gateway catalog via a BFF proxy of compute `GET /agents/definitions/models` (add if missing), skills[] / mcp_servers[] as tag inputs (wired fully in P4), tools allow/deny lists, approval mode select, icon) + prompt body textarea; client-side validation mirroring `AgentFrontmatter` (zod-free: a pure `validateFrontmatter()` in lib with tests) showing inline errors BEFORE save (ac-3); save = `POST /bff/agents/definitions` (personal) or `PUT …/{id}` (new version); Publish → `POST …/{id}/publish`; gallery browse + Fork (create personal from a gallery definition). Rail gets Edit/Fork actions. Settings page `/agents/settings`: `GET /bff/agents/settings/effective?workspace_ref=` renders every field with a provenance badge (platform/workspace/user_global/user_workspace); per-workspace override toggle writes `PUT /bff/agents/settings/user?workspace_ref=` (null clears → inherits); enabled skills/connections lists shown read-only. Playwright ac-1 create→publish→other member (admin@ via compute? use the 10 g2u test users: g2u01 creates+publishes, g2u02 sees and runs it), ac-2 provenance badges + override persists across reload, ac-3 invalid frontmatter (bad model alias, slug) blocks save with inline errors. Then Gate 3 (items 2, 3, 6, 7 through the browser).
 
 ## Phase 3 tickets
 | id | title | status |
 |---|---|---|
 | aec79f83 | Agents section skeleton | in_review |
 | 0c3c9b67 | assistant-ui Thread + approvals | in_review |
-| 6a7a0021 | artifact panel | in_progress |
-| 5afdf9e0 | agent editor + Settings page | ready |
+| 6a7a0021 | artifact panel | in_review |
+| 5afdf9e0 | agent editor + Settings page | in_progress |
 
 ## Phase 1 tickets
 | id | title | status |
@@ -61,6 +61,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 6a7a0021: commits ab8a474/c3a2bba/85ad49b; agent image v14; Playwright 3/3 (sandbox probe, reopen from record/MinIO, highlighted code + copy/download) — docs/agents/evidence/artifacts.md (+ screenshots). Security review drove the CSP-first wrapper, dual validation, bounded inline fallback, own retention.
 - 0c3c9b67: commits 70ae45a/b9be18b/390f686; Playwright 6/6 (thread ac-1..3 + skeleton regression) against the shipped build — docs/agents/evidence/thread.md (+ screenshots). Review fixes: typed transport drops, abortable record resume, poll-failure tolerance, open-turn flag, strict approval answers.
 - aec79f83: commits 5df4e31/12f41fd/d107162/3176e1d; Playwright ac-1..3 PASS against the shipped build — docs/agents/evidence/skeleton.md (+ screenshots). Found+fixed: search returns message hits (not sessions), rail must dedupe families, lookup vs ensure.
 - Gate 2: docs/agents/evidence/gate2.md — item 1 live (10 users g2u01–10, 2 workspaces, 10 pods, 57 s concurrent, cross-tenant 403/404 + SQL 0 rows); items 2/3/6 from record.md, definitions.md, approvals.md. Test users + stopped pods kept for Gate 3.
