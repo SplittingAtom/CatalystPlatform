@@ -3,9 +3,9 @@
 Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from main @ 63ac5b9). Spec: `fc2ee8af-a1ea-4429-96ba-f05f17c51fc7` (Hadron project WS).
 
 ## Status
-- **Phase:** 1 (Substrate)
-- **Active ticket:** `cc1ee5af` protocol + BFF proxy (claimed 2026-10-01)
-- **NEXT ACTION:** deploys in flight (api@new digest → api/compute/scheduler-worker; workspaces-bff; agent image v4). Then run scratchpad `verify-bff.sh` on compute1: ac-1 curl through BFF → compute → pod streams a turn + direct pod not routable; ac-2 stop pod, turn via BFF → runtime.waking then turn; ac-3 bogus JWT → 401 at compute (and BFF). Complete cc1ee5af, post Gate 1 evidence note on cc1ee5af, promote phase-2 tickets (518a13c8, 6ab42b01, 2d1c96e0, cd20ee52, 7c0c73f9, 45224610) backlog→ready, claim next.
+- **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
+- **Active ticket:** `518a13c8` P2 schema migration (claiming)
+- **NEXT ACTION:** read 518a13c8 AC; design the compute-schema migration for agent_definitions, agent_sessions, agent_messages(parent_message_id, kind, content jsonb, blob_ref, usage, tsv), skills, mcp_registrations, mcp_connections, agent_user_settings, agent_workspace_defaults, tool_rules, approval_requests, memory_files — all tenant-scoped (workspace_id + user_id/service_account_id), with cross-tenant probe tests per table; apply live with SET search_path TO compute, public.
 
 ## Phase 1 tickets
 | id | title | status |
@@ -13,7 +13,17 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 | e6cf22fd | image + Container | in_review |
 | 751b402f | Agent Runtime type | in_review |
 | 1b39b744 | Pi RPC driver | in_review |
-| cc1ee5af | protocol + BFF proxy | in_progress |
+| cc1ee5af | protocol + BFF proxy | in_review |
+
+## Phase 2 tickets
+| id | title | status |
+|---|---|---|
+| 518a13c8 | schema | ready |
+| 6ab42b01 | session record | ready |
+| 2d1c96e0 | agent definitions | ready |
+| cd20ee52 | settings | ready |
+| 7c0c73f9 | approval pipeline | ready |
+| 45224610 | materializer | ready |
 
 ## Decisions taken unattended
 - 2026-10-01 1b39b744: Pi RPC mode is single-active-session per process (prompt/switch_session), so "one Pi process hosts many sessions" cannot interleave turns concurrently. Driver runs ONE `pi --mode rpc` subprocess PER ACTIVE SESSION inside the one per-user pod (lazily spawned, idle-reaped, bounded by FOUNDRY_PI_MAX_PROCESSES); sessions resume via `--session <id>` from the PV. Satisfies ac-3 (true interleaving, no cross-talk) within the per-(user, workspace) pod topology (D1/D2). Flagged on the ticket.
@@ -29,6 +39,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- cc1ee5af: commits 62c6d50/59757d2/ac334f5; api@7ba905df, bff@40183c75, agent v4; Gate 1 PASS through the BFF — docs/agents/evidence/gate1.md. Known phase-1 quirk: a pod-side 409 during a turn surfaces as an `error` event (status 409) inside the 200 SSE stream.
 - 1b39b744: commits 3ffe3b1/091fd87/10d6e75/+ids; image v3 (Kaniko, gzip-inlined seed); live ac-1..3 on pod 0f7830f4 against catalyst/code — see Hadron ticket verification; evidence file scratchpad verify-driver.out.
 - 751b402f: commits a014680 + 5bed8a9; api@sha256:ff2b0fdc deployed; live pod 0f7830f4 (`agent--foundry-demo--admin-splittingatom-com--41859be7`, ns catalyst-ws-4255d26561) — ensure idempotent, no Ingress, 1-min idle hibernate (PVC kept) → agent.runtime.hibernated, /agents/{id}/chat woke it in 21s → agent.runtime.woke{wake_ms:20849}. Pod kept for driver testing (idle reset to 30).
 - e6cf22fd: Kaniko build v1 → `workspace-catalyst-agent-pi@sha256:3e55e49f…` (v1 active); compute1 `docker inspect`/`history` clean; live pod `ws-3ee4a47057` /healthz ok pi 0.99.2, in-cluster svc reachable from api pod, no Ingress, external 404; no plaintext key in /opt/pi/agent. Smoke instance deleted.
