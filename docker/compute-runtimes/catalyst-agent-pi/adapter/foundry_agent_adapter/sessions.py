@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 # Only these reach the Pi process (and, through Pi's bash tool, the agent).
 PI_ENV_EXACT = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER")
+# Pi session ids: letters, digits, '.', '_', '-'; must start and end alphanumeric.
+SESSION_ID_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?")
 PI_ENV_PREFIXES = ("PI_", "OPENAI_", "ANTHROPIC_", "CATALYST_", "FOUNDRY_", "NODE_", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 
 
@@ -85,9 +88,16 @@ class SessionManager:
         return session
 
     async def create(self, *, headless: bool = False, agent: Optional[dict[str, Any]] = None,
-                     parent_id: Optional[str] = None) -> Session:
+                     parent_id: Optional[str] = None, session_id: Optional[str] = None) -> Session:
+        """Create a session. A caller-supplied ``session_id`` (the control plane
+        owns ids, D4) is idempotent: an existing session is returned as-is, and
+        a new one resumes any PV session file of that id via ``--session-id``."""
+        if session_id is not None and not SESSION_ID_RE.fullmatch(session_id):
+            raise ValueError("session_id must match [a-z0-9][a-z0-9._-]{0,63} and end with a letter or digit")
         async with self._lock:
-            session = Session(id=uuid.uuid4().hex, created_at=time.time(), headless=headless,
+            if session_id is not None and session_id in self._sessions:
+                return self._sessions[session_id]
+            session = Session(id=session_id or uuid.uuid4().hex, created_at=time.time(), headless=headless,
                               parent_id=parent_id, agent=dict(agent or {}))
             return self._put(session)
 

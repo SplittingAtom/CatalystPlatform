@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any, AsyncIterator, Mapping, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -59,6 +59,7 @@ def _health_payload(settings: AdapterSettings, config: PiConfigReport, pi: PiVer
 
 
 class SessionCreate(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
     agent: dict[str, Any] = Field(default_factory=dict)
     headless: bool = False
 
@@ -144,9 +145,16 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
 
     # ---- sessions ---------------------------------------------------------
     @app.post("/sessions", status_code=201)
-    async def create_session(body: SessionCreate, request: Request) -> dict[str, Any]:
-        s = await request.app.state.sessions.create(headless=body.headless, agent=body.agent)
-        return _session_view(request.app.state.sessions, s.id)
+    async def create_session(body: SessionCreate, request: Request, response: Response) -> dict[str, Any]:
+        sessions = request.app.state.sessions
+        existed = body.id is not None and body.id in {s.id for s in sessions.list()}
+        try:
+            s = await sessions.create(headless=body.headless, agent=body.agent, session_id=body.id)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if existed:
+            response.status_code = 200
+        return _session_view(sessions, s.id)
 
     @app.get("/sessions/{session_id}")
     async def get_session(session_id: str, request: Request) -> dict[str, Any]:

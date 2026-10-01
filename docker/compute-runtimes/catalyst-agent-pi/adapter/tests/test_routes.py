@@ -125,3 +125,15 @@ def test_chat_and_invoke_share_the_driver(client):
 
 def test_chat_requires_user_message(client):
     assert client.post("/chat", json={"messages": []}).status_code == 422
+
+
+def test_create_session_with_client_id_is_idempotent(client):
+    r1 = client.post("/sessions", json={"id": "sess-abc.1"})
+    assert r1.status_code == 201 and r1.json()["id"] == "sess-abc.1"
+    r2 = client.post("/sessions", json={"id": "sess-abc.1"})
+    assert r2.status_code == 200 and r2.json()["id"] == "sess-abc.1"
+    assert client.post("/sessions", json={"id": "Bad Id!"}).status_code == 422
+    assert client.post("/sessions", json={"id": "-leading"}).status_code == 422
+    # a turn on the client id drives pi with --session-id <id> (resumable from the PV)
+    body = client.post("/sessions/sess-abc.1/turns", json={"message": "hello"}).text
+    assert "echo from sess-abc.1: hello" in body
