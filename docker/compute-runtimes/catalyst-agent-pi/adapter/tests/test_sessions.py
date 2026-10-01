@@ -148,7 +148,9 @@ async def test_agent_definition_is_realized_in_spawn_args(mgr):
     s = await mgr.create(agent={"system_prompt": "You are terse.", "model": "catalyst/fast", "name": "Helper"})
     proc = await mgr.acquire(s.id)
     args = proc.args
-    assert args[args.index("--append-system-prompt") + 1] == "You are terse."
+    prompt_path = Path(args[args.index("--append-system-prompt") + 1])
+    assert prompt_path.read_text() == "You are terse." and (prompt_path.stat().st_mode & 0o777) == 0o600
+    assert prompt_path.parent == mgr.settings.agent_dir / "prompts"
     assert args[args.index("--model") + 1] == "catalyst/fast"
     mgr.release(s.id)
     plain = await mgr.create()

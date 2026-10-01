@@ -161,7 +161,7 @@ def harness(monkeypatch):
         return ["catalyst/code", "catalyst/fast"]
     cat.aliases = aliases
     fj = _Forgejo({"Repo-Agent.md": MD})
-    members = {"acme": {"alice"}}
+    members = {"acme": {"alice", "bob"}}
 
     async def is_owner(org, username):
         return False
@@ -194,7 +194,8 @@ def test_create_publish_use_flow(harness):
     assert c.post("/agents/definitions", json={"workspace_ref": "acme", "slug": "lake-helper", "markdown": MD}).status_code == 409
     # publish to the workspace (alice is a member)
     p = c.post(f"/agents/definitions/{d['id']}/publish", json={"workspace_ref": "acme"})
-    assert p.status_code == 201 and p.json()["scope"] == "workspace" and p.json()["frontmatter"]["_published_from"] == d["id"]
+    assert p.status_code == 201 and p.json()["scope"] == "workspace" and p.json()["lineage"]["published_from"] == d["id"]
+    assert "_published_from" not in p.json()["frontmatter"] and "_published_from" not in p.json()["markdown"]
     # bob (another member, no personal copy) sees the published agent, not alice's personal one
     harness.app.dependency_overrides[get_current_user] = lambda: harness.bob
     lst = c.get("/agents/definitions", params={"workspace_ref": "acme"}).json()["definitions"]
@@ -222,8 +223,12 @@ def test_invalid_model_alias_is_422_naming_catalog(harness):
 
 def test_workspace_scope_requires_membership_and_gallery_is_read_only(harness):
     c = harness.client
-    harness.app.dependency_overrides[get_current_user] = lambda: harness.bob  # not a member
+    carol = SimpleNamespace(id=uuid4(), email="carol@example.com", is_super_admin=False)
+    harness.app.dependency_overrides[get_current_user] = lambda: carol  # not a member
     assert c.post("/agents/definitions", json={"workspace_ref": "acme", "scope": "workspace", "slug": "w", "markdown": MD}).status_code == 403
+    assert c.get("/agents/definitions", params={"workspace_ref": "acme"}).status_code == 403  # reads are gated too
+    assert c.get(f"/agents/definitions/{uuid4()}", params={"workspace_ref": "acme"}).status_code == 403
+    harness.app.dependency_overrides[get_current_user] = lambda: harness.bob
     assert c.post("/agents/definitions", json={"workspace_ref": "acme", "scope": "gallery", "slug": "g", "markdown": MD}).status_code == 403
     scope = Scope(workspace_ref="acme", principal=Principal(user_id=harness.alice.id))
     g = harness.record.create_definition(scope, definition_scope=DefinitionScope.GALLERY, slug="lake-analyst", frontmatter={"name": "Lake Analyst", "model": "catalyst/code"}, system_prompt="x", source="seed")
@@ -251,3 +256,48 @@ def test_deprecate_personal(harness):
     assert r.status_code == 200 and r.json()["deprecated_at"]
     assert c.get("/agents/definitions", params={"workspace_ref": "acme"}).json()["definitions"] == []
     assert len(c.get("/agents/definitions", params={"workspace_ref": "acme", "include_deprecated": "true"}).json()["definitions"]) == 1
+
+
+def test_personal_families_are_per_workspace(harness):
+    c = harness.client
+    harness.members["beta"] = {"alice"}
+    assert c.post("/agents/definitions", json={"workspace_ref": "acme", "slug": "same", "markdown": MD}).status_code == 201
+    r = c.post("/agents/definitions", json={"workspace_ref": "beta", "slug": "same", "markdown": MD})
+    assert r.status_code == 201 and r.json()["version"] == 1 and r.json()["owner_ref"].startswith("beta/")
+
+
+def test_version_race_is_409_and_catalog_outage_is_503(harness, monkeypatch):
+    from core.compute.agents_repository import VersionConflict
+    from core.compute.agent_definitions import CatalogUnavailable
+    c = harness.client
+    d = c.post("/agents/definitions", json={"workspace_ref": "acme", "slug": "r", "markdown": MD}).json()
+    orig = harness.record.create_definition
+    def boom(*a, **k):
+        raise VersionConflict("personal agent 'r' v2 already exists")
+    harness.record.create_definition = boom
+    assert c.put(f"/agents/definitions/{d['id']}", params={"workspace_ref": "acme"}, json={"frontmatter": {"name": "R2"}}).status_code == 409
+    harness.record.create_definition = orig
+
+    async def down(bearer):
+        raise CatalogUnavailable("model catalog unavailable: down")
+    monkeypatch.setattr(routes, "get_catalog", lambda: SimpleNamespace(aliases=down))
+    assert c.post("/agents/definitions", json={"workspace_ref": "acme", "slug": "z", "markdown": MD}).status_code == 503
+
+
+async def test_model_catalog_cache_is_per_credential(monkeypatch):
+    seen = []
+    def handler(req):
+        seen.append(req.headers.get("authorization"))
+        return httpx.Response(200, json={"aliases": [{"alias": "catalyst/code", "available": True}]})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    cat = ad.ModelCatalog("http://models:8000")
+    await cat.aliases("Bearer a"); await cat.aliases("Bearer b"); await cat.aliases("Bearer a")
+    assert seen == ["Bearer a", "Bearer b"]
+
+
+def test_internal_keys_are_ignored_on_validation_and_oversize_rejected():
+    fm = ad.validate_frontmatter({"name": "x", "_sha": "abc", "_published_from": "id"})
+    assert fm.name == "x"
+    with pytest.raises(ad.DefinitionError, match="exceeds"):
+        ad.parse_markdown("---\nname: x\n---\n" + "y" * (ad.MAX_DEFINITION_BYTES + 1))

@@ -31,6 +31,7 @@ for i, a in enumerate(sys.argv):
 
 _lock = threading.Lock()
 _tokens = {"input": 0, "output": 0}
+_model = {"id": "catalyst/code", "provider": "catalyst"}
 _messages: list = []
 _pending_ui: dict = {}
 _aborted = threading.Event()
@@ -118,6 +119,8 @@ def run_turn(message):
         stream_text(("dialog cancelled" if state.get("cancelled") else "dialog hung") + " for " + SESSION_ID)
     elif message.startswith("slow"):
         stream_text("slow reply from " + SESSION_ID + " one two three four", delay=0.05)
+    elif message.startswith("which model"):
+        stream_text("model=" + _model["id"])
     else:
         stream_text("echo from " + SESSION_ID + ": " + message)
     emit({"type": "turn_end", "message": _messages[-1], "toolResults": []})
@@ -176,8 +179,14 @@ def handle(cmd):
                 break
             time.sleep(0.05)
         respond(cmd)
+    elif t == "set_model":
+        if not str(cmd.get("modelId", "")).startswith("catalyst/"):
+            respond(cmd, success=False, error=f"Model not found: {cmd.get('provider')}/{cmd.get('modelId')}")
+        else:
+            _model.update({"id": cmd["modelId"], "provider": cmd.get("provider", "catalyst")})
+            respond(cmd, data=dict(_model))
     elif t == "get_state":
-        respond(cmd, data={"model": {"id": "catalyst/code", "provider": "catalyst"}, "thinkingLevel": "off",
+        respond(cmd, data={"model": dict(_model), "thinkingLevel": "off",
                            "isStreaming": _running.is_set(), "isCompacting": False, "sessionId": SESSION_ID,
                            "sessionFile": f"/sessions/{SESSION_ID}.jsonl", "messageCount": len(_messages),
                            "pendingMessageCount": 0})

@@ -33,6 +33,8 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 CATALOG_TTL_S = 60.0
 REPO_AGENTS_DIR = ".catalyst/agents"
 MAX_PROMPT_CHARS = 100_000
+MAX_DEFINITION_BYTES = 256 * 1024
+INTERNAL_KEY_PREFIX = "_"
 
 
 class DefinitionError(ValueError):
@@ -66,8 +68,15 @@ class AgentFrontmatter(BaseModel):
         return items
 
 
+def public_frontmatter(frontmatter: dict[str, Any]) -> dict[str, Any]:
+    """Frontmatter without the platform's internal ``_*`` bookkeeping keys."""
+    return {k: v for k, v in frontmatter.items() if not str(k).startswith(INTERNAL_KEY_PREFIX)}
+
+
 def parse_markdown(text: str) -> tuple[dict[str, Any], str]:
     """Split ``---`` frontmatter from the body. Raises DefinitionError."""
+    if len(text.encode("utf-8", "replace")) > MAX_DEFINITION_BYTES:
+        raise DefinitionError(f"definition exceeds {MAX_DEFINITION_BYTES} bytes")
     m = FRONTMATTER_RE.match(text.lstrip("﻿"))
     if not m:
         raise DefinitionError("definition must start with a '---' YAML frontmatter block")
@@ -89,7 +98,7 @@ def render_markdown(frontmatter: dict[str, Any], system_prompt: str) -> str:
 
 def validate_frontmatter(data: dict[str, Any]) -> AgentFrontmatter:
     try:
-        return AgentFrontmatter(**data)
+        return AgentFrontmatter(**public_frontmatter(data))
     except ValidationError as e:
         issues = "; ".join(f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors())
         raise DefinitionError(f"invalid frontmatter: {issues}") from e
@@ -101,31 +110,41 @@ def validate_model_alias(alias: str, catalog: list[str]) -> None:
         raise DefinitionError(f"model alias {alias!r} is not in the live gateway catalog; available: {', '.join(catalog) or '(none)'}")
 
 
+class CatalogUnavailable(RuntimeError):
+    """The models adapter could not be reached (maps to 503, not a user error)."""
+
+
 @dataclass
 class ModelCatalog:
-    """Available ``catalyst/*`` aliases from the models adapter, cached briefly."""
+    """Available ``catalyst/*`` aliases from the models adapter, cached briefly
+    per credential (the adapter may answer per caller)."""
     adapter_url: str
     ttl_s: float = CATALOG_TTL_S
-    _cache: tuple[float, list[str]] = field(default=(0.0, []))
+    _cache: dict[str, tuple[float, list[str]]] = field(default_factory=dict)
 
     async def aliases(self, bearer: str) -> list[str]:
         if not self.adapter_url:
-            raise DefinitionError("model catalog unavailable: models adapter not configured")
-        stamp, cached = self._cache
-        if cached and time.monotonic() - stamp < self.ttl_s:
+            raise CatalogUnavailable("models adapter not configured")
+        key = hashlib.sha256((bearer or "").encode()).hexdigest()
+        stamp, cached = self._cache.get(key, (0.0, None))
+        if cached is not None and time.monotonic() - stamp < self.ttl_s:
             return cached
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0)) as client:
                 resp = await client.get(f"{self.adapter_url.rstrip('/')}/models", headers={"Authorization": bearer})
             resp.raise_for_status()
             data = resp.json()
-        except (httpx.HTTPError, ValueError) as e:
-            if cached:
+            raw = data.get("aliases", []) if isinstance(data, dict) else []
+            aliases = [str(a.get("alias")) for a in raw if isinstance(a, dict) and a.get("alias") and a.get("available")]
+        except (httpx.HTTPError, ValueError, AttributeError) as e:
+            if cached is not None:
                 logger.warning("model catalog refresh failed (%s); serving cached aliases", e)
                 return cached
-            raise DefinitionError(f"model catalog unavailable: {e}") from e
-        aliases = [a["alias"] for a in data.get("aliases", []) if a.get("available")]
-        self._cache = (time.monotonic(), aliases)
+            raise CatalogUnavailable(f"model catalog unavailable: {e}") from e
+        self._cache[key] = (time.monotonic(), aliases)
+        if len(self._cache) > 1000:  # bounded: drop the oldest entries
+            for k in sorted(self._cache, key=lambda k: self._cache[k][0])[: len(self._cache) - 500]:
+                self._cache.pop(k, None)
         return aliases
 
 

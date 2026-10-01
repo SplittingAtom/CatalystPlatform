@@ -89,6 +89,20 @@ async def deprecate_definition(definition_id: str, request: Request, user: Catal
     return await _forward(request, "POST", f"/agents/definitions/{definition_id}/deprecate", await _json_body(request))
 
 
+# ── Agent settings (D8): pure proxy ─────────────────────────────────────────
+
+@router.get("/settings/{path:path}")
+async def get_settings(path: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/settings/{path}{qs}")
+
+
+@router.put("/settings/{path:path}")
+async def put_settings(path: str, request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "PUT", f"/agents/settings/{path}{qs}", await _json_body(request))
+
+
 @router.post("/ensure")
 async def ensure(request: Request, user: CatalystUser = Depends(require_user)):
     return await _forward(request, "POST", "/agents/ensure", await _json_body(request))

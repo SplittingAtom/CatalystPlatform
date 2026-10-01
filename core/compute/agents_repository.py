@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
 
+import psycopg2
+import psycopg2.errors
 from psycopg2.extras import Json
 
 from core.base_repository import BaseRepository
@@ -46,6 +48,16 @@ def _connection_view(row: dict[str, Any]) -> McpConnection:
     )
 
 
+class VersionConflict(RuntimeError):
+    """A concurrent write took this (scope, owner, slug, version)."""
+
+
+def personal_owner_ref(scope: Scope) -> str:
+    """Personal families are per (Workspace, principal) — the same slug in two
+    Workspaces is two families."""
+    return f"{scope.workspace_ref}/{scope.principal.id}"
+
+
 class AgentsRepository(BaseRepository):
     """DB layer for agents, sessions, messages, skills, MCP, settings, rules, approvals, memory."""
 
@@ -55,16 +67,19 @@ class AgentsRepository(BaseRepository):
                           created_by: Optional[UUID] = None, owner_ref: Optional[str] = None) -> AgentDefinition:
         gallery = definition_scope == DefinitionScope.GALLERY
         if owner_ref is None:
-            owner_ref = None if gallery else (str(scope.principal.id) if definition_scope == DefinitionScope.PERSONAL else scope.workspace_ref)
+            owner_ref = None if gallery else (personal_owner_ref(scope) if definition_scope == DefinitionScope.PERSONAL else scope.workspace_ref)
         uid, said = (None, None) if gallery else _principal_cols(scope)
-        with self._get_cursor() as cur:
-            cur.execute(
-                "INSERT INTO agent_definitions (scope, owner_ref, workspace_ref, user_id, service_account_id, slug, version, "
-                "frontmatter, system_prompt, source, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-                (definition_scope.value, owner_ref, None if gallery else scope.workspace_ref, uid, said, slug, version,
-                 Json(frontmatter), system_prompt, source, str(created_by) if created_by else None),
-            )
-            return AgentDefinition(**cur.fetchone())
+        try:
+            with self._get_cursor() as cur:
+                cur.execute(
+                    "INSERT INTO agent_definitions (scope, owner_ref, workspace_ref, user_id, service_account_id, slug, version, "
+                    "frontmatter, system_prompt, source, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                    (definition_scope.value, owner_ref, None if gallery else scope.workspace_ref, uid, said, slug, version,
+                     Json(frontmatter), system_prompt, source, str(created_by) if created_by else None),
+                )
+                return AgentDefinition(**cur.fetchone())
+        except psycopg2.errors.UniqueViolation as e:
+            raise VersionConflict(f"{definition_scope.value} agent '{slug}' v{version} already exists") from e
 
     def list_definitions(self, scope: Scope, *, include_deprecated: bool = False) -> list[AgentDefinition]:
         """Gallery ∪ this Workspace's shared agents ∪ the principal's personal agents."""

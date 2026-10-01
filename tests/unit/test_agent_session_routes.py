@@ -112,6 +112,16 @@ class _Record:
     def touch_session(self, scope, sid, *, title=None):
         pass
 
+    # settings levels (D8) — unset by default; tests override to probe precedence
+    workspace_defaults = {}
+    user_settings = {}
+
+    def get_workspace_defaults(self, workspace_ref):
+        return self.workspace_defaults.get(workspace_ref)
+
+    def get_user_settings(self, user_id, workspace_ref):
+        return self.user_settings.get((user_id, workspace_ref))
+
     def claim_turn(self, scope, sid, turn_id, *, stale_after_seconds):
         s = self.get_session(scope, sid)
         if s is None or getattr(s, "_claim", None):
@@ -434,3 +444,32 @@ def test_session_pins_definition_version_and_hands_spec_to_pod(harness, ws):
     r2 = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}})
     assert r2.json()["agent_version"] == 2
     assert harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(uuid4())}}).status_code == 404
+
+
+def test_turn_fails_closed_when_the_pinned_version_is_gone(harness, ws):
+    d = _definition(harness, ws)
+    sid = harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}}).json()["id"]
+    harness.record.definitions.clear()  # the pinned family vanished
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert r.status_code == 409 and "pinned" in r.json()["detail"]
+    assert harness.state["calls"] == []
+
+
+def test_session_version_pin_is_validated(harness, ws):
+    d = _definition(harness, ws)
+    assert harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id), "version": 9}}).status_code == 404
+    assert harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id), "version": "x"}}).status_code == 422
+    harness.record.definitions[d.id] = d.model_copy(update={"deprecated_at": d.created_at})
+    assert harness.client.post(f"/agents/{ws.id}/sessions", json={"agent": {"definition_id": str(d.id)}}).status_code == 409
+
+
+def test_turn_re_reads_effective_model_without_restart(harness, ws):
+    from models.agents import AgentSettings
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "one"}).read()
+    first = json.loads([c for c in harness.state["calls"] if c[1] == "/sessions"][-1][2])["agent"]
+    assert first["model"] == "catalyst/code"  # platform default
+    harness.record.user_settings[(harness.user.id, "acme")] = AgentSettings(default_model="catalyst/fast")
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "two"}).read()
+    second = json.loads([c for c in harness.state["calls"] if c[1] == "/sessions"][-1][2])["agent"]
+    assert second["model"] == "catalyst/fast" and harness.prov.started == []

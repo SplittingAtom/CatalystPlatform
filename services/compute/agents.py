@@ -337,10 +337,23 @@ async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=Se
         # Pin the definition version at session start (D5); the author's later
         # edits create new versions that this session never sees.
         definition = await asyncio.to_thread(record.get_definition, scope, definition_id)
-        if definition is None or definition.deprecated_at is not None:
-            raise HTTPException(status_code=404, detail="agent definition not found (or deprecated)")
-        latest = await asyncio.to_thread(record.latest_definition, definition.scope, definition.owner_ref, definition.slug)
-        pinned_version = int(body.agent.get("version") or (latest.version if latest else definition.version))
+        if definition is None:
+            raise HTTPException(status_code=404, detail="agent definition not found")
+        raw_version = body.agent.get("version")
+        if raw_version is None:
+            latest = await asyncio.to_thread(record.latest_definition, definition.scope, definition.owner_ref, definition.slug)
+            pinned = latest or definition
+        else:
+            try:
+                wanted = int(raw_version)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="agent.version must be an integer")
+            pinned = await asyncio.to_thread(record.get_definition_version, scope, definition_id, wanted)
+            if pinned is None:
+                raise HTTPException(status_code=404, detail=f"agent definition version {wanted} not found")
+        if pinned.deprecated_at is not None:
+            raise HTTPException(status_code=409, detail=f"agent definition v{pinned.version} is deprecated")
+        pinned_version = pinned.version
     row = await asyncio.to_thread(
         record.create_session,
         scope, session_id=UUID(sess.new_session_id()), runtime_id=ws.id, project_ref=getattr(ws, "project_ref", None),
@@ -438,6 +451,12 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
     session_row = _session_on_agent_or_404(record, scope, ws, sid)
     _guard_budget(repo, ws)
     agent_spec = await _pinned_agent_spec(record, scope, session_row)
+    # D8: settings are re-read per turn — the effective default model applies
+    # to unpinned sessions and to definitions that do not set a model.
+    from services.compute.agent_settings_routes import effective_settings_for
+    effective = await effective_settings_for(record, user.id, scope.workspace_ref)
+    agent_spec = {**agent_spec, "model": agent_spec.get("model") or effective.default_model,
+                  "approval": agent_spec.get("approval") or (effective.approval_mode.value if effective.approval_mode else None)}
     turn_id = uuid4()
     if not await asyncio.to_thread(record.claim_turn, scope, sid, turn_id, stale_after_seconds=RUN_WALL_CLOCK_S):
         raise HTTPException(status_code=409, detail="a turn is already running on this session")
@@ -583,10 +602,9 @@ async def _pinned_agent_spec(record, scope: Scope, session_row) -> dict:
     version = session_row.agent_version
     definition = await asyncio.to_thread(record.get_definition_version, scope, session_row.agent_definition_id, version) if version else None
     if definition is None:
-        definition = await asyncio.to_thread(record.get_definition, scope, session_row.agent_definition_id)
-    if definition is None:
-        logger.warning("session %s pins a definition that is no longer visible; running unpinned", session_row.id)
-        return {}
+        # Fail closed (D9): a session must never silently drop its agent's prompt,
+        # tool policy and approval mode because the pin can no longer be resolved.
+        raise HTTPException(status_code=409, detail=f"the session's pinned agent definition (v{version}) is no longer available")
     fm = definition.frontmatter
     return {"definition_id": str(definition.id), "version": definition.version, "name": fm.get("name") or definition.slug,
             "model": fm.get("model"), "system_prompt": definition.system_prompt,

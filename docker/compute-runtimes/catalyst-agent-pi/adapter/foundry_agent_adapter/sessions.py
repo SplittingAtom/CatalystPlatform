@@ -18,6 +18,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Optional
 
 from .pi_rpc import PiProcess, PiProcessError, PiRpcError
@@ -97,8 +98,12 @@ class SessionManager:
         async with self._lock:
             if session_id is not None and session_id in self._sessions:
                 existing = self._sessions[session_id]
-                if agent and existing.agent != dict(agent) and existing.process is None:
-                    return self._put(replace(existing, agent=dict(agent)))
+                if agent and existing.agent != dict(agent):
+                    # A cold session takes the whole spec (applied at spawn); a live
+                    # process can only follow a model change (set_model per turn).
+                    if existing.process is None:
+                        return self._put(replace(existing, agent=dict(agent)))
+                    return self._put(replace(existing, agent={**existing.agent, "model": agent.get("model", existing.agent.get("model"))}))
                 return existing
             session = Session(id=session_id or uuid.uuid4().hex, created_at=time.time(), headless=headless,
                               parent_id=parent_id, agent=dict(agent or {}))
@@ -134,11 +139,22 @@ class SessionManager:
         agent = session.agent or {}
         prompt = str(agent.get("system_prompt") or "").strip()
         if prompt:
-            args = [*args, "--append-system-prompt", prompt]
+            # A file, not argv: argv is capped (MAX_ARG_STRLEN) and visible in /proc.
+            args = [*args, "--append-system-prompt", str(self._write_prompt_file(session.id, prompt))]
         model = str(agent.get("model") or "").strip()
         if model:
             args = [*args, "--model", model]
         return args
+
+    def _write_prompt_file(self, session_id: str, prompt: str) -> Path:
+        prompts = self._settings.agent_dir / "prompts"
+        prompts.mkdir(parents=True, exist_ok=True)
+        path = prompts / f"{session_id}.md"
+        tmp = path.with_suffix(".md.tmp")
+        tmp.write_text(prompt, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        return path
 
     def _spawn_env(self, session: Session) -> dict[str, str]:
         return {

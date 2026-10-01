@@ -28,6 +28,7 @@ from .sessions import SessionManager
 logger = logging.getLogger(__name__)
 
 APPROVAL_TITLE = "catalyst.approval"
+MODEL_PROVIDER = "catalyst"
 DIALOG_METHODS = ("confirm", "select", "input", "editor")
 NO_USAGE = {"tokens_in": 0, "tokens_out": 0}
 ABORT_TIMEOUT_S = 30.0
@@ -118,6 +119,7 @@ class TurnRunner:
         started = time.time()
         stream: Optional[AsyncIterator[ProtocolEvent]] = None
         try:
+            await self._apply_model(process, self._sessions.get(session_id))
             try:
                 before = _tokens(await process.command("get_session_stats"))
             except (PiRpcError, PiProcessError):
@@ -148,6 +150,24 @@ class TurnRunner:
                 a.decision = a.decision or "expired"
             self._prune(session_id)
             self._sessions.release(session_id, turn_completed=settled)
+
+    async def _apply_model(self, process: PiProcess, session: Any) -> None:
+        """D8: the model alias is re-read per turn — switch the live Pi process
+        when the session's spec names a different model. Failures are logged
+        and the turn continues on the current model (never silently)."""
+        wanted = str((getattr(session, "agent", None) or {}).get("model") or "").strip()
+        if not wanted:
+            return
+        try:
+            state = await process.command("get_state")
+            current = (state.get("model") or {}).get("id")
+            if current == wanted:
+                return
+            provider = (state.get("model") or {}).get("provider") or MODEL_PROVIDER
+            await process.command("set_model", provider=provider, modelId=wanted)
+            logger.info("session %s: model switched %s → %s", getattr(session, "id", "?"), current, wanted)
+        except (PiRpcError, PiProcessError) as e:
+            logger.error("session %s: could not switch model to %s: %s", getattr(session, "id", "?"), wanted, e)
 
     async def _abandon(self, process: PiProcess, session_id: str, turn_id: str) -> None:
         """The consumer went away mid-turn: cancel open dialogs and abort Pi so

@@ -196,3 +196,19 @@ async def test_unsupported_dialog_is_cancelled_not_left_hanging(mgr):
     seen = await _collect(runner.run(s.id, "dialog please"))
     assert seen[-1].event == "turn.end" and seen[-1].data["status"] == "completed"
     assert "".join(e.data["delta"] for e in seen if e.event == "text.delta").startswith("dialog cancelled")
+
+
+async def test_model_is_re_read_per_turn_via_set_model(mgr):
+    runner = TurnRunner(mgr)
+    s = await mgr.create(session_id="model-1", agent={"model": "catalyst/code"})
+    first = "".join(e.data["delta"] for e in await _collect(runner.run(s.id, "which model")) if e.event == "text.delta")
+    assert first == "model=catalyst/code"
+    # the control plane re-sends the spec with a new model: the LIVE process switches, no restart
+    proc_before = mgr.get(s.id).process
+    await mgr.create(session_id="model-1", agent={"model": "catalyst/fast"})
+    second = "".join(e.data["delta"] for e in await _collect(runner.run(s.id, "which model")) if e.event == "text.delta")
+    assert second == "model=catalyst/fast" and mgr.get(s.id).process is proc_before
+    # an unknown alias is logged and the turn continues on the current model
+    await mgr.create(session_id="model-1", agent={"model": "bogus/model"})
+    third = "".join(e.data["delta"] for e in await _collect(runner.run(s.id, "which model")) if e.event == "text.delta")
+    assert third == "model=catalyst/fast"
