@@ -4,15 +4,15 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 4 (Extensions) — Gate 1 PASSED (gate1.md); Gate 2 PASSED (gate2.md); Gate 3 PASSED 2026-10-01 (docs/agents/evidence/gate3.md; Hadron log on 5afdf9e0)
-- **Active ticket:** `acdd983d` memory files (claiming 2026-10-01)
-- **NEXT ACTION:** acdd983d — memory files (D11). Record: `memory_files` table (518a13c8) + repo `list_memory_files/get_memory_file/upsert_memory_file`; compute routes `GET/PUT /agents/memory?workspace_ref=` (MEMORY.md index ≤200 lines → 422 with a clear error, typed topic files `topics/<slug>.md`), `remember` driver tool (Pi extension `catalyst-memory.ts`: registerTool remember(type,title,body) → appends to the topic file + index line; gated by D9 as a non-read-only tool so ask-on-write prompts; the tool writes via the adapter `POST /memory` → compute persists the record and re-materializes); materializer: `memory` payload → `/home/workspace/.pi/memory/{MEMORY.md,topics/*}` (manifest-driven); Pi context: AGENTS.md template references `.pi/memory/MEMORY.md` (or the adapter appends it to the system prompt per session); UI: /agents/memory editor (index + topics) + rail link. ac-1 remember prompts (ask-on-write) and persists on allow; ac-2 UI edit visible to the agent on the next wake; ac-3 index cap enforced with a clear error.
+- **Active ticket:** `8ab9f985` headless parity (next to claim)
+- **NEXT ACTION:** 8ab9f985 — headless parity (D12). Claim via transition→claim as `claude-fable-agents`; record what exists: `/invoke` on the adapter (one-shot headless session, `catalyst-approval` deny-all when no UI), compute `_run` invoke path (services/compute/agents.py `invoke`/`_run`, run rows D16, transcripts to MinIO), headless Agent Runtime P1 (memory agent-runtime-headless-p1: `type:agent` + prompt = opencode run-to-completion k8s Job) and Reactions dispatcher (reactions-phase2-3 memory: `dispatch.agent_template`). Build: (1) service-account pods — `ensure_agent_runtime` for a workspace service account principal (`Principal(service_account_id=…)`), owner = SA; `/invoke` on them runs the pinned definition (`agent_definition_id` in the invoke body → `_pinned_agent_spec` → agent spec with `policy` headless=true/auto mode) under the SA's scoped key; (2) Reactions: `dispatch.agent_template` accepts an `agent_definitions` id (resolve → system prompt/model/tools/skills/mcp) — file the coupling as a NOTE on spec 0caa3c5e, do not edit its tickets; (3) auto-mode deny-and-log: un-allow-listed tool → denied, `agent.tool.denied` event + run row status reflects the denial (`completed_with_denials` or `denied` in the run error/summary). ac-1 manual /invoke of a published agent runs under the workspace SA (run row principal = SA, pod owner = SA); ac-2 un-allow-listed write denied + logged, run status reflects it; ac-3 Reactions dispatcher references an agent_definitions id as template. Then Gate 4 (all nine Critical Mass items) + the `summary` ticket; close issue e88f40c9 first.
 
 ## Phase 4 tickets
 | id | title | status |
 |---|---|---|
 | 6c6717c5 | skills | in_review |
 | 570fa7aa | MCP connections | in_review |
-| acdd983d | memory files | ready |
+| acdd983d | memory files | in_review |
 | 8ab9f985 | headless parity | ready |
 
 ## Phase 3 tickets
@@ -76,6 +76,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- acdd983d: commits cd3124d…951ea63; api (memory review fixes) + bff + app re-pushed after the registry repair, agent image v22; Playwright 3/3 (gated remember persists + pushes to the PV, UI edit recalled after the next wake, 200-line cap as a clear 422 in UI + API + 409 stale guard) — docs/agents/evidence/memory.md (+ screenshots). Review: no CRITICAL, HIGH/MEDIUM fixed (2bf2277).
 - 570fa7aa: commits fe8a275…53809a8; api@3d3ba76b / bff@46991e09 / app@43d84a3f / agent image v20; migration catalyst_agents_mcp.sql live; Playwright 3/3 (OAuth + API-key connects with per-pod token isolation, encrypted-only credentials, upstream change → re-consent) — docs/agents/evidence/mcp.md (+ screenshots). Security review: no CRITICAL, HIGH/MEDIUM fixed (2448384); residuals documented. Cluster fixes: catalyst-compute-secrets created (wrapping key), CIMD path public.
 - 6c6717c5: commits 355c616…445b251; api@fe313a29 / app@deca7dd1 / agent image v18; Playwright 3/3 (enabled script runs in pod, disabled skill pruned on wake, exclusive agent registers only its own) — docs/agents/evidence/skills.md (+ screenshots). Three defects found by the E2E: uuid[] settings casts, built-in tool hints in the policy, optimistic toggle.
 - Gate 3: docs/agents/evidence/gate3.md — items 2 and 6 live in gate3.spec.ts (fork from history, PV delete + rebuild, ask floor in auto, remember, 45 s TTL expiry, events), items 3 and 7 from editor.md / artifacts.md. Fork action added to the thread (0b46965).
