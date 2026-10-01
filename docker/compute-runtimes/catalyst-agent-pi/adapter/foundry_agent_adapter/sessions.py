@@ -215,20 +215,25 @@ class SessionManager:
             return self._settings.agent_dir
 
     def invalidate_overlays(self) -> None:
-        """mcp.json changed: overlays are rebuilt at the next spawn (live processes keep theirs)."""
-        import shutil
-        from .pi_config import SESSION_OVERLAY_SUBDIR
-        root = self._settings.agent_dir / SESSION_OVERLAY_SUBDIR
-        live = {s.id for s in self._sessions.values() if s.process is not None and s.process.alive}
-        if root.is_dir():
-            for d in root.iterdir():
-                if d.name not in live:
-                    shutil.rmtree(d, ignore_errors=True)
+        """mcp.json changed: rewrite every known session's overlay in place (never deleted, so a
+        concurrent spawn cannot lose its agent dir); live processes pick it up at their next spawn."""
+        from .pi_config import session_agent_dir
+        for s in self._sessions.values():
+            names = (s.agent or {}).get("mcp")
+            if isinstance(names, list):
+                try:
+                    session_agent_dir(self._settings, s.id, [str(n) for n in names])
+                except OSError as e:
+                    logger.warning("session %s: mcp overlay not refreshed (%s)", s.id, e)
 
     def _spawn_env(self, session: Session) -> dict[str, str]:
+        from .pi_config import TOKEN_ENV_PREFIX, referenced_token_envs
+        agent_dir = self._agent_dir_for(session)
+        wanted = referenced_token_envs(agent_dir)
+        base = {k: v for k, v in self._base_env.items() if not k.startswith(TOKEN_ENV_PREFIX) or k in wanted}
         return {
-            **self._base_env,
-            "PI_CODING_AGENT_DIR": str(self._agent_dir_for(session)),
+            **base,
+            "PI_CODING_AGENT_DIR": str(agent_dir),
             "PI_CODING_AGENT_SESSION_DIR": str(self._settings.session_dir),
             "FOUNDRY_APPROVAL_MODE": "deny-all" if session.headless else "ask",
             "FOUNDRY_APPROVAL_TIMEOUT_MS": str(self._settings.approval_timeout_ms),

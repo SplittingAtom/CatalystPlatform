@@ -24,6 +24,9 @@ TOKEN_ENV_PREFIX = "CATALYST_MCP_TOKEN_"
 TOKEN_ENV_ID_CHARS = 8
 API_KEY_HEADERS = ("Authorization", "X-API-Key")
 REFRESH_SKEW = timedelta(minutes=2)
+# At wake the token lives in the pod env until the next restart: refresh anything that would
+# expire within the pod's idle horizon (hibernate after 30 min idle; generous margin).
+WAKE_REFRESH_HORIZON = timedelta(hours=2)
 
 
 class CredentialError(ValueError):
@@ -63,10 +66,10 @@ def expires_at_from(expires_in: Optional[int], *, now: Optional[datetime] = None
     return (now or datetime.now(timezone.utc)) + timedelta(seconds=int(expires_in))
 
 
-def needs_refresh(expires_at: Optional[datetime], *, now: Optional[datetime] = None) -> bool:
+def needs_refresh(expires_at: Optional[datetime], *, now: Optional[datetime] = None, horizon: timedelta = REFRESH_SKEW) -> bool:
     if expires_at is None:
         return False
-    return (now or datetime.now(timezone.utc)) + REFRESH_SKEW >= expires_at
+    return (now or datetime.now(timezone.utc)) + horizon >= expires_at
 
 
 @dataclass(frozen=True)

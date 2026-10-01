@@ -142,7 +142,12 @@ async def discover(server_url: str, *, http: httpx.AsyncClient, resource_metadat
             break
     auth_servers = [str(a) for a in (prm or {}).get("authorization_servers") or []]
     resource = str((prm or {}).get("resource") or server_url)
-    as_url = auth_servers[0] if auth_servers else None
+    # RFC 9728 §7.3 / RFC 8707 audience: the resource the PRM names must be the server we registered
+    # (same origin, path prefix); otherwise a hostile server could collect tokens minted for another one.
+    if prm and prm.get("resource") and not _same_resource(resource, server_url):
+        raise OAuthError(f"protected-resource metadata names a different resource ({resource}) than the registered URL")
+    # No PRM / no authorization_servers: the server must be its own issuer (its origin).
+    as_url = auth_servers[0] if auth_servers else _origin(server_url)
     meta: Optional[dict[str, Any]] = None
     for url in build_oauth_authorization_server_metadata_discovery_urls(as_url, server_url):
         meta = await _get_json(http, url, resolve=resolve, allowed_hosts=allowed_hosts)
@@ -153,7 +158,7 @@ async def discover(server_url: str, *, http: httpx.AsyncClient, resource_metadat
         raise OAuthError("the server publishes no OAuth authorization-server metadata")
     issuer = str(meta.get("issuer") or "")
     expected = (as_url or "").rstrip("/")
-    if expected and issuer.rstrip("/") != expected:
+    if issuer.rstrip("/") != expected:
         raise OAuthError(f"authorization server issuer mismatch: {issuer!r} != {expected!r}")
     if not issuer:
         raise OAuthError("authorization server metadata has no issuer")
@@ -161,6 +166,7 @@ async def discover(server_url: str, *, http: httpx.AsyncClient, resource_metadat
         if endpoint:
             validate_mcp_url(str(endpoint), resolve=resolve, allowed_hosts=allowed_hosts)
     scopes = [str(s) for s in ((prm or {}).get("scopes_supported") or meta.get("scopes_supported") or [])]
+    meta = {**meta, "iss_required": bool(meta.get("authorization_response_iss_parameter_supported"))}
     return Discovery(resource=resource, issuer=issuer, authorization_endpoint=str(meta["authorization_endpoint"]),
                      token_endpoint=str(meta["token_endpoint"]),
                      registration_endpoint=str(meta["registration_endpoint"]) if meta.get("registration_endpoint") else None,
@@ -217,7 +223,27 @@ def _client_auth(form: dict[str, str], headers: dict[str, str], *, client_id: st
             form["client_secret"] = client_secret
 
 
+def _origin(url: str) -> str:
+    from urllib.parse import urlsplit
+    p = urlsplit(url)
+    return f"{p.scheme}://{p.netloc}"
+
+
+def _same_resource(resource: str, server_url: str) -> bool:
+    """Same scheme+host+port and the server path starts with the resource path (both without a trailing slash)."""
+    from urllib.parse import urlsplit
+    r, s = urlsplit(resource), urlsplit(server_url)
+    if (r.scheme, r.netloc.lower()) != (s.scheme, s.netloc.lower()):
+        return False
+    rp, sp = r.path.rstrip("/"), s.path.rstrip("/")
+    return sp == rp or sp.startswith(rp + "/") or rp == ""
+
+
 async def _token_request(http: httpx.AsyncClient, token_endpoint: str, form: dict[str, str], headers: dict[str, str]) -> TokenSet:
+    try:
+        validate_mcp_url(token_endpoint)  # stored endpoints are re-checked: DNS can move after discovery
+    except SsrfError as e:
+        raise OAuthError(f"token endpoint rejected: {e}") from e
     try:
         resp = await http.post(token_endpoint, data=form, headers={**headers, "Accept": "application/json"}, timeout=DISCOVERY_TIMEOUT_S)
     except httpx.HTTPError as e:
@@ -236,8 +262,11 @@ async def _token_request(http: httpx.AsyncClient, token_endpoint: str, form: dic
 
 async def exchange_code(*, token_endpoint: str, issuer: str, http: httpx.AsyncClient, code: str, code_verifier: str,
                         redirect_uri: str, resource: Optional[str], client_id: str, client_secret: Optional[str],
-                        auth_method: str, returned_iss: Optional[str]) -> TokenSet:
-    """Authorization-code grant with PKCE + resource; RFC 9207 iss must match when present."""
+                        auth_method: str, returned_iss: Optional[str], iss_required: bool = False) -> TokenSet:
+    """Authorization-code grant with PKCE + resource; RFC 9207 iss must match when present (and must be
+    present when the authorization server advertised support for it)."""
+    if returned_iss is None and iss_required:
+        raise OAuthError("authorization response is missing the iss parameter the server advertises")
     if returned_iss is not None and returned_iss.rstrip("/") != issuer.rstrip("/"):
         raise OAuthError("authorization response iss does not match the discovered issuer")
     form = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri, "code_verifier": code_verifier}

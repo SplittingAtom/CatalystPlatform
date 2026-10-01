@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -90,6 +91,17 @@ def write_mcp_json(settings: AdapterSettings, extra: Mapping[str, Mapping[str, A
 
 
 SESSION_OVERLAY_SUBDIR = "session-agent-dirs"
+TOKEN_ENV_PREFIX = "CATALYST_MCP_TOKEN_"
+_TOKEN_REF_RE = re.compile(r"\$\{(CATALYST_MCP_TOKEN_[A-Z0-9_]+)\}")
+
+
+def referenced_token_envs(agent_dir: Path) -> set[str]:
+    """The ``CATALYST_MCP_TOKEN_*`` variables the given agent dir's mcp.json references (D7: a session's Pi
+    process receives only those — tokens of servers filtered out of its overlay never reach its shell)."""
+    try:
+        return set(_TOKEN_REF_RE.findall((agent_dir / "mcp.json").read_text(encoding="utf-8")))
+    except OSError:
+        return set()
 _OVERLAY_SKIP = {"mcp.json", "policy", "prompts", SESSION_OVERLAY_SUBDIR}
 
 

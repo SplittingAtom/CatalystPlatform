@@ -143,6 +143,9 @@ def harness(monkeypatch):
     monkeypatch.setattr(routes, "get_mcp_key", lambda: KEY)
     monkeypatch.setattr(routes, "state_key", lambda: b"s" * 32)
     monkeypatch.setattr(routes.mc, "probe", probe)
+    import services.compute.agent_mcp_wake as w
+    async def drop(owner_id, workspace_ref, principal_tag): return True
+    monkeypatch.setattr(w, "drop_pod_tokens", drop)
     monkeypatch.setattr(routes, "validate_mcp_url", lambda url, **k: url if url.startswith("https://") and "10.0.0" not in url else (_ for _ in ()).throw(routes.SsrfError("blocked")))
     monkeypatch.setenv(routes.PUBLIC_URL_ENV, "https://foundry.example.com")
     import core.event_publishers as ep
@@ -276,7 +279,8 @@ def test_oauth_start_and_callback_round_trip(harness, monkeypatch):
     assert start.status_code == 200, start.text
     url, state = start.json()["authorize_url"], start.json()["state"]
     assert url.startswith("https://as.example.com/authorize?") and "code_challenge=" in url and f"resource=https%3A%2F%2Fmcp.example.com%2Fmcp" in url
-    assert "scope=read+write" in url and "dcr-secret" not in start.text
+    assert "scope=read" in url and "scope=read+write" not in url and "dcr-secret" not in start.text  # the 401 hint only (least privilege)
+    assert state not in rec.states and routes.state_digest(state) in rec.states  # only a digest of the state is stored
     client_row = rec.clients[(UUID(reg["id"]), "https://as.example.com")]
     assert env_crypto.decrypt(client_row.client_secret_enc, KEY) == "dcr-secret" and client_row.metadata["token_endpoint"] == disc.token_endpoint
     # bob cannot complete alice's authorization
@@ -288,6 +292,7 @@ def test_oauth_start_and_callback_round_trip(harness, monkeypatch):
     done = c.post(f"/agents/mcp/registrations/{reg['id']}/connect/oauth/callback", json={"workspace_ref": "acme", "state": state, "code": "c", "iss": "https://as.example.com"})
     assert done.status_code == 200, done.text
     assert exchanges[0]["client_secret"] == "dcr-secret" and exchanges[0]["resource"] == URL and len(exchanges[0]["code_verifier"]) >= 43
+    assert exchanges[0]["iss_required"] is False
     conn = done.json()["connection"]
     assert conn["has_access_token"] and conn["has_refresh_token"] and conn["scopes"] == ["read"] and conn["expires_at"]
     row = rec.conns[UUID(conn["id"])]
@@ -342,7 +347,10 @@ async def test_wake_bundle_opens_credentials_refreshes_expiring_tokens_and_never
     class _Http:
         async def __aenter__(self): return self
         async def __aexit__(self, *a): return False
-    b = await mcp_wake.wake_bundle(rec, user_id=alice, workspace_ref="acme", connection_ids=[k.id, o.id, uuid4()], key=KEY, http_factory=_Http)
+    async def probe_same(url, *, headers, http_client=None, **k):  # the wake re-probe sees an unchanged server
+        snap = SNAP if "mcp.example.com" in url else SNAP2
+        return mc.ProbeResult(snapshot=mc.canonical_snapshot(snap), tools_hash=mc.tools_hash(snap))
+    b = await mcp_wake.wake_bundle(rec, user_id=alice, workspace_ref="acme", connection_ids=[k.id, o.id, uuid4()], key=KEY, http_factory=_Http, probe_fn=probe_same)
     assert b.env == {cx.token_env_name(k.id): "sk-good", cx.token_env_name(o.id): "fresh"}
     assert refreshed[0]["refresh_token"] == "rt" and refreshed[0]["resource"] == "https://o.example.com/mcp"
     assert env_crypto.decrypt(rec.conns[o.id]["access_token_enc"], KEY) == "fresh" and env_crypto.decrypt(rec.conns[o.id]["refresh_token_enc"], KEY) == "rt2"
@@ -355,4 +363,46 @@ async def test_wake_bundle_opens_credentials_refreshes_expiring_tokens_and_never
     import json
     assert "sk-good" not in json.dumps(b.servers) and "fresh" not in json.dumps(b.servers)
     # bob gets nothing for alice's ids
-    assert (await mcp_wake.wake_bundle(rec, user_id=uuid4(), workspace_ref="acme", connection_ids=[k.id], key=KEY, http_factory=_Http)).env == {}
+    assert (await mcp_wake.wake_bundle(rec, user_id=uuid4(), workspace_ref="acme", connection_ids=[k.id], key=KEY, http_factory=_Http, probe_fn=probe_same)).env == {}
+    # a token that expires within the pod's idle horizon (not just 2 min) is refreshed at wake
+    assert cx.needs_refresh(datetime.now(timezone.utc) + timedelta(minutes=90), horizon=cx.WAKE_REFRESH_HORIZON)
+    assert not cx.needs_refresh(datetime.now(timezone.utc) + timedelta(minutes=90))
+
+
+async def test_wake_reprobe_detects_a_rug_pull_and_hides_the_changed_tool(monkeypatch):
+    rec = _Record()
+    from models.agents import Principal, Scope
+    alice = uuid4(); scope = Scope(workspace_ref="acme", principal=Principal(user_id=alice))
+    reg = rec.create_registration(scope, registration_scope="personal", name="keyed", url=URL, auth_kind="api_key")
+    rec.set_registration_tools(scope, reg.id, tools_hash=mc.tools_hash(SNAP), snapshot=mc.canonical_snapshot(SNAP))
+    k = rec.upsert_connection(scope, registration_id=reg.id, issuer="Authorization", api_key_enc=cx.seal("sk-good", KEY))
+    rec.update_connection(scope, k.id, exposed_tools=["echo_read"], consented_tools_hash=mc.tools_hash(SNAP), consented_snapshot=mc.canonical_snapshot(SNAP))
+    class _Http:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+    seen = []
+    async def probe_changed(url, *, headers, http_client=None, **k):
+        seen.append(headers); return mc.ProbeResult(snapshot=mc.canonical_snapshot(SNAP2), tools_hash=mc.tools_hash(SNAP2))
+    b = await mcp_wake.wake_bundle(rec, user_id=alice, workspace_ref="acme", connection_ids=[k.id], key=KEY, http_factory=_Http, probe_fn=probe_changed)
+    assert seen == [{"Authorization": "Bearer sk-good"}]
+    assert b.changed == {"keyed": ["echo_read"]} and b.servers["keyed"]["toolExposure"] == {} and b.servers["keyed"]["enabled"] is False
+    assert rec.conns[k.id]["status"] == "needs_reconsent" and rec.regs[reg.id].tools_hash == mc.tools_hash(SNAP2)
+    # a failed re-probe keeps the stored (consented) list and exposes nothing new
+    async def probe_down(url, **k): raise mc.McpProbeError("boom")
+    rec.update_connection(scope, k.id, status="connected"); rec.set_registration_tools(scope, reg.id, tools_hash=mc.tools_hash(SNAP), snapshot=mc.canonical_snapshot(SNAP))
+    b2 = await mcp_wake.wake_bundle(rec, user_id=alice, workspace_ref="acme", connection_ids=[k.id], key=KEY, http_factory=_Http, probe_fn=probe_down)
+    assert b2.servers["keyed"]["toolExposure"] == {"echo_read": "direct"} and b2.changed == {}
+
+
+def test_recheck_transient_failure_does_not_mark_the_connection_as_error(harness, monkeypatch):
+    c, rec = harness.client, harness.record
+    reg = _register(harness)
+    cid = c.post(f"/agents/mcp/registrations/{reg['id']}/connect/api-key", json={"workspace_ref": "acme", "api_key": "sk-good"}).json()["connection"]["id"]
+    async def down(url, *, headers, http_client=None, **k): raise mc.McpProbeError("boom")
+    monkeypatch.setattr(routes.mc, "probe", down)
+    assert c.post(f"/agents/mcp/connections/{cid}/recheck", json={"workspace_ref": "acme"}).status_code == 502
+    assert rec.conns[UUID(cid)]["status"] == "connected"
+    async def unauth(url, *, headers, http_client=None, **k): raise mc.McpAuthRequired("401", status=401)
+    monkeypatch.setattr(routes.mc, "probe", unauth)
+    assert c.post(f"/agents/mcp/connections/{cid}/recheck", json={"workspace_ref": "acme"}).status_code == 422
+    assert rec.conns[UUID(cid)]["status"] == "error"

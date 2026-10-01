@@ -24,6 +24,12 @@ def _resolver(*_a, **_k):
     return [(None, None, None, None, ("93.184.216.34", 0))]
 
 
+@pytest.fixture(autouse=True)
+def _public_hosts(monkeypatch):
+    """The fictional hosts here never resolve: validate structure only (the SSRF module has its own tests)."""
+    monkeypatch.setattr(oa, "validate_mcp_url", lambda url, **k: mcp_ssrf.validate_mcp_url(url, resolve=_resolver, allowed_hosts=k.get("allowed_hosts")))
+
+
 class FakeAS:
     """Enough of an authorization server to exercise every step; records what it saw."""
 
@@ -152,3 +158,51 @@ def test_state_is_random_and_hmac_bound_to_user():
     assert a != b and len(a) >= 32
     assert oa.state_belongs_to("u1", a, key=b"k" * 32) and not oa.state_belongs_to("u2", a, key=b"k" * 32)
     assert not oa.state_belongs_to("u1", a + "x", key=b"k" * 32)
+
+
+async def test_discovery_rejects_a_prm_that_names_another_resource_and_falls_back_to_the_servers_origin():
+    def hostile(request):
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return httpx.Response(200, json={"resource": "https://victim.example.com/mcp", "authorization_servers": [AS]})
+        return httpx.Response(404)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hostile)) as http:
+        with pytest.raises(oa.OAuthError, match="different resource"):
+            await oa.discover(MCP, http=http, resolve=_resolver, allowed_hosts=())
+    # no PRM at all: the server must be its own issuer
+    fake = FakeAS()
+    def self_issued(request):
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return httpx.Response(404)
+        if request.url.path == "/.well-known/oauth-authorization-server" and request.url.host == "mcp.example.com":
+            return httpx.Response(200, json={**fake.metadata(), "issuer": "https://mcp.example.com"})
+        return httpx.Response(404)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(self_issued)) as http:
+        d = await oa.discover(MCP, http=http, resolve=_resolver, allowed_hosts=())
+    assert d.issuer == "https://mcp.example.com" and d.resource == MCP and d.metadata["iss_required"] is True
+    def foreign(request):
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return httpx.Response(404)
+        if request.url.path == "/.well-known/oauth-authorization-server":
+            return httpx.Response(200, json=fake.metadata())  # issuer = as.example.com, not the server
+        return httpx.Response(404)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(foreign)) as http:
+        with pytest.raises(oa.OAuthError, match="issuer mismatch"):
+            await oa.discover(MCP, http=http, resolve=_resolver, allowed_hosts=())
+
+
+async def test_exchange_requires_iss_when_the_server_advertises_it():
+    fake = FakeAS()
+    async with fake.client() as http:
+        with pytest.raises(oa.OAuthError, match="missing the iss"):
+            await oa.exchange_code(token_endpoint=f"{AS}/token", issuer=AS, http=http, code="c", code_verifier="v" * 43, redirect_uri=REDIRECT,
+                                   resource=MCP, client_id="x", client_secret=None, auth_method="none", returned_iss=None, iss_required=True)
+        tok = await oa.exchange_code(token_endpoint=f"{AS}/token", issuer=AS, http=http, code="c", code_verifier="v" * 43, redirect_uri=REDIRECT,
+                                     resource=MCP, client_id="x", client_secret=None, auth_method="none", returned_iss=None, iss_required=False)
+        assert tok.access_token == "at-1"
+
+
+async def test_token_endpoint_is_revalidated_before_every_token_request(monkeypatch):
+    monkeypatch.setattr(oa, "validate_mcp_url", lambda url, **k: (_ for _ in ()).throw(mcp_ssrf.SsrfError("blocked")))
+    async with FakeAS().client() as http:
+        with pytest.raises(oa.OAuthError, match="token endpoint rejected"):
+            await oa.refresh_token(token_endpoint="https://10.0.0.5/token", http=http, refresh_token="r", resource=None, client_id="c", client_secret=None, auth_method="none")

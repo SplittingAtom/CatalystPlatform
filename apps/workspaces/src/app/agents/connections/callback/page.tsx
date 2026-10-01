@@ -30,6 +30,7 @@ function Callback() {
     const code = params.get("code"), state = params.get("state"), iss = params.get("iss"), err = params.get("error");
     let stored: PendingOAuth | null = null;
     try { stored = readPendingOAuth(sessionStorage.getItem(PENDING_OAUTH_KEY)); } catch { stored = null; }
+    try { window.history.replaceState(null, "", window.location.pathname); } catch { /* history unavailable */ }
     setPending(stored);
     if (err) { setStatus("error"); setMessage(`The server refused: ${err}${params.get("error_description") ? ` — ${params.get("error_description")}` : ""}`); return; }
     if (!code || !state) { setStatus("error"); setMessage("Missing code or state in the callback URL."); return; }

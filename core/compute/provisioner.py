@@ -1401,6 +1401,11 @@ class WorkspaceProvisioner:
         )
         try:
             await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+            # Catalyst Agents D7: no process uses the MCP tokens while hibernated — drop them from etcd.
+            try:
+                await self._k8s.delete_secret(workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
+            except Exception as e:  # pragma: no cover - best-effort hygiene
+                logger.warning("mcp token Secret not deleted on stop for %s: %s", workspace.slug, e)
         except Exception as e:
             logger.exception("Workspace stop failed for slug=%s", workspace.slug)
             self._repo.update_workspace_status(

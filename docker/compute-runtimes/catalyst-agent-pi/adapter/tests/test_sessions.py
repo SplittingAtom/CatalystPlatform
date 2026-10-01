@@ -226,5 +226,30 @@ async def test_session_mcp_pins_use_a_per_session_agent_dir(mgr, settings):
     assert json.loads((settings.agent_dir / SESSION_OVERLAY_SUBDIR / pinned.id / "mcp.json").read_text())["mcpServers"].keys() == {"catalyst", "notes"}
     plain = await mgr.create(agent={})
     assert mgr._spawn_env(plain)["PI_CODING_AGENT_DIR"] == str(settings.agent_dir)
-    mgr.invalidate_overlays()  # nothing live → overlays dropped, rebuilt on the next spawn
-    assert not (settings.agent_dir / SESSION_OVERLAY_SUBDIR / pinned.id).exists()
+    # mcp.json changed → overlays are rewritten in place (never deleted under a concurrent spawn)
+    write_mcp_json(settings, {"notes": {"url": "https://n2/mcp", "exposure": "hidden", "toolExposure": {}}})
+    mgr.invalidate_overlays()
+    overlay = json.loads((settings.agent_dir / SESSION_OVERLAY_SUBDIR / pinned.id / "mcp.json").read_text())
+    assert overlay["mcpServers"]["notes"]["url"] == "https://n2/mcp"
+
+
+async def test_only_the_tokens_a_sessions_mcp_json_references_reach_its_pi_process(base_env, template_dir):
+    """D7 (review H1): a token for a server filtered out of the session's overlay never enters that Pi env."""
+    import json
+    from foundry_agent_adapter.pi_config import write_mcp_json, write_pi_config
+    env = {**base_env, "FOUNDRY_PI_BIN": FAKE, "CATALYST_MCP_TOKEN_AAAA1111": "tok-a", "CATALYST_MCP_TOKEN_BBBB2222": "tok-b"}
+    settings = AdapterSettings.from_env(env)
+    m = SessionManager(settings, env=env)
+    try:
+        write_pi_config(settings)
+        write_mcp_json(settings, {"a": {"url": "https://a/mcp", "headers": {"Authorization": "Bearer ${CATALYST_MCP_TOKEN_AAAA1111}"}, "exposure": "hidden", "toolExposure": {}},
+                                  "b": {"url": "https://b/mcp", "headers": {"X-API-Key": "${CATALYST_MCP_TOKEN_BBBB2222}"}, "exposure": "hidden", "toolExposure": {}}})
+        pinned = await m.create(agent={"mcp": ["a"]})
+        penv = m._spawn_env(pinned)
+        assert "CATALYST_MCP_TOKEN_AAAA1111" in penv and "CATALYST_MCP_TOKEN_BBBB2222" not in penv
+        plain = await m.create(agent={})
+        penv2 = m._spawn_env(plain)
+        assert {"CATALYST_MCP_TOKEN_AAAA1111", "CATALYST_MCP_TOKEN_BBBB2222"} <= set(penv2)
+        assert penv2["OPENAI_API_KEY"] == "sk-instance-key"  # other reserved env is untouched
+    finally:
+        await m.close_all()

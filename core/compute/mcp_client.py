@@ -178,11 +178,18 @@ async def _precheck(url: str, headers: Mapping[str, str], client: httpx.AsyncCli
 
 
 async def probe(url: str, *, headers: Mapping[str, str], http_client: Optional[httpx.AsyncClient] = None,
-                timeout_s: float = DEFAULT_TIMEOUT_S) -> ProbeResult:
-    """Initialize + tools/list over Streamable HTTP with the given credential headers."""
+                timeout_s: float = DEFAULT_TIMEOUT_S, validate: bool = True) -> ProbeResult:
+    """Initialize + tools/list over Streamable HTTP with the given credential headers.
+    The URL is re-validated against the SSRF filter on every call (a registration's DNS can change)."""
     from mcp.client.session import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
+    if validate:
+        from core.compute.mcp_ssrf import SsrfError, validate_mcp_url
+        try:
+            validate_mcp_url(url)
+        except SsrfError as e:
+            raise McpProbeError(f"server URL rejected: {e}") from e
     owned = http_client is None
     client = http_client or httpx.AsyncClient(timeout=timeout_s, follow_redirects=False)
     try:
@@ -195,8 +202,8 @@ async def probe(url: str, *, headers: Mapping[str, str], http_client: Optional[h
                     result = await session.list_tools()
         except McpProbeError:
             raise
-        except Exception as e:  # transport / protocol failures of every flavour
-            raise McpProbeError(f"MCP handshake failed: {e.__class__.__name__}: {str(e)[:200]}") from e
+        except Exception as e:  # transport / protocol failures of every flavour (class only: never reflect upstream text)
+            raise McpProbeError(f"MCP handshake failed ({e.__class__.__name__})") from e
     finally:
         if owned:
             await client.aclose()

@@ -69,6 +69,12 @@ def state_key() -> bytes:
     return get_approval_config().hmac_key
 
 
+def state_digest(state: str) -> str:
+    """Only a hash of the state is stored (a DB read must not be enough to complete a flow)."""
+    import hashlib
+    return hashlib.sha256(state.encode("utf-8")).hexdigest()
+
+
 def public_base_url() -> str:
     base = (os.environ.get(PUBLIC_URL_ENV) or "").strip().rstrip("/")
     if not base:
@@ -158,7 +164,7 @@ def _probe_failure(e: mc.McpProbeError) -> HTTPException:
         return HTTPException(status_code=422, detail="the server rejected the credential (401)")
     if isinstance(e, mc.McpInsufficientScope):
         return HTTPException(status_code=422, detail=f"the credential lacks scope {e.scope or '?'} (403)")
-    return HTTPException(status_code=502, detail=f"could not reach the MCP server: {e}")
+    return HTTPException(status_code=502, detail=f"could not reach the MCP server ({e.__class__.__name__})")
 
 
 async def _pin_and_connect(repo, scope: Scope, reg: McpRegistration, result: mc.ProbeResult, **cred: Any) -> dict[str, Any]:
@@ -284,12 +290,14 @@ async def oauth_start(registration_id: UUID, body: OAuthStartIn, user: CurrentUs
                 existing = await asyncio.to_thread(repo.upsert_oauth_client, reg.id, issuer=d.issuer, client_id=r.client_id,
                                                    client_secret_enc=cx.seal(r.client_secret, key) if r.client_secret else None,
                                                    auth_method=r.auth_method,
-                                                   metadata={**r.metadata, "token_endpoint": d.token_endpoint, "resource": d.resource})
+                                                   metadata={**r.metadata, "token_endpoint": d.token_endpoint, "resource": d.resource,
+                                                             "iss_required": bool(d.metadata.get("iss_required"))})
         except (oa.OAuthError, SsrfError) as e:
             raise HTTPException(status_code=422, detail=str(e))
     pkce, state = oa.new_pkce(), oa.new_state(str(user.id), key=state_key())
-    scope_req = body.scope or oa.scope_union(hint.scope if hint else None, " ".join(d.scopes_supported) or None)
-    await asyncio.to_thread(repo.create_oauth_state, scope, state=state, registration_id=reg.id,
+    # least privilege: only what the server asked for in its 401 (or what the user chose); the server applies its default otherwise
+    scope_req = body.scope or (hint.scope if hint else None)
+    await asyncio.to_thread(repo.create_oauth_state, scope, state=state_digest(state), registration_id=reg.id,
                             code_verifier_enc=cx.seal(pkce.code_verifier, key), resource=d.resource, scope_requested=scope_req,
                             issuer=d.issuer, token_endpoint=d.token_endpoint, redirect_uri=redirect_uri,
                             expires_at=datetime.now(timezone.utc) + OAUTH_STATE_TTL)
@@ -306,7 +314,7 @@ async def oauth_callback(registration_id: UUID, body: OAuthCallbackIn, user: Cur
     reg = await _registration_or_404(repo, scope, registration_id)
     if not oa.state_belongs_to(str(user.id), body.state, key=state_key()):
         raise HTTPException(status_code=403, detail="this authorization was not started by you")
-    pending = await asyncio.to_thread(repo.pop_oauth_state, body.state, user.id)
+    pending = await asyncio.to_thread(repo.pop_oauth_state, state_digest(body.state), user.id)
     if pending is None or pending.registration_id != reg.id or pending.workspace_ref != scope.workspace_ref:
         raise HTTPException(status_code=409, detail="authorization request expired or already used; start again")
     key = get_mcp_key()
@@ -319,7 +327,7 @@ async def oauth_callback(registration_id: UUID, body: OAuthCallbackIn, user: Cur
                                          code=body.code, code_verifier=cx.open_sealed(pending.code_verifier_enc, key) or "",
                                          redirect_uri=pending.redirect_uri, resource=pending.resource, client_id=client_row.client_id,
                                          client_secret=cx.open_sealed(client_row.client_secret_enc, key), auth_method=client_row.auth_method,
-                                         returned_iss=body.iss)
+                                         returned_iss=body.iss, iss_required=bool((client_row.metadata or {}).get("iss_required")))
         except oa.OAuthError as e:
             raise HTTPException(status_code=422, detail=str(e))
         try:
@@ -390,7 +398,8 @@ async def recheck(connection_id: UUID, body: WorkspaceIn, user: CurrentUser = De
     try:
         result = await _probe(reg.url, headers)
     except mc.McpProbeError as e:
-        await asyncio.to_thread(repo.update_connection, scope, conn.id, status="error")
+        if isinstance(e, (mc.McpAuthRequired, mc.McpInsufficientScope)):  # the credential is the problem, not the network
+            await asyncio.to_thread(repo.update_connection, scope, conn.id, status="error")
         raise _probe_failure(e)
     await asyncio.to_thread(repo.set_registration_tools, scope, reg.id, tools_hash=result.tools_hash, snapshot=result.snapshot)
     d = mc.diff(conn.consented_snapshot, result.snapshot) if conn.consented_snapshot else None
@@ -412,6 +421,8 @@ async def revoke(connection_id: UUID, body: WorkspaceIn = Body(...), user: Curre
     repo = _record()
     conn = await _connection_or_404(repo, scope, connection_id)
     await asyncio.to_thread(repo.delete_connection, scope, conn.id)
+    from services.compute.agent_mcp_wake import drop_pod_tokens
+    await drop_pod_tokens(user.id, scope.workspace_ref, getattr(user, "email", None) or str(user.id))
     _emit("revoked", scope.workspace_ref, user, {"connection_id": str(conn.id), "registration_id": str(conn.registration_id)})
     return None
 

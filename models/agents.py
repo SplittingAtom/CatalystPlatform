@@ -209,6 +209,7 @@ class McpConnectionSecrets(_Row):
     scopes: list[str]
     expires_at: Optional[datetime]
     exposed_tools: list[str] = Field(default_factory=list)
+    consented_tools_hash: Optional[str] = None
     consented_snapshot: Optional[Any] = None
 
 

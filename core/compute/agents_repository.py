@@ -471,7 +471,7 @@ class AgentsRepository(BaseRepository):
         with self._get_cursor() as cur:
             cur.execute(
                 f"SELECT id, registration_id, status, issuer, access_token_enc, refresh_token_enc, api_key_enc, scopes, "
-                f"expires_at, exposed_tools, consented_snapshot FROM mcp_connections WHERE id = ANY(%s::uuid[]) AND {_TENANT}",
+                f"expires_at, exposed_tools, consented_tools_hash, consented_snapshot FROM mcp_connections WHERE id = ANY(%s::uuid[]) AND {_TENANT}",
                 ([str(i) for i in connection_ids], *_tenant_params(scope)),
             )
             return [McpConnectionSecrets(**r) for r in cur.fetchall()]

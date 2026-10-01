@@ -51,8 +51,8 @@ def mcp_app():
 async def test_probe_lists_tools_with_annotations_and_pins_a_stable_hash(mcp_app):
     # the streamable-HTTP session manager only runs inside the app lifespan (no server here)
     async with mcp_app.router.lifespan_context(mcp_app), _asgi_client(mcp_app) as client:
-        a = await mc.probe("https://mcp.test/mcp", headers={"X-API-Key": "k"}, http_client=client)
-        b = await mc.probe("https://mcp.test/mcp", headers={"X-API-Key": "k"}, http_client=client)
+        a = await mc.probe("https://mcp.test/mcp", headers={"X-API-Key": "k"}, http_client=client, validate=False)
+        b = await mc.probe("https://mcp.test/mcp", headers={"X-API-Key": "k"}, http_client=client, validate=False)
     names = [t["name"] for t in a.snapshot]
     assert names == ["echo_read", "mystery", "write_note"]  # sorted by name
     assert a.tools_hash == b.tools_hash and len(a.tools_hash) == 64
@@ -103,7 +103,7 @@ async def test_401_surfaces_resource_metadata_and_scope_hints():
     app = _auth_app(401, 'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="read"')
     async with _asgi_client(app) as client:
         with pytest.raises(mc.McpAuthRequired) as ei:
-            await mc.probe("https://mcp.test/mcp", headers={}, http_client=client)
+            await mc.probe("https://mcp.test/mcp", headers={}, http_client=client, validate=False)
     assert ei.value.status == 401
     assert ei.value.resource_metadata_url == "https://mcp.test/.well-known/oauth-protected-resource/mcp"
     assert ei.value.scope == "read"
@@ -113,7 +113,7 @@ async def test_403_insufficient_scope_surfaces_the_missing_scope():
     app = _auth_app(403, 'Bearer error="insufficient_scope", scope="write"')
     async with _asgi_client(app) as client:
         with pytest.raises(mc.McpInsufficientScope) as ei:
-            await mc.probe("https://mcp.test/mcp", headers={"Authorization": "Bearer t"}, http_client=client)
+            await mc.probe("https://mcp.test/mcp", headers={"Authorization": "Bearer t"}, http_client=client, validate=False)
     assert ei.value.scope == "write"
 
 
@@ -121,10 +121,17 @@ async def test_other_failures_are_probe_errors_not_crashes():
     app = _auth_app(500, "")
     async with _asgi_client(app) as client:
         with pytest.raises(mc.McpProbeError):
-            await mc.probe("https://mcp.test/mcp", headers={}, http_client=client)
+            await mc.probe("https://mcp.test/mcp", headers={}, http_client=client, validate=False)
 
 
 def test_parse_www_authenticate_fields():
     assert mc.parse_www_authenticate('Bearer realm="x", resource_metadata="https://a/b", scope="read write"') == \
         {"realm": "x", "resource_metadata": "https://a/b", "scope": "read write"}
     assert mc.parse_www_authenticate("") == {}
+
+
+async def test_probe_revalidates_the_url_against_the_ssrf_filter():
+    with pytest.raises(mc.McpProbeError, match="rejected"):
+        await mc.probe("https://10.0.0.5/mcp", headers={})
+    with pytest.raises(mc.McpProbeError, match="rejected"):
+        await mc.probe("http://mcp.example.com/mcp", headers={})

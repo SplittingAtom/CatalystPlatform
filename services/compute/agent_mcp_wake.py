@@ -50,7 +50,30 @@ async def mcp_env_for_pod(owner_id: UUID, workspace_ref: str) -> dict[str, str]:
         return {}
     if bundle.skipped:
         logger.warning("mcp connections skipped at wake for %s/%s: %s", workspace_ref, owner_id, ", ".join(bundle.skipped))
+    for name, tools in bundle.changed.items():
+        try:
+            from core.event_publishers import publish_agent_mcp_event
+            publish_agent_mcp_event("tools_changed", workspace_ref, user_id=str(owner_id), data={"name": name, "changed": tools, "detected": "wake"})
+        except Exception as e:  # best-effort
+            logger.warning("agent.mcp.tools_changed event not published: %s", e)
     return dict(bundle.env)
+
+
+async def drop_pod_tokens(owner_id: UUID, workspace_ref: str, principal_tag: str) -> bool:
+    """Revoke/delete: remove the owner's per-instance token Secret now (the running pod keeps its env
+    until the next wake, which rebuilds the Secret from what is still enabled). Best-effort."""
+    try:
+        from core.compute import names
+        from core.compute.agent_pods import find_agent_runtime
+        from services.compute.agents import get_provisioner, get_repository
+        ws = find_agent_runtime(get_repository(), owner_id, workspace_ref, principal_tag)
+        if ws is None:
+            return False
+        await get_provisioner()._k8s.delete_secret(ws.namespace, names.workspace_mcp_secret_name(ws.slug))  # noqa: SLF001
+        return True
+    except Exception as e:
+        logger.warning("mcp token Secret not dropped for %s/%s: %s", workspace_ref, owner_id, e)
+        return False
 
 
 async def mcp_servers_for_pod(record, owner_id: UUID, workspace_ref: str) -> dict[str, dict[str, Any]]:
