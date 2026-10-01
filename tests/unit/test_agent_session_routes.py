@@ -697,3 +697,16 @@ def test_super_admin_turn_materializes_the_pod_owner_not_the_admin(harness, ws):
     assert "turn.end" in r.text and len(_materialize_calls(harness)) == 1
     assert ("defs", ws.owner_id) in seen and ("defs", admin_id) not in seen
     assert harness.state["materialized_bodies"][0]["settings"]["default_model"] == "catalyst/owner"
+
+
+def test_first_turn_titles_an_untitled_session_from_the_message(harness, ws):
+    """D10 rail: sessions need a label; the first user message becomes the title (collapsed, capped)."""
+    seen = []
+    harness.record.touch_session = lambda scope, sid, *, title=None: seen.append(title)
+    sid = _sid(harness, ws)
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "  Show me   the top\nnamespaces " + "x" * 200})
+    assert seen and seen[-1] == ("Show me the top namespaces " + "x" * 200)[:agents.SESSION_TITLE_MAX]
+    # a titled session keeps its title
+    harness.record.sessions[UUID(sid)] = harness.record.sessions[UUID(sid)].model_copy(update={"title": "Kept"})
+    harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "another"})
+    assert seen[-1] is None

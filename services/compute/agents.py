@@ -376,6 +376,15 @@ class TurnIn(BaseModel):
     message: str = Field(..., min_length=1, max_length=200_000)
 
 
+SESSION_TITLE_MAX = 80
+
+
+def _title_from(message: str) -> Optional[str]:
+    """Rail label for an untitled session: the first message, whitespace-collapsed and capped."""
+    collapsed = " ".join(message.split())
+    return collapsed[:SESSION_TITLE_MAX] or None
+
+
 def _guard_budget(repo, ws):
     active = repo.count_active_agent_runs(ws.id)
     if active >= MAX_CONCURRENT + QUEUE_DEPTH:
@@ -689,7 +698,8 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
             await finish("error", {})  # no-op when turn.end already recorded
             try:
                 await asyncio.to_thread(recorder.flush)
-                await asyncio.to_thread(record.touch_session, scope, sid)
+                await asyncio.to_thread(record.touch_session, scope, sid,
+                                        title=None if session_row.title else _title_from(body.message))
             except Exception as e:
                 logger.warning("record close-out failed for %s: %s", sid, e)
             try:

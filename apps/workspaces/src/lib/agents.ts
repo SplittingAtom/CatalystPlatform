@@ -1,0 +1,113 @@
+/**
+ * Typed BFF client + pure helpers for the Agents section (spec fc2ee8af D10).
+ * Every call goes browser → BFF `/agents/*` → compute; the BFF forwards the
+ * Catalyst bearer and relays compute's status codes, so 403/404 here mean
+ * "not your pod / not your session" (tenancy is enforced server-side).
+ */
+
+import { bff } from "./session";
+import type { RecordMessage } from "./turn-reducer";
+
+export interface AgentRuntime {
+  id: string;
+  slug: string;
+  status: string;
+  workspace_ref?: string | null;
+}
+
+export interface AgentDefinition {
+  id: string;
+  scope: "personal" | "workspace" | "gallery";
+  slug: string;
+  version: number;
+  frontmatter: { name?: string; description?: string; model?: string; icon?: string; approval?: string } & Record<string, unknown>;
+  source?: string;
+  deprecated_at?: string | null;
+}
+
+export interface AgentSession {
+  id: string;
+  title: string | null;
+  created_at: string;
+  last_turn_at?: string | null;
+  agent_definition_id?: string | null;
+  agent_version?: number | null;
+  status?: string;
+  forked_from_message_id?: string | null;
+}
+
+export interface SessionListResponse {
+  sessions: AgentSession[];
+  agent_status: string;
+}
+
+export interface SessionDetail extends AgentSession {
+  messages: RecordMessage[];
+  has_more: boolean;
+  next_seq: number;
+}
+
+export const ensureAgent = (workspaceRef: string) =>
+  bff<AgentRuntime>("/agents/ensure", { method: "POST", body: JSON.stringify({ workspace_ref: workspaceRef }) });
+
+export const listDefinitions = (workspaceRef: string) =>
+  bff<{ definitions: AgentDefinition[] }>(`/agents/definitions?workspace_ref=${encodeURIComponent(workspaceRef)}`);
+
+export const listSessions = (agentId: string, limit = 50) =>
+  bff<SessionListResponse>(`/agents/${agentId}/sessions?limit=${limit}`);
+
+export const searchSessions = (agentId: string, q: string, limit = 50) =>
+  bff<SessionListResponse>(`/agents/${agentId}/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+
+export const getSession = (agentId: string, sessionId: string) =>
+  bff<SessionDetail>(`/agents/${agentId}/sessions/${sessionId}`);
+
+export const createSession = (agentId: string, agent: Record<string, unknown> = {}) =>
+  bff<AgentSession>(`/agents/${agentId}/sessions`, { method: "POST", body: JSON.stringify({ agent }) });
+
+export const respond = (agentId: string, sessionId: string, body: Record<string, unknown>) =>
+  bff<Record<string, unknown>>(`/agents/${agentId}/sessions/${sessionId}/responses`, { method: "POST", body: JSON.stringify(body) });
+
+export const turnPath = (agentId: string, sessionId: string) => `/agents/${agentId}/sessions/${sessionId}/turns`;
+
+// ── pure helpers ───────────────────────────────────────────────────────────
+
+export type Presence = { label: "awake" | "hibernated" | "waking" | "error" | "unknown"; dot: "success" | "neutral" | "info" | "error"; pulse: boolean };
+
+/** Runtime status → rail indicator. `stopped` is a hibernated pod (PVC kept, wakes on the next turn). */
+export function agentPresence(status: string | undefined | null): Presence {
+  switch (status) {
+    case "ready":
+      return { label: "awake", dot: "success", pulse: false };
+    case "stopped":
+      return { label: "hibernated", dot: "neutral", pulse: false };
+    case "provisioning":
+    case "starting":
+    case "pending":
+      return { label: "waking", dot: "info", pulse: true };
+    case "error":
+      return { label: "error", dot: "error", pulse: false };
+    default:
+      return { label: "unknown", dot: "neutral", pulse: false };
+  }
+}
+
+export function sessionLabel(s: Pick<AgentSession, "id" | "title" | "created_at">): string {
+  if (s.title && s.title.trim()) return s.title;
+  const d = new Date(s.created_at);
+  const when = Number.isNaN(d.getTime()) ? s.id.slice(0, 8) : d.toISOString().slice(0, 16).replace("T", " ");
+  return `Session · ${when}`;
+}
+
+export const SESSION_TITLE_MAX = 80;
+
+/** A rail title from the first user message: whitespace-collapsed, capped. */
+export function sessionTitleFrom(message: string): string | null {
+  const collapsed = message.replace(/\s+/g, " ").trim();
+  if (!collapsed) return null;
+  return collapsed.slice(0, SESSION_TITLE_MAX);
+}
+
+export function definitionName(d: AgentDefinition): string {
+  return (typeof d.frontmatter?.name === "string" && d.frontmatter.name) || d.slug;
+}
