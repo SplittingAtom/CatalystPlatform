@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
-- **Active ticket:** `6ab42b01` session record (claimed 2026-10-01)
-- **NEXT ACTION:** deploy api+bff (digest pins) + agent image v5; then live verify through the BFF: ac-1 hibernate pod → GET /sessions + /sessions/search (no agent.runtime.woke event); ac-2 stop pod, `kubectl delete pvc` in catalyst-ws-4255d26561, turn → runtime.waking → pod rebuilds JSONL from Postgres → model answers with context; ac-3 fork {from_message_id} mid-session → turn in the child sees ancestry. Complete 6ab42b01; next ticket per tickets/next (2d1c96e0 definitions / cd20ee52 settings / 7c0c73f9 approvals / 45224610 materializer). Disposable PG for integration tests still running on compute1: container agents-pgtest (127.0.0.1:55432, supabase/pgtest).
+- **Active ticket:** `2d1c96e0` agent definitions (claimed 2026-10-01)
+- **NEXT ACTION:** 2d1c96e0 — definitions CRUD on compute (/agents/definitions: list/get/create/new-version/publish personal→workspace/deprecate), gallery seed (Lake Analyst, Data Steward) via migration, frontmatter validation (model alias ∈ live gateway catalog → 422 naming the catalog), repo source .catalyst/agents/*.md (read-only, Project context), sessions pin (definition_id, version) at create and the driver realizes the definition (system prompt + model) on the pod — adapter POST /sessions {agent:{system_prompt, model}} → Pi --system-prompt/--model; BFF proxies. Then cd20ee52 settings, 7c0c73f9 approvals, 45224610 materializer.
 
 ## Phase 1 tickets
 | id | title | status |
@@ -19,8 +19,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 | id | title | status |
 |---|---|---|
 | 518a13c8 | schema | in_review |
-| 6ab42b01 | session record | in_progress |
-| 2d1c96e0 | agent definitions | ready |
+| 6ab42b01 | session record | in_review |
+| 2d1c96e0 | agent definitions | in_progress |
 | cd20ee52 | settings | ready |
 | 7c0c73f9 | approval pipeline | ready |
 | 45224610 | materializer | ready |
@@ -41,6 +41,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 6ab42b01: commits d0e1ef3/81fa2f6/77bf368; live ac-1..3 via BFF — docs/agents/evidence/record.md. Found+fixed: resume wedged on a deleted PVC (now recreated idempotently).
 - 518a13c8: commit 4681ab1; fresh postgres:15-alpine on compute1 + live apply; integration test 4 pass (cross-tenant probe 0); GIN tsv index.
 - cc1ee5af: commits 62c6d50/59757d2/ac334f5; api@7ba905df, bff@40183c75, agent v4; Gate 1 PASS through the BFF — docs/agents/evidence/gate1.md. Known phase-1 quirk: a pod-side 409 during a turn surfaces as an `error` event (status 409) inside the 200 SSE stream.
 - 1b39b744: commits 3ffe3b1/091fd87/10d6e75/+ids; image v3 (Kaniko, gzip-inlined seed); live ac-1..3 on pod 0f7830f4 against catalyst/code — see Hadron ticket verification; evidence file scratchpad verify-driver.out.
