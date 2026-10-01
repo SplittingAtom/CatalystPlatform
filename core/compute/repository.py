@@ -54,7 +54,7 @@ _WORKSPACE_COLUMNS = """
     w.protocol_port, w.always_on, w.idle_timeout_minutes, w.token_quota_monthly,
     w.agent_state, w.agent_exit_code, w.agent_output, w.agent_timeout_seconds,
     w.agent_reaction_id, w.agent_correlation_id, w.agent_started_at,
-    w.agent_finished_at, w.agent_hibernate_on_completion,
+    w.agent_finished_at, w.agent_hibernate_on_completion, w.headless_service_account_id,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
@@ -400,12 +400,13 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
 
-    def update_workspace_lake_key(self, workspace_id: UUID, key_id: UUID) -> None:
-        """Record the active instance-bound lake credential id."""
+    def update_workspace_lake_key(self, workspace_id: UUID, key_id: Optional[UUID]) -> None:
+        """Record the active instance-bound lake credential id (None: the pod runs on a sealed
+        service-account key and holds no instance-bound credential)."""
         with self._get_cursor() as cursor:
             cursor.execute(
                 "UPDATE compute_workspaces SET lake_key_id = %s WHERE id = %s",
-                (str(key_id), str(workspace_id)),
+                (str(key_id) if key_id is not None else None, str(workspace_id)),
             )
 
     def update_workspace_model_key(

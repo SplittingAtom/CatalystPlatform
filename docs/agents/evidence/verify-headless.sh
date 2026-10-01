@@ -47,5 +47,5 @@ curl -s -o /dev/null -w "published event: %{http_code}\n" -X POST https://cataly
 for i in $(seq 1 40); do AFTER=$(SQL "select count(*) from agent_runs where caller_id='$SA'"); [ "$AFTER" -gt "$BEFORE" ] && break; sleep 5; done
 echo "runs under the SA before/after: $BEFORE/$AFTER"
 echo "newest SA run: $(SQL "select status||' kind='||kind||' started='||started_at from agent_runs where caller_id='$SA' order by started_at desc limit 1")"
-echo "reaction events: $(sudo kubectl exec valkey-0 -n catalyst -- valkey-cli -n 1 XREVRANGE events:compute + - COUNT 100 </dev/null | grep -A1 '^event_type' | grep 'reaction\.' | sort | uniq -c | tr '\n' ' ')"
+echo "reaction events: $(sudo kubectl exec valkey-0 -n catalyst -- valkey-cli -n 1 XREVRANGE events:system + - COUNT 100 </dev/null | grep -A1 '^event_type' | grep 'reaction\.' | sort | uniq -c | tr '\n' ' ')"
 C -X POST "http://compute:8000/reactions/$RXID/disarm" -o /dev/null -w "disarmed: %{http_code}\n"

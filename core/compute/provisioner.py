@@ -1608,8 +1608,8 @@ class WorkspaceProvisioner:
                 lake_key, lake_key_id = self._headless_lake_key(workspace.headless_service_account_id, workspace.slug), None
             else:
                 lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
-            if lake_key_id is not None:
-                self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
+            # a headless pod records no instance key (the revoked pre-hibernate id must not linger)
+            self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
             # Rotate the Model Gateway key on resume (WS 29c90b93): revoke the
             # pre-hibernate key and mint a fresh one.
