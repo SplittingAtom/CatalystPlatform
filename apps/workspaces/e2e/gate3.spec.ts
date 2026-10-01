@@ -76,8 +76,8 @@ test("item 2: hibernated pod lists and searches instantly; open shows the wake s
   await expect.poll(async () => list.locator("li").count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(0);
   expect(Date.now() - t0).toBeLessThan(10_000);
   await page.getByLabel("Search sessions").fill("");
-  // open an older session: its history renders from the record while the pod stays asleep
-  await list.locator("li button").first().click();
+  // open an older session (a titled one has at least one exchange): its history renders from the record while the pod stays asleep
+  await list.locator("li button").filter({ hasNotText: /^Session · / }).first().click();
   await expect(page).toHaveURL(/session=/);
   await expect(page.locator('[data-role="user"]').first()).toBeVisible({ timeout: 30_000 });
   await expect(presence).toContainText("hibernated");
