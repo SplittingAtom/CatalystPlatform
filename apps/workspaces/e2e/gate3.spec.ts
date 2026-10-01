@@ -92,7 +92,10 @@ test("item 2: hibernated pod lists and searches instantly; open shows the wake s
   await page.screenshot({ path: `${SHOTS}/gate3-item2-woke.png`, fullPage: true });
   const parentUrl = page.url();
 
-  // fork from the first user message: the child opens with the shared history and keeps the context
+  // reopen the session from the record (as a week-old one would be) and fork from its first user message:
+  // the child opens with the shared history and keeps the context
+  await page.reload();
+  await expect(page.locator('[data-role="assistant"]').last()).toContainText("noted", { timeout: 60_000 });
   await page.locator('[data-role="user"]').first().hover();
   await page.getByRole("button", { name: "Fork from here" }).click();
   await expect(page).not.toHaveURL(parentUrl, { timeout: 30_000 });
