@@ -4,14 +4,14 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 3 (UI) — Gate 1 PASSED 2026-10-01 (docs/agents/evidence/gate1.md); Gate 2 PASSED 2026-10-01 (docs/agents/evidence/gate2.md; Hadron log on 45224610)
-- **Active ticket:** `aec79f83` Agents section skeleton (claimed 2026-10-01)
-- **NEXT ACTION:** aec79f83 — Agents section in apps/workspaces: top-nav item `Agents` (NavKey + route `/agents`), 3-pane layout (left rail: workspace switcher → `POST /bff/agents/ensure {workspace_ref}` → agents = effective definitions (`GET /bff/agents/definitions?workspace_ref=`) + sessions (`GET /bff/agents/{id}/sessions`, `/sessions/search?q=`) from Postgres with hibernated indicator from `agent_status`; center: session view that opens a session (`GET …/sessions/{sid}` paginated) and streams a turn over SSE with the `runtime.waking` state rendered; empty states), `lib/agents.ts` typed BFF client + `use-turn-stream.ts` (reuse `streamSse` style: Bearer from getFreshToken, keepalive-aware), vitest for lib/hooks (add vitest config to apps/workspaces), Playwright evidence for ac-1..3 (admin@ login, disable-web-security pattern). Auto-title sessions from the first user message (touch_session title). Then 0c3c9b67 Thread (adds @assistant-ui/react).
+- **Active ticket:** `0c3c9b67` assistant-ui Thread + approvals (claiming 2026-10-01)
+- **NEXT ACTION:** 0c3c9b67 — replace the skeleton transcript with assistant-ui (`@assistant-ui/react` 0.15.x): `useLocalRuntime(adapter, {initialMessages, unstable_humanToolNames})` + `AssistantRuntimeProvider`; `ChatModelAdapter.async *run({messages, abortSignal})` folds the turn SSE through the existing reducer and yields cumulative `content` parts (text + `tool-call {toolCallId, toolName, argsText, args, result}`), approvals as `status: {type:'requires-action', reason:'tool-calls'}` with an approval tool UI that POSTs `/responses {approval_id, decision, args_hash, remember?}`; Thread composed from primitives (ThreadPrimitive/MessagePrimitive/ComposerPrimitive, `MessagePrimitive.Parts` tools fallback with risk badge); ac-3 reconnect = resume a live turn without duplicates (GET session since_seq + the turn claim: a second POST /turns is 409 → render the record and poll `has_more`); steer via `/responses {type:'steer'}`; usage footer. Keep the record as the source of truth on reopen. Playwright spec extends `agents-skeleton.spec.ts`.
 
 ## Phase 3 tickets
 | id | title | status |
 |---|---|---|
-| aec79f83 | Agents section skeleton | in_progress |
-| 0c3c9b67 | assistant-ui Thread + approvals | ready |
+| aec79f83 | Agents section skeleton | in_review |
+| 0c3c9b67 | assistant-ui Thread + approvals | in_progress |
 | 6a7a0021 | artifact panel | ready |
 | 5afdf9e0 | agent editor + Settings page | ready |
 
@@ -59,6 +59,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- aec79f83: commits 5df4e31/12f41fd/d107162/3176e1d; Playwright ac-1..3 PASS against the shipped build — docs/agents/evidence/skeleton.md (+ screenshots). Found+fixed: search returns message hits (not sessions), rail must dedupe families, lookup vs ensure.
 - Gate 2: docs/agents/evidence/gate2.md — item 1 live (10 users g2u01–10, 2 workspaces, 10 pods, 57 s concurrent, cross-tenant 403/404 + SQL 0 rows); items 2/3/6 from record.md, definitions.md, approvals.md. Test users + stopped pods kept for Gate 3.
 - 45224610: commits a82f489/857fbbe; agent image v12; live ac-1..3 via BFF — docs/agents/evidence/materializer.md (PVC-delete rebuild, reserved-env 422s, idempotent re-wake).
 - 7c0c73f9: commits 24e9f57/ff043cd/ae0c6fd; live ac-1..4 via BFF — docs/agents/evidence/approvals.md. Found+fixed: platform MCP tools lacked annotations (every tool prompted), `agent.tool.*` published under the generic runtime prefix, SSE cut during silent approval waits (15 s keepalives), TTL sweep expired rows without an event.
