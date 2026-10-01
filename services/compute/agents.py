@@ -648,7 +648,10 @@ async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: R
                     # boot-scoped on the adapter), gets the effective agents + settings now.
                     pod_fresh = isinstance(view, dict) and view.get("materialized") is False
                     if woke or pod_fresh:
-                        notice = await _materialize_pod(client, base, current, record, scope, user.id,
+                        # The PV belongs to the pod's owner: materialize THEIR agents and
+                        # settings even when a super-admin is the one running the turn.
+                        owner_scope = Scope(workspace_ref=scope.workspace_ref, principal=Principal(user_id=current.owner_id))
+                        notice = await _materialize_pod(client, base, current, record, owner_scope, current.owner_id,
                                                         reason="wake" if woke else "boot", session_id=session_id,
                                                         session_file=session_file)
                         if notice:

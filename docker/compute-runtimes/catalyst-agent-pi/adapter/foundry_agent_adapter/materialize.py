@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +26,12 @@ from typing import Any, Mapping
 
 AGENTS_SUBDIR = ".pi/agents"
 SETTINGS_SUBPATH = ".pi/settings.json"
-SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
+# What we wrote last time: only slugs listed here are ever removed, so files the
+# user or Pi dropped into the agents dir are never ours to delete.
+MANIFEST_SUBPATH = ".pi/agents/.materialized.json"
+# Same rule as the control plane (core/compute/agent_definitions.SLUG_RE); pinned by a
+# platform test so a definition the platform accepts can never make the pod reject a push.
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 MAX_AGENTS = 200
 MAX_AGENT_BYTES = 65_536
 MAX_SETTINGS_BYTES = 16_384
@@ -109,18 +116,45 @@ def parse_request(body: Any) -> MaterializeRequest:
     return MaterializeRequest(agents=tuple(files), settings=dict(settings))
 
 
+_WRITE_LOCK = threading.Lock()  # one push at a time per pod; concurrent wakes must not interleave
+
+
 def _write_if_changed(path: Path, content: str) -> bool:
-    """Atomic write; returns False when the file already holds ``content``."""
+    """Atomic write via a private temp file; False when ``path`` already holds ``content``."""
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == content:
             return False
     except (OSError, UnicodeDecodeError):
         pass  # unreadable or binary: overwrite
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with _suppress_oserror():
+            os.unlink(tmp_name)
+        raise
     return True
+
+
+class _suppress_oserror:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return exc_type is not None and issubclass(exc_type, OSError)
+
+
+def _read_manifest(path: Path) -> tuple[str, ...]:
+    """Slugs we materialized last time; empty on first run or a corrupt file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    agents = data.get("agents") if isinstance(data, dict) else None
+    return tuple(a for a in agents if isinstance(a, str) and SLUG_RE.fullmatch(a)) if isinstance(agents, list) else ()
 
 
 def present_system_env(env: Mapping[str, str]) -> tuple[str, ...]:
@@ -130,17 +164,25 @@ def present_system_env(env: Mapping[str, str]) -> tuple[str, ...]:
 
 def materialize(workspace_dir: Path, req: MaterializeRequest, env: Mapping[str, str]) -> MaterializeReport:
     """Write the PV working copy. Raises OSError on a PV problem (→ 503)."""
+    with _WRITE_LOCK:
+        return _materialize_locked(workspace_dir, req, env)
+
+
+def _materialize_locked(workspace_dir: Path, req: MaterializeRequest, env: Mapping[str, str]) -> MaterializeReport:
     agents_dir = workspace_dir / AGENTS_SUBDIR
     agents_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = workspace_dir / MANIFEST_SUBPATH
     wanted = {a.slug: a.content for a in req.agents}
     written, unchanged, removed = [], [], []
     for slug, content in wanted.items():
         (written if _write_if_changed(agents_dir / f"{slug}.md", content) else unchanged).append(slug)
-    for existing in sorted(agents_dir.glob("*.md")):
-        slug = existing.name[:-3]
-        if slug not in wanted and SLUG_RE.fullmatch(slug):
-            existing.unlink()
+    # Remove only what WE wrote before and that left the effective set.
+    for slug in _read_manifest(manifest_path):
+        stale = agents_dir / f"{slug}.md"
+        if slug not in wanted and stale.is_file():
+            stale.unlink()
             removed.append(slug)
+    _write_if_changed(manifest_path, json.dumps({"v": 1, "agents": sorted(wanted)}, indent=2) + "\n")
     settings_path = workspace_dir / SETTINGS_SUBPATH
     settings_text = json.dumps(req.settings, indent=2, sort_keys=True) + "\n"
     settings_state = "written" if _write_if_changed(settings_path, settings_text) else "unchanged"

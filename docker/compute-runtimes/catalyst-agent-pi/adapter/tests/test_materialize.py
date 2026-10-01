@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from foundry_agent_adapter.materialize import (AGENTS_SUBDIR, SETTINGS_SUBPATH, MaterializeError,
+from foundry_agent_adapter.materialize import (AGENTS_SUBDIR, MANIFEST_SUBPATH, SETTINGS_SUBPATH, MaterializeError,
                                                materialize, parse_request)
 
 AGENT_A = "---\nname: Lake Analyst\nmodel: catalyst/code\n---\nYou analyse the lake.\n"
@@ -38,13 +38,56 @@ def test_materialize_writes_agents_and_settings_then_is_idempotent(tmp_path: Pat
 
 
 def test_materialize_removes_agents_no_longer_in_the_set_but_leaves_foreign_files(tmp_path: Path):
+    # files the user (or Pi) put in the agents dir before we ever ran are never ours to delete,
+    # even when their names look like slugs
+    (tmp_path / AGENTS_SUBDIR).mkdir(parents=True)
+    (tmp_path / AGENTS_SUBDIR / "scratch.md").write_text("hand-made")
     materialize(tmp_path, _req(), ENV)
     (tmp_path / AGENTS_SUBDIR / "notes.txt").write_text("mine")
+    manifest = json.loads((tmp_path / MANIFEST_SUBPATH).read_text())
+    assert manifest["agents"] == ["lake-analyst", "steward"]
     report = materialize(tmp_path, parse_request({"agents": [{"slug": "steward", "content": AGENT_B}], "settings": {}}), ENV)
     assert report.agents_removed == ("lake-analyst",) and report.agents_unchanged == ("steward",)
     assert not (tmp_path / AGENTS_SUBDIR / "lake-analyst.md").exists()
     assert (tmp_path / AGENTS_SUBDIR / "notes.txt").read_text() == "mine"
+    assert (tmp_path / AGENTS_SUBDIR / "scratch.md").read_text() == "hand-made"
     assert report.settings == "written" and json.loads((tmp_path / SETTINGS_SUBPATH).read_text()) == {}
+    assert json.loads((tmp_path / MANIFEST_SUBPATH).read_text())["agents"] == ["steward"]
+
+
+def test_materialize_survives_a_corrupt_manifest_and_a_user_deleted_file(tmp_path: Path):
+    materialize(tmp_path, _req(), ENV)
+    (tmp_path / MANIFEST_SUBPATH).write_text("{not json")
+    (tmp_path / AGENTS_SUBDIR / "steward.md").unlink()  # the user removed it by hand: rewritten, not an error
+    report = materialize(tmp_path, _req(), ENV)
+    assert report.agents_written == ("steward",) and report.agents_unchanged == ("lake-analyst",) and report.agents_removed == ()
+
+
+def test_slug_rule_matches_the_control_plane(tmp_path: Path):
+    """The platform allows [a-z0-9][a-z0-9_-]{0,127}: a trailing dash or a 128-char slug must not
+    make the pod reject the whole push (that would block every agent and the settings)."""
+    long_slug = "a" * 128
+    req = parse_request({"agents": [{"slug": "my-agent-", "content": "x"}, {"slug": long_slug, "content": "y"}], "settings": {}})
+    report = materialize(tmp_path, req, ENV)
+    assert report.agents_written == ("my-agent-", long_slug)
+
+
+def test_concurrent_pushes_do_not_collide(tmp_path: Path):
+    import threading
+    errors = []
+
+    def run():
+        try:
+            for _ in range(20):
+                materialize(tmp_path, _req(), ENV)
+        except Exception as e:  # pragma: no cover - failure path
+            errors.append(e)
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert errors == []
+    assert (tmp_path / AGENTS_SUBDIR / "lake-analyst.md").read_text() == AGENT_A
+    assert not list((tmp_path / AGENTS_SUBDIR).glob("*.tmp*"))
 
 
 def test_materialize_rewrites_changed_content(tmp_path: Path):
@@ -57,6 +100,8 @@ def test_materialize_rewrites_changed_content(tmp_path: Path):
 @pytest.mark.parametrize("body, msg", [
     ({"agents": [{"slug": "../x", "content": "a"}], "settings": {}}, "slug"),
     ({"agents": [{"slug": "Bad Slug", "content": "a"}], "settings": {}}, "slug"),
+    ({"agents": [{"slug": "a" * 129, "content": "a"}], "settings": {}}, "slug"),
+    ({"agents": [{"slug": "a/b", "content": "a"}], "settings": {}}, "slug"),
     ({"agents": [{"slug": "a", "content": "x" * 70_000}], "settings": {}}, "bytes"),
     ({"agents": [{"slug": "a", "content": "x"}, {"slug": "a", "content": "y"}], "settings": {}}, "duplicate"),
     ({"agents": [], "settings": {"api_key": "nope"}}, "settings key"),

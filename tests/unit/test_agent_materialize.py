@@ -78,3 +78,21 @@ def test_materialized_is_a_known_runtime_verb(monkeypatch):
     monkeypatch.setattr(ep, "_safe_publish", lambda stream, env: sent.append(env))
     ep.publish_agent_runtime_event("materialized", "agent1", uuid4(), data={"agents": ["a"], "reason": "wake"})
     assert sent[0].event_type == "agent.runtime.materialized" and sent[0].data["agents"] == ["a"]
+
+
+def test_pod_settings_allowlist_and_slug_rule_match_the_control_plane():
+    """The adapter ships inside the image, not on the platform path: load it by file and pin
+    its allow-lists to the platform models so a new settings field or slug rule cannot make
+    the pod reject every push (review finding on a82f489)."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+    from core.compute import agent_definitions
+    path = Path(__file__).resolve().parents[2] / "docker/compute-runtimes/catalyst-agent-pi/adapter/foundry_agent_adapter/materialize.py"
+    spec = importlib.util.spec_from_file_location("pod_materialize", path)
+    pod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = pod  # dataclasses resolve the defining module through sys.modules
+    spec.loader.exec_module(pod)
+    assert pod.SETTINGS_KEYS == set(AgentSettings.model_fields)
+    assert pod.SLUG_RE.pattern == agent_definitions.SLUG_RE.pattern
+    assert tuple(pod.SYSTEM_ENV_NAMES) == am.AGENT_SYSTEM_ENV

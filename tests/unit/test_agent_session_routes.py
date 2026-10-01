@@ -676,3 +676,24 @@ def test_materialize_failure_is_a_notice_and_the_turn_still_runs(harness, ws):
     assert kinds == ["notice", "turn.started", "text.delta", "turn.end"]
     assert "could not be refreshed" in next(d for k, d in _events(r.text) if k == "notice")["message"]
     assert not [k for k, _ in harness.emitted if k == "agent.runtime.materialized"]
+
+
+def test_super_admin_turn_materializes_the_pod_owner_not_the_admin(harness, ws):
+    """The pod is per (owner, workspace): a super-admin running a turn on it must not push
+    their own personal agents/settings onto the owner's PV (nor wipe the owner's)."""
+    from models.agents import AgentSettings
+    admin_id = uuid4()
+    harness.user.id = admin_id; harness.user.is_super_admin = True
+    seen = []
+    orig = harness.record.list_definitions
+    harness.record.list_definitions = lambda scope, **kw: (seen.append(("defs", scope.principal.user_id)), orig(scope, **kw))[1]
+    orig_settings = harness.record.get_user_settings
+    harness.record.get_user_settings = lambda uid, wref: (seen.append(("settings", uid)), orig_settings(uid, wref))[1]
+    harness.record.user_settings[(ws.owner_id, None)] = AgentSettings(default_model="catalyst/owner")
+    harness.record.user_settings[(admin_id, None)] = AgentSettings(default_model="catalyst/admin")
+    sid = _sid(harness, ws)
+    harness.state["materialized"] = False
+    r = harness.client.post(f"/agents/{ws.id}/sessions/{sid}/turns", json={"message": "hi"})
+    assert "turn.end" in r.text and len(_materialize_calls(harness)) == 1
+    assert ("defs", ws.owner_id) in seen and ("defs", admin_id) not in seen
+    assert harness.state["materialized_bodies"][0]["settings"]["default_model"] == "catalyst/owner"
