@@ -11,6 +11,8 @@
 --
 -- Mirrored in docker/supabase/init/18-compute-schema.sql for fresh installs.
 -- Idempotent — safe to re-run.
+SET search_path TO compute, public;
+
 INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types, supports_pause)
 VALUES
     ('catalyst-agent-pi', 'Catalyst Agent (Pi)',
