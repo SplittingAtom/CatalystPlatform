@@ -7,6 +7,8 @@ describe("memory files (D11) helpers", () => {
     expect(indexLineCount("a")).toBe(1);
     expect(indexLineCount("a\nb\n")).toBe(2);
     expect(indexLineCount("a\nb")).toBe(2);
+    expect(indexLineCount("a\rb\rc")).toBe(3); // CR-only text cannot dodge the cap
+    expect(indexLineCount("a\r\nb\r\n")).toBe(2);
   });
   test("indexCapMessage mirrors the server cap", () => {
     const ok = Array.from({ length: 200 }, (_, i) => `- ${i}`).join("\n") + "\n";

@@ -145,3 +145,17 @@ def test_oauth_state_create_pop_is_single_use_and_user_bound(repo, scope):
     sql, params = repo.cur.calls[-1]
     assert sql.startswith("DELETE FROM mcp_oauth_states") and "RETURNING" in sql and "expires_at > NOW()" in sql
     assert row is not None and row.code_verifier_enc == "V"
+
+
+def test_memory_upsert_is_compare_and_swap_on_version(repo, scope):
+    from core.compute.agents_repository import VersionConflict
+    repo.cur.row = None
+    with pytest.raises(VersionConflict):
+        repo.upsert_memory_file(scope, path="MEMORY.md", body_ref="agents-memory/x", expected_version=3)
+    sql, params = repo.cur.calls[-1]
+    assert "WHERE memory_files.version = %s" in sql and params[-1] == 3
+    repo.upsert_memory_file(scope, path="MEMORY.md", body_ref="agents-memory/x") if False else None
+    repo.cur.row = {"id": uuid4(), "workspace_ref": "acme", "path": "MEMORY.md", "body_ref": "r", "version": 1, "size_bytes": 1,
+                    "updated_by": "user", "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc)}
+    assert repo.upsert_memory_file(scope, path="MEMORY.md", body_ref="r").version == 1
+    assert "WHERE memory_files.version" not in repo.cur.calls[-1][0]

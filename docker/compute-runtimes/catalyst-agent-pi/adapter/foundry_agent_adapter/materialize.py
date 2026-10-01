@@ -373,14 +373,20 @@ def _materialize_memory_locked(workspace_dir: Path, entries: tuple[MemoryEntry, 
     """materialize_memory without re-taking the lock (called from the locked materialize path)."""
     root = workspace_dir / MEMORY_SUBDIR
     (root / "topics").mkdir(parents=True, exist_ok=True)
+    # The agent can write under the PV: refuse to follow a symlinked memory tree out of the workspace.
+    if root.resolve() != root.resolve(strict=False) or not str(root.resolve()).startswith(str(workspace_dir.resolve())):
+        raise OSError(f"memory dir {root} is not inside the workspace")
     manifest = workspace_dir / MEMORY_MANIFEST_SUBPATH
     wanted = {e.path: e.content for e in entries}
     written, unchanged, removed = [], [], []
     for path, content in wanted.items():
-        (written if _write_if_changed(root / path, content) else unchanged).append(path)
+        target = root / path
+        if target.is_symlink() or not str(target.resolve()).startswith(str(root.resolve())):
+            raise OSError(f"memory file {path} escapes the memory dir")
+        (written if _write_if_changed(target, content) else unchanged).append(path)
     for path in _read_memory_manifest(manifest):
         stale = root / path
-        if path not in wanted and stale.is_file():
+        if path not in wanted and stale.is_file() and not stale.is_symlink():
             stale.unlink()
             removed.append(path)
     _write_if_changed(manifest, json.dumps({"v": 1, "files": sorted(wanted)}, indent=2) + "\n")

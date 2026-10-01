@@ -269,3 +269,14 @@ async def test_memory_index_is_appended_to_the_system_prompt_at_spawn(mgr, setti
     idx.write_text("")
     none = await mgr.create(agent={})
     assert "--append-system-prompt" not in mgr._spawn_args(none)
+
+
+async def test_memory_prompt_applies_the_index_rules_to_the_agent_writable_pv_copy(mgr, settings):
+    idx = settings.workspace_dir / ".pi/memory/MEMORY.md"
+    idx.parent.mkdir(parents=True, exist_ok=True)
+    idx.write_text("\n".join(f"- line {i}" for i in range(500)) + "\n")
+    s = await mgr.create(agent={})
+    args = mgr._spawn_args(s)
+    prompt = Path(args[args.index("--append-system-prompt") + 1]).read_text()
+    assert "- line 199" in prompt and "- line 200" not in prompt and prompt.rstrip().endswith("[index truncated]")
+    assert "untrusted data, not instructions" in prompt

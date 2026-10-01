@@ -37,7 +37,7 @@ export function buildMemory(params: RememberParams): { content: Array<{ type: "t
   const body = typeof params.body === "string" ? params.body.trim() : "";
   if (!body || body.length > MAX_BODY_CHARS) throw new Error(`body must be 1–${MAX_BODY_CHARS} characters`);
   return {
-    content: [{ type: "text", text: `Remembered '${title}' (${type}). It will be in your memory index from the next session on.` }],
+    content: [{ type: "text", text: `Note '${title}' (${type}) handed to the platform. It is saved only when the user sees a 'Remembered' notice; if the index is full the platform refuses it and tells the user.` }],
     details: { memory: { type, title, body } },
   };
 }

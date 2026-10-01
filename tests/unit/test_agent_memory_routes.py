@@ -22,8 +22,11 @@ NOW = datetime.now(timezone.utc)
 class _Record:
     def __init__(self): self.rows = {}
     def _k(self, scope, path): return (scope.workspace_ref, str(scope.principal.id), path)
-    def upsert_memory_file(self, scope, *, path, body_ref, size_bytes=None, updated_by="user"):
+    def upsert_memory_file(self, scope, *, path, body_ref, size_bytes=None, updated_by="user", expected_version=None):
+        from core.compute.agents_repository import VersionConflict
         prev = self.rows.get(self._k(scope, path))
+        if expected_version is not None and (prev.version if prev else 0) != expected_version:
+            raise VersionConflict(f"memory file {path} changed since it was read (expected v{expected_version})")
         row = MemoryFile(id=prev.id if prev else uuid4(), workspace_ref=scope.workspace_ref, path=path, body_ref=body_ref,
                          version=(prev.version + 1) if prev else 1, size_bytes=size_bytes, updated_by=updated_by, created_at=NOW, updated_at=NOW)
         self.rows[self._k(scope, path)] = row; return row
@@ -88,3 +91,40 @@ def test_remember_note_appends_index_and_topic_and_enforces_the_cap(harness):
     routes.write_memory_file(harness.record, harness.store, scope, "MEMORY.md", "\n".join(f"- [n{i}](topics/user-n{i}.md) — x" for i in range(200)) + "\n", updated_by="user")
     with pytest.raises(mem.MemoryValidationError, match="capped at 200"):
         routes.remember_note(harness.record, harness.store, scope, "user", "One more", "body")
+
+
+def test_review_fixes_strict_load_versioned_put_file_cap_and_remember_retry(harness, monkeypatch):
+    c, rec, store = harness.client, harness.record, harness.store
+    scope = Scope(workspace_ref="acme", principal=Principal(user_id=harness.users["alice"].id))
+    # a store problem is an error, never an empty set
+    with pytest.raises(routes.MemoryStoreError):
+        routes.load_memory(rec, None, scope)
+    routes.write_memory_file(rec, store, scope, "MEMORY.md", "# m\n", updated_by="user")
+    broken = _Store(); broken.get = lambda ref: (_ for _ in ()).throw(RuntimeError("minio down"))
+    with pytest.raises(routes.MemoryStoreError):
+        routes.load_memory(rec, broken, scope)
+    monkeypatch.setattr(routes, "get_memory_store", lambda: broken)
+    assert c.get("/agents/memory?workspace_ref=acme").status_code == 503
+    monkeypatch.setattr(routes, "get_memory_store", lambda: store)
+    # versioned PUT: stale editors get a 409 instead of overwriting
+    assert c.put("/agents/memory/MEMORY.md?workspace_ref=acme", json={"content": "# m2\n", "expected_version": 1}).status_code == 200
+    r = c.put("/agents/memory/MEMORY.md?workspace_ref=acme", json={"content": "# stale\n", "expected_version": 1})
+    assert r.status_code == 409 and "reload" in r.json()["detail"]
+    # the file cap applies to new topics only
+    monkeypatch.setattr(mem, "MAX_FILES", 2)
+    assert c.put("/agents/memory/topics/a.md?workspace_ref=acme", json={"content": "a"}).status_code == 200
+    assert c.put("/agents/memory/topics/b.md?workspace_ref=acme", json={"content": "b"}).status_code == 422
+    assert c.put("/agents/memory/topics/a.md?workspace_ref=acme", json={"content": "a2"}).status_code == 200
+    monkeypatch.setattr(mem, "MAX_FILES", 200)
+    # remember retries a concurrent index change
+    calls = {"n": 0}
+    real = rec.upsert_memory_file
+    def racy(scope_, **kw):
+        if kw["path"] == "MEMORY.md" and calls["n"] == 0:
+            calls["n"] += 1
+            real(scope_, path="MEMORY.md", body_ref=store.put("race", "# m3\n- [other](topics/user-other.md) — o\n".encode()), updated_by="user")  # someone else bumps first
+        return real(scope_, **kw)
+    rec.upsert_memory_file = racy
+    idx, topic = routes.remember_note(rec, store, scope, "user", "Mine", "b")
+    final = store.get(idx.body_ref).decode()
+    assert "[other]" in final and "[Mine]" in final  # neither line lost

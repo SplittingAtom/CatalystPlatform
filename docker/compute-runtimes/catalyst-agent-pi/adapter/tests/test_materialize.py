@@ -203,3 +203,13 @@ def test_materialize_memory_writes_prunes_and_reports(tmp_path: Path):
     assert rep.as_dict()["memory"] == {"written": ["topics/b.md"], "unchanged": [], "removed": ["MEMORY.md"]}
     rep2 = materialize(tmp_path, _req(), ENV)
     assert rep2.as_dict()["memory"] == {"written": [], "unchanged": [], "removed": []} and (tmp_path / MEMORY_SUBDIR / "topics/b.md").exists()
+
+
+def test_materialize_memory_refuses_symlinked_targets(tmp_path: Path):
+    import os
+    root = tmp_path / MEMORY_SUBDIR; (root / "topics").mkdir(parents=True)
+    outside = tmp_path.parent / "outside.md"; outside.write_text("x")
+    os.symlink(outside, root / "MEMORY.md")
+    with pytest.raises(OSError, match="escapes"):
+        materialize_memory(tmp_path, parse_memory([{"path": "MEMORY.md", "content": "# m\n"}]))
+    assert outside.read_text() == "x"

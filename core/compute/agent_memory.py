@@ -27,6 +27,7 @@ MAX_BODY_CHARS = 20_000
 MEMORY_TYPES = ("project", "feedback", "user", "reference")
 PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\x85]")
 
 
 class MemoryValidationError(ValueError):
@@ -54,10 +55,8 @@ def validate_path(path: str) -> str:
 
 
 def index_line_count(text: str) -> int:
-    """Lines as a user counts them: a trailing newline does not add one."""
-    if not text:
-        return 0
-    return text.count("\n") + (0 if text.endswith("\n") else 1)
+    """Lines as a user counts them (every line separator Python knows; a trailing newline adds none)."""
+    return len(text.splitlines()) if text else 0
 
 
 def validate_content(path: str, text: str) -> str:
@@ -77,8 +76,10 @@ def validate_content(path: str, text: str) -> str:
 
 
 def slugify(title: str) -> str:
-    s = _SLUG_RE.sub("-", title.lower()).strip("-")
-    return s[:60] or "note"
+    """ASCII slug; titles that slug to nothing (non-Latin) get a short stable hash so they never collide."""
+    import hashlib
+    s = _SLUG_RE.sub("-", title.lower()).strip("-")[:60]
+    return s or "note-" + hashlib.sha1(title.strip().encode("utf-8")).hexdigest()[:8]
 
 
 def topic_path(type_: str, title: str) -> str:
@@ -91,6 +92,8 @@ def validate_note(type_: str, title: str, body: str) -> tuple[str, str, str]:
     t = (title or "").strip()
     if not t or len(t) > MAX_TITLE_CHARS:
         raise MemoryValidationError(f"title must be 1–{MAX_TITLE_CHARS} characters")
+    if _CONTROL_RE.search(t):
+        raise MemoryValidationError("title must be a single line without control characters")
     b = (body or "").strip()
     if not b or len(b) > MAX_BODY_CHARS:
         raise MemoryValidationError(f"body must be 1–{MAX_BODY_CHARS} characters")
@@ -110,7 +113,8 @@ def render_topic(type_: str, title: str, body: str, *, now: Optional[datetime] =
 def index_line(title: str, path: str, body: str) -> str:
     hook = " ".join(body.split())
     hook = hook[:80].rstrip() + ("…" if len(hook) > 80 else "")
-    return f"- [{title}]({path}) — {hook}"
+    safe_title = title.replace("[", "\\[").replace("]", "\\]")
+    return f"- [{safe_title}]({path}) — {hook}"
 
 
 def remember(index_text: str, type_: str, title: str, body: str, *, now: Optional[datetime] = None,

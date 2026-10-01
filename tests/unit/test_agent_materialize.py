@@ -123,3 +123,9 @@ def test_memory_files_ride_in_the_wire_body_and_only_paths_in_keys():
     assert m.keys()["memory"] == ["MEMORY.md", "topics/a.md"] and "SECRET" not in str(m.keys())
     payload = am.event_payload(m, {"memory": {"written": ["MEMORY.md"], "unchanged": ["topics/a.md"], "removed": []}}, reason="wake", session_id="s", session_file=None)
     assert payload["memory_written"] == 1 and "SECRET" not in repr(payload)
+
+
+def test_memory_none_leaves_the_pods_memory_alone():
+    m = am.build_materialization([], AgentSettings(), memory=None)
+    assert "memory" not in m.wire() and m.keys()["memory"] == []
+    assert am.build_materialization([], AgentSettings(), memory=[]).wire()["memory"] == []

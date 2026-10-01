@@ -56,3 +56,17 @@ def test_remember_refuses_when_the_index_is_full():
 def test_bounded_drops_bad_paths_and_puts_the_index_first():
     out = mem.bounded([mem.MemoryEntry("topics/z.md", "z"), mem.MemoryEntry("../evil", "e"), mem.MemoryEntry("MEMORY.md", "i")])
     assert [e.path for e in out] == ["MEMORY.md", "topics/z.md"]
+
+
+def test_review_fixes_line_separators_title_control_chars_escaping_and_slug_collisions():
+    # every separator counts as a line (a CR-only index cannot dodge the cap)
+    assert mem.index_line_count("a\rb\rc") == 3 and mem.index_line_count("a\u2028b") == 2
+    with pytest.raises(mem.MemoryValidationError, match="capped at 200"):
+        mem.validate_content("MEMORY.md", "x\r" * 201)
+    # titles are single lines; brackets cannot forge index entries
+    with pytest.raises(mem.MemoryValidationError, match="single line"):
+        mem.validate_note("user", "a\n---\ntype: x", "b")
+    idx, _ = mem.remember("", "user", "x](evil) [y", "b")
+    assert "- [x\\](evil) \\[y](topics/user-x-evil-y.md)" in idx.content
+    # non-Latin titles do not all collapse onto one topic file
+    assert mem.topic_path("user", "日本語") != mem.topic_path("user", "中文") and mem.topic_path("user", "日本語").startswith("topics/user-note-")

@@ -664,17 +664,26 @@ class AgentsRepository(BaseRepository):
 
     # ------------------------------------------------------------------ memory files
     def upsert_memory_file(self, scope: Scope, *, path: str, body_ref: str, size_bytes: Optional[int] = None,
-                           updated_by: str = "user") -> MemoryFile:
+                           updated_by: str = "user", expected_version: Optional[int] = None) -> MemoryFile:
+        """Insert or bump. With ``expected_version`` the update only applies when the row is still at that
+        version (0/None-for-new = must not exist yet); a mismatch raises VersionConflict (lost-update guard)."""
         uid, said = _principal_cols(scope)
+        guard = "" if expected_version is None else " WHERE memory_files.version = %s"
+        params: tuple = (scope.workspace_ref, uid, said, path, body_ref, size_bytes, updated_by)
+        if expected_version is not None:
+            params = (*params, expected_version)
         with self._get_cursor() as cur:
             cur.execute(
                 "INSERT INTO memory_files (workspace_ref, user_id, service_account_id, path, body_ref, size_bytes, updated_by) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (workspace_ref, COALESCE(user_id, service_account_id), path) DO UPDATE SET "
                 "body_ref = EXCLUDED.body_ref, size_bytes = EXCLUDED.size_bytes, updated_by = EXCLUDED.updated_by, "
-                "version = memory_files.version + 1 RETURNING *",
-                (scope.workspace_ref, uid, said, path, body_ref, size_bytes, updated_by),
+                f"version = memory_files.version + 1{guard} RETURNING *",
+                params,
             )
-            return MemoryFile(**cur.fetchone())
+            row = cur.fetchone()
+            if row is None:
+                raise VersionConflict(f"memory file {path} changed since it was read (expected v{expected_version})")
+            return MemoryFile(**row)
 
     def list_memory_files(self, scope: Scope) -> list[MemoryFile]:
         with self._get_cursor() as cur:

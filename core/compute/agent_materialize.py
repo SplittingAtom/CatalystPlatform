@@ -58,8 +58,8 @@ class Materialization:
     agents: tuple[MaterializedAgent, ...]
     settings: dict[str, Any]
     skills: tuple[MaterializedSkill, ...] = ()
-    # D11: the owner's memory files (MEMORY.md + topics/*) for /home/workspace/.pi/memory
-    memory: tuple[MaterializedMemory, ...] = ()
+    # D11: the owner's memory files (MEMORY.md + topics/*) for /home/workspace/.pi/memory; None = leave the PV alone
+    memory: Optional[tuple[MaterializedMemory, ...]] = ()
     # D7: secret-free mcp.json entries for the owner's enabled connections (None = leave the pod's mcp.json alone)
     mcp: Optional[dict[str, dict[str, Any]]] = None
 
@@ -69,13 +69,14 @@ class Materialization:
                 "skills": [{"slug": k.slug, "files": dict(k.files)} for k in self.skills]}
         if self.mcp is not None:
             body["mcp"] = {name: dict(spec) for name, spec in self.mcp.items()}
-        body["memory"] = [{"path": m.path, "content": m.content} for m in self.memory]
+        if self.memory is not None:
+            body["memory"] = [{"path": m.path, "content": m.content} for m in self.memory]
         return body
 
     def keys(self) -> dict[str, list[str]]:
         """Names only, for logs and events."""
         return {"agents": [a.slug for a in self.agents], "settings_keys": sorted(self.settings), "skills": [k.slug for k in self.skills],
-                "mcp": sorted(self.mcp) if self.mcp is not None else [], "memory": [m.path for m in self.memory]}
+                "mcp": sorted(self.mcp) if self.mcp is not None else [], "memory": [m.path for m in (self.memory or ())]}
 
 
 def select_effective_agents(rows: Iterable[AgentDefinition]) -> tuple[MaterializedAgent, ...]:
@@ -101,12 +102,12 @@ def select_effective_agents(rows: Iterable[AgentDefinition]) -> tuple[Materializ
 
 def build_materialization(rows: Iterable[AgentDefinition], settings: AgentSettings,
                           skills: Iterable[MaterializedSkill] = (), mcp: Optional[Mapping[str, Mapping[str, Any]]] = None,
-                          memory: Iterable[MaterializedMemory] = ()) -> Materialization:
+                          memory: Optional[Iterable[MaterializedMemory]] = ()) -> Materialization:
     return Materialization(agents=select_effective_agents(rows),
                            settings=settings.model_dump(mode="json", exclude_none=True),
                            skills=tuple(sorted(skills, key=lambda k: k.slug)),
                            mcp=None if mcp is None else {n: dict(v) for n, v in mcp.items()},
-                           memory=tuple(memory))
+                           memory=None if memory is None else tuple(memory))
 
 
 async def materialize_pod(client: httpx.AsyncClient, base: str, m: Materialization) -> dict[str, Any]:

@@ -50,8 +50,9 @@ export default function AgentMemoryPage() {
 
   const paths = useMemo(() => [MEMORY_INDEX_PATH, ...files.map((f) => f.path).filter((p) => p !== MEMORY_INDEX_PATH)], [files]);
   const current = files.find((f) => f.path === selected);
+  const unreadable = Boolean(current && current.content == null);  // never offer an empty draft over a body we could not read
   const capWarning = indexCapMessage(selected, draft);
-  const dirty = draft !== (current?.content ?? (selected === MEMORY_INDEX_PATH ? EMPTY_INDEX : ""));
+  const dirty = !unreadable && draft !== (current?.content ?? (selected === MEMORY_INDEX_PATH ? EMPTY_INDEX : ""));
 
   const open = (path: string) => {
     setSelected(path);
@@ -64,7 +65,7 @@ export default function AgentMemoryPage() {
     if (!workspaceRef) return;
     setBusy(true); setError(null);
     try {
-      const saved = await putMemory(selected, workspaceRef, draft);
+      const saved = await putMemory(selected, workspaceRef, draft, current?.version ?? 0);
       toast.success(`Saved ${selected} v${saved.version}${saved.pushed_to_pod ? " (pushed to your agent)" : " (your agent gets it at its next wake)"}`);
       reload(true);
     } catch (e) {
@@ -136,8 +137,9 @@ export default function AgentMemoryPage() {
               <span className={`ml-auto text-xs ${capWarning ? "text-status-error" : "text-muted-foreground"}`} data-testid="index-lines">{indexLineCount(draft)} / {MAX_INDEX_LINES} lines</span>
             )}
           </div>
-          <textarea aria-label={`Content of ${selected}`} className="h-[28rem] w-full resize-y rounded-md border bg-background p-2 font-mono text-xs" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
+          <textarea aria-label={`Content of ${selected}`} disabled={unreadable} className="h-[28rem] w-full resize-y rounded-md border bg-background p-2 font-mono text-xs disabled:opacity-60" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
           {capWarning && <p className="text-xs text-status-error" data-testid="index-cap">{capWarning}</p>}
+          {unreadable && <p className="text-xs text-status-error">This file's body could not be read right now; editing is disabled so nothing is overwritten.</p>}
           <div className="flex gap-2">
             <button type="button" disabled={busy || !dirty} onClick={() => void save()} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-60" data-testid="save-memory">Save</button>
             <button type="button" disabled={busy || !dirty} onClick={() => open(selected)} className="rounded-md border px-3 py-1.5 text-sm">Discard</button>

@@ -139,7 +139,7 @@ class _Record:
         return [r for r in self.skills if r.deprecated_at is None]
 
     memory = {}
-    def upsert_memory_file(self, scope, *, path, body_ref, size_bytes=None, updated_by="user"):
+    def upsert_memory_file(self, scope, *, path, body_ref, size_bytes=None, updated_by="user", expected_version=None):
         from models.agents import MemoryFile
         from datetime import datetime, timezone
         k = (scope.workspace_ref, str(scope.principal.id), path); prev = self.memory.get(k)

@@ -125,13 +125,15 @@ export interface MemoryFileView { path: string; version: number; size_bytes: num
 export interface MemoryListing { workspace_ref: string; index_path: string; max_index_lines: number; files: MemoryFileView[] }
 
 export const listMemory = (workspaceRef: string) => bff<MemoryListing>(`/agents/memory?workspace_ref=${enc(workspaceRef)}`);
-export const putMemory = (path: string, workspaceRef: string, content: string) =>
-  bff<MemoryFileView & { pushed_to_pod: boolean }>(`/agents/memory/${path.split("/").map(enc).join("/")}?workspace_ref=${enc(workspaceRef)}`, { method: "PUT", body: JSON.stringify({ content }) });
+export const putMemory = (path: string, workspaceRef: string, content: string, expectedVersion: number) =>
+  bff<MemoryFileView & { pushed_to_pod: boolean }>(`/agents/memory/${path.split("/").map(enc).join("/")}?workspace_ref=${enc(workspaceRef)}`, { method: "PUT", body: JSON.stringify({ content, expected_version: expectedVersion }) });
 
-/** Lines as a user counts them (a trailing newline adds none) — mirrors core.compute.agent_memory. */
+/** Lines as a user counts them (every line separator, like Python's splitlines; a trailing one adds none). */
 export function indexLineCount(text: string): number {
   if (!text) return 0;
-  return (text.match(/\n/g)?.length ?? 0) + (text.endsWith("\n") ? 0 : 1);
+  const parts = text.split(/\r\n|[\n\r\u2028\u2029\x0b\x0c\x85\x1c\x1d\x1e]/);
+  if (parts[parts.length - 1] === "") parts.pop();
+  return parts.length;
 }
 
 /** Client-side mirror of the index cap so the editor can warn before the server's 422. */

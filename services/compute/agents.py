@@ -674,6 +674,7 @@ def _skill_slugs_for_ids(skill_rows, ids) -> list[str]:
 async def _remember_from_pod(record, scope: Scope, payload: dict, client, base: str) -> str:
     """Persist one remember() note from the pod and push the memory files back; returns the notice text."""
     from core.compute import agent_memory as mem
+    from core.compute.agents_repository import VersionConflict
     from services.compute.agent_memory_routes import get_memory_store, load_memory, remember_note
     store = get_memory_store()
     if store is None:
@@ -683,11 +684,13 @@ async def _remember_from_pod(record, scope: Scope, payload: dict, client, base: 
                                                        str(payload.get("title") or ""), str(payload.get("body") or ""))
     except mem.MemoryValidationError as e:
         return f"memory not saved: {e}"
+    except VersionConflict:
+        return "memory not saved: the index was being edited at the same time; try again"
     except Exception as e:
         logger.error("remember failed for %s/%s: %s", scope.workspace_ref, scope.principal.id, e)
         return "memory not saved: storage error"
     try:
-        files = await asyncio.to_thread(load_memory, record, store, scope)
+        files = await asyncio.to_thread(load_memory, record, store, scope)  # a partial read is never pushed
         await sess.pod_request(client, "POST", f"{base}/memory", json_body={"memory": [{"path": f.path, "content": f.content} for f in files]})
     except Exception as e:  # the record is the truth; the PV catches up at the next wake
         logger.warning("memory not pushed to the pod after remember: %s", e)
@@ -718,10 +721,14 @@ async def _materialize_pod(client, base: str, ws, record, scope: Scope, user_id:
         from services.compute.agent_mcp_wake import mcp_servers_for_pod
         mcp = await mcp_servers_for_pod(record, user_id, scope.workspace_ref)
         # D11: the owner's memory files (index + topics) ride along to /home/workspace/.pi/memory
-        from services.compute.agent_memory_routes import get_memory_store, load_memory
-        memory_entries = await asyncio.to_thread(load_memory, record, get_memory_store(), scope)
-        m = am.build_materialization(rows, settings, skills=bundles, mcp=mcp,
-                                     memory=[am.MaterializedMemory(e.path, e.content) for e in memory_entries])
+        from services.compute.agent_memory_routes import MemoryStoreError, get_memory_store, load_memory
+        try:
+            memory_entries = await asyncio.to_thread(load_memory, record, get_memory_store(), scope)
+            memory = [am.MaterializedMemory(e.path, e.content) for e in memory_entries]
+        except MemoryStoreError as e:  # leave the PV's memory alone rather than prune it from a partial read
+            logger.warning("memory not materialized for %s (%s): %s", ws.slug, reason, e)
+            memory = None
+        m = am.build_materialization(rows, settings, skills=bundles, mcp=mcp, memory=memory)
         report = await am.materialize_pod(client, base, m)
     except sess.PodError as e:
         logger.error("materialize on %s failed (%s): %s", ws.slug, reason, e.detail)
