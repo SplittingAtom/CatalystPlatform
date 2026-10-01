@@ -53,6 +53,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 - 2026-10-01 45224610: the pod's `materialized` flag is boot-scoped; compute pushes on wake OR when `POST /sessions` reports `materialized:false`, scoped to the pod owner. Removal is manifest-driven so hand-made files under `.pi/agents/` survive. System env is injected by the provisioner (reserved registry); the materializer only reports which names are present.
 
+- 2026-10-01 aec79f83: browse paths use the read-only `GET /agents/lookup` (compute + BFF); `/agents/ensure` ({runtime, created}) only from an explicit action. The pod's `catalyst_token` cookie is how Playwright signs in to Foundry (login JWT from catalyst-api, then `/bff/auth/session`). Local Mac disk hit 100% (two local `next build`s + uv/npm caches) and killed a deploy mid-ssh with an EMPTY output file — always re-run the whole deploy script after such a failure; `.next` dirs and `uv cache clean` / `npm cache clean` are the safe reclaims.
+
 ## Blocked items
 (none)
 
