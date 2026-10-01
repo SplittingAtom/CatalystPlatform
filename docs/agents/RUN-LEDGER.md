@@ -4,8 +4,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 
 ## Status
 - **Phase:** 2 (Control plane) — Gate 1 PASSED 2026-10-01 (evidence: docs/agents/evidence/gate1.md; Hadron note on cc1ee5af)
-- **Active ticket:** `2d1c96e0` agent definitions (claimed 2026-10-01)
-- **NEXT ACTION:** after api/bff rollout + agent image v7 active, run scratchpad `verify-definitions.sh` on compute1 (ac-1 create→publish→use by claude on claude's own pod; ac-2 PUT v2 keeps session pinned at v1; ac-3 bad alias 422 naming catalog). Complete 2d1c96e0; next cd20ee52 settings.
+- **Active ticket:** `cd20ee52` settings (claimed 2026-10-01)
+- **NEXT ACTION:** cd20ee52 — core/compute/agent_settings.py (platform defaults from env AGENTS_DEFAULT_*, resolver finest-wins with provenance), routes /agents/settings/{user,workspace/{ref},effective}, turn builds the agent spec from pinned definition ∪ effective settings (model re-read per turn; adapter applies set_model before the prompt), BFF proxies, tests; deploy; live: effective provenance, workspace default < user-workspace > user-global, model change mid-conversation applies next turn (claude pod 3dc2bf53, unpinned session).
 
 ## Phase 1 tickets
 | id | title | status |
@@ -20,8 +20,8 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 |---|---|---|
 | 518a13c8 | schema | in_review |
 | 6ab42b01 | session record | in_review |
-| 2d1c96e0 | agent definitions | in_progress |
-| cd20ee52 | settings | ready |
+| 2d1c96e0 | agent definitions | in_review |
+| cd20ee52 | settings | in_progress |
 | 7c0c73f9 | approval pipeline | ready |
 | 45224610 | materializer | ready |
 
@@ -42,6 +42,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- 2d1c96e0: commits e2b81b4/c827095; live ac-1..3 via BFF — docs/agents/evidence/definitions.md. Test fixtures kept for later gates: Forgejo team foundry-demo/agents-members (claude), GBAC group agents-e2e (workspaces:contributor, claude); claude's pod 3dc2bf53.
 - 6ab42b01: commits d0e1ef3/81fa2f6/77bf368; live ac-1..3 via BFF — docs/agents/evidence/record.md. Found+fixed: resume wedged on a deleted PVC (now recreated idempotently).
 - 518a13c8: commit 4681ab1; fresh postgres:15-alpine on compute1 + live apply; integration test 4 pass (cross-tenant probe 0); GIN tsv index.
 - cc1ee5af: commits 62c6d50/59757d2/ac334f5; api@7ba905df, bff@40183c75, agent v4; Gate 1 PASS through the BFF — docs/agents/evidence/gate1.md. Known phase-1 quirk: a pod-side 409 during a turn surfaces as an `error` event (status 409) inside the 200 SSE stream.
