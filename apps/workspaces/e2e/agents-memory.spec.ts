@@ -109,7 +109,7 @@ test("ac-2: a UI edit of MEMORY.md is visible to the agent on the next wake", as
   await signIn(page, baseURL!);
   await page.goto("/agents/memory");
   const editor = page.getByLabel("Content of MEMORY.md");
-  await expect(editor).toBeVisible({ timeout: 60_000 });
+  await expect(editor).toHaveAttribute("data-loaded", "true", { timeout: 60_000 });  // listing (with versions) loaded
   const current = await editor.inputValue();
   await editor.fill(current.replace(/\n*$/, "\n") + `- Secret phrase for the probe: PHRASE-${tag}\n`);
   await page.getByTestId("save-memory").click();
@@ -129,7 +129,7 @@ test("ac-3: the 200-line index cap is enforced with a clear error (UI and API)",
   await signIn(page, baseURL!);
   await page.goto("/agents/memory");
   const editor = page.getByLabel("Content of MEMORY.md");
-  await expect(editor).toBeVisible({ timeout: 60_000 });
+  await expect(editor).toHaveAttribute("data-loaded", "true", { timeout: 60_000 });
   const tooLong = Array.from({ length: 201 }, (_, i) => `- line ${i}`).join("\n") + "\n";
   await editor.fill(tooLong);
   await expect(page.getByTestId("index-lines")).toHaveText("201 / 200 lines");
@@ -141,4 +141,7 @@ test("ac-3: the 200-line index cap is enforced with a clear error (UI and API)",
   expect(api.status).toBe(422); expect(api.body.detail).toMatch(/201 lines.*capped at 200 lines/);
   const ok = Array.from({ length: 200 }, (_, i) => `- line ${i}`).join("\n") + "\n";
   expect((await bff(page, baseURL!, `/agents/memory/MEMORY.md?workspace_ref=${WORKSPACE}`, { method: "PUT", data: { content: ok } })).status).toBe(200);
+  // a stale editor (wrong expected_version) is refused rather than overwriting
+  const stale = await bff<{ detail: string }>(page, baseURL!, `/agents/memory/MEMORY.md?workspace_ref=${WORKSPACE}`, { method: "PUT", data: { content: "# stale\n", expected_version: 1 } });
+  expect(stale.status).toBe(409); expect(stale.body.detail).toMatch(/changed since it was read/);
 });

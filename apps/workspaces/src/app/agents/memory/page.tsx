@@ -21,6 +21,7 @@ export default function AgentMemoryPage() {
   const [draft, setDraft] = useState<string>("");
   const [newTopic, setNewTopic] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);  // never offer Save before the listing (and its versions) arrived
   const [error, setError] = useState<string | null>(null);
   const [authed, setAuthed] = useState(true);
 
@@ -40,6 +41,7 @@ export default function AgentMemoryPage() {
     setError(null);
     listMemory(workspaceRef).then((l) => {
       setFiles(l.files);
+      setLoaded(true);
       if (!keepDraft) {
         const cur = l.files.find((f) => f.path === selected);
         setDraft(cur?.content ?? (selected === MEMORY_INDEX_PATH ? EMPTY_INDEX : ""));
@@ -52,7 +54,7 @@ export default function AgentMemoryPage() {
   const current = files.find((f) => f.path === selected);
   const unreadable = Boolean(current && current.content == null);  // never offer an empty draft over a body we could not read
   const capWarning = indexCapMessage(selected, draft);
-  const dirty = !unreadable && draft !== (current?.content ?? (selected === MEMORY_INDEX_PATH ? EMPTY_INDEX : ""));
+  const dirty = loaded && !unreadable && draft !== (current?.content ?? (selected === MEMORY_INDEX_PATH ? EMPTY_INDEX : ""));
 
   const open = (path: string) => {
     setSelected(path);
@@ -137,7 +139,7 @@ export default function AgentMemoryPage() {
               <span className={`ml-auto text-xs ${capWarning ? "text-status-error" : "text-muted-foreground"}`} data-testid="index-lines">{indexLineCount(draft)} / {MAX_INDEX_LINES} lines</span>
             )}
           </div>
-          <textarea aria-label={`Content of ${selected}`} disabled={unreadable} className="h-[28rem] w-full resize-y rounded-md border bg-background p-2 font-mono text-xs disabled:opacity-60" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
+          <textarea aria-label={`Content of ${selected}`} disabled={unreadable || !loaded} data-loaded={loaded ? "true" : "false"} className="h-[28rem] w-full resize-y rounded-md border bg-background p-2 font-mono text-xs disabled:opacity-60" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
           {capWarning && <p className="text-xs text-status-error" data-testid="index-cap">{capWarning}</p>}
           {unreadable && <p className="text-xs text-status-error">This file's body could not be read right now; editing is disabled so nothing is overwritten.</p>}
           <div className="flex gap-2">
