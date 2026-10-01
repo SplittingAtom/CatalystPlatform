@@ -194,6 +194,22 @@ async def _forward_no_content(request: Request, method: str, path: str, body: An
         raise HTTPException(status_code=resp.status_code, detail=detail)
 
 
+# ── Memory files (D11): pure proxy ──────────────────────────────────────────
+
+@router.get("/memory")
+async def memory_list(request: Request, user: CatalystUser = Depends(require_user)):
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "GET", f"/agents/memory{qs}")
+
+
+@router.put("/memory/{path:path}")
+async def memory_put(path: str, request: Request, user: CatalystUser = Depends(require_user)):
+    if not re.fullmatch(r"(MEMORY\.md|topics/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.md)", path) or ".." in path:
+        raise HTTPException(status_code=404, detail="unknown memory path")
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return await _forward(request, "PUT", f"/agents/memory/{path}{qs}", await _json_body(request))
+
+
 # ── Agent settings (D8): pure proxy ─────────────────────────────────────────
 
 _SETTINGS_PATH = re.compile(r"^(user|effective|workspace/[a-z0-9][a-z0-9._-]{0,511})$")

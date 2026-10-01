@@ -143,6 +143,17 @@ def test_skills_routes_are_relayed(app, auth_headers, compute):
     assert c.get("/agents/skills?workspace_ref=acme").status_code == 401
 
 
+def test_memory_routes_forward(app, auth_headers, compute):
+    c = TestClient(app)
+    assert c.get("/agents/memory?workspace_ref=acme").status_code == 401
+    assert c.get("/agents/memory?workspace_ref=acme", headers=auth_headers).json()["path"] == "/agents/memory"
+    r = c.put("/agents/memory/MEMORY.md?workspace_ref=acme", json={"content": "# m\n"}, headers=auth_headers)
+    assert r.status_code == 200 and compute["calls"][-1]["path"] == "/agents/memory/MEMORY.md" and compute["calls"][-1]["json"] == {"content": "# m\n"}
+    assert c.put("/agents/memory/topics/project-x.md?workspace_ref=acme", json={"content": "x"}, headers=auth_headers).status_code == 200
+    assert c.put("/agents/memory/other.md?workspace_ref=acme", json={"content": "x"}, headers=auth_headers).status_code == 404
+    assert c.put("/agents/memory/topics/../x.md?workspace_ref=acme", json={"content": "x"}, headers=auth_headers).status_code == 404
+
+
 def test_mcp_routes_forward_and_client_metadata_is_public(app, auth_headers, compute):
     c = TestClient(app)
     # public CIMD document: no session needed

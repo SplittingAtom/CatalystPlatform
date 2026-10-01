@@ -118,6 +118,33 @@ export interface SettingsPatch {
   enabled_connections?: string[] | null;
 }
 
+// ── Memory files (D11) ───────────────────────────────────────────────────────
+export const MEMORY_INDEX_PATH = "MEMORY.md";
+export const MAX_INDEX_LINES = 200;
+export interface MemoryFileView { path: string; version: number; size_bytes: number | null; updated_by: "user" | "agent"; updated_at: string; content: string | null }
+export interface MemoryListing { workspace_ref: string; index_path: string; max_index_lines: number; files: MemoryFileView[] }
+
+export const listMemory = (workspaceRef: string) => bff<MemoryListing>(`/agents/memory?workspace_ref=${enc(workspaceRef)}`);
+export const putMemory = (path: string, workspaceRef: string, content: string) =>
+  bff<MemoryFileView & { pushed_to_pod: boolean }>(`/agents/memory/${path.split("/").map(enc).join("/")}?workspace_ref=${enc(workspaceRef)}`, { method: "PUT", body: JSON.stringify({ content }) });
+
+/** Lines as a user counts them (a trailing newline adds none) — mirrors core.compute.agent_memory. */
+export function indexLineCount(text: string): number {
+  if (!text) return 0;
+  return (text.match(/\n/g)?.length ?? 0) + (text.endsWith("\n") ? 0 : 1);
+}
+
+/** Client-side mirror of the index cap so the editor can warn before the server's 422. */
+export function indexCapMessage(path: string, text: string): string | null {
+  if (path !== MEMORY_INDEX_PATH) return null;
+  const n = indexLineCount(text);
+  return n > MAX_INDEX_LINES ? `MEMORY.md has ${n} lines; the index is capped at ${MAX_INDEX_LINES} lines — move detail into a topic file` : null;
+}
+
+export function isTopicPath(path: string): boolean {
+  return /^topics\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.md$/.test(path) && !path.includes("..");
+}
+
 // ── MCP connections (D7) ─────────────────────────────────────────────────────
 export type McpAuthKind = "oauth" | "api_key" | "none";
 export type McpConnectionStatus = "connected" | "needs_reconsent" | "revoked" | "error";
