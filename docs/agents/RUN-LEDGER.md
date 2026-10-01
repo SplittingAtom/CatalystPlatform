@@ -3,9 +3,17 @@
 Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from main @ 63ac5b9). Spec: `fc2ee8af-a1ea-4429-96ba-f05f17c51fc7` (Hadron project WS).
 
 ## Status
-- **Phase:** 3 (UI) — Gate 1 PASSED 2026-10-01 (docs/agents/evidence/gate1.md); Gate 2 PASSED 2026-10-01 (docs/agents/evidence/gate2.md; Hadron log on 45224610)
-- **Active ticket:** (none) — Gate 3 in progress
-- **NEXT ACTION:** Gate 3 — Critical Mass items 2, 3, 6, 7 through the browser (Playwright). Already covered by ticket specs: 3 (agents-editor.spec ac-1), 7 (agents-artifacts.spec), most of 2 (agents-skeleton.spec: list/search on a hibernated pod, wake state, resume) and parts of 6 (agents-thread.spec ac-2: approval deny/allow/remember). Missing for the gate: (a) a **Fork** action in the UI (session rail/thread: fork from a mid-session message → child session opens) — add `onFork` → `POST /bff/agents/{id}/sessions/{sid}/fork {from_message_id}`; (b) a `gate3.spec.ts` that: deletes the pod's PVC via ssh while hibernated and shows history still renders + the next turn resumes with context (item 2); sets approval_mode `auto` in the Settings UI, asks for a lake INSERT via query_sql → approval card appears (ask floor), approve-and-remember → tool_rules row, then with compute `AGENTS_APPROVAL_TTL_SECONDS=45` an unanswered card flips to expired and the turn ends visibly, and `agent.tool.*` events are on events:compute (item 6); then write docs/agents/evidence/gate3.md, Hadron note, promote Phase 4 (6c6717c5 skills, 570fa7aa MCP, acdd983d memory, 8ab9f985 headless) and claim 6c6717c5.
+- **Phase:** 4 (Extensions) — Gate 1 PASSED (gate1.md); Gate 2 PASSED (gate2.md); Gate 3 PASSED 2026-10-01 (docs/agents/evidence/gate3.md; Hadron log on 5afdf9e0)
+- **Active ticket:** `6c6717c5` skills (claiming 2026-10-01)
+- **NEXT ACTION:** 6c6717c5 — skills (D6). Record: `skills` table exists (518a13c8) — check its columns (scope personal/workspace/catalog, slug, name, description, bundle_ref, version, source repo) + `agent_user_settings.enabled_skills`; add compute routes `GET/POST /agents/skills` (upload a tarball or a SKILL.md+scripts zip → validate SKILL.md frontmatter `name`/`description` + body, store bundle in MinIO `agents-skills/<id>/<version>.tar.gz`, index row), `GET …/{id}` (SKILL.md text), `PUT …/{id}` (new version), `POST …/{id}/deprecate`, catalog seed (e.g. `lake-sql-recipes` with a `scripts/` sample); repo source `.catalyst/skills/<slug>/SKILL.md` read-only like agent definitions; per-user toggles = `enabled_skills` already in settings (PUT /agents/settings/user). Effective set = `agent.skills ∪ user.enabled` unless frontmatter `skills: exclusive` (D6 → add `skills_exclusive: bool` or `skills: ["exclusive", …]` convention — pick frontmatter key `skills_mode: exclusive`). Materializer: compute resolves the effective bundles per (session's pinned agent, user) and the adapter `POST /materialize` gains `skills: [{slug, tar_base64|files}]` → extracts to `/home/workspace/.pi/skills/<slug>/` (manifest-driven removal like agents); Pi skill registration: Pi loads skills from `<agent_dir>/skills` and project `.pi/skills`? — verify in the image (`grep -rn skills dist/core/*.d.ts`), then point Pi at `/home/workspace/.pi/skills` (settings.json `skills.paths` or symlink from PI_CODING_AGENT_DIR/skills). ac-1: a skill with a script runs in the pod when enabled (Playwright: enable in Settings UI → ask the agent to use the skill → tool.call shows the script ran); ac-2: a user who disabled it has no `/.pi/skills/<slug>` after wake (kubectl exec ls); ac-3: agent with `skills_mode: exclusive` loads only its own (ls). UI: Skills page (list/upload/editor/toggle) under /agents/skills + rail link; settings page lists enabled skills.
+
+## Phase 4 tickets
+| id | title | status |
+|---|---|---|
+| 6c6717c5 | skills | in_progress |
+| 570fa7aa | MCP connections | ready |
+| acdd983d | memory files | ready |
+| 8ab9f985 | headless parity | ready |
 
 ## Phase 3 tickets
 | id | title | status |
@@ -61,6 +69,7 @@ Agent id for Hadron: `claude-fable-agents`. Branch: `feat/catalyst-agents` (from
 (none)
 
 ## Evidence log
+- Gate 3: docs/agents/evidence/gate3.md — items 2 and 6 live in gate3.spec.ts (fork from history, PV delete + rebuild, ask floor in auto, remember, 45 s TTL expiry, events), items 3 and 7 from editor.md / artifacts.md. Fork action added to the thread (0b46965).
 - 5afdf9e0: commits 75e9589/a7e2299/810729b (+dcc35c1 spec); Playwright 3/3 with two test members — docs/agents/evidence/editor.md (+ screenshots). Gotchas: catalyst-api login limiter (5/min per IP) breaks back-to-back multi-account runs; settings user level comes wrapped in {level, workspace_ref, settings}.
 - 6a7a0021: commits ab8a474/c3a2bba/85ad49b; agent image v14; Playwright 3/3 (sandbox probe, reopen from record/MinIO, highlighted code + copy/download) — docs/agents/evidence/artifacts.md (+ screenshots). Security review drove the CSP-first wrapper, dual validation, bounded inline fallback, own retention.
 - 0c3c9b67: commits 70ae45a/b9be18b/390f686; Playwright 6/6 (thread ac-1..3 + skeleton regression) against the shipped build — docs/agents/evidence/thread.md (+ screenshots). Review fixes: typed transport drops, abortable record resume, poll-failure tolerance, open-turn flag, strict approval answers.
