@@ -158,11 +158,13 @@ describe("SettingsFields", () => {
 });
 
 describe("AgentsRail actions", () => {
-  test("definitions get a Use button and the section links to the editor and settings", () => {
+  test("definitions get Use + Edit/Fork actions and the section links to the editor (settings etc. live in the subnav)", () => {
     const html = renderToStaticMarkup(<AgentsRail {...railProps} onUseDefinition={noop} />);
     expect(html).toContain('aria-label="Use Lake Analyst"');
+    // every row carries a visible edit path: personal agents edit in place, gallery/shared ones fork
+    expect(html).toContain("Manage agents");
+    expect(html).toMatch(/href="\/agents\/editor\?(id|fork)=/);
     expect(html).toContain('href="/agents/editor"');
-    expect(html).toContain('href="/agents/settings"');
   });
 });
 

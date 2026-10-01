@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Brain, Plus } from "lucide-react";
+import { Brain, Plus } from "lucide-react";
+import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { MAX_INDEX_LINES, MEMORY_INDEX_PATH, indexCapMessage, indexLineCount, isTopicPath, listMemory, putMemory, type MemoryFileView } from "@/lib/agents";
@@ -100,7 +101,7 @@ export default function AgentMemoryPage() {
 
   return (
     <AppNav active="agents">
-      <a href="/agents" className="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Back to Agents</a>
+      <AgentsSubnav active="memory" />
       <PageHeader
         title={<span className="inline-flex items-center gap-2"><Brain className="h-6 w-6 text-primary" /> Memory</span>}
         description={`What your agents remember about you in this workspace: a MEMORY.md index (at most ${MAX_INDEX_LINES} lines) plus topic files. Agents add notes with the remember tool after you approve; edits here reach them at the next wake.`}

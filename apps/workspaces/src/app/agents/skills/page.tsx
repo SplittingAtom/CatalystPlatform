@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Puzzle } from "lucide-react";
+import { Puzzle } from "lucide-react";
+import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
@@ -131,7 +132,7 @@ export default function AgentSkillsPage() {
 
   return (
     <AppNav active="agents">
-      <a href="/agents" className="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Back to Agents</a>
+      <AgentsSubnav active="skills" />
       <PageHeader
         title={<span className="inline-flex items-center gap-2"><Puzzle className="h-6 w-6 text-primary" /> Skills</span>}
         description="Agent Skills bundles (SKILL.md + scripts + resources). Enable the ones you want every agent to have; agents can also declare their own."

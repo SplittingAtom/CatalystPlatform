@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, Brain, MessageSquarePlus, Pencil, Play, Plug, Puzzle, Search, Settings as SettingsIcon, Sparkles } from "lucide-react";
+import { Bot, GitFork, MessageSquarePlus, Pencil, Play, Search, Sparkles } from "lucide-react";
 import { StatusDot } from "@catalyst/ui";
 import { RailSection } from "@/components/left-rail";
 import { agentPresence, definitionName, sessionLabel, type AgentDefinition, type AgentRuntime, type AgentSession } from "@/lib/agents";
@@ -59,13 +59,9 @@ export function AgentsRail(p: AgentsRailProps) {
         title="Agents"
         icon={<Bot />}
         action={
-          <span className="inline-flex gap-1">
-            <a href="/agents/editor" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Agent editor"><Pencil className="h-3.5 w-3.5" /> Edit</a>
-            <a href="/agents/skills" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Skills"><Puzzle className="h-3.5 w-3.5" /></a>
-            <a href="/agents/connections" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="MCP connections"><Plug className="h-3.5 w-3.5" /></a>
-            <a href="/agents/memory" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Memory"><Brain className="h-3.5 w-3.5" /></a>
-            <a href="/agents/settings" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Agent settings"><SettingsIcon className="h-3.5 w-3.5" /></a>
-          </span>
+          <a href="/agents/editor" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-primary hover:bg-primary/10" title="Create a new agent, or edit, fork and publish existing ones">
+            <Pencil className="h-3.5 w-3.5" /> Manage agents
+          </a>
         }
       >
         {p.definitions.length === 0 ? (
@@ -77,6 +73,13 @@ export function AgentsRail(p: AgentsRailProps) {
                 <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
                 <span className="truncate">{definitionName(d)}</span>
                 <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground">{SCOPE_LABEL[d.scope]} · v{d.version}</span>
+                {d.scope === "personal" ? (
+                  <a href={`/agents/editor?id=${encodeURIComponent(d.id)}`} aria-label={`Edit ${definitionName(d)}`} title="Edit this agent"
+                     className="rounded p-0.5 text-primary opacity-60 hover:opacity-100"><Pencil className="h-3.5 w-3.5" /></a>
+                ) : (
+                  <a href={`/agents/editor?fork=${encodeURIComponent(d.id)}`} aria-label={`Fork ${definitionName(d)}`} title="Fork into a personal agent you can edit"
+                     className="rounded p-0.5 text-primary opacity-60 hover:opacity-100"><GitFork className="h-3.5 w-3.5" /></a>
+                )}
                 {p.onUseDefinition && (
                   <button type="button" onClick={() => p.onUseDefinition?.(d)} disabled={!p.canStart} aria-label={`Use ${definitionName(d)}`} title="New session with this agent"
                     className="rounded p-0.5 text-primary opacity-60 hover:opacity-100 disabled:opacity-30"><Play className="h-3.5 w-3.5" /></button>

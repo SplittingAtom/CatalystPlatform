@@ -2,7 +2,8 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Bot, GitFork, Pencil, Save, Sparkles, Upload } from "lucide-react";
+import { Bot, GitFork, Pencil, Save, Sparkles, Upload } from "lucide-react";
+import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { AgentForm } from "@/components/agents/agent-form";
@@ -150,7 +151,6 @@ function AgentEditor() {
   const canPublish = Boolean(editing && editing.scope === "personal");
   const sidebar = (
     <div className="space-y-4" data-testid="editor-rail">
-      <a href="/agents" className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Back to Agents</a>
       <div>
         <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Workspace</label>
         <select aria-label="Workspace" className="mt-1 w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={workspaceRef ?? ""} onChange={(e) => setWorkspaceRef(e.target.value)}>
@@ -186,6 +186,7 @@ function AgentEditor() {
 
   return (
     <AppNav active="agents" sidebar={sidebar}>
+      <AgentsSubnav active="agents" />
       <PageHeader
         title={editing ? `Edit ${definitionName(editing)}` : forkId ? "Fork into a personal agent" : "New personal agent"}
         description={editing ? `${SCOPE_LABEL[editing.scope]} · v${editing.version} · saving creates v${editing.version + 1}; sessions keep the version they started with` : "Markdown + frontmatter under the hood: the body is the system prompt."}

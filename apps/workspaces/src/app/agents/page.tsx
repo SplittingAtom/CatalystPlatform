@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useRouter, useSearchParams } from "next/navigation";
 import { AppNav } from "@/components/app-nav";
 import { AgentsRail } from "@/components/agents/agents-rail";
+import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { ArtifactPanel, type ArtifactItem } from "@/components/agents/artifact-panel";
 import { AgentThread } from "@/components/agents/thread";
 import { SessionView } from "@/components/agents/session-view";
@@ -257,7 +258,8 @@ function AgentsSection() {
 
   return (
     <AppNav active="agents" sidebar={rail}>
-      <div className="flex h-[calc(100vh-7rem)] gap-4">
+      <AgentsSubnav active="chat" />
+      <div className="flex h-[calc(100vh-10.5rem)] gap-4">
         <section className="min-w-0 flex-1">
           {path && initialMessages ? (
             <AgentThread key={path} turnPath={path} initialMessages={initialMessages} agentStatus={agentStatus}

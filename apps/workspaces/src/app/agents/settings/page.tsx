@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Settings as SettingsIcon } from "lucide-react";
+import { Settings as SettingsIcon } from "lucide-react";
+import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SettingsFields } from "@/components/agents/settings-fields";
@@ -85,7 +86,7 @@ export default function AgentSettingsPage() {
 
   return (
     <AppNav active="agents">
-      <a href="/agents" className="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Back to Agents</a>
+      <AgentsSubnav active="settings" />
       <PageHeader
         title={<span className="inline-flex items-center gap-2"><SettingsIcon className="h-6 w-6 text-primary" /> Agent settings</span>}
         description="Each value shows where it comes from: your override for this workspace beats your defaults, which beat the workspace's defaults, which beat the platform."

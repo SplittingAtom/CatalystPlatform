@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Plug } from "lucide-react";
+import { Plug } from "lucide-react";
+import { AgentsSubnav } from "@/components/agents/agents-subnav";
 import { PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { ConnectionList } from "@/components/agents/connection-list";
@@ -165,7 +166,7 @@ export default function AgentConnectionsPage() {
 
   return (
     <AppNav active="agents">
-      <a href="/agents" className="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> Back to Agents</a>
+      <AgentsSubnav active="connections" />
       <PageHeader
         title={<span className="inline-flex items-center gap-2"><Plug className="h-6 w-6 text-primary" /> MCP connections</span>}
         description="Remote MCP servers your agents can use. Register a server once, connect with your own credential, choose which tools to expose, then enable it for your agents."
