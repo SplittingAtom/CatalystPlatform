@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from config.settings import is_auth_enabled, is_dev_super_admin_bypass, get_app_db_uri
+from core.api_keys import PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX
 from core.permissions import ANONYMOUS_USER
 from core.supabase_client import get_supabase_client
 from core.ttl_cache import KeyedTTLCache
@@ -309,13 +310,29 @@ def extract_api_key(request: Request) -> Optional[str]:
     """
     Extract API key from request headers.
 
+    Checks:
+    1. X-API-Key header
+    2. Authorization: Bearer <key> when the token carries an API key prefix
+       (pk_live_/sk_live_) — for MCP clients that can only send a bearer
+       token. JWTs never carry these prefixes, so they fall through to
+       extract_token.
+
     Args:
         request: Starlette request object
 
     Returns:
         API key string or None
     """
-    return request.headers.get("X-API-Key")
+    api_key = request.headers.get("X-API-Key")
+    if api_key:
+        return api_key
+
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header[7:]
+        if token.startswith((PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX)):
+            return token
+    return None
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
