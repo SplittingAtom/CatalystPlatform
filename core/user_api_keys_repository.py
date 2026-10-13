@@ -28,6 +28,10 @@ from models.auth import (
 
 logger = logging.getLogger(__name__)
 
+# Tags instance-bound lake credentials minted for Foundry workspaces; these
+# share user_api_keys with personal keys but never count toward the cap.
+INSTANCE_KEY_DESCRIPTION = "instance-bound lake credential"
+
 
 def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
     """Convert permission rows to Permission models.
@@ -116,13 +120,16 @@ class UserApiKeysRepository(BaseRepository):
 
     def get_active_key_count(self, user_id: UUID) -> int:
         """
-        Get count of active keys for a user.
+        Get count of live personal keys for a user (the cap's input).
+
+        Expired keys and instance-bound lake credentials are excluded:
+        neither is revoked on expiry, so counting them locks users out.
 
         Args:
             user_id: The user's ID
 
         Returns:
-            Number of active keys
+            Number of active, unexpired personal keys
         """
         with self._get_cursor() as cursor:
             cursor.execute(
@@ -130,8 +137,10 @@ class UserApiKeysRepository(BaseRepository):
                 SELECT COUNT(*) as count
                 FROM public.user_api_keys
                 WHERE user_id = %s AND is_active = TRUE
+                  AND (expires_at IS NULL OR expires_at > NOW())
+                  AND description IS DISTINCT FROM %s
                 """,
-                (str(user_id),),
+                (str(user_id), INSTANCE_KEY_DESCRIPTION),
             )
             return cursor.fetchone()["count"]
 
@@ -678,7 +687,7 @@ class UserApiKeysRepository(BaseRepository):
                 VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (str(user_id), name, "instance-bound lake credential",
+                (str(user_id), name, INSTANCE_KEY_DESCRIPTION,
                  key_prefix, key_hash, expires_at),
             )
             key_id = cursor.fetchone()["id"]
