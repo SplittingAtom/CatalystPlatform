@@ -598,6 +598,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             user = await self._validate_api_key(api_key, request)
             if user:
                 request.state.user = user
+                # Routes with their own credential check (Iceberg REST) trust
+                # this marker instead of re-validating the key as a JWT.
+                request.state.authenticated_via = "api_key"
                 return await call_next(request)
             else:
                 return cors_error_response(401, "Invalid API key", request)
