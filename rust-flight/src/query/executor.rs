@@ -27,6 +27,7 @@ use url::Url;
 
 use crate::catalog::{RestCatalogClient, rest::S3Credentials};
 use crate::config::Config;
+use crate::flight::introspection::Principal;
 use crate::groups::GroupResolver;
 use crate::policy::ShieldClient;
 use crate::policy::models::{MaskingDirective, RowFilterDirective};
@@ -34,6 +35,28 @@ use crate::policy::row_filter::apply_row_filters;
 use crate::storage::S3StorageConfig;
 
 /// SQL query executor using DataFusion.
+/// The caller identity Shield evaluates policies against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShieldUserContext {
+    user_id: Option<String>,
+    group_ids: Vec<String>,
+    group_names: Vec<String>,
+    email: String,
+    is_super_admin: bool,
+}
+
+impl ShieldUserContext {
+    fn from_principal(p: &Principal) -> Self {
+        Self {
+            user_id: Some(p.sub.clone()),
+            group_ids: p.group_ids.clone(),
+            group_names: p.group_names.clone(),
+            email: p.email.clone(),
+            is_super_admin: p.is_super_admin,
+        }
+    }
+}
+
 pub struct QueryExecutor {
     /// DataFusion session context
     ctx: SessionContext,
@@ -177,6 +200,21 @@ impl QueryExecutor {
     /// Execute a SQL query with explicit authentication token.
     /// Returns both the result batches and any masking directives from Shield.
     pub async fn execute_sql_with_token(&self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
+        self.execute_sql_as(sql, token, None).await
+    }
+
+    /// Execute a SQL query as an authenticated caller.
+    ///
+    /// With an introspected `principal` (FLIGHT_AUTH_MODE=introspection),
+    /// Shield evaluates that principal directly: its Catalyst id, groups,
+    /// email and super-admin flag. Without one, the legacy path decodes the
+    /// bearer JWT and resolves groups through the GroupResolver.
+    pub async fn execute_sql_as(
+        &self,
+        sql: &str,
+        token: Option<&str>,
+        principal: Option<&Principal>,
+    ) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
         debug!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL using AST parser
@@ -188,38 +226,16 @@ impl QueryExecutor {
         let mut row_filter_directives: Vec<RowFilterDirective> = Vec::new();
         if let Some(ref shield) = self.shield_client {
             if shield.is_enabled() && !table_refs.is_empty() {
-                // Extract user context from JWT token
-                let (user_id, mut user_groups, mut is_super_admin) =
-                    Self::extract_user_context(token, &self.config);
-
-                // Resolve groups via Python API if we have a user ID and resolver
-                let mut user_email = String::new();
-                let mut user_group_names: Vec<String> = Vec::new();
-                if let (Some(ref uid), Some(ref resolver)) =
-                    (&user_id, &self.group_resolver)
-                {
-                    if let Some(t) = token {
-                        match resolver.resolve_groups(uid, t).await {
-                            Ok(ctx) => {
-                                user_groups = ctx.group_ids;
-                                user_group_names = ctx.group_names;
-                                user_email = ctx.email;
-                                is_super_admin = ctx.is_super_admin;
-                                debug!(
-                                    "Resolved {} groups for user {}",
-                                    user_group_names.len(),
-                                    uid
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to resolve groups for user {}: {} — proceeding with empty groups",
-                                    uid, e
-                                );
-                            }
-                        }
-                    }
-                }
+                let ShieldUserContext {
+                    user_id,
+                    group_ids: user_groups,
+                    group_names: user_group_names,
+                    email: user_email,
+                    is_super_admin,
+                } = match principal {
+                    Some(p) => ShieldUserContext::from_principal(p),
+                    None => self.legacy_user_context(token).await,
+                };
 
                 if let Some(uid) = user_id {
                     let (results, masking, row_filters) = shield
@@ -605,6 +621,32 @@ impl QueryExecutor {
     }
 
     /// Extract user context from a JWT token for policy evaluation.
+    /// Pre-CAT-197 Shield context: decode the JWT, then resolve groups via the Python API.
+    async fn legacy_user_context(&self, token: Option<&str>) -> ShieldUserContext {
+        let (user_id, mut group_ids, mut is_super_admin) =
+            Self::extract_user_context(token, &self.config);
+        let mut email = String::new();
+        let mut group_names: Vec<String> = Vec::new();
+        if let (Some(uid), Some(resolver), Some(t)) = (&user_id, &self.group_resolver, token) {
+            match resolver.resolve_groups(uid, t).await {
+                Ok(ctx) => {
+                    group_ids = ctx.group_ids;
+                    group_names = ctx.group_names;
+                    email = ctx.email;
+                    is_super_admin = ctx.is_super_admin;
+                    debug!("Resolved {} groups for user {}", group_names.len(), uid);
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to resolve groups for user {}: {} — proceeding with empty groups",
+                        uid, e
+                    );
+                }
+            }
+        }
+        ShieldUserContext { user_id, group_ids, group_names, email, is_super_admin }
+    }
+
     fn extract_user_context(
         token: Option<&str>,
         config: &Config,
@@ -719,7 +761,30 @@ impl QueryExecutor {
 #[cfg(test)]
 mod tests {
     use super::parse_metadata_count;
+    use super::ShieldUserContext;
+    use crate::flight::introspection::Principal;
     use crate::query::sql_parser::extract_table_references;
+
+    #[test]
+    fn shield_context_comes_from_the_introspected_principal() {
+        // An API-key caller has no JWT to decode; Shield must still see a user
+        // (otherwise policy evaluation would be skipped entirely).
+        let p = Principal {
+            sub: "catalyst-user-id".into(),
+            principal_type: "service_account".into(),
+            email: "svc@x.test".into(),
+            is_super_admin: false,
+            group_ids: vec!["g1".into()],
+            group_names: vec!["analysts".into()],
+            token_type: "service_key".into(),
+        };
+        let ctx = ShieldUserContext::from_principal(&p);
+        assert_eq!(ctx.user_id.as_deref(), Some("catalyst-user-id"));
+        assert_eq!(ctx.group_ids, vec!["g1"]);
+        assert_eq!(ctx.group_names, vec!["analysts"]);
+        assert_eq!(ctx.email, "svc@x.test");
+        assert!(!ctx.is_super_admin);
+    }
 
     #[test]
     fn test_metadata_count_bare_with_alias() {

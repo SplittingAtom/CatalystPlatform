@@ -10,7 +10,7 @@ from typing import Optional
 
 import psycopg2
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from api.middleware.permissions import require_auth, require_super_admin
 from core.module_registry import (
@@ -18,6 +18,7 @@ from core.module_registry import (
     ModuleDef,
     ProtectedModuleError,
     get_module_registry,
+    validate_actions,
 )
 from models.auth import MODULE_KEY_PATTERN, CurrentUser
 
@@ -48,6 +49,13 @@ class ModuleRegistration(BaseModel):
     description: Optional[str] = Field(None, max_length=500)
     actions: list[str] = Field(default=list(DEFAULT_ACTIONS))
     is_protected: bool = False
+
+    @field_validator("actions")
+    @classmethod
+    def _validate_actions(cls, actions: list[str]) -> list[str]:
+        # Same rules as ModuleDef (ADR 0001 §2): non-empty, unique, each
+        # name matches the action grammar and is not a bundle name.
+        return list(validate_actions(actions))
 
 
 class ModuleListResponse(BaseModel):

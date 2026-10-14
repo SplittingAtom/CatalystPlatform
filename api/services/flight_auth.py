@@ -1,7 +1,12 @@
 """Arrow Flight authentication handler for Catalyst.
 
-Validates JWT tokens and API keys for Flight requests, reusing
-the existing authentication infrastructure.
+Validates Flight credentials through token introspection (CAT-197): the same
+``introspect_credential`` service behind ``POST /auth/introspect``, called
+in-process. It resolves through the auth middleware's resolution cache, so a
+credential is re-checked at most every ``AUTH_RESOLVED_CACHE_TTL`` seconds
+(30 s default); a revoked API key stops working within that TTL. JWT
+signature and expiry are verified on every call. Contract:
+docs/external-integration/auth-introspection.md.
 """
 
 import logging
@@ -9,6 +14,7 @@ from typing import Optional
 
 import pyarrow.flight as flight
 
+from api.services.introspection import introspect_credential_sync
 from config.settings import get_settings, is_auth_enabled
 
 logger = logging.getLogger(__name__)
@@ -27,37 +33,7 @@ class CatalystFlightAuthHandler(flight.ServerAuthHandler):
 
     def __init__(self):
         super().__init__()
-        self._auth_repository = None
-        self._user_api_keys_repository = None
         self._settings = get_settings()
-
-    def _get_auth_repository(self):
-        """Lazy load auth repository."""
-        if self._auth_repository is None:
-            try:
-                from config.settings import get_app_db_uri
-                from core.auth_repository import AuthRepository
-
-                conn_string = get_app_db_uri()
-                if conn_string:
-                    self._auth_repository = AuthRepository(conn_string)
-            except Exception as e:
-                logger.warning(f"Failed to initialize auth repository: {e}")
-        return self._auth_repository
-
-    def _get_user_api_keys_repository(self):
-        """Lazy load user API keys repository."""
-        if self._user_api_keys_repository is None:
-            try:
-                from config.settings import get_app_db_uri
-                from core.user_api_keys_repository import UserApiKeysRepository
-
-                conn_string = get_app_db_uri()
-                if conn_string:
-                    self._user_api_keys_repository = UserApiKeysRepository(conn_string)
-            except Exception as e:
-                logger.warning(f"Failed to initialize user API keys repository: {e}")
-        return self._user_api_keys_repository
 
     def authenticate(self, outgoing, incoming) -> bytes:
         """Handle initial authentication handshake.
@@ -127,78 +103,23 @@ class CatalystFlightAuthHandler(flight.ServerAuthHandler):
         raise flight.FlightUnauthenticatedError("Invalid credentials")
 
     def _validate_credentials(self, token: str) -> Optional[str]:
-        """Validate credentials and return user identifier.
+        """Introspect a credential and return the principal id, or None.
 
         Args:
-            token: Token string (JWT, API key, or raw credentials)
+            token: JWT (optionally ``Bearer``-prefixed), ``sk_live_`` or ``pk_live_`` key
 
         Returns:
-            User ID/email if valid, None otherwise
+            The principal's Catalyst id if the credential is active, None otherwise
         """
-        if not token:
+        credential = token[7:] if token.startswith("Bearer ") else token
+        if not credential:
             return None
-
-        # Handle Bearer token format
-        if token.startswith("Bearer "):
-            return self._validate_jwt(token[7:])
-
-        # Handle API key formats
-        if token.startswith("sk_live_"):
-            return self._validate_service_key(token)
-
-        if token.startswith("pk_live_"):
-            return self._validate_personal_key(token)
-
-        # Try as raw JWT
-        return self._validate_jwt(token)
-
-    def _validate_jwt(self, token: str) -> Optional[str]:
-        """Validate JWT token and return user ID."""
         try:
-            from core.supabase_client import get_supabase_client
-
-            supabase = get_supabase_client()
-            payload = supabase.validate_token_sync(token)
-
-            if payload:
-                return payload.get("sub") or payload.get("email")
-
+            result = introspect_credential_sync(credential)
+        except Exception as e:  # fail closed
+            logger.error("Flight credential introspection failed: %s", type(e).__name__)
             return None
-        except Exception as e:
-            logger.debug(f"JWT validation failed: {e}")
-            return None
-
-    def _validate_service_key(self, api_key: str) -> Optional[str]:
-        """Validate service account API key."""
-        try:
-            auth_repo = self._get_auth_repository()
-            if not auth_repo:
-                return None
-
-            user = auth_repo.validate_api_key(api_key)
-            if user:
-                return str(user.id)
-
-            return None
-        except Exception as e:
-            logger.debug(f"Service key validation failed: {e}")
-            return None
-
-    def _validate_personal_key(self, api_key: str) -> Optional[str]:
-        """Validate personal API key."""
-        try:
-            user_keys_repo = self._get_user_api_keys_repository()
-            if not user_keys_repo:
-                return None
-
-            user = user_keys_repo.validate_personal_key(api_key)
-            if user:
-                return str(user.id)
-
-            return None
-        except Exception as e:
-            logger.debug(f"Personal key validation failed: {e}")
-            return None
+        return result.get("sub") if result.get("active") else None
 
 
 class NoAuthHandler(flight.ServerAuthHandler):

@@ -70,6 +70,16 @@ spec:
               value: us-east-1
             - name: FLIGHT_REQUIRE_AUTH
               value: "true"
+            # CAT-197: credentials (JWT, sk_live_, pk_live_) are validated via
+            # POST $PYTHON_API_URL/auth/introspect with a <=60s local cache.
+            # Rollback for one release: FLIGHT_AUTH_MODE=local_jwt (old local
+            # HS256 path, needs SUPABASE_JWT_SECRET, no API keys). Deploy the
+            # api image that serves /auth/introspect BEFORE this one, or every
+            # Flight request is denied (fail closed).
+            - name: FLIGHT_AUTH_MODE
+              value: "introspection"
+            - name: INTROSPECTION_CACHE_TTL_SECONDS
+              value: "30"
             # Shield data-policy enforcement on the DataFusion plane (C4-P2).
             # Without these the Rust plane skipped Shield entirely — masking and
             # row-filters applied on the Python /query path were BYPASSED on

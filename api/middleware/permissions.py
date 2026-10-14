@@ -7,7 +7,14 @@ from fastapi import HTTPException, Request
 
 from config.settings import is_auth_enabled, get_app_db_uri
 from core.metrics import AUTH_AUDIT_WRITE_FAILURES
-from core.permissions import has_access
+from core.permissions import (
+    InvalidPermissionError,
+    ParsedPermission,
+    action_tier,
+    authorize,
+    has_access,
+    parse_permission,
+)
 from models.auth import AccessLevel, CurrentUser, Module, Permission
 
 from .auth import get_current_user
@@ -80,6 +87,73 @@ def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
         return user
 
     return dependency
+
+
+def require_permission(permission: str):
+    """
+    Dependency factory that requires a ``module:action`` permission.
+
+    The route-guard form of core.permissions.authorize() (ADR 0001). The
+    permission is written by a developer, so a malformed string is a
+    programming error and raises ValueError when the route is defined.
+    At request time an unknown module or an action the module does not
+    declare denies (403) everyone except super admins — fail closed.
+
+    Usage:
+        @app.post("/catalog/tables")
+        def create(user: CurrentUser = Depends(require_permission("catalog:write"))):
+            ...
+    """
+    parsed = parse_permission(permission)
+    required = str(parsed)
+
+    def dependency(request: Request) -> CurrentUser:
+        if not is_auth_enabled():
+            from core.permissions import ANONYMOUS_USER
+            return ANONYMOUS_USER
+
+        _warn_if_unregistered(parsed.module)
+
+        user = get_current_user(request)
+
+        if not authorize(user, required):
+            _log_permission_denied(
+                user, parsed.module, action_tier(parsed.action), request
+            )
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied: requires {required} permission",
+            )
+
+        return user
+
+    return dependency
+
+
+def resolve_requested_permission(permission: object) -> ParsedPermission:
+    """Validate a ``module:action`` string supplied by a client.
+
+    For endpoints that accept a permission string in a request (none do
+    yet; introspection is the first planned consumer). A malformed string,
+    an unknown module, or an action the module does not declare is a bad
+    request (400), not an authorization decision (ADR 0001 §6). Messages
+    are generic and never echo the input.
+    """
+    from core.module_registry import get_module_registry
+
+    try:
+        parsed = parse_permission(permission)  # type: ignore[arg-type]
+    except InvalidPermissionError:
+        raise HTTPException(
+            status_code=400,
+            detail="Malformed permission: expected 'module:action'",
+        )
+
+    module = get_module_registry().get_module(parsed.module)
+    if module is None or parsed.action not in module.actions:
+        raise HTTPException(status_code=400, detail="Unknown permission")
+
+    return parsed
 
 
 def require_reader(module: Module):

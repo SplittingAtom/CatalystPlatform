@@ -91,6 +91,37 @@ pub struct ShieldConfig {
     pub fail_open: bool,
 }
 
+/// How the Flight and HTTP servers validate credentials (`FLIGHT_AUTH_MODE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    /// Validate every credential (JWT, `sk_live_`, `pk_live_`) through the
+    /// Python API's `POST /auth/introspect`, with a bounded local cache.
+    /// The default (CAT-197).
+    Introspection,
+    /// Deprecated fallback, kept for one release: validate HS256 JWTs locally
+    /// with `SUPABASE_JWT_SECRET` and resolve Shield groups through
+    /// `GET /users/by-supabase-id/{id}/groups`. No API-key support.
+    LocalJwt,
+}
+
+impl AuthMode {
+    /// Parse a `FLIGHT_AUTH_MODE` value. Unknown values are an error, never a default.
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "introspection" => Ok(Self::Introspection),
+            "local_jwt" => Ok(Self::LocalJwt),
+            other => anyhow::bail!(
+                "Invalid FLIGHT_AUTH_MODE '{}': expected 'introspection' or 'local_jwt'",
+                other
+            ),
+        }
+    }
+}
+
+/// Upper bound on the introspection cache TTL: revocation latency is the TTL.
+pub const MAX_INTROSPECTION_CACHE_TTL_SECONDS: u64 = 60;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AuthConfig {
     /// Whether authentication is required
@@ -101,6 +132,21 @@ pub struct AuthConfig {
 
     /// JWT audience to validate
     pub jwt_audience: String,
+
+    /// Credential validation mode (`FLIGHT_AUTH_MODE`, default introspection)
+    pub mode: AuthMode,
+
+    /// Introspection endpoint (`INTROSPECTION_URL`, default `$PYTHON_API_URL/auth/introspect`)
+    pub introspection_url: String,
+
+    /// Positive-result cache TTL (`INTROSPECTION_CACHE_TTL_SECONDS`, 1..=60, default 30)
+    pub introspection_cache_ttl_seconds: u64,
+
+    /// Cache bound (`INTROSPECTION_CACHE_MAX_ENTRIES`, default 10000)
+    pub introspection_cache_max_entries: usize,
+
+    /// Per-call timeout (`INTROSPECTION_TIMEOUT_MS`, default 3000)
+    pub introspection_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,6 +203,11 @@ impl Default for AuthConfig {
             enabled: true,
             jwt_secret: None,
             jwt_audience: "authenticated".to_string(),
+            mode: AuthMode::Introspection,
+            introspection_url: "http://localhost:8000/auth/introspect".to_string(),
+            introspection_cache_ttl_seconds: 30,
+            introspection_cache_max_entries: 10_000,
+            introspection_timeout_ms: 3_000,
         }
     }
 }
@@ -258,6 +309,29 @@ impl Config {
                 jwt_secret: env::var("SUPABASE_JWT_SECRET").ok(),
                 jwt_audience: env::var("JWT_AUDIENCE")
                     .unwrap_or_else(|_| "authenticated".to_string()),
+                mode: AuthMode::parse(
+                    &env::var("FLIGHT_AUTH_MODE").unwrap_or_else(|_| "introspection".to_string()),
+                )?,
+                introspection_url: env::var("INTROSPECTION_URL").unwrap_or_else(|_| {
+                    format!(
+                        "{}/auth/introspect",
+                        env::var("PYTHON_API_URL")
+                            .unwrap_or_else(|_| "http://localhost:8000".to_string())
+                            .trim_end_matches('/')
+                    )
+                }),
+                introspection_cache_ttl_seconds: env::var("INTROSPECTION_CACHE_TTL_SECONDS")
+                    .unwrap_or_else(|_| "30".to_string())
+                    .parse()
+                    .context("Invalid INTROSPECTION_CACHE_TTL_SECONDS")?,
+                introspection_cache_max_entries: env::var("INTROSPECTION_CACHE_MAX_ENTRIES")
+                    .unwrap_or_else(|_| "10000".to_string())
+                    .parse()
+                    .context("Invalid INTROSPECTION_CACHE_MAX_ENTRIES")?,
+                introspection_timeout_ms: env::var("INTROSPECTION_TIMEOUT_MS")
+                    .unwrap_or_else(|_| "3000".to_string())
+                    .parse()
+                    .context("Invalid INTROSPECTION_TIMEOUT_MS")?,
             },
             groups: GroupConfig {
                 python_api_url: env::var("PYTHON_API_URL")
@@ -277,11 +351,27 @@ impl Config {
 
     /// Validate the configuration.
     fn validate(&self) -> Result<()> {
-        if self.auth.enabled && self.auth.jwt_secret.is_none() {
+        if self.auth.enabled
+            && self.auth.mode == AuthMode::LocalJwt
+            && self.auth.jwt_secret.is_none()
+        {
             anyhow::bail!(
-                "Authentication is enabled but SUPABASE_JWT_SECRET is not set. \
-                 Either set the secret or disable auth with FLIGHT_REQUIRE_AUTH=false"
+                "FLIGHT_AUTH_MODE=local_jwt requires SUPABASE_JWT_SECRET. \
+                 Set the secret, use FLIGHT_AUTH_MODE=introspection, or disable auth with FLIGHT_REQUIRE_AUTH=false"
             );
+        }
+
+        let ttl = self.auth.introspection_cache_ttl_seconds;
+        if ttl == 0 || ttl > MAX_INTROSPECTION_CACHE_TTL_SECONDS {
+            anyhow::bail!(
+                "INTROSPECTION_CACHE_TTL_SECONDS must be 1..={} (it bounds revocation latency), got {}",
+                MAX_INTROSPECTION_CACHE_TTL_SECONDS,
+                ttl
+            );
+        }
+
+        if self.auth.introspection_cache_max_entries == 0 {
+            anyhow::bail!("INTROSPECTION_CACHE_MAX_ENTRIES must be at least 1");
         }
 
         if self.flight.port == 0 {
@@ -320,5 +410,41 @@ mod tests {
         assert_eq!(config.flight.port, 8816);
         assert_eq!(config.flight.host, "0.0.0.0");
         assert!(config.auth.enabled);
+        assert_eq!(config.auth.mode, AuthMode::Introspection);
+    }
+
+    #[test]
+    fn test_auth_mode_parse() {
+        assert_eq!(AuthMode::parse("introspection").unwrap(), AuthMode::Introspection);
+        assert_eq!(AuthMode::parse(" Local_JWT ").unwrap(), AuthMode::LocalJwt);
+        assert!(AuthMode::parse("none").is_err());
+        assert!(AuthMode::parse("").is_err());
+    }
+
+    #[test]
+    fn test_introspection_mode_does_not_require_jwt_secret() {
+        let config = Config::default();
+        assert!(config.auth.jwt_secret.is_none());
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_local_jwt_mode_requires_jwt_secret() {
+        let mut config = Config::default();
+        config.auth.mode = AuthMode::LocalJwt;
+        assert!(config.validate().is_err());
+        config.auth.jwt_secret = Some("x".repeat(32));
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_introspection_ttl_bounded() {
+        let mut config = Config::default();
+        config.auth.introspection_cache_ttl_seconds = 0;
+        assert!(config.validate().is_err());
+        config.auth.introspection_cache_ttl_seconds = 61;
+        assert!(config.validate().is_err());
+        config.auth.introspection_cache_ttl_seconds = 60;
+        assert!(config.validate().is_ok());
     }
 }

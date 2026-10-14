@@ -133,6 +133,47 @@ class TestExcludedStreams:
         assert ack_args[2:] == ("1-0",)
 
 
+class TestIdentityEventsNeverPersisted:
+    """CAT-208: events:auth stays out of the lake whatever the config says."""
+
+    @pytest.mark.parametrize("env", ["", "events:foo", " events:foo , events:foo "])
+    def test_env_cannot_remove_events_auth(self, monkeypatch, env):
+        from config.settings import EventLogConfig
+
+        monkeypatch.setenv("EVENT_LOG_EXCLUDED_STREAMS", env)
+        streams = EventLogConfig().excluded_streams
+        assert streams[0] == "events:auth"
+        assert len(streams) == len(set(streams))
+
+    def test_env_extras_are_added(self, monkeypatch):
+        from config.settings import EventLogConfig
+
+        monkeypatch.setenv("EVENT_LOG_EXCLUDED_STREAMS", "events:foo,events:auth")
+        assert EventLogConfig().excluded_streams == ("events:auth", "events:foo")
+
+    def test_ingest_skips_auth_even_with_empty_config(self):
+        drain = _make_drain(excluded_streams=())
+        hub = MagicMock()
+        drain._ingest_entries(hub, [("1-0", _fields(stream="events:auth"))])
+        assert drain._buffer == []
+        assert hub.ack.call_args[0][2:] == ("1-0",)
+
+    def test_recovery_skips_auth_even_with_empty_config(self):
+        drain = _make_drain(excluded_streams=())
+        hub = MagicMock()
+        hub.autoclaim.side_effect = [[("100-0", _fields(stream="events:auth"))], []]
+        with patch.object(drain, "_max_persisted_ids_by_stream", return_value=None):
+            drain._recover_pending(hub)
+        assert drain._buffer == []
+
+    def test_backfill_skips_auth_even_with_empty_config(self):
+        drain = _make_drain(excluded_streams=())
+        hub = MagicMock()
+        hub.stream_info.return_value = None
+        hub.read.return_value = []
+        drain._run_backfill(hub)
+        assert "events:auth" not in {c[0][0] for c in hub.read.call_args_list}
+
 class TestRestartCheck:
     def test_already_persisted_entries_acked_not_rebuffered(self):
         drain = _make_drain()

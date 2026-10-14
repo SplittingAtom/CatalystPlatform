@@ -88,6 +88,17 @@ class EventLogDrain:
         self._buffer: list[tuple[Optional[str], dict[str, Any]]] = []
         self._last_flush = time.monotonic()
 
+    def _is_excluded(self, stream: str) -> bool:
+        """True when ``stream`` must never be persisted to the lake.
+
+        Checks the mandatory list directly, so a config object built without
+        it (or with an empty ``excluded_streams``) still cannot persist
+        identity events (CAT-208).
+        """
+        from config.settings import NEVER_PERSISTED_STREAMS
+
+        return stream in NEVER_PERSISTED_STREAMS or stream in self._config.excluded_streams
+
     # -- dependencies ------------------------------------------------------
 
     def _get_catalog(self) -> Any:
@@ -197,7 +208,7 @@ class EventLogDrain:
         excluded_acks: list[str] = []
         for entry_id, fields in entries:
             stream = fields.get("stream", "")
-            if stream in self._config.excluded_streams:
+            if self._is_excluded(stream):
                 # Never persisted by design — ack immediately.
                 excluded_acks.append(entry_id)
                 continue
@@ -263,7 +274,7 @@ class EventLogDrain:
         recovered = 0
         for entry_id, fields in claimed:
             stream = fields.get("stream", "")
-            if stream in self._config.excluded_streams:
+            if self._is_excluded(stream):
                 already_acked.append(entry_id)
                 continue
             if max_ids is not None:
@@ -341,7 +352,7 @@ class EventLogDrain:
         for stream in sorted(STREAM_RETENTION):
             if stream == FIREHOSE_STREAM:
                 continue
-            if stream in self._config.excluded_streams:
+            if self._is_excluded(stream):
                 continue
 
             rows: list[dict[str, Any]] = []

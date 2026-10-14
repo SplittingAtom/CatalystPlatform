@@ -14,12 +14,43 @@ from starlette.responses import JSONResponse, Response
 
 from config.settings import is_auth_enabled, is_dev_super_admin_bypass, get_app_db_uri
 from core.api_keys import PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX
+from core.identity import (
+    IdentityProviderError,
+    TokenValidation,
+    get_identity_provider,
+    validate_token_with,
+)
 from core.permissions import ANONYMOUS_USER
-from core.supabase_client import get_supabase_client
 from core.ttl_cache import KeyedTTLCache
 from models.auth import AccessLevel, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
+
+# Deprecated compatibility alias (CAT-196). This module talks to the identity
+# provider only through core.identity. The old name is kept, bound to the
+# provider-neutral factory, because existing tests and the services/models test
+# fixtures patch ``api.middleware.auth.get_supabase_client`` to swap the
+# token validator. Resolve the provider through this name at call time so
+# those patches keep working; new code should patch or override
+# core.identity.set_identity_provider() instead.
+get_supabase_client = get_identity_provider
+
+
+def _verify_identity_token(token: str) -> TokenValidation:
+    """Validate a bearer JWT with the configured identity provider.
+
+    Never raises: an unavailable or misconfigured provider means the token is
+    not authenticated (fail closed).
+    """
+    try:
+        provider = get_supabase_client()
+    except IdentityProviderError as e:  # e.g. unknown IDENTITY_PROVIDER
+        logger.error("Identity provider unavailable, rejecting token: %s", e)
+        return TokenValidation.invalid()
+    except Exception as e:
+        logger.error("Identity provider unavailable, rejecting token: %s", type(e).__name__)
+        return TokenValidation.invalid()
+    return validate_token_with(provider, token)
 
 # Mapping of URL path prefixes to module names
 ENDPOINT_MODULE_MAP: dict[str, str] = {
@@ -204,7 +235,10 @@ PUBLIC_ENDPOINTS = {
     "/auth/status",
     "/auth/login",
     "/auth/refresh",
-    "/auth/webhook/password-changed",  # Supabase webhook for password changes
+    "/auth/webhook/password-changed",  # identity-provider webhook for password changes
+    # Token introspection (CAT-197) authenticates its caller itself: an
+    # inactive credential must get 200 {"active": false}, not a 401.
+    "/auth/introspect",
     "/metrics",
     "/terminal/status",
     "/terminal/ws",
@@ -335,6 +369,25 @@ def extract_api_key(request: Request) -> Optional[str]:
     return None
 
 
+# The process's credential resolver (CAT-197). Token introspection resolves
+# credentials through the live AuthMiddleware instance so it shares that
+# instance's resolution caches and their invalidation, instead of adding a
+# third cache with different semantics. Set by AuthMiddleware.__init__.
+_credential_resolver: Optional["AuthMiddleware"] = None
+
+
+def get_credential_resolver() -> "AuthMiddleware":
+    """The AuthMiddleware that resolves credentials in this process.
+
+    Falls back to a detached instance (same resolution logic, its own caches)
+    when no app has installed the middleware, e.g. a bare test app.
+    """
+    global _credential_resolver
+    if _credential_resolver is None:
+        _credential_resolver = AuthMiddleware(app=None)
+    return _credential_resolver
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """
     Authentication middleware that validates JWT tokens and API keys.
@@ -346,7 +399,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     - Public endpoints pass through without auth
     - Module endpoints with 'no_auth' policy get anonymous read access
     - API key requests are validated against service accounts (sk_live_) or personal keys (pk_live_)
-    - JWT requests are validated via Supabase
+    - JWT requests are validated by the configured identity provider (core.identity)
     - Unauthenticated requests to protected endpoints get 401
     """
 
@@ -387,6 +440,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             time_fn=clock,
         )
 
+        global _credential_resolver
+        _credential_resolver = self
+
     @property
     def _positive_cache_enabled(self) -> bool:
         """Whether ANY resolved principal may be served from cache.
@@ -423,6 +479,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         (``AUTH_RESOLVED_CACHE_TTL``). Kept for tests and future in-process use.
         """
         self._resolved_auth_cache.clear()
+
+    async def resolve_credential(self, credential: str) -> Optional[CurrentUser]:
+        """Resolve a JWT or API key to its principal, or None (CAT-197).
+
+        Exactly the resolution an authenticated request gets, through the same
+        caches: API keys by prefix, anything else as a JWT.
+        """
+        if credential.startswith((PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX)):
+            return await self._validate_api_key(credential, None)
+        return await self._validate_jwt(credential, None)
 
     def _auth_cache_advance_for_test(self, seconds: float) -> None:
         """Test-only: advance the auth cache clock to force TTL expiry."""
@@ -610,18 +676,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
         DB calls are run in a thread executor to avoid blocking the event loop.
         update_last_login is debounced to once per 5 minutes per user.
         """
-        supabase = get_supabase_client()
-
         loop = asyncio.get_event_loop()
 
         # Validate token (sync call, run in executor). This verifies the
         # signature and expiry and MUST run on every request — it is never cached,
         # so an expired/revoked token is always rejected here before the cache is
         # consulted.
-        payload = await loop.run_in_executor(
-            None, lambda: supabase.validate_token_sync(token)
-        )
-        if not payload:
+        identity = await loop.run_in_executor(None, lambda: _verify_identity_token(token))
+        if not identity.active:
             return None
 
         # The token's signature/expiry is now verified. Serve the resolved user
@@ -633,8 +695,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if cached_user is not None:
                 return cached_user
 
-        # Extract user ID
-        sub = payload.get("sub")
+        # Extract the external (identity-provider) user ID. It is stored in the
+        # users.supabase_id column, whose name is kept for compatibility.
+        sub = identity.subject
         if not sub:
             logger.warning("JWT missing 'sub' claim")
             return None
@@ -664,19 +727,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 None, lambda: auth_repo.get_user_by_supabase_id(supabase_id)
             )
             if not user:
-                # User exists in Supabase but not in our DB - sync them
-                email = payload.get("email", "")
-                user_metadata = payload.get("user_metadata", {})
-                display_name = user_metadata.get("display_name") or user_metadata.get("name")
-
+                # User exists in the identity provider but not in our DB - sync them
                 user = await loop.run_in_executor(
                     None,
-                    lambda: auth_repo.sync_from_supabase(
-                        supabase_id=supabase_id,
-                        email=email,
-                        display_name=display_name,
+                    lambda: auth_repo.sync_external_identity(
+                        external_id=supabase_id,
+                        email=identity.email or "",
+                        display_name=identity.display_name,
                     ),
                 )
+                if user is None:
+                    logger.warning("Identity sync returned no user; rejecting token")
+                    return None
 
             if not user.is_active:
                 logger.warning(f"User {user.id} is inactive")
@@ -764,15 +826,12 @@ def validate_jwt_token(token: str) -> dict:
     Raises:
         ValueError: If token is invalid or expired
     """
-    supabase = get_supabase_client()
-
-    payload = supabase.validate_token_sync(token)
-    if not payload:
+    identity = _verify_identity_token(token)
+    if not identity.active:
         raise ValueError("Invalid or expired token")
 
     # Validate required claims
-    sub = payload.get("sub")
-    if not sub:
+    if not identity.subject:
         raise ValueError("JWT missing 'sub' claim")
 
-    return payload
+    return dict(identity.claims)

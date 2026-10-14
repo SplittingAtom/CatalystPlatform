@@ -61,7 +61,7 @@ Best practice: probe `GET /auth/status` on startup (it's public) to learn whethe
 | **Service account key** | `X-API-Key: sk_live_…` | `sk_live_…` | Shared/system integrations. |
 | **User JWT** | `Authorization: Bearer <jwt>` | Supabase GoTrue JWT | Full interactive login flow (heavier — needs token refresh). |
 
-> ⚠️ **API keys must use the `X-API-Key` header — NOT `Authorization: Bearer`.** The server reads API keys only from `X-API-Key` (`extract_api_key` in `api/middleware/auth.py`); the `Authorization: Bearer` header is reserved for JWTs. Sending a `pk_live_`/`sk_live_` key as a Bearer token returns `401` (verified against the live API). This applies to both personal and service-account keys.
+> **API keys may use either header.** `X-API-Key: pk_live_…` is preferred. `Authorization: Bearer pk_live_…`/`sk_live_…` has also been accepted since `c4775c8`, for MCP clients that can only send a bearer token (`extract_api_key` in `api/middleware/auth.py`). JWTs never carry these prefixes, so there is no ambiguity.
 
 **Recommendation:** Use **personal API keys**. A user creates one in the Catalyst UI (My Settings → API Keys) and pastes it into the extension settings (store it with VS Code `SecretStorage`, never in plain settings). Send it as:
 
@@ -74,12 +74,19 @@ X-API-Key: pk_live_xxxxxxxxxxxx
 - `GET /health`
 - `GET /info`
 - `GET /auth/status`
+- `POST /auth/introspect` (it authenticates the caller itself; see §3.3)
 - `GET /docs`, `/redoc`, `/openapi.json`
 - `GET /metrics`
 
 Additionally, when auth is enabled, individual modules can be configured for public access via endpoint-security policies — so a 401 is module-specific, not global.
 
-### 3.3 Minimal client (reference)
+### 3.3 Validating credentials from another component: token introspection
+
+To check whether a credential is valid and find out who it belongs to and what they may do, from any language, call **`POST /auth/introspect`**. Don't decode JWTs or hash API keys yourself. It accepts a JWT, `sk_live_` or `pk_live_` key in either header form or as an RFC 7662 `token` parameter. It returns the principal (`sub`, `principal_type`, `email`), `is_super_admin`, groups, effective permissions and the granted `module:action` scope, or exactly `{"active": false}`.
+
+**Full versioned contract:** [`auth-introspection.md`](auth-introspection.md) (contract version 1). It covers request and response shapes, the caller policy, error semantics, rate limits, and cache guidance. Revocation latency equals your cache TTL plus the server's 30 s.
+
+### 3.4 Minimal client (reference)
 
 ```ts
 const API_BASE = config.get("catalyst.apiUrl") ?? "https://catalyst-api.atom.splittingatom.io";

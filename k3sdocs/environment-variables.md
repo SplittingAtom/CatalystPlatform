@@ -49,6 +49,23 @@ as a governance policy for namespaces and tables created via `/v1/*`.
 Baseline safety rules (non-empty, ≤255 chars, no control characters, no
 dots inside a component) apply in both modes.
 
+### Token introspection (CAT-197)
+`flight-rust` validates every credential (JWT, `sk_live_`, `pk_live_`) through
+the api's `POST /auth/introspect`. Contract and full table:
+[`docs/external-integration/auth-introspection.md`](../docs/external-integration/auth-introspection.md).
+
+| Variable | Deployment | Default | Notes |
+|----------|------------|---------|-------|
+| `FLIGHT_AUTH_MODE` | flight-rust | `introspection` | `local_jwt` = deprecated one-release fallback (local HS256, needs `SUPABASE_JWT_SECRET`, no API keys) |
+| `INTROSPECTION_URL` | flight-rust | `$PYTHON_API_URL/auth/introspect` | |
+| `INTROSPECTION_CACHE_TTL_SECONDS` | flight-rust | `30` | 1..=60; this is the revocation latency on top of the api's 30 s |
+| `INTROSPECTION_CACHE_MAX_ENTRIES` | flight-rust | `10000` | |
+| `INTROSPECTION_TIMEOUT_MS` | flight-rust | `3000` | timeout denies the request |
+| `INTROSPECT_RATE_LIMIT_PER_MINUTE` / `_PER_HOUR` | api | `600` / `20000` | per client IP |
+
+Deploy the api image serving `/auth/introspect` before a flight-rust image in
+`introspection` mode, or Flight denies every request (fail closed).
+
 ## Secrets (via secretKeyRef)
 
 These values are stored in the `catalyst-secrets` Kubernetes Secret and injected via `valueFrom.secretKeyRef`:
@@ -89,7 +106,7 @@ and MCP server run in-process).
 | `EVENT_LOG_FLUSH_INTERVAL_SECONDS` | `60` | Drain flush interval |
 | `EVENT_LOG_FLUSH_BATCH_SIZE` | `1000` | Drain flush batch size |
 | `EVENT_LOG_READ_COUNT` | `500` | Entries per XREADGROUP call |
-| `EVENT_LOG_EXCLUDED_STREAMS` | `events:auth` | Comma-separated streams never persisted to the lake |
+| `EVENT_LOG_EXCLUDED_STREAMS` | *(empty)* | Extra comma-separated streams never persisted to the lake. `events:auth` is always excluded and cannot be removed (CAT-208) |
 | `EVENT_LOG_CONSUMER_GROUP` | `event-log-drain` | Consumer group name on events:all |
 | `MCP_PROXY_BASE_URL` | `http://127.0.0.1:8000` | API base the MCP tools proxy to |
 | `MCP_PROXY_TIMEOUT_SECONDS` | `120` | Proxy request timeout |
