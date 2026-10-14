@@ -1638,6 +1638,14 @@ Execute SQL query using DuckDB.
 }
 ```
 
+**Read-only mode:** send `"read_only": true` to accept only a single SELECT
+statement (DuckDB's parser classifies it; `WITH … SELECT`, `UNION`,
+`DESCRIBE`, `SHOW` and `SUMMARIZE` count as SELECT). Anything else, including
+several statements, gets `400` for every caller, admins included. The query
+then runs with DuckDB file and network access disabled, so functions such as
+`read_text` or `read_csv` on local paths fail. The MCP `query_sql_readonly`
+tool uses this mode.
+
 ### POST /query
 Query with filters.
 

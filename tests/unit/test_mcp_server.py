@@ -127,6 +127,7 @@ EXPECTED_TOOLS = {
     "list_tables",
     "describe_table",
     "query_sql",
+    "query_sql_readonly",
     "query_event_log",
     "publish_message",
     # Feature Store agent surface (spec 3f95f4fa P3, CAT-144)
@@ -253,7 +254,8 @@ class TestToolAnnotations:
     async def test_read_only_tools_are_annotated_and_lake_sql_is_not(self):
         mcp = build_mcp()
         by_name = {t.name: t for t in await mcp.list_tools()}
-        for name in ("list_namespaces", "list_tables", "describe_table", "search_features", "query_event_log"):
+        for name in ("list_namespaces", "list_tables", "describe_table", "search_features", "query_event_log",
+                     "query_sql_readonly"):
             a = by_name[name].annotations
             assert a is not None and a.read_only_hint is True and a.destructive_hint is False and a.open_world_hint is False, name
         sql = by_name["query_sql"].annotations
@@ -264,3 +266,61 @@ class TestToolAnnotations:
         # on the wire (tools/list) the hints are camelCase, which is what Pi reads
         wire = by_name["list_namespaces"].annotations.model_dump(by_alias=True, exclude_none=True)
         assert wire.get("readOnlyHint") is True
+
+
+class TestReadOnlyQuery:
+    """CAT-214: query_sql_readonly runs SELECT-only SQL; query_event_log shares the path."""
+
+    @staticmethod
+    def _tool(name):
+        return next(t for t in build_mcp()._tool_manager.list_tools() if t.name == name)
+
+    @staticmethod
+    def _recording_handler(captured):
+        def handler(request):
+            import json
+            captured.append(json.loads(request.content))
+            return httpx.Response(200, json={"row_count": 1, "data": {"x": [1]}})
+        return handler
+
+    @pytest.mark.anyio
+    async def test_select_is_proxied_with_read_only(self):
+        captured = []
+        with _patched_client(self._recording_handler(captured)):
+            result = await self._tool("query_sql_readonly").fn(
+                ctx=_fake_ctx(), sql="SELECT * FROM mlb.lahman.batting LIMIT 5")
+        assert captured == [{"sql": "SELECT * FROM mlb.lahman.batting LIMIT 5", "read_only": True}]
+        assert result["row_count"] == 1
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("sql", [
+        "DROP TABLE mlb.lahman.batting",
+        "SELECT 1; DROP TABLE t",
+        "COPY (SELECT 1) TO 'x.csv'",
+        "WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a",
+        "not sql at all",
+        "",
+    ])
+    async def test_non_select_is_rejected_without_calling_the_api(self, sql):
+        captured = []
+        with _patched_client(self._recording_handler(captured)):
+            result = await self._tool("query_sql_readonly").fn(ctx=_fake_ctx(), sql=sql)
+        assert captured == []
+        assert result["error"] is True and result["status_code"] == 400
+        assert "SELECT" in result["detail"]
+
+    @pytest.mark.anyio
+    async def test_event_log_query_is_read_only(self):
+        captured = []
+        with _patched_client(self._recording_handler(captured)):
+            await self._tool("query_event_log").fn(ctx=_fake_ctx(), where="stream = 'events:catalog'", limit=5)
+        assert captured[0]["read_only"] is True
+
+    @pytest.mark.anyio
+    async def test_event_log_where_cannot_smuggle_a_statement(self):
+        captured = []
+        with _patched_client(self._recording_handler(captured)):
+            result = await self._tool("query_event_log").fn(
+                ctx=_fake_ctx(), where="true LIMIT 1; COPY (SELECT 1) TO 'x.csv'; SELECT 1 WHERE true", limit=5)
+        assert captured == []
+        assert result["error"] is True and result["status_code"] == 400
