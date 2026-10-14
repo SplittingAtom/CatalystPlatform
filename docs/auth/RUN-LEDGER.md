@@ -7,6 +7,8 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 
 **RUN COMPLETE (2026-10-13).** All four tickets `in_review`; branch `feat/user-service-foundations` pushed @ `16addd0`. Not deployed and no PR opened (Chris decides how it lands relative to `feat/catalyst-agents`). **CAT-198 AC-4 is waived: Chris decided identity events stay out of the lake (CAT-208, 2026-10-14), now enforced in code.**
 
+**DEPLOYED 2026-10-14.** Merged into `feat/catalyst-agents` (`a3932e8`), plus `80caf88` (Python 3.11 dataclass fix: the first rollout crash-looped at import because the api image runs 3.11 and the tests ran on 3.12). SQL 23 + 24 applied to the live app DB. api/scheduler-worker/compute run `sha256:b56188f5` (GIT_SHA `80caf88`); flight-rust runs `sha256:da5a72b3` in `FLIGHT_AUTH_MODE=introspection` (rollback: `sha256:c01a4c93` or `local_jwt`); the UI is rebuilt. Live-verified: introspection works for a JWT, for `pk_live_` (both header forms) and rejects junk; Rust Flight serves JWT queries and 401s junk or missing credentials. **Known gap:** API-key queries on Rust Flight authenticate but 500, because `/v1/catalyst` accepts JWTs only. A fix was reverted undeployed (`8d0e3e2`) after review found the catalog has no authorization at all. Tracked in **CAT-217**.
+
 ## Tickets
 
 | Ticket | Stream | Status | Branch / worktree | Last commit |
@@ -80,7 +82,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 18. (E review) Fixed pre-existing CAT-209/210/211/212 inline because they were security- or correctness-critical to E. Left CAT-213 and the LOW items (empty actor display name, bulk-revoke actor) open.
 19. Read-only live DB queries (enum values, audit counts) were used as evidence; nothing was written to the cluster.
 
-## Deploy checklist (for Chris, when this lands)
+## Deploy checklist (done 2026-10-14; see top)
 1. Apply `docker/supabase/init/23-access-level-admin.sql` and `24-audit-event-types-gbac.sql` to the live app DB (idempotent).
 2. Deploy the api image (it serves `/auth/introspect` and includes the CAT-209 fix), then pin the digest on api/scheduler-worker/compute.
 3. Then deploy flight-rust (default `FLIGHT_AUTH_MODE=introspection`; rollback `local_jwt`).
