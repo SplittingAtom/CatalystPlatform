@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS compute_runtimes (
     source_image VARCHAR(500),                       -- for imported runtimes: the original image
     dockerfile TEXT,                                 -- for built runtimes: the Dockerfile content
     status compute_runtime_status NOT NULL DEFAULT 'ready',
+    -- Whether the image's supervisor survives SIGSTOP (mirror of
+    -- migrations/workload_pause.sql for fresh installs; the seed INSERTs below use it).
+    supports_pause BOOLEAN NOT NULL DEFAULT TRUE,
     owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW(),
@@ -202,6 +205,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
     serving_token_id UUID,  -- instance-bound serving token (spec fb278c86 phase 3)
     project_ref VARCHAR(512),  -- '{workspace}/{project}' scope for env-var injection (WS 2e20b90c)
+    workspace_ref VARCHAR(63),  -- explicit Workspace scope for Project-less Agent pods (fc2ee8af D2)
     -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
     annotations JSONB NOT NULL DEFAULT '{}'::jsonb,
     locked BOOLEAN NOT NULL DEFAULT FALSE,
@@ -576,6 +580,16 @@ VALUES
         'No-code model building for this project — drop in a CSV or pick a Feature Store dataset, train an XGBoost model in the workload, save artifacts to the repo /models folder, and deploy to Model Serving',
         'git.atom.splittingatom.io/catalyst-containers/workspace-automl-studio:latest',
         8000, 'builtin', 'ready', ARRAY['application']::runtime_type[], FALSE)
+ON CONFLICT (slug) DO NOTHING;
+
+-- Catalyst Agent (Pi) — mirror of docker/supabase/migrations/catalyst_agent_pi_container.sql
+-- for fresh installs (spec fc2ee8af). supported_types = {agent}: no editor, no ingress.
+INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types, supports_pause)
+VALUES
+    ('catalyst-agent-pi', 'Catalyst Agent (Pi)',
+        'Conversational Catalyst Agent — one Pi RPC pod per user and workspace, lake access via the platform MCP server, driver-enforced approvals',
+        'git.atom.splittingatom.io/catalyst-containers/workspace-catalyst-agent-pi:latest',
+        8099, 'builtin', 'ready', ARRAY['agent']::runtime_type[], FALSE)
 ON CONFLICT (slug) DO NOTHING;
 
 -- ============================================================================

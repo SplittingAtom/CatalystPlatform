@@ -54,11 +54,11 @@ _WORKSPACE_COLUMNS = """
     w.protocol_port, w.always_on, w.idle_timeout_minutes, w.token_quota_monthly,
     w.agent_state, w.agent_exit_code, w.agent_output, w.agent_timeout_seconds,
     w.agent_reaction_id, w.agent_correlation_id, w.agent_started_at,
-    w.agent_finished_at, w.agent_hibernate_on_completion,
+    w.agent_finished_at, w.agent_hibernate_on_completion, w.headless_service_account_id,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
-    w.model_key_id, w.serving_token_id, w.project_ref,
+    w.model_key_id, w.serving_token_id, w.project_ref, w.workspace_ref,
     w.annotations, w.locked,
     w.owner_id,
     w.created_at, w.updated_at, w.ready_at,
@@ -400,12 +400,13 @@ class ComputeRepository(BaseRepository):
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
 
-    def update_workspace_lake_key(self, workspace_id: UUID, key_id: UUID) -> None:
-        """Record the active instance-bound lake credential id."""
+    def update_workspace_lake_key(self, workspace_id: UUID, key_id: Optional[UUID]) -> None:
+        """Record the active instance-bound lake credential id (None: the pod runs on a sealed
+        service-account key and holds no instance-bound credential)."""
         with self._get_cursor() as cursor:
             cursor.execute(
                 "UPDATE compute_workspaces SET lake_key_id = %s WHERE id = %s",
-                (str(key_id), str(workspace_id)),
+                (str(key_id) if key_id is not None else None, str(workspace_id)),
             )
 
     def update_workspace_model_key(
@@ -519,6 +520,25 @@ class ComputeRepository(BaseRepository):
                 (project_ref, str(workspace_id)),
             )
 
+    def update_workspace_headless_sa(self, workspace_id: UUID, service_account_id: "UUID | None") -> None:
+        """Persist the service account a headless agent pod runs as (fc2ee8af D12)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET headless_service_account_id = %s WHERE id = %s",
+                (str(service_account_id) if service_account_id else None, str(workspace_id)),
+            )
+
+    def update_workspace_workspace_ref(
+        self, workspace_id: UUID, workspace_ref: "str | None"
+    ) -> None:
+        """Persist the explicit Workspace scope of a per-(principal, workspace)
+        Agent pod (spec fc2ee8af D2) — set when there is no Project."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET workspace_ref = %s WHERE id = %s",
+                (workspace_ref, str(workspace_id)),
+            )
+
     def get_workspace_project_ref(self, workspace_id: UUID) -> "str | None":
         """Read the persisted project scope (or None)."""
         with self._get_cursor() as cursor:
@@ -602,6 +622,16 @@ class ComputeRepository(BaseRepository):
             )
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
+
+    def last_agent_run_finished_at(self, workspace_id: UUID) -> "Optional[datetime]":
+        """When the most recent run finished — the agent idle clock (fc2ee8af)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT MAX(finished_at) AS t FROM agent_runs WHERE workspace_id=%s",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            return row["t"] if row else None
 
     def agent_month_tokens(self, workspace_id: UUID) -> int:
         """Total tokens (in+out) this calendar month — for the quota (D15)."""
@@ -1072,7 +1102,9 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
                        if row.get("ingress_host") else None),
         ssh_nodeport=row.get("ssh_nodeport"),
         project_ref=row.get("project_ref"),
+        workspace_ref=row.get("workspace_ref"),
         lake_key_id=row.get("lake_key_id"),
+        headless_service_account_id=row.get("headless_service_account_id"),
         model_key_id=row.get("model_key_id"),
         serving_token_id=row.get("serving_token_id"),
         locked=bool(row["locked"]),

@@ -195,6 +195,11 @@ class ResolvedWorkspaceConfig:
     runtime_version_number: Optional[int] = None
     project_clone_url: Optional[str] = None
     project_git_token: Optional[str] = None
+    # Explicit Workspace scope for a Project-less Agent pod (fc2ee8af D2).
+    workspace_ref: Optional[str] = None
+    # Headless parity (fc2ee8af D12): run as the Workspace service account — its sealed key is the
+    # pod's lake credential (no owner key is minted) and the SA is the run principal.
+    headless_service_account_id: Optional[UUID] = None
     # Application-type fields (v1.3). None/default for development Runtimes.
     subdomain: Optional[str] = None
     app_command: Optional[str] = None
@@ -400,6 +405,31 @@ class WorkspaceProvisioner:
 
         return cm_names, secret_names, sorted([*plain, *secret])
 
+    async def _apply_mcp_tokens(
+        self, *, namespace: str, slug: str, owner_id: "UUID | None", workspace_ref: "str | None",
+        labels: dict, runtime_type: str,
+    ) -> list[str]:
+        """Catalyst Agents D7: (re)write the per-instance Secret holding the owner's
+        enabled MCP connection tokens (``CATALYST_MCP_TOKEN_<id8>``) for a
+        conversational agent pod, rotated on every spin-up/resume so a token
+        refreshed or a connection revoked while hibernated takes effect now.
+        Returns the Secret names for ``envFrom``. Fail-soft and value-free in logs."""
+        name = names.workspace_mcp_secret_name(slug)
+        env: dict[str, str] = {}
+        if runtime_type == "agent" and owner_id is not None and workspace_ref:
+            try:
+                from services.compute.agent_mcp_wake import mcp_env_for_pod
+                env = await mcp_env_for_pod(owner_id, workspace_ref)
+            except Exception as e:  # never block a wake on MCP
+                logger.warning("mcp token injection skipped for %s: %s", slug, e)
+                env = {}
+        if env:
+            await self._k8s.apply_secret(namespace=namespace, name=name, string_data=env, labels=labels)
+            logger.info("mcp tokens injected for %s: %s", slug, ", ".join(sorted(env)))
+            return [name]
+        await self._k8s.delete_secret(namespace, name)
+        return []
+
     def _emit_injected(
         self, slug: str, workspace_id: UUID, owner_id: "UUID | None", keys: list[str]
     ) -> None:
@@ -442,6 +472,27 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.warning("lake credential mint failed for %s: %s", slug, e)
             return "", None
+
+    def _headless_lake_key(self, service_account_id: UUID, slug: str, workspace_ref: Optional[str]) -> str:
+        """The Workspace service account's sealed API key (fc2ee8af D12) — opened only here, for the
+        pod env, and only when the sealed row belongs to the pod's own Workspace. Fail-soft like the
+        user-key mint: a missing/unreadable/foreign key boots the pod without a lake credential
+        (every lake call then fails loudly as unauthenticated)."""
+        try:
+            from core.compute import env_crypto
+            from services.compute.agents import get_agents_repository
+            row = get_agents_repository().get_agent_service_account_by_id(service_account_id)
+            if row is None:
+                logger.warning("headless pod %s: service account %s has no sealed key", slug, service_account_id)
+                return ""
+            if not workspace_ref or row.workspace_ref != workspace_ref:
+                logger.warning("headless pod %s: service account %s belongs to workspace %r, not %r — refused",
+                               slug, service_account_id, row.workspace_ref, workspace_ref)
+                return ""
+            return env_crypto.decrypt(row.api_key_enc, env_crypto.normalize_key(self._settings.env_wrapping_key))
+        except Exception as e:
+            logger.warning("headless pod %s: service account key unavailable: %s", slug, e)
+            return ""
 
     def _purge_favorites(self, workspace_id: UUID) -> None:
         """Remove every user's star for a Workload being deleted (spec
@@ -691,6 +742,8 @@ class WorkspaceProvisioner:
         model_artifact_url: Optional[str] = None,
         model_pull_token: Optional[str] = None,
         model_version_label: Optional[str] = None,
+        workspace_ref: Optional[str] = None,
+        headless_service_account_id: Optional[UUID] = None,
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -851,6 +904,9 @@ class WorkspaceProvisioner:
                 f"{quota_mem_mb} MiB. Choose a smaller RAM size.")
 
         return ResolvedWorkspaceConfig(
+
+            workspace_ref=(workspace_ref or '').strip().lower() or None,
+            headless_service_account_id=headless_service_account_id if (runtime_type == "agent" and workspace_ref) else None,
             slug=slug,
             name=name,
             description=description,
@@ -1231,8 +1287,13 @@ class WorkspaceProvisioner:
             # as env so notebook queries run AS the owner and Shield applies
             # per-user policies. Revoked on delete, rotated on resume.
             # Model pods serve a frozen artifact — no lake or gateway access.
-            lake_key, lake_key_id = ("", None) if is_model else \
-                self._mint_lake_credential(owner_id, slug)
+            if cfg.headless_service_account_id is not None:
+                # D12: the pod runs AS the Workspace service account — its sealed key, no owner key.
+                lake_key, lake_key_id = self._headless_lake_key(cfg.headless_service_account_id, slug, cfg.workspace_ref), None
+                self._repo.update_workspace_headless_sa(workspace.id, cfg.headless_service_account_id)
+            else:
+                lake_key, lake_key_id = ("", None) if is_model else \
+                    self._mint_lake_credential(owner_id, slug)
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
@@ -1256,6 +1317,11 @@ class WorkspaceProvisioner:
             ws_scope, project_ref = _project_scope(cfg.project_clone_url)
             if project_ref:
                 self._repo.update_workspace_project_ref(workspace.id, project_ref)
+            # A Project-less Agent pod carries its Workspace scope explicitly
+            # (fc2ee8af D2); it wins over the clone-URL-derived org.
+            if cfg.workspace_ref:
+                ws_scope = cfg.workspace_ref
+                self._repo.update_workspace_workspace_ref(workspace.id, cfg.workspace_ref)
 
             # Instance-bound serving token (spec fb278c86 phase 3). Model
             # pods never get one — a served model calling models would be
@@ -1274,6 +1340,9 @@ class WorkspaceProvisioner:
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(slug, workspace.id, owner_id, injected)
+            secret_names = [*secret_names, *await self._apply_mcp_tokens(
+                namespace=namespace, slug=slug, owner_id=owner_id, workspace_ref=ws_scope,
+                labels=labels, runtime_type=("agent" if is_agent else "other"))]
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
@@ -1363,6 +1432,11 @@ class WorkspaceProvisioner:
         )
         try:
             await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+            # Catalyst Agents D7: no process uses the MCP tokens while hibernated — drop them from etcd.
+            try:
+                await self._k8s.delete_secret(workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
+            except Exception as e:  # pragma: no cover - best-effort hygiene
+                logger.warning("mcp token Secret not deleted on stop for %s: %s", workspace.slug, e)
         except Exception as e:
             logger.exception("Workspace stop failed for slug=%s", workspace.slug)
             self._repo.update_workspace_status(
@@ -1386,6 +1460,18 @@ class WorkspaceProvisioner:
             actor_id=actor_id,
             workspace_id=workspace_id,
         )
+
+    async def _ensure_runtime_pvc(self, workspace: Workspace, labels: dict) -> bool:
+        """Recreate a persistent agent's PVC if it vanished while hibernated
+        (D4: the PV is a working copy). Returns True when a claim was created."""
+        name = names.workspace_app_name(workspace.slug)
+        if await self._k8s.pvc_exists(workspace.namespace, name):
+            return False
+        logger.warning("PVC %s/%s missing on resume of agent %s; recreating empty (%dGi)",
+                       workspace.namespace, name, workspace.slug, int(workspace.storage_gb))
+        await self._k8s.create_pvc(namespace=workspace.namespace, name=name,
+                                   storage_gb=int(workspace.storage_gb), labels=labels)
+        return True
 
     async def start_workspace(self, workspace_id: UUID, actor_id: UUID) -> Workspace:
         """Recreate workload against the retained PVC using current DB config."""
@@ -1436,6 +1522,7 @@ class WorkspaceProvisioner:
             always_on=bool(getattr(workspace, "always_on", False)),
             idle_timeout_minutes=int(getattr(workspace, "idle_timeout_minutes", 30) or 30),
             token_quota_monthly=getattr(workspace, "token_quota_monthly", None),
+            headless_service_account_id=getattr(workspace, "headless_service_account_id", None),
         )
 
         # started_at_now resets the provisioning-deadline baseline: without
@@ -1522,9 +1609,13 @@ class WorkspaceProvisioner:
             # Rotate the lake credential on resume (decision 8): the
             # pre-hibernate key is revoked and a fresh one injected.
             self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
-            lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
-            if lake_key_id is not None:
-                self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
+            if getattr(workspace, "headless_service_account_id", None):
+                lake_key, lake_key_id = self._headless_lake_key(workspace.headless_service_account_id, workspace.slug,
+                                                                getattr(workspace, "workspace_ref", None)), None
+            else:
+                lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
+            # a headless pod records no instance key (the revoked pre-hibernate id must not linger)
+            self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
             # Rotate the Model Gateway key on resume (WS 29c90b93): revoke the
             # pre-hibernate key and mint a fresh one.
@@ -1537,7 +1628,8 @@ class WorkspaceProvisioner:
             # Rotate the per-instance env-var ConfigMap/Secret on resume so an
             # edit made while hibernated takes effect now (WS 2e20b90c).
             project_ref = self._repo.get_workspace_project_ref(workspace_id)
-            ws_scope = project_ref.split("/")[0] if project_ref else None
+            ws_scope = (getattr(workspace, "workspace_ref", None)
+                        or (project_ref.split("/")[0] if project_ref else None))
 
             # Rotate the serving token on resume (spec fb278c86 phase 3).
             await self._revoke_serving_token(
@@ -1555,6 +1647,9 @@ class WorkspaceProvisioner:
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
+            secret_names = [*secret_names, *await self._apply_mcp_tokens(
+                namespace=workspace.namespace, slug=workspace.slug, owner_id=workspace.owner_id,
+                workspace_ref=ws_scope, labels=labels, runtime_type=_wtype)]
             _resume_is_app = _wtype == "application" and bool(workspace.subdomain)
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
@@ -1564,6 +1659,13 @@ class WorkspaceProvisioner:
                 ingress_middlewares=(self._app_middleware(cfg.access_tier)
                                      if _resume_is_app else None),
                 create_ingress=(_wtype != "agent"))
+            # The PV is a working copy (Catalyst Agents D4): a PVC lost while
+            # hibernated (deleted, reclaimed) is recreated empty so the resume
+            # cannot wedge on "persistentvolumeclaim not found"; the control
+            # plane rebuilds what the pod needs from its records. Idempotent
+            # (an existing claim is left untouched).
+            if _wtype == "agent":
+                await self._ensure_runtime_pvc(workspace, labels)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,

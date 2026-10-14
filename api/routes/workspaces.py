@@ -450,6 +450,27 @@ async def list_workspaces(
     return WorkspaceListResponse(workspaces=hydrated, total=len(hydrated))
 
 
+def _missing_scope_detail(
+    effective_type: str,
+    batch_agent: bool,
+    project_clone_url: "str | None",
+    workspace_ref: "str | None",
+) -> "str | None":
+    """Why a create request lacks its mandatory tenancy scope, or None.
+
+    Applications and Models need a Project. A persistent Agent needs a Project
+    OR an explicit ``workspace_ref`` (Catalyst Agents fc2ee8af D2: one pod per
+    (user, workspace), no Project required). Headless batch agents and
+    Development Runtimes never need one here.
+    """
+    if effective_type in ("application", "model") and not project_clone_url:
+        return f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url)."
+    if (effective_type == "agent" and not batch_agent
+            and not project_clone_url and not workspace_ref):
+        return "Agent Runtimes require a Project (project_clone_url) or a workspace_ref."
+    return None
+
+
 @router.post("", response_model=Workspace, status_code=201)
 async def create_workspace(
     payload: WorkspaceCreate,
@@ -457,6 +478,18 @@ async def create_workspace(
     _: None = Depends(require_workspaces_enabled),
 ):
     """Provision a new workspace for the caller."""
+    return await _create_workspace(payload, user)
+
+
+async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
+                            headless_service_account_id: Optional[UUID] = None) -> Workspace:
+    """The create path. ``headless_service_account_id`` (Catalyst Agents D12) is in-process only:
+    the public route never accepts it (a caller could otherwise boot a pod holding another
+    Workspace's sealed service-account key) and the reserved headless pod name is refused from
+    the public path so nobody can squat the Workspace's shared headless pod."""
+    from core.compute.agent_headless import is_headless_pod_name
+    if headless_service_account_id is None and is_headless_pod_name(payload.name):
+        raise HTTPException(status_code=400, detail="that Runtime name is reserved for Workspace headless agents")
     _require_module_edit(user)
     repo = get_repository()
     settings = get_compute_settings()
@@ -532,13 +565,10 @@ async def create_workspace(
     # with a prompt, run-to-completion) does NOT require a repo: it acts against
     # the lake via MCP/REST and writes only to its own namespace.
     _batch_agent = effective_type == "agent" and payload.agent_prompt is not None
-    if (effective_type in ("application", "model")
-            or (effective_type == "agent" and not _batch_agent)) \
-            and not payload.project_clone_url:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url).",
-        )
+    _scope_problem = _missing_scope_detail(
+        effective_type, _batch_agent, payload.project_clone_url, payload.workspace_ref)
+    if _scope_problem:
+        raise HTTPException(status_code=400, detail=_scope_problem)
 
     # Public apps are DOUBLE-gated (D9): the Helm apps.allow_public flag AND a
     # Workspace admin. This is the Helm-side gate; super-admins bypass.
@@ -597,6 +627,8 @@ async def create_workspace(
             model_artifact_url=payload.model_artifact_url,
             model_pull_token=payload.model_pull_token,
             model_version_label=payload.model_version_label,
+            workspace_ref=payload.workspace_ref,
+            headless_service_account_id=headless_service_account_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

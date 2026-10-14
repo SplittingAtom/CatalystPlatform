@@ -57,6 +57,7 @@ from api.routes import (
     arrow_export,
     audit,
     auth,
+    auth_introspect,
     catalog_health,
     compute_proxy,
     config,
@@ -182,6 +183,7 @@ def get_catalog() -> Catalog:
 app.include_router(health.router)
 app.include_router(metrics.router)
 app.include_router(auth.router)
+app.include_router(auth_introspect.router)  # POST /auth/introspect (CAT-197)
 app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)

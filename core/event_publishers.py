@@ -13,13 +13,14 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
-def _safe_publish(stream: str, event: Any) -> None:
-    """Publish an event, swallowing all errors."""
+def _safe_publish(stream: str, event: Any) -> Optional[str]:
+    """Publish an event, swallowing all errors. Returns the entry id, or None."""
     try:
         from core.event_publisher import publish_and_fanout
-        publish_and_fanout(stream, event)
+        return publish_and_fanout(stream, event)
     except Exception as e:
         logger.warning("Event publish error on %s: %s", stream, e)
+        return None
 
 
 def _build_envelope(
@@ -290,27 +291,36 @@ def publish_auth_event(
     ip_address: Optional[str] = None,
     target_user_id: Optional[str] = None,
     target_email: Optional[str] = None,
-) -> None:
-    """Publish to events:auth stream."""
-    data: dict[str, Any] = {}
-    if ip_address:
-        data["ip_address"] = ip_address
-    if target_user_id:
-        data["target_user_id"] = target_user_id
-    if target_email:
-        data["target_email"] = target_email
+    subject_type: str = "user",
+    subject_identifier: Optional[str] = None,
+    data: Optional[dict[str, Any]] = None,
+) -> bool:
+    """Publish to events:auth stream. Returns True when the event was published.
+
+    Identity events go through ``core.auth_events`` (CAT-198), which passes
+    ``subject_type``/``subject_identifier``/``data`` explicitly. The legacy
+    keyword arguments keep their old meaning when ``data`` is not given.
+    """
+    if data is None:
+        data = {}
+        if ip_address:
+            data["ip_address"] = ip_address
+        if target_user_id:
+            data["target_user_id"] = target_user_id
+        if target_email:
+            data["target_email"] = target_email
 
     event = _build_envelope(
         event_type=event_type,
         source="auth-service",
-        subject_type="user",
-        subject_identifier=user_email,
+        subject_type=subject_type,
+        subject_identifier=subject_identifier if subject_identifier is not None else user_email,
         user_id=user_id,
         user_email=user_email,
         module="user_management",
         data=data,
     )
-    _safe_publish("events:auth", event)
+    return _safe_publish("events:auth", event) is not None
 
 
 def publish_compute_event(
@@ -337,6 +347,76 @@ def publish_compute_event(
         data={"workspace_id": str(workspace_id), **(data or {})},
     )
     _safe_publish("events:compute", envelope)
+
+
+AGENT_RUNTIME_VERBS = ("woke", "hibernated", "materialized")
+AGENT_TOOL_VERBS = ("approved", "denied", "expired")
+AGENT_MCP_VERBS = ("connected", "tools_changed", "revoked")
+
+
+def publish_agent_mcp_event(
+    verb: str,
+    workspace_ref: str,
+    *,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish ``agent.mcp.<verb>`` on ``events:compute`` (fc2ee8af D7): registration /
+    connection ids, server name, tool NAMES that changed — never a credential or a token."""
+    if verb not in AGENT_MCP_VERBS:
+        raise ValueError(f"unknown agent mcp verb: {verb!r}")
+    payload = {"workspace_ref": workspace_ref, "runtime_type": "agent", **(data or {})}
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"agent.mcp.{verb}", source="compute", subject_type="workspace",
+        subject_identifier=workspace_ref, user_id=user_id, user_email=user_email, module="compute", data=payload,
+    ))
+
+
+def publish_agent_tool_event(
+    verb: str,
+    workspace_slug: str,
+    workspace_id: Any,
+    *,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish ``agent.tool.<verb>`` on ``events:compute`` (fc2ee8af D9) — metadata
+    only: session, approval id, tool name, decider. Never the arguments."""
+    if verb not in AGENT_TOOL_VERBS:
+        raise ValueError(f"unknown agent tool verb: {verb!r}")
+    payload = {"workspace_id": str(workspace_id), "runtime_type": "agent", **(data or {})}
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"agent.tool.{verb}", source="compute", subject_type="runtime",
+        subject_identifier=workspace_slug, user_id=user_id, user_email=user_email, module="compute", data=payload,
+    ))
+
+
+def publish_agent_runtime_event(
+    verb: str,
+    workspace_slug: str,
+    workspace_id: Any,
+    *,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish ``agent.runtime.<verb>`` on ``events:compute`` (Catalyst Agents
+    spec fc2ee8af). ``verb`` is ``woke``, ``hibernated`` or ``materialized``
+    (45224610: names/counts of what a wake materialized, never values); metadata only.
+    Fail-safe on the transport, loud on a bad verb."""
+    if verb not in AGENT_RUNTIME_VERBS:
+        raise ValueError(f"unknown agent runtime verb: {verb!r}")
+    payload = {"workspace_id": str(workspace_id), "runtime_type": "agent", **(data or {})}
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"agent.runtime.{verb}",
+        source="compute",
+        subject_type="runtime",
+        subject_identifier=workspace_slug,
+        user_id=user_id, user_email=user_email, module="compute",
+        data=payload,
+    ))
 
 
 def publish_runtime_event(

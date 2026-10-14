@@ -48,7 +48,11 @@ STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "events:schema": ("catalog", AccessLevel.CONTRIBUTOR),
     "events:ingestion": ("ingestion", AccessLevel.CONTRIBUTOR),
     "events:query": ("query", AccessLevel.CONTRIBUTOR),
-    "events:auth": ("user_management", AccessLevel.CONTRIBUTOR),
+    # Identity events are produced by core/auth_events.py from audit writes.
+    # REST publishing needs the admin level (ADR 0001; only super admins hold
+    # it today) so a user_management contributor cannot forge a
+    # permission.changed or user.deactivated (CAT-198 review).
+    "events:auth": ("user_management", AccessLevel.ADMIN),
     "events:config": ("configurations", AccessLevel.CONTRIBUTOR),
     "events:scheduler": ("scheduler", AccessLevel.CONTRIBUTOR),
     "events:workloads": ("scheduler", AccessLevel.CONTRIBUTOR),

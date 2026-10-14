@@ -71,10 +71,22 @@ async def _load_owned(reaction_id: UUID, user: CurrentUser) -> Reaction:
     return r
 
 
+async def _require_definition_target_membership(dispatch, user: CurrentUser) -> None:
+    """Catalyst Agents D12: a Reaction that targets a published agent definition runs under that
+    Workspace's service account, so its owner must be a member of that Workspace (checked here at
+    create/update and again by the dispatcher on every run)."""
+    rt = getattr(dispatch, "runtime", None)
+    if rt is None or getattr(rt, "agent_definition_id", None) is None:
+        return
+    from services.compute.agent_definitions_routes import _require_member
+    await _require_member(rt.workspace_ref, user)
+
+
 @router.post("", response_model=Reaction, status_code=201)
 async def create_reaction(body: ReactionCreate,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
+    await _require_definition_target_membership(body.dispatch, user)
     return await run_in_threadpool(get_reaction_repo().create, body, user.id)
 
 
@@ -99,6 +111,8 @@ async def update_reaction(reaction_id: UUID, body: ReactionUpdate,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
     await _load_owned(reaction_id, user)
+    if body.dispatch is not None:
+        await _require_definition_target_membership(body.dispatch, user)
     return await run_in_threadpool(get_reaction_repo().update, reaction_id, body)
 
 

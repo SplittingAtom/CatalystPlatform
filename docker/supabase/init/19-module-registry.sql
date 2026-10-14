@@ -98,6 +98,12 @@ END $$;
 
 -- FK to the registry: permission rows for unregistered modules are invalid.
 -- ON DELETE CASCADE cleans up grants when a module is unregistered.
+-- Grants for modules that never registered (legacy seeds) are dropped first so
+-- the constraints can be added on a fresh install as well as an existing DB.
+DELETE FROM role_permissions WHERE module NOT IN (SELECT key FROM public.modules);
+DELETE FROM group_permissions WHERE module NOT IN (SELECT key FROM public.modules);
+DELETE FROM service_account_permissions WHERE module NOT IN (SELECT key FROM public.modules);
+
 DO $$
 BEGIN
     IF NOT EXISTS (

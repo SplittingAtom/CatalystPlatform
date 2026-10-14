@@ -223,15 +223,24 @@ async def reconcile_once(
                                 or settings.idle_hibernate_seconds)
             else:
                 idle_seconds = 0
-        elif _rt == "agent" and not bool(getattr(refreshed, "always_on", False)):
-            idle_seconds = int(getattr(refreshed, "idle_timeout_minutes", 30) or 30) * 60
+        elif _rt == "agent":
+            # Catalyst Agents (fc2ee8af): run-aware idle, always_on opts out.
+            from core.compute.agent_idle import agent_idle_seconds
+            idle_seconds = agent_idle_seconds(refreshed)
         else:
             idle_seconds = 0
         # A PAUSED Workload is not READY, so the idle timer above cannot fire
         # while paused — the pause timer below governs instead (D12).
         if idle_seconds and refreshed.status == WorkspaceStatus.READY:
             try:
-                if await _is_idle(k8s, refreshed, idle_seconds):
+                if _rt == "agent":
+                    # Blocking DB reads stay off the event loop (C0-F4 lesson).
+                    from core.compute.agent_idle import agent_is_idle
+                    _idle = await asyncio.get_running_loop().run_in_executor(
+                        None, agent_is_idle, repository, refreshed, idle_seconds)
+                else:
+                    _idle = await _is_idle(k8s, refreshed, idle_seconds)
+                if _idle:
                     # Owner as audit actor: the system UUID has no users row
                     # and violates the audit-log FK, aborting mid-flow.
                     _pending_idle_stamp.add(refreshed.id)
@@ -245,6 +254,15 @@ async def reconcile_once(
                         legacy_event="workspace.hibernated",
                         data={"reason": "idle", "idle_seconds": idle_seconds},
                     )
+                    if _rt == "agent":
+                        try:
+                            from core.event_publishers import publish_agent_runtime_event
+                            publish_agent_runtime_event(
+                                "hibernated", refreshed.slug, refreshed.id,
+                                data={"reason": "idle", "idle_seconds": idle_seconds})
+                        except Exception as e:  # already hibernated; event is best-effort
+                            logger.warning("agent.runtime.hibernated publish failed for %s: %s",
+                                           refreshed.slug, e)
             except Exception as e:
                 logger.debug("idle check/hibernate(%s): %s", refreshed.slug, e)
                 stats["errors"] += 1

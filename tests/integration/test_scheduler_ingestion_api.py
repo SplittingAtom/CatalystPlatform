@@ -78,6 +78,7 @@ class TestValidateIngestionConfig:
             "source_type": "api",
             "source_url": "https://api.example.com/data",
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -97,6 +98,7 @@ class TestValidateIngestionConfig:
             "file_pattern": "*.csv",
             "recursive": True,
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -113,6 +115,7 @@ class TestValidateIngestionConfig:
         config = {
             "source_type": "api",
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -129,6 +132,7 @@ class TestValidateIngestionConfig:
             "source_type": "api",
             "source_url": "https://api.example.com/data",
             "target_table": "invalid_table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/validate", json=config)
@@ -178,6 +182,7 @@ class TestTestIngestionSource:
             "source_type": "file",
             "source_path": str(csv_path),
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -202,6 +207,7 @@ class TestTestIngestionSource:
             "source_path": temp_dir,
             "file_pattern": "*.csv",
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -221,6 +227,7 @@ class TestTestIngestionSource:
             "source_path": temp_dir,
             "file_pattern": "*.nonexistent",
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -237,6 +244,7 @@ class TestTestIngestionSource:
             "source_path": "/nonexistent/path",
             "file_pattern": "*.csv",
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -253,6 +261,7 @@ class TestTestIngestionSource:
             "source_type": "api",
             # Missing source_url
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=10", json=config)
@@ -273,6 +282,7 @@ class TestTestIngestionSource:
             "source_type": "file",
             "source_path": str(csv_path),
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
         }
 
         response = api_client.post("/scheduler/jobs/ingestion/test?limit=5", json=config)
@@ -306,6 +316,7 @@ class TestIngestionJobExecution:
             "source_path": temp_dir,
             "file_pattern": "*.csv",
             "target_table": "catalog.namespace.table",
+            "write_mode": "append",
             "normalize_columns": True,
         }
 

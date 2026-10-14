@@ -162,6 +162,23 @@ class TestExtractApiKey:
         request = self._make_request()
         assert extract_api_key(request) is None
 
+    @pytest.mark.parametrize("key", ["pk_live_abc123", "sk_live_abc123"])
+    def test_bearer_api_key(self, key):
+        # MCP clients that can only send a bearer token
+        request = self._make_request(headers={"authorization": f"Bearer {key}"})
+        assert extract_api_key(request) == key
+
+    def test_bearer_jwt_is_not_an_api_key(self):
+        request = self._make_request(headers={"authorization": "Bearer eyJhbGciOi.jwt.sig"})
+        assert extract_api_key(request) is None
+
+    def test_x_api_key_wins_over_bearer(self):
+        request = self._make_request(headers={
+            "x-api-key": "sk_live_header",
+            "authorization": "Bearer pk_live_bearer",
+        })
+        assert extract_api_key(request) == "sk_live_header"
+
 
 # ===========================================================================
 # TestAuthMiddleware (integration-style with FastAPI TestClient)

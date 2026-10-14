@@ -347,6 +347,13 @@ class WorkspaceCreate(BaseModel):
     access_tier: Optional[AccessTier] = None
 
     # Agent-type inputs (v1.4). Ignored for non-agent Runtimes.
+    # ``workspace_ref`` (Catalyst Agents fc2ee8af D2): the Foundry Workspace a
+    # per-(user, workspace) conversational agent pod belongs to when it has no
+    # Project. Satisfies the tenancy scope that a Project otherwise supplies.
+    workspace_ref: Optional[str] = Field(
+        default=None, max_length=63, pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$",
+        description="Foundry Workspace (org) scope for a Project-less Agent Runtime.",
+    )
     always_on: Optional[bool] = None
     idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     token_quota_monthly: Optional[int] = Field(default=None, ge=0)
@@ -357,6 +364,10 @@ class WorkspaceCreate(BaseModel):
     # ``reaction_id`` / ``correlation_id`` are passthrough (null for manual
     # Phase-1 spawns; the Phase-2 dispatcher populates them). Ignored for
     # non-agent Runtimes.
+    # NOTE: ``headless_service_account_id`` (fc2ee8af D12) is deliberately NOT a create field —
+    # only compute's headless helper may bind a pod to a Workspace service account, in process
+    # (api.routes.workspaces._create_workspace); a public field would let any caller boot a pod
+    # holding another Workspace's sealed key.
     agent_prompt: Optional[str] = Field(
         default=None, max_length=100_000,
         description="Opening instruction for a headless Agent Runtime; its presence makes a type:agent Runtime run-to-completion.",
@@ -514,7 +525,11 @@ class Workspace(BaseModel):
     workspace_url: Optional[str] = None
     ssh_nodeport: Optional[int]
     project_ref: Optional[str] = None
+    workspace_ref: Optional[str] = None
     lake_key_id: Optional[UUID] = None
+    # Headless parity (fc2ee8af D12): the Workspace service account this pod runs as (lake/MCP
+    # credential = the SA's key; run/session principal = the SA). NULL for every other Runtime.
+    headless_service_account_id: Optional[UUID] = None
     model_key_id: Optional[UUID] = None
     serving_token_id: Optional[UUID] = None
     locked: bool

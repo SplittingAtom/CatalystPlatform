@@ -21,7 +21,7 @@ from enum import Enum
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, model_validator, field_validator
 
 
 class ReactionStatus(str, Enum):
@@ -66,6 +66,20 @@ class ReactionRuntime(BaseModel):
                                  description="Optional gateway model override (e.g. catalyst/reasoning).")
     timeout_seconds: int = Field(default=900, ge=30, le=86_400,
                                  description="Wall-clock budget per spawned agent (CATALYST_AGENT_TIMEOUT).")
+    # Catalyst Agents D12 (fc2ee8af, ticket 8ab9f985): dispatch to a PUBLISHED agent definition instead of a
+    # bare prompt on a batch Container. The rendered prompt_template becomes the headless /invoke input, the
+    # definition supplies prompt/model/tools/skills/MCP, and the run executes under the Workspace service
+    # account on the Workspace's shared headless Pi pod (auto mode: un-allow-listed tools are denied + logged).
+    agent_definition_id: Optional[UUID] = Field(default=None,
+                                                description="Published agent_definitions id to run (gallery or workspace scope).")
+    workspace_ref: Optional[str] = Field(default=None, max_length=63, pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$",
+                                         description="Workspace whose service account + headless pod run the definition (required with agent_definition_id).")
+
+    @model_validator(mode="after")
+    def _definition_needs_workspace(self) -> "ReactionRuntime":
+        if self.agent_definition_id is not None and not self.workspace_ref:
+            raise ValueError("dispatch.runtime.workspace_ref is required when agent_definition_id is set")
+        return self
 
 
 class ReactionDispatch(BaseModel):

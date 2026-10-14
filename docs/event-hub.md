@@ -184,6 +184,48 @@ Catalog operations are automatically published to the Event Hub when `event_hub_
 | RENAME_COLUMN | `column.renamed` |
 | UPDATE_COLUMN | `column.updated` |
 
+### Identity Events (events:auth)
+
+`core/auth_events.py` (CAT-198) is the single producer of identity events. Every
+`auth_audit_log` write in `core/auth_repository.py` and
+`core/user_api_keys_repository.py` calls `record_audit_event()`. The matching
+event is staged and published **after the transaction commits**, so a
+rolled-back change is never announced. Publishing is fire-and-forget: a failure
+is logged and counted in `catalyst_auth_events_publish_failures_total` and
+never fails the request. Routes never publish auth events themselves.
+
+| Event type | From audit type | Subject | Notable `data` |
+|------------|-----------------|---------|----------------|
+| `user.created` | `user_created` | user | `target_user_id`, `target_email` |
+| `user.deactivated` | `user_deleted` (soft) or `user_updated` (`is_active` true→false) | user | `target_user_id` |
+| `user.reactivated` | `user_updated` (`is_active` false→true) | user | `target_user_id` |
+| `user.deleted` | `user_deleted` (hard) | user | `target_user_id` |
+| `user.login` | `login_success` | user (email) | actor = Catalyst user id (IdP subject if not yet synced), actor name = email |
+| `user.password_reset` | `password_change` (admin reset) | user | `target_user_id`, `target_email` |
+| `permission.changed` | `user_updated` (role / super admin / groups), `role_updated` (permissions), `group_updated` / `group_role_*` (permissions or members), `role_deleted`, `group_deleted`, `permission_changed` | user, role or group | `reason` (`role_id`, `is_super_admin`, `group_ids`, `permissions`, `members`, `deleted`) |
+| `group.role_assigned` / `group.role_removed` | `group_role_assigned` / `group_role_removed` | group | `group_id`, `old_role_id`, `new_role_id` |
+| `apikey.revoked` / `apikey.rotated` | `api_key_revoked` / `api_key_rotated` | service_account | `service_account_id`, `account_name` |
+| `personal_key.revoked` / `personal_key.rotated` | `personal_key_revoked`, `personal_keys_revoked_password_change` / `personal_key_rotated` | personal_key (or user, for bulk revocation) | `owner_user_id`, `key_name`, `reason`, `keys_revoked` |
+| `user.groups_synced` / `group.synced` | `user_group_sync` / `group_sync_from_idp` | user / group | `source: idp` |
+
+Payloads carry only chosen fields. IP addresses and user agents from the audit
+row are never copied. Login failures and permission denials are not published,
+because of their volume and their use in brute-force probing.
+
+**Writing them.** Only `core/auth_events.py` should produce identity events.
+`POST /event-hub/publish` to `events:auth` requires `user_management:admin`
+(only super admins hold it today), so contributors cannot forge them.
+
+**Reading them.** `events:auth` needs `user_management:reader` to subscribe
+(`core/event_stream_access.py`). Identity events **never reach the durable
+Iceberg log** (owner decision, CAT-208). The query engine has no per-table
+ACL, so anything in `catalyst.system.events` would be visible to every
+query-module user. `events:auth` is hard-coded in `NEVER_PERSISTED_STREAMS`
+(`config/settings.py`) and the drain checks that list directly.
+`EVENT_LOG_EXCLUDED_STREAMS` can add more streams but cannot remove it.
+Identity events therefore live only in the hot tier (7 days, 50k entries).
+`auth_audit_log` in the app DB remains the durable record.
+
 ### How It Works
 
 The `CatalogManager._publish_event()` method is called after each catalog audit entry is recorded. It:
@@ -298,13 +340,14 @@ The Event Hub uses the shared Valkey connection settings plus its own configurat
 
 ## 8. Prometheus Metrics
 
-Three metrics are exposed at `/metrics` for monitoring Event Hub activity.
+These metrics are exposed at `/metrics` for monitoring Event Hub activity.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `catalyst_events_published_total` | Counter | `stream`, `event_type` | Total events successfully published |
 | `catalyst_events_publish_errors_total` | Counter | `stream` | Total publish failures (Valkey errors, serialization errors) |
 | `catalyst_events_stream_length` | Gauge | `stream` | Current number of entries in each stream (updated on health check) |
+| `catalyst_auth_events_publish_failures_total` | Counter | `event_type` | Identity events (`core/auth_events.py`) that failed to publish and were dropped; the auth write itself still succeeded |
 
 ### Example PromQL Queries
 

@@ -36,7 +36,7 @@ mod storage;
 
 use catalog::RestCatalogClient;
 use config::Config;
-use flight::auth::JwtValidator;
+use flight::authenticator::Authenticator;
 use flight::server::FlightServer;
 use query::executor::QueryExecutor;
 
@@ -84,34 +84,26 @@ async fn main() -> Result<()> {
     executor.set_group_resolver(group_resolver);
     let query_executor = Arc::new(RwLock::new(executor));
 
-    // Create JWT validators if auth is enabled (one per server, since JwtValidator is not Clone)
-    let (flight_jwt, http_jwt) = if config.auth.enabled {
-        let secret = config
-            .auth
-            .jwt_secret
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("JWT secret required when auth is enabled"))?;
-        (
-            Some(JwtValidator::new(secret, &config.auth.jwt_audience)?),
-            Some(JwtValidator::new(secret, &config.auth.jwt_audience)?),
-        )
-    } else {
-        (None, None)
-    };
+    // One authenticator (and one introspection cache) shared by both servers.
+    // FLIGHT_AUTH_MODE=introspection (default) or local_jwt (deprecated fallback).
+    let authenticator = Authenticator::from_config(&config.auth)?;
+    if let Some(a) = &authenticator {
+        info!("Authentication mode: {:?}", a.mode());
+    }
 
     // Create the Flight (gRPC) server with shared resources
     let flight_server = FlightServer::with_shared(
         config.clone(),
         catalog_client,
         query_executor.clone(),
-        flight_jwt,
+        authenticator.clone(),
     );
     let flight_addr = config.flight_addr();
 
     // Create the HTTP server with the same shared executor
     let http_router = http::create_router(
         query_executor,
-        http_jwt,
+        authenticator,
     );
     let http_addr = config.http_addr();
 

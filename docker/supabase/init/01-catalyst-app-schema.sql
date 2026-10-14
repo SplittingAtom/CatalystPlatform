@@ -131,9 +131,13 @@ $$ LANGUAGE plpgsql;
 
 -- ENUMS
 DO $$ BEGIN
+    -- Fresh installs must know every module the later init files seed
+    -- (16-shield-module.sql grants 'wrangling'/'bi'/'functions'/'gists'; the
+    -- live cluster gained them through hand-applied migrations).
     CREATE TYPE module_type AS ENUM (
-        'catalog', 'ingestion', 'query',
-        'logs', 'scheduler', 'configurations', 'user_management'
+        'catalog', 'ingestion', 'wrangling', 'query', 'bi',
+        'logs', 'scheduler', 'configurations', 'user_management',
+        'functions', 'gists'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;
@@ -154,7 +158,9 @@ DO $$ BEGIN
         'api_key_rotated', 'api_key_revoked', 'permission_changed',
         -- Personal API key events
         'personal_key_created', 'personal_key_rotated', 'personal_key_revoked',
-        'personal_key_expired', 'personal_keys_revoked_password_change'
+        'personal_key_expired', 'personal_keys_revoked_password_change',
+        -- GBAC migration marker written by 06-gbac-user-migration.sql
+        'user_group_sync'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;

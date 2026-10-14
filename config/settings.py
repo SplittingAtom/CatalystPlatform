@@ -149,6 +149,10 @@ class AuthConfig:
     supabase_service_key: str = os.getenv("SUPABASE_SERVICE_KEY", "")
     supabase_jwt_secret: str = os.getenv("SUPABASE_JWT_SECRET", "")
 
+    # Identity provider implementation behind core.identity (CAT-196).
+    # Unknown values raise at first use; "supabase" is the only one today.
+    identity_provider: str = os.getenv("IDENTITY_PROVIDER", "supabase")
+
     # Session configuration
     session_lifetime_seconds: int = int(os.getenv("AUTH_SESSION_LIFETIME", "3600"))
     refresh_token_lifetime_seconds: int = int(os.getenv("AUTH_REFRESH_LIFETIME", "604800"))
@@ -522,6 +526,22 @@ class IngestionConfig:
     )
 
 
+# Streams that must never reach the durable Iceberg event log, whatever the
+# configuration says. Identity events stay out of the lake by owner decision
+# (CAT-208): the lake has no per-table ACL, so anything in
+# catalyst.system.events is visible to every query-module user. They live
+# only in the hot tier, behind user_management GBAC.
+NEVER_PERSISTED_STREAMS: tuple[str, ...] = ("events:auth",)
+
+
+def _excluded_event_log_streams() -> tuple[str, ...]:
+    """NEVER_PERSISTED_STREAMS plus the extras in EVENT_LOG_EXCLUDED_STREAMS."""
+    extras = (s.strip() for s in os.getenv("EVENT_LOG_EXCLUDED_STREAMS", "").split(","))
+    return NEVER_PERSISTED_STREAMS + tuple(
+        s for s in dict.fromkeys(extras) if s and s not in NEVER_PERSISTED_STREAMS
+    )
+
+
 @dataclass
 class EventLogConfig:
     """Durable Iceberg event log (drained from the events:all firehose)."""
@@ -542,14 +562,10 @@ class EventLogConfig:
     # Entries per XREADGROUP call
     read_count: int = int(os.getenv("EVENT_LOG_READ_COUNT", "500"))
 
-    # Streams never persisted to the lake. The query engine has no
-    # per-table ACL yet, so the Iceberg log is as visible as query-module
-    # access; auth events stay in the hot tier behind proper GBAC.
-    excluded_streams: tuple[str, ...] = tuple(
-        s.strip()
-        for s in os.getenv("EVENT_LOG_EXCLUDED_STREAMS", "events:auth").split(",")
-        if s.strip()
-    )
+    # Streams never persisted to the lake: NEVER_PERSISTED_STREAMS plus any
+    # extras an operator lists in EVENT_LOG_EXCLUDED_STREAMS. The env var
+    # can add streams but cannot remove the mandatory ones.
+    excluded_streams: tuple[str, ...] = field(default_factory=_excluded_event_log_streams)
 
     # Consumer group on events:all (multi-replica safe)
     consumer_group: str = os.getenv("EVENT_LOG_CONSUMER_GROUP", "event-log-drain")
@@ -602,6 +618,7 @@ class Settings:
             supabase_anon_key=os.getenv("SUPABASE_ANON_KEY", AuthConfig.supabase_anon_key),
             supabase_service_key=os.getenv("SUPABASE_SERVICE_KEY", AuthConfig.supabase_service_key),
             supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", ""),
+            identity_provider=os.getenv("IDENTITY_PROVIDER", "supabase"),
             session_lifetime_seconds=int(os.getenv("AUTH_SESSION_LIFETIME", "3600")),
             refresh_token_lifetime_seconds=int(os.getenv("AUTH_REFRESH_LIFETIME", "604800")),
             api_key_prefix=os.getenv("AUTH_API_KEY_PREFIX", "sk_live_"),

@@ -18,22 +18,67 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol
+from typing import Callable, Iterable, Optional, Protocol
 
 from core.base_repository import BaseRepository
-from models.auth import MODULE_KEY_PATTERN
+from models.auth import MODULE_KEY_PATTERN, AccessLevel
 
 logger = logging.getLogger(__name__)
 
 _MODULE_KEY_RE = re.compile(MODULE_KEY_PATTERN)
+
+# Action names a module may declare (ADR 0001, docs/adr/0001-permission-vocabulary.md).
+ACTION_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+_ACTION_RE = re.compile(ACTION_PATTERN)
+
+# Bundle (access level) names can never be action names, so a bundle is
+# never mistaken for an action in a module:action string.
+RESERVED_ACTION_NAMES: frozenset[str] = frozenset(level.value for level in AccessLevel)
 
 DEFAULT_ACTIONS: tuple[str, ...] = ("read", "write", "manage")
 DEFAULT_CACHE_TTL_SECONDS = 60.0
 
 
 def is_valid_module_key(key: str) -> bool:
-    """Check a module key against the registry naming rules."""
-    return bool(_MODULE_KEY_RE.match(key))
+    """Check a module key against the registry naming rules.
+
+    fullmatch, not match: ``$`` alone would accept a trailing newline.
+    """
+    return isinstance(key, str) and bool(_MODULE_KEY_RE.fullmatch(key))
+
+
+def is_valid_action(name: str) -> bool:
+    """Check an action name against the action grammar."""
+    return isinstance(name, str) and bool(_ACTION_RE.fullmatch(name))
+
+
+def validate_actions(
+    actions: Iterable[str], *, allow_empty: bool = False
+) -> tuple[str, ...]:
+    """Validate a module's declared actions and return them as a tuple.
+
+    Rules: non-empty (unless ``allow_empty``), no duplicates, each name
+    matches ACTION_PATTERN and is not a reserved bundle name. Raises
+    ValueError otherwise. Registration always requires at least one action;
+    ``allow_empty`` exists for the inert form of a corrupt registry row.
+    """
+    if isinstance(actions, (str, bytes)):
+        raise ValueError("actions must be a list of action names, not a string")
+    declared = tuple(actions)
+    # Type check first: unhashable items (dicts/lists from a corrupt JSONB
+    # row) would otherwise raise TypeError from set() below.
+    if not all(isinstance(name, str) for name in declared):
+        raise ValueError("action names must be strings")
+    if not declared and not allow_empty:
+        raise ValueError("a module must declare at least one action")
+    if len(set(declared)) != len(declared):
+        raise ValueError("declared actions must be unique")
+    for name in declared:
+        if not is_valid_action(name):
+            raise ValueError(f"invalid action name: must match {ACTION_PATTERN}")
+        if name in RESERVED_ACTION_NAMES:
+            raise ValueError(f"{name!r} is a reserved access-level name, not an action")
+    return declared
 
 
 class ProtectedModuleError(Exception):
@@ -59,6 +104,13 @@ class ModuleDef:
             raise ValueError(
                 f"Invalid module key {self.key!r}: must match {MODULE_KEY_PATTERN}"
             )
+        # Normalise to an immutable tuple (frozen dataclass: bypass setattr).
+        # An empty tuple is the inert form (see ModuleRegistryRepository):
+        # authorize() denies every action on it. Registration paths call
+        # validate_actions() without allow_empty, so they never produce one.
+        object.__setattr__(
+            self, "actions", validate_actions(self.actions, allow_empty=True)
+        )
 
 
 # The modules that ship with the platform. Used to seed the database and as
@@ -100,7 +152,8 @@ class ModuleRegistryRepository(BaseRepository):
                 ORDER BY key
                 """
             )
-            return [self._row_to_module(row) for row in cursor.fetchall()]
+            rows = cursor.fetchall()
+        return [self._row_to_module_tolerant(row) for row in rows]
 
     def upsert_module(self, module: ModuleDef) -> ModuleDef:
         with self._get_cursor() as cursor:
@@ -131,10 +184,30 @@ class ModuleRegistryRepository(BaseRepository):
                 raise ProtectedModuleError(module.key)
             return self._row_to_module(row)
 
+    def _row_to_module_tolerant(self, row: dict) -> ModuleDef:
+        """Build a ModuleDef; a row with invalid actions becomes inert.
+
+        A corrupt ``actions`` value must not fail the whole read (that drops
+        the registry to the seed fallback) nor unregister the module (that
+        would change existing require_access guards). The module stays
+        registered but declares no actions, so authorize() denies every
+        action on it (fail closed), and the problem is logged.
+        """
+        try:
+            return self._row_to_module(row)
+        except ValueError as e:
+            logger.error(
+                f"Module registry row {row['key']!r} has invalid actions; "
+                f"treating it as declaring none: {e}"
+            )
+            return self._row_to_module({**row, "actions": []})
+
     def _row_to_module(self, row: dict) -> ModuleDef:
         actions = row["actions"]
         if isinstance(actions, str):
             actions = json.loads(actions)
+        if not isinstance(actions, list):
+            raise ValueError("actions column must be a JSON array")
         return ModuleDef(
             key=row["key"],
             display_name=row["display_name"],
@@ -203,6 +276,10 @@ class ModuleRegistry:
     def module_keys(self) -> frozenset[str]:
         """Return the set of registered module keys."""
         return frozenset(m.key for m in self.list_modules())
+
+    def get_module(self, key: str) -> Optional[ModuleDef]:
+        """Return the registered module with this key, or None."""
+        return next((m for m in self.list_modules() if m.key == key), None)
 
     def register(self, module: ModuleDef) -> ModuleDef:
         """Register (or update) a module and invalidate the cache."""

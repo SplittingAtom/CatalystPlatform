@@ -17,11 +17,14 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 use crate::catalog::RestCatalogClient;
 use crate::config::Config;
-use crate::flight::auth::JwtValidator;
+use crate::flight::authenticator::{
+    unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
+};
+use crate::flight::introspection::{client_ip, Credential};
 use crate::query::executor::QueryExecutor;
 
 /// Arrow Flight server for the Catalyst AI Datalake.
@@ -29,7 +32,7 @@ pub struct FlightServer {
     config: Config,
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
-    jwt_validator: Option<JwtValidator>,
+    authenticator: Option<Arc<Authenticator>>,
 }
 
 impl FlightServer {
@@ -48,23 +51,13 @@ impl FlightServer {
         ));
 
         // Create JWT validator if auth is enabled
-        let jwt_validator = if config.auth.enabled {
-            let secret = config
-                .auth
-                .jwt_secret
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("JWT secret required when auth is enabled"))?;
-            Some(JwtValidator::new(secret, &config.auth.jwt_audience)?)
-        } else {
-            warn!("Authentication is DISABLED - all requests will be accepted");
-            None
-        };
+        let authenticator = Authenticator::from_config(&config.auth)?;
 
         Ok(Self {
             config,
             catalog_client,
             query_executor,
-            jwt_validator,
+            authenticator,
         })
     }
 
@@ -73,13 +66,13 @@ impl FlightServer {
         config: Config,
         catalog_client: Arc<RestCatalogClient>,
         query_executor: Arc<RwLock<QueryExecutor>>,
-        jwt_validator: Option<JwtValidator>,
+        authenticator: Option<Arc<Authenticator>>,
     ) -> Self {
         Self {
             config,
             catalog_client,
             query_executor,
-            jwt_validator,
+            authenticator,
         }
     }
 
@@ -92,7 +85,7 @@ impl FlightServer {
         let service = FlightServiceImpl {
             catalog_client: self.catalog_client,
             query_executor: self.query_executor,
-            jwt_validator: self.jwt_validator,
+            authenticator: self.authenticator,
             config: self.config,
         };
 
@@ -110,52 +103,29 @@ impl FlightServer {
 struct FlightServiceImpl {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
-    jwt_validator: Option<JwtValidator>,
+    authenticator: Option<Arc<Authenticator>>,
     config: Config,
 }
 
 impl FlightServiceImpl {
-    /// Extract the bearer token from a request's authorization header.
-    fn extract_token<T>(&self, request: &Request<T>) -> Option<String> {
-        let auth_header = request.metadata().get("authorization")?;
-        let auth_str = auth_header.to_str().ok()?;
-        auth_str.strip_prefix("Bearer ").map(String::from)
+    /// The credential a request carries (`authorization` Bearer or `x-api-key` metadata).
+    fn request_credential<T>(request: &Request<T>) -> Option<Credential> {
+        let metadata = request.metadata();
+        let authorization = metadata.get("authorization").and_then(|v| v.to_str().ok());
+        let api_key = metadata.get("x-api-key").and_then(|v| v.to_str().ok());
+        Credential::from_headers(authorization, api_key)
     }
 
-    /// Validate the request if authentication is enabled.
-    fn validate_auth(&self, request: &Request<impl std::fmt::Debug>) -> Result<(), Status> {
-        let Some(validator) = &self.jwt_validator else {
-            // Auth disabled
-            return Ok(());
+    /// Authenticate a request (no-op pass-through when auth is disabled). Fails closed.
+    async fn authenticate<T>(&self, request: &Request<T>) -> Result<AuthOutcome, Status> {
+        let credential = Self::request_credential(request);
+        let Some(authenticator) = &self.authenticator else {
+            return Ok(unauthenticated_outcome(credential));
         };
-
-        // Get the authorization header
-        let auth_header = request
-            .metadata()
-            .get("authorization")
-            .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
-
-        let auth_str = auth_header
-            .to_str()
-            .map_err(|_| Status::unauthenticated("Invalid authorization header"))?;
-
-        // Extract Bearer token
-        let token = auth_str
-            .strip_prefix("Bearer ")
-            .ok_or_else(|| Status::unauthenticated("Invalid authorization format"))?;
-
-        // Validate the token
-        validator
-            .validate(token)
-            .map_err(|e| Status::unauthenticated(format!("Token validation failed: {}", e)))?;
-
-        Ok(())
-    }
-
-    /// Validate auth and return the token if valid.
-    fn validate_auth_and_get_token<T: std::fmt::Debug>(&self, request: &Request<T>) -> Result<Option<String>, Status> {
-        self.validate_auth(request)?;
-        Ok(self.extract_token(request))
+        // gRPC (:8816) has no proxy in front, so a client-sent x-forwarded-for
+        // is untrusted: attribute rate limits to the real transport peer.
+        let ip = client_ip(None, request.remote_addr().map(|a| a.ip()));
+        authenticator.authenticate(credential, ip).await.map_err(auth_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
@@ -223,7 +193,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        let token = self.validate_auth_and_get_token(&request)?;
+        let token = self.authenticate(&request).await?.token;
 
         debug!("Listing flights");
 
@@ -265,7 +235,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
-        self.validate_auth(&request)?;
+        self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
         debug!("Getting flight info for: {:?}", descriptor);
@@ -288,8 +258,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Ticket>,
     ) -> Result<Response<Self::DoGetStream>, Status> {
-        // Extract token before validating (validate_auth_and_get_token also validates)
-        let token = self.validate_auth_and_get_token(&request)?;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let ticket = request.into_inner();
         let sql = Self::parse_sql_ticket(&ticket)?;
@@ -305,7 +274,7 @@ impl FlightService for FlightServiceImpl {
 
             // Execute the query (pass token for catalog API authentication)
             let (batches, masking_directives) = executor_guard
-                .execute_sql_with_token(&sql, token.as_deref())
+                .execute_sql_as(&sql, token.as_deref(), principal.as_ref())
                 .await
                 .map_err(|e| {
                     error!("Query execution failed: {}", e);
@@ -361,7 +330,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Action>,
     ) -> Result<Response<Self::DoActionStream>, Status> {
-        self.validate_auth(&request)?;
+        self.authenticate(&request).await?;
 
         let action = request.into_inner();
         debug!("Action requested: {}", action.r#type);
@@ -397,7 +366,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<Self::ListActionsStream>, Status> {
-        self.validate_auth(&request)?;
+        self.authenticate(&request).await?;
 
         let actions = vec![
             ActionType {
@@ -422,7 +391,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        let token = self.validate_auth_and_get_token(&request)?;
+        let token = self.authenticate(&request).await?.token;
 
         let descriptor = request.into_inner();
 
@@ -503,6 +472,14 @@ impl FlightService for FlightServiceImpl {
 }
 
 /// Convert an Iceberg type (from JSON metadata) to an Arrow DataType.
+/// Map an authentication failure to a gRPC status with a generic message.
+fn auth_status(failure: AuthFailure) -> Status {
+    match failure {
+        AuthFailure::Unavailable => Status::unavailable(failure.message()),
+        AuthFailure::Missing | AuthFailure::Invalid => Status::unauthenticated(failure.message()),
+    }
+}
+
 fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataType {
     use arrow_schema::DataType;
 

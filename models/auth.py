@@ -30,26 +30,44 @@ ModuleKey = Annotated[str, Field(pattern=MODULE_KEY_PATTERN)]
 
 
 class AccessLevel(str, Enum):
-    """Access levels for permissions."""
+    """Access levels for permissions.
+
+    Each level is a named bundle of a module's declared actions (ADR 0001):
+    reader = {read}, contributor = {read, write, ...}, admin = all actions
+    including manage. Ordered none < reader < contributor < admin, matching
+    the SQL access_level enum order. ``admin`` is a per-module grant and is
+    unrelated to ``is_super_admin`` (a user-wide bypass).
+    """
 
     NONE = "none"
     READER = "reader"
     CONTRIBUTOR = "contributor"
+    ADMIN = "admin"
+
+    @property
+    def rank(self) -> int:
+        """Position in the level order (none=0 ... admin=3)."""
+        return _ACCESS_LEVEL_RANK[self]
 
     def __ge__(self, other: "AccessLevel") -> bool:
-        """Compare access levels: contributor >= reader >= none."""
-        order = {AccessLevel.NONE: 0, AccessLevel.READER: 1, AccessLevel.CONTRIBUTOR: 2}
-        return order[self] >= order[other]
+        """Compare access levels: admin >= contributor >= reader >= none."""
+        return _ACCESS_LEVEL_RANK[self] >= _ACCESS_LEVEL_RANK[other]
 
     def __gt__(self, other: "AccessLevel") -> bool:
-        order = {AccessLevel.NONE: 0, AccessLevel.READER: 1, AccessLevel.CONTRIBUTOR: 2}
-        return order[self] > order[other]
+        return _ACCESS_LEVEL_RANK[self] > _ACCESS_LEVEL_RANK[other]
 
     def __le__(self, other: "AccessLevel") -> bool:
         return other >= self
 
     def __lt__(self, other: "AccessLevel") -> bool:
         return other > self
+
+
+# Declaration order is the rank order; must match the SQL access_level enum
+# (docker/supabase/init/23-access-level-admin.sql appends 'admin' last).
+_ACCESS_LEVEL_RANK: dict[AccessLevel, int] = {
+    level: rank for rank, level in enumerate(AccessLevel)
+}
 
 
 class AuditEventType(str, Enum):

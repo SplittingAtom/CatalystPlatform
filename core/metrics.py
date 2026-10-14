@@ -26,6 +26,12 @@ AUTH_AUDIT_WRITE_FAILURES = Counter(
     ['event_type']
 )
 
+AUTH_EVENTS_PUBLISH_FAILURES = Counter(
+    'catalyst_auth_events_publish_failures_total',
+    'Identity events that failed to publish to the Event Hub and were dropped (CAT-198)',
+    ['event_type']
+)
+
 # Catalog metrics
 CATALOG_TABLES_TOTAL = Gauge(
     'catalyst_catalog_tables_total',

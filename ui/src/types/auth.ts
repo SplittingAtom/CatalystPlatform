@@ -20,8 +20,11 @@ export interface ModuleListResponse {
   total: number;
 }
 
-// Access levels for permissions
-export type AccessLevel = "none" | "reader" | "contributor";
+// Access levels for permissions. Each level is a named bundle of a module's
+// declared actions (docs/adr/0001-permission-vocabulary.md): reader = {read},
+// contributor = {read, write, ...}, admin = all actions including manage.
+// `admin` is a per-module grant, not super admin.
+export type AccessLevel = "none" | "reader" | "contributor" | "admin";
 
 // Password policy — must match PASSWORD_MIN_LENGTH in models/auth.py
 export const PASSWORD_MIN_LENGTH = 12;
@@ -247,10 +250,12 @@ export function hasAccess(
     none: 0,
     reader: 1,
     contributor: 2,
+    admin: 3,
   };
 
+  // Unknown levels from the wire rank below "none": fail closed.
   const userAccess = permissions[module] ?? "none";
-  return accessOrder[userAccess] >= accessOrder[required];
+  return (accessOrder[userAccess] ?? -1) >= accessOrder[required];
 }
 
 export function canRead(permissions: PermissionMatrix | null, module: Module): boolean {

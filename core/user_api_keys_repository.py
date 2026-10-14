@@ -2,13 +2,15 @@
 
 import json
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Iterator, Optional
 from uuid import UUID
 
 from psycopg2.extras import RealDictCursor
 
 from core.api_keys import generate_personal_api_key, verify_api_key
+from core.auth_events import after_commit, record_audit_event
 from core.base_repository import BaseRepository
 from core.permissions import calculate_effective_permissions
 from models.auth import (
@@ -27,6 +29,10 @@ from models.auth import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Tags instance-bound lake credentials minted for Foundry workspaces; these
+# share user_api_keys with personal keys but never count toward the cap.
+INSTANCE_KEY_DESCRIPTION = "instance-bound lake credential"
 
 
 def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
@@ -52,6 +58,12 @@ def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
 class UserApiKeysRepository(BaseRepository):
     """Repository for personal API key CRUD operations."""
 
+    @contextmanager
+    def _get_cursor(self) -> Iterator[RealDictCursor]:
+        """A transaction cursor whose identity events publish after it commits (CAT-198)."""
+        with after_commit(), super()._get_cursor() as cursor:
+            yield cursor
+
     def _log_audit(
         self,
         cursor: RealDictCursor,
@@ -75,6 +87,8 @@ class UserApiKeysRepository(BaseRepository):
                 json.dumps(details) if details else None,
             ),
         )
+        # Identity event for this write; published after the transaction commits.
+        record_audit_event(event_type, actor_id=user_id, details=details)
 
     def _row_to_user_api_key(self, row: dict) -> UserApiKey:
         """Convert a database row to a UserApiKey model."""
@@ -116,13 +130,16 @@ class UserApiKeysRepository(BaseRepository):
 
     def get_active_key_count(self, user_id: UUID) -> int:
         """
-        Get count of active keys for a user.
+        Get count of live personal keys for a user (the cap's input).
+
+        Expired keys and instance-bound lake credentials are excluded:
+        neither is revoked on expiry, so counting them locks users out.
 
         Args:
             user_id: The user's ID
 
         Returns:
-            Number of active keys
+            Number of active, unexpired personal keys
         """
         with self._get_cursor() as cursor:
             cursor.execute(
@@ -130,8 +147,10 @@ class UserApiKeysRepository(BaseRepository):
                 SELECT COUNT(*) as count
                 FROM public.user_api_keys
                 WHERE user_id = %s AND is_active = TRUE
+                  AND (expires_at IS NULL OR expires_at > NOW())
+                  AND description IS DISTINCT FROM %s
                 """,
-                (str(user_id),),
+                (str(user_id), INSTANCE_KEY_DESCRIPTION),
             )
             return cursor.fetchone()["count"]
 
@@ -329,7 +348,7 @@ class UserApiKeysRepository(BaseRepository):
                 user_id=user_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
-                details={"key_name": existing.name, "key_prefix": key_prefix},
+                details={"key_id": str(key_id), "key_name": existing.name, "key_prefix": key_prefix},
             )
 
             return UserApiKeyWithKey(
@@ -385,7 +404,7 @@ class UserApiKeysRepository(BaseRepository):
                 user_id=user_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
-                details={"key_name": row["name"]},
+                details={"key_id": str(key_id), "key_name": row["name"]},
             )
 
             return True
@@ -678,7 +697,7 @@ class UserApiKeysRepository(BaseRepository):
                 VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (str(user_id), name, "instance-bound lake credential",
+                (str(user_id), name, INSTANCE_KEY_DESCRIPTION,
                  key_prefix, key_hash, expires_at),
             )
             key_id = cursor.fetchone()["id"]

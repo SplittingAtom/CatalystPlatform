@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "catalyst": {
+      "description": "Catalyst data lake: list catalogs, namespaces, tables and views, describe schemas, and run SQL (query_sql) against Iceberg tables",
+      "timeout": 120
+    }
+  }
+}

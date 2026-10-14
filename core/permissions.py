@@ -3,15 +3,27 @@
 Modules are dynamic: the set of known modules comes from the module registry
 (core/module_registry.py). Permission resolution itself only depends on the
 grants present, so a module registered after a user's permissions were stored
-simply resolves to NONE until granted. Enforcement (has_access) additionally
-requires the module to be in the registry: grants on unregistered modules are
-retained in the matrix but stay inert until the module is registered.
+simply resolves to NONE until granted. Enforcement (has_access, authorize)
+additionally requires the module to be in the registry: grants on
+unregistered modules are retained in the matrix but stay inert until the
+module is registered.
+
+Vocabulary (docs/adr/0001-permission-vocabulary.md): a permission is the
+string ``module:action``. Each registry entry declares its actions; access
+levels are named bundles of them (reader = {read}, contributor = every
+non-manage action, admin = all). ``authorize(user, "catalog:write")`` is the
+vocabulary-level check; ``has_access(user, module, level)`` is its bundle
+form. Both go through ``_holds_level``, the single gate that owns the
+super-admin bypass and registry membership. Everything fails closed.
 """
 
+import logging
+import re
+from dataclasses import dataclass
 from typing import Iterable, Optional
 from uuid import UUID
 
-from core.module_registry import SEED_MODULES
+from core.module_registry import ACTION_PATTERN, SEED_MODULES, ModuleDef
 from models.auth import (
     AccessLevel,
     CurrentUser,
@@ -19,7 +31,89 @@ from models.auth import (
     Permission,
     PermissionMatrix,
     Role,
+    MODULE_KEY_PATTERN,
 )
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# module:action grammar and action tiers (ADR 0001)
+# ---------------------------------------------------------------------------
+
+PERMISSION_SEPARATOR = ":"
+READ_ACTION = "read"
+MANAGE_ACTION = "manage"
+
+_PERMISSION_RE = re.compile(
+    "(?P<module>" + MODULE_KEY_PATTERN.strip("^$") + ")"
+    + re.escape(PERMISSION_SEPARATOR)
+    + "(?P<action>" + ACTION_PATTERN.strip("^$") + ")"
+)
+
+
+class InvalidPermissionError(ValueError):
+    """A permission string does not match the ``module:action`` grammar.
+
+    The message never echoes the offending input: permission strings can
+    arrive from clients, and reflecting them invites log/response injection.
+    """
+
+
+@dataclass(frozen=True)
+class ParsedPermission:
+    """A well-formed ``module:action`` permission."""
+
+    module: Module
+    action: str
+
+    def __str__(self) -> str:
+        return f"{self.module}{PERMISSION_SEPARATOR}{self.action}"
+
+
+def parse_permission(permission: str) -> ParsedPermission:
+    """Parse a ``module:action`` string, or raise InvalidPermissionError.
+
+    Exact, case-sensitive match of the whole string: no whitespace, no
+    wildcards, exactly one separator.
+    """
+    if not isinstance(permission, str):
+        raise InvalidPermissionError("permission must be a 'module:action' string")
+    match = _PERMISSION_RE.fullmatch(permission)
+    if match is None:
+        raise InvalidPermissionError("malformed permission: expected 'module:action'")
+    return ParsedPermission(module=match["module"], action=match["action"])
+
+
+def action_tier(action: str) -> AccessLevel:
+    """The lowest access level whose bundle includes ``action``.
+
+    read -> reader, manage -> admin, any other declared action -> contributor.
+    Only the exact name ``manage`` is admin-tier: a component that declares a
+    destructive custom action (``purge``, ``grant``) makes it available to
+    contributors. Guard such operations with ``manage`` until per-action
+    tiers exist (ADR 0001, Consequences).
+    """
+    if action == READ_ACTION:
+        return AccessLevel.READER
+    if action == MANAGE_ACTION:
+        return AccessLevel.ADMIN
+    return AccessLevel.CONTRIBUTOR
+
+
+def bundle_actions(actions: Iterable[str], level: AccessLevel) -> frozenset[str]:
+    """The actions of ``actions`` included in the ``level`` bundle.
+
+    Every action's tier is at least READER, so the NONE bundle is empty.
+    """
+    return frozenset(a for a in actions if action_tier(a) <= level)
+
+
+def resolve_bundle(module: Module, level: AccessLevel) -> frozenset[str]:
+    """The ``level`` bundle for a registered module (empty if unknown)."""
+    module_def = _registry_module(module)
+    if module_def is None:
+        return frozenset()
+    return bundle_actions(module_def.actions, level)
 
 
 def _registry_module_keys() -> frozenset[str]:
@@ -27,6 +121,13 @@ def _registry_module_keys() -> frozenset[str]:
     from core.module_registry import get_module_registry
 
     return get_module_registry().module_keys()
+
+
+def _registry_module(module: Module) -> Optional[ModuleDef]:
+    """A module's registry entry, or None (lazy import — no DB at import time)."""
+    from core.module_registry import get_module_registry
+
+    return get_module_registry().get_module(module)
 
 
 # Anonymous user with full contributor access (used when auth is disabled).
@@ -130,9 +231,46 @@ def calculate_effective_permissions_legacy(
     )
 
 
+def authorize(user: CurrentUser, permission: str) -> bool:
+    """Check whether ``user`` holds the ``module:action`` permission.
+
+    Fails closed: a malformed string (even for a super admin), an unknown
+    module, or an action the module does not declare all deny. A super
+    admin bypasses every other check. Never raises.
+
+    Args:
+        user: Current authenticated user
+        permission: A ``module:action`` string, e.g. ``"catalog:write"``
+
+    Returns:
+        True if the user holds the permission, False otherwise
+    """
+    try:
+        parsed = parse_permission(permission)
+    except InvalidPermissionError:
+        logger.warning("authorize() denied a malformed permission string")
+        return False
+
+    if user.is_super_admin:
+        return True
+
+    module_def = _registry_module(parsed.module)
+    if module_def is None or parsed.action not in module_def.actions:
+        return False
+
+    return _holds_level(user, parsed.module, action_tier(parsed.action))
+
+
 def has_access(user: CurrentUser, module: Module, required: AccessLevel) -> bool:
     """
     Check if user has at least the required access level on a module.
+
+    This is the bundle form of authorize(): "does the user hold the
+    ``required`` bundle on ``module``". For a module with the default
+    actions it equals ``authorize(user, f"{module}:read|write|manage")`` for
+    READER/CONTRIBUTOR/ADMIN. It checks the level, not a canonical action
+    string, so guards on runtime-registered modules that declare custom
+    actions (or the NONE level) behave exactly as before (ADR 0001 §5).
 
     Non-super-admin access requires BOTH a sufficient grant in the user's
     effective permissions AND the module being present in the module
@@ -148,6 +286,15 @@ def has_access(user: CurrentUser, module: Module, required: AccessLevel) -> bool
 
     Returns:
         True if user has sufficient access, False otherwise
+    """
+    return _holds_level(user, module, required)
+
+
+def _holds_level(user: CurrentUser, module: Module, required: AccessLevel) -> bool:
+    """The single access gate shared by authorize() and has_access().
+
+    Super admin bypasses everything; otherwise the module must be
+    registered and the user's effective level on it must reach ``required``.
     """
     if user.is_super_admin:
         return True
