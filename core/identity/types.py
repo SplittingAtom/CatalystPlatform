@@ -13,6 +13,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
+# A mappingproxy default must go through default_factory: Python 3.11 (the
+# api image) rejects it as an unhashable "mutable default"; 3.12 does not.
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
 
 
@@ -46,7 +48,7 @@ class TokenValidation:
     email: Optional[str] = None
     display_name: Optional[str] = None
     expires_at: Optional[int] = None
-    claims: Mapping[str, Any] = field(default=_EMPTY, repr=False, compare=False, hash=False)
+    claims: Mapping[str, Any] = field(default_factory=lambda: _EMPTY, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "claims", _frozen_mapping(self.claims))
@@ -84,7 +86,7 @@ class SessionResult:
     """
 
     status_code: int
-    body: Mapping[str, Any] = field(default=_EMPTY, repr=False, compare=False, hash=False)
+    body: Mapping[str, Any] = field(default_factory=lambda: _EMPTY, repr=False, compare=False, hash=False)
     subject: Optional[str] = None
     error: Optional[str] = None
 
