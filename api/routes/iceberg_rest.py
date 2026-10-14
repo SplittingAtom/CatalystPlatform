@@ -92,6 +92,14 @@ async def verify_iceberg_auth(request: Request) -> None:
     if not is_auth_enabled():
         return  # Auth disabled, allow all requests
 
+    # An API key (X-API-Key, or Bearer sk_live_/pk_live_ as Rust Flight
+    # forwards it) was already validated by AuthMiddleware, which 401s an
+    # invalid key before the route runs. Only that exact marker counts; the
+    # anonymous, dev-bypass and module-public paths never set it.
+    state = getattr(request, "state", None)
+    if getattr(state, "authenticated_via", None) == "api_key" and getattr(state, "user", None) is not None:
+        return
+
     # Check for Authorization header
     auth_header = request.headers.get("Authorization")
     if not auth_header:
