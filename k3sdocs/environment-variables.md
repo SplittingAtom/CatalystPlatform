@@ -106,7 +106,7 @@ and MCP server run in-process).
 | `EVENT_LOG_FLUSH_INTERVAL_SECONDS` | `60` | Drain flush interval |
 | `EVENT_LOG_FLUSH_BATCH_SIZE` | `1000` | Drain flush batch size |
 | `EVENT_LOG_READ_COUNT` | `500` | Entries per XREADGROUP call |
-| `EVENT_LOG_EXCLUDED_STREAMS` | `events:auth` | Comma-separated streams never persisted to the lake |
+| `EVENT_LOG_EXCLUDED_STREAMS` | *(empty)* | Extra comma-separated streams never persisted to the lake. `events:auth` is always excluded and cannot be removed (CAT-208) |
 | `EVENT_LOG_CONSUMER_GROUP` | `event-log-drain` | Consumer group name on events:all |
 | `MCP_PROXY_BASE_URL` | `http://127.0.0.1:8000` | API base the MCP tools proxy to |
 | `MCP_PROXY_TIMEOUT_SECONDS` | `120` | Proxy request timeout |

@@ -217,16 +217,14 @@ because of their volume and their use in brute-force probing.
 (only super admins hold it today), so contributors cannot forge them.
 
 **Reading them.** `events:auth` needs `user_management:reader` to subscribe
-(`core/event_stream_access.py`). It is **excluded from the durable Iceberg log
-by default** (`EVENT_LOG_EXCLUDED_STREAMS=events:auth`): the query engine has
-no per-table ACL yet, so anything in `catalyst.system.events` is visible to
-every query-module user. Removing `events:auth` from that list makes identity
-events land in `catalyst.system.events` and become queryable with the
-`query_event_log` MCP tool. That pipeline is proven by
-`tests/integration/test_auth_events_event_log.py`, but enabling it is an owner
-decision with a privacy trade-off (CAT-208). Note that setting
-`EVENT_LOG_EXCLUDED_STREAMS` to *any* value replaces the default, so keep
-`events:auth` in the list unless you mean to persist identity events.
+(`core/event_stream_access.py`). Identity events **never reach the durable
+Iceberg log** (owner decision, CAT-208). The query engine has no per-table
+ACL, so anything in `catalyst.system.events` would be visible to every
+query-module user. `events:auth` is hard-coded in `NEVER_PERSISTED_STREAMS`
+(`config/settings.py`) and the drain checks that list directly.
+`EVENT_LOG_EXCLUDED_STREAMS` can add more streams but cannot remove it.
+Identity events therefore live only in the hot tier (7 days, 50k entries).
+`auth_audit_log` in the app DB remains the durable record.
 
 ### How It Works
 

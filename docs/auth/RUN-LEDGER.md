@@ -5,7 +5,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 
 ## Current phase
 
-**RUN COMPLETE (2026-10-13).** All four tickets `in_review`; branch `feat/user-service-foundations` pushed @ `16addd0`. Not deployed and no PR opened (Chris decides how it lands relative to `feat/catalyst-agents`). **CAT-198 AC-4 is deliberately not met in the default config; the owner decision is CAT-208.**
+**RUN COMPLETE (2026-10-13).** All four tickets `in_review`; branch `feat/user-service-foundations` pushed @ `16addd0`. Not deployed and no PR opened (Chris decides how it lands relative to `feat/catalyst-agents`). **CAT-198 AC-4 is waived: Chris decided identity events stay out of the lake (CAT-208, 2026-10-14), now enforced in code.**
 
 ## Tickets
 
@@ -14,7 +14,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 | CAT-195 | B vocabulary + `authorize()` | in_review, merged `79338dc` | `usf/b-vocabulary` (worktree removed) | `0d280b8` |
 | CAT-196 | C IdentityProvider | in_review, merged `2932648` | `usf/c-identity` (worktree removed) | `1ee0209` (rebased from `8d55c4a`) |
 | CAT-197 | D introspection | in_review | `feat/user-service-foundations` | `555f184` (series `a6df554..555f184`) |
-| CAT-198 | E identity events | in_review (AC-4 → CAT-208) | `feat/user-service-foundations` | `c1d52d6` (series `968be91..c1d52d6`, docs after) |
+| CAT-198 | E identity events | in_review (AC-4 waived, CAT-208) | `feat/user-service-foundations` | `c1d52d6` (series `968be91..c1d52d6`, docs after) |
 
 ## Branches
 
@@ -48,7 +48,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 | CAT-204 | (D review) `_get_client_ip` trusts X-Forwarded-For from any peer → per-IP limits on login + introspection bypassable/abusable (pre-existing) | open, not fixed |
 | CAT-205 | (D review) Rust executor skips Shield entirely when the caller has no identity (pre-existing; unreachable with auth on + introspection) | open, not fixed |
 | CAT-206 | `delete_user` always returned True (rowcount read after audit INSERT) | fixed `c003f79`, in_review |
-| CAT-208 | **Decision:** persist `events:auth` to the lake? (CAT-198 AC-4 vs no per-table ACL) | open, owner decision |
+| CAT-208 | **Decision:** persist `events:auth` to the lake? (CAT-198 AC-4 vs no per-table ACL) | **decided 2026-10-14: no.** Hard-excluded via `NEVER_PERSISTED_STREAMS`, in_review |
 | CAT-209 | **CRITICAL** pre-existing: user_management contributors could self-grant super admin | fixed `69729e4`, in_review — **live API exposed until deployed** |
 | CAT-210 | live `audit_event_type` lacks group_role_* / user_group_sync / group_sync_from_idp → group role changes fail | fixed `e3556d9` (migration 24), in_review — apply on deploy |
 | CAT-211 | successful logins never audited (GoTrue sub vs users.id FK; 0 rows live) | fixed `469a253`, in_review |
@@ -75,6 +75,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 
 15. (E) Identity events are staged per transaction (`auth_events.after_commit()` around both auth repositories' `_get_cursor`) and published only after commit. Fire-and-forget + `catalyst_auth_events_publish_failures_total`.
 16. (E) **AC-4 not forced.** `events:auth` stays excluded from the lake (security control). Pipeline proven with the opt-in in a hermetic test → CAT-208.
+    **Resolved 2026-10-14:** Chris decided identity events must not be in the lake. `events:auth` is now in `NEVER_PERSISTED_STREAMS` (`config/settings.py`). The drain checks that list directly, and `EVENT_LOG_EXCLUDED_STREAMS` can only add streams (default empty). The opt-in test was replaced by tests proving no config can persist them.
 17. (E) Soft delete now publishes `user.deactivated` (was `user.deleted`). `user.login` actor is the Catalyst user id. Admin password resets are now audited.
 18. (E review) Fixed pre-existing CAT-209/210/211/212 inline because they were security- or correctness-critical to E. Left CAT-213 and the LOW items (empty actor display name, bulk-revoke actor) open.
 19. Read-only live DB queries (enum values, audit counts) were used as evidence; nothing was written to the cluster.
@@ -84,7 +85,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 2. Deploy the api image (it serves `/auth/introspect` and includes the CAT-209 fix), then pin the digest on api/scheduler-worker/compute.
 3. Then deploy flight-rust (default `FLIGHT_AUTH_MODE=introspection`; rollback `local_jwt`).
 4. UI (admin level in the permission matrix) after step 1.
-5. Decide CAT-208 / CAT-213; review CAT-201/202/203/204/205.
+5. Decide CAT-213; review CAT-201/202/203/204/205. (CAT-208 decided: identity events never go to the lake.)
 
 ## Phase 2 recon (read-only, done while Phase 1 ran)
 
