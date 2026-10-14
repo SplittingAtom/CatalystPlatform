@@ -40,8 +40,8 @@ golden rule 1 below is not "confirm" — it is **REFUSE**: do **not** run any
 `DROP` / `DELETE` / `INSERT OVERWRITE` / `UPDATE` / `ALTER` / `TRUNCATE` or
 schema/partition change against a **shared** lake table. Write **only** into
 your own project's namespace. If the task needs a shared-lake mutation, do not
-perform it — say you can't in headless mode. `query_sql` is read-only, which
-naturally bounds this. Your **last message is captured as the run result**, so
+perform it — say you can't in headless mode. Use `query_sql_readonly` for every
+read: it refuses anything but a single SELECT, which naturally bounds this. Your **last message is captured as the run result**, so
 finish with a clear final answer.
 
 ### Golden rules
@@ -106,10 +106,11 @@ accounting (that governance is the point):
 - `list_namespaces` — all namespaces + tier
 - `list_tables` — every table you can see
 - `describe_table(namespace, table_name)` — schema (namespace like `baseball.mlb`)
-- `query_sql(sql)` — **read-only** SQL (DuckDB dialect); columnar result
-  `{schema, data, row_count}`. Reference tables as `catalog.namespace.table`.
-  *Writes are gated for now — a mutation attempt is refused; do DDL/DML only
-  after user confirmation (rule 1), and only in your own namespace.*
+- `query_sql_readonly(sql)` — **read-only** SQL (DuckDB dialect): exactly one
+  SELECT, no file or network access; columnar result `{schema, data, row_count}`.
+  Reference tables as `catalog.namespace.table`. Use this for all reads.
+- `query_sql(sql)` — general SQL, can include writes. Do DDL/DML only after user
+  confirmation (rule 1), and only in your own namespace.
 - `query_event_log(where, limit)` — SQL over the durable event log
   (`catalyst.system.events`): who did what, when, to which subject.
 - `list_streams`, `poll_events(stream, cursor, ...)` — Event Hub (see §5).
@@ -128,7 +129,7 @@ Same base + key. All accept `X-API-Key: $CATALYST_API_KEY`:
 
 > **Semantic / vector search** is not exposed as a first-class MCP tool in this
 > release. If your lake has embedding-backed search enabled, reach it via REST;
-> otherwise fall back to `describe_table` + a filtered `query_sql`. Don't claim
+> otherwise fall back to `describe_table` + a filtered `query_sql_readonly`. Don't claim
 > a semantic result you didn't actually run.
 
 ### 3c. Local DuckDB / PyIceberg — the unmetered ad-hoc fallback
@@ -187,13 +188,13 @@ MCP: list_namespaces
 **Profile a table** (shape + a peek, before you trust it)
 ```
 MCP: describe_table("baseball.mlb", "batting")
-MCP: query_sql("SELECT COUNT(*) AS n FROM baseball.mlb.batting")
-MCP: query_sql("SELECT * FROM baseball.mlb.batting LIMIT 20")
+MCP: query_sql_readonly("SELECT COUNT(*) AS n FROM baseball.mlb.batting")
+MCP: query_sql_readonly("SELECT * FROM baseball.mlb.batting LIMIT 20")
 ```
 
 **Governed query** (default read path — counted)
 ```
-MCP: query_sql("SELECT team, SUM(hr) hr FROM baseball.mlb.batting
+MCP: query_sql_readonly("SELECT team, SUM(hr) hr FROM baseball.mlb.batting
                 WHERE year = 2023 GROUP BY team ORDER BY hr DESC LIMIT 10")
 ```
 
@@ -205,7 +206,7 @@ df = pl.from_dict(catalyst_lake.sql("SELECT * FROM baseball.mlb.batting")["data"
 ```
 
 **Semantic search** — if REST embeddings search is enabled, call it; otherwise
-`describe_table` to find the text column, then a `query_sql` LIKE/filter. Say
+`describe_table` to find the text column, then a `query_sql_readonly` LIKE/filter. Say
 which path you used.
 
 **Safe ingestion / deriving a table** (writes → your own namespace)

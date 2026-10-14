@@ -983,7 +983,8 @@ permissions bound exactly what each tool can do.
 | `subscribe_webhook` | POST /event-hub/subscriptions |
 | `list_namespaces` / `list_tables` / `describe_table` | catalog discovery |
 | `query_sql` | POST /query/sql |
-| `query_event_log` | query_sql pre-scoped to catalyst.system.events (dedupe built in) |
+| `query_sql_readonly` | POST /query/sql with `read_only: true`: one SELECT only, no file/network access, `readOnlyHint` |
+| `query_event_log` | read-only SQL pre-scoped to catalyst.system.events (dedupe built in) |
 | `publish_message` | POST /event-hub/publish (agent topics) |
 
 Example client config (Claude Code):

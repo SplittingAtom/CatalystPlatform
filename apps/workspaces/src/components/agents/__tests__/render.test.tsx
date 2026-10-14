@@ -55,6 +55,7 @@ describe("ToolCard", () => {
   test("risk badges: read-only MCP reads, lake SQL, allow-listed writes", () => {
     expect(toolRisk("mcp__catalyst__list_namespaces").label).toBe("read-only");
     expect(toolRisk("mcp__catalyst__query_sql").label).toBe("lake SQL");
+    expect(toolRisk("mcp__catalyst__query_sql_readonly").label).toBe("read-only");
     expect(toolRisk("bash").label).toBe("write");
     expect(toolRisk("something_else").label).toBe("tool");
   });

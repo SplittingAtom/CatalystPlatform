@@ -11,7 +11,7 @@ const short = (value: unknown, max = 600): string => {
 /** Heuristic risk label for tool calls that ran without an approval (D9: those
  * were allowed by mode/rules/annotations, so they are read-only or allow-listed). */
 export function toolRisk(toolName: string): { label: string; cls: string } {
-  if (/^mcp__.*__(list_|describe_|get_|search_|query_event_log|read_group|poll_events)/.test(toolName) || /^(read|grep|glob|ls|find)$/.test(toolName)) {
+  if (/^mcp__.*__(list_|describe_|get_|search_|query_event_log|query_sql_readonly|read_group|poll_events)/.test(toolName) || /^(read|grep|glob|ls|find)$/.test(toolName)) {
     return { label: "read-only", cls: "text-status-success" };
   }
   if (/query_sql$/.test(toolName)) return { label: "lake SQL", cls: "text-status-warning" };

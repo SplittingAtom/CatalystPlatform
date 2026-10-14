@@ -57,6 +57,16 @@ def _enforce_ddl_block(sql: str, request: Request) -> None:
         )
 
 
+def _require_read_only(sql: str) -> None:
+    """400 unless ``sql`` is exactly one SELECT. Applies to admins too."""
+    from core.sql_guard import ReadOnlyViolation, require_single_select
+
+    try:
+        require_single_select(sql)
+    except ReadOnlyViolation as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -> None:
     """Log a query execution event for audit purposes."""
     user = getattr(getattr(request, "state", None), "user", None)
@@ -361,6 +371,13 @@ def _check_table_policies_with_masking(
 class SQLQueryRequest(BaseModel):
     """Request for SQL query execution."""
     sql: str = Field(..., max_length=100_000)
+    read_only: bool = Field(
+        default=False,
+        description=(
+            "Accept only a single SELECT statement, for every caller including "
+            "admins, and execute without file or network access (CAT-214)."
+        ),
+    )
 
 
 class ExplainRequest(BaseModel):
@@ -440,17 +457,18 @@ class CTASResponse(BaseModel):
     error: Optional[str] = None
 
 
-def _execute_sql_sync(catalog: Catalog, sql: str) -> dict:
+def _execute_sql_sync(catalog: Catalog, sql: str, read_only: bool = False) -> dict:
     """Execute SQL query synchronously (runs in thread pool).
 
     Enforces max_result_rows limit before materializing data to prevent
-    memory exhaustion from unbounded queries.
+    memory exhaustion from unbounded queries. ``read_only`` runs the query
+    on a sandboxed DuckDB connection (core.sql_guard.lock_down).
     """
     logger.info(f"Executing SQL query: {sql[:100]}{'...' if len(sql) > 100 else ''}")
     start_time = time.perf_counter()
 
     try:
-        result = query_sql(catalog, sql)
+        result = query_sql(catalog, sql, read_only=read_only)
         execution_time_ms = (time.perf_counter() - start_time) * 1000
 
         # Enforce result size limit BEFORE materializing to dict (memory protection)
@@ -533,6 +551,8 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
         )
 
     _enforce_ddl_block(sql, request)
+    if body.read_only:
+        _require_read_only(body.sql)
 
     # Check data policies before executing (returns masking + row filter directives)
     masking_directives = []
@@ -548,6 +568,8 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
         from core.data_policies.row_filter import apply_row_filters
         effective_sql = apply_row_filters(body.sql, row_filter_directives)
         logger.debug(f"Row-filtered SQL: {effective_sql[:200]}")
+        if body.read_only:
+            _require_read_only(effective_sql)  # the rewrite must still be one SELECT
 
     _audit_query(request, "sql", body.sql)
 
@@ -559,7 +581,8 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             _get_executor(),
             _execute_sql_sync,
             catalog,
-            effective_sql
+            effective_sql,
+            body.read_only,
         )
         # Apply column masking to result data.
         if masking_directives and "data" in result:

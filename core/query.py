@@ -741,6 +741,7 @@ def _setup_duckdb_with_tables(
     catalog: Catalog,
     sql: str,
     streaming: bool = False,
+    read_only: bool = False,
 ) -> tuple:
     """
     Shared DuckDB setup: expand views, configure connection, load referenced tables.
@@ -756,6 +757,9 @@ def _setup_duckdb_with_tables(
             streaming path is only engaged for queries referencing exactly one
             non-fusion Iceberg table exactly once (single-pass safe); everything
             else falls back to full materialization automatically.
+        read_only: When True, the connection is sandboxed after the tables are
+            registered (core.sql_guard.lock_down): no file or network access,
+            configuration locked (CAT-214).
 
     Returns:
         Tuple of (duckdb_connection, expanded_sql)
@@ -773,6 +777,13 @@ def _setup_duckdb_with_tables(
     if expanded_sql != sql:
         logger.debug(f"Expanded SQL:\n{expanded_sql}")
         sql = expanded_sql
+
+    if read_only:
+        # Stored view SQL is spliced in raw, so the expanded text must be
+        # re-checked: it is what DuckDB actually executes.
+        from core.sql_guard import require_single_select
+
+        require_single_select(sql)
 
     con = duckdb.connect()
 
@@ -971,6 +982,10 @@ def _setup_duckdb_with_tables(
                 logger.error(f"Failed to load table {full_table_name}: {e}")
                 raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
 
+        if read_only:
+            from core.sql_guard import lock_down
+
+            lock_down(con)
         return con, sql
     except Exception:
         con.close()
@@ -980,6 +995,7 @@ def _setup_duckdb_with_tables(
 def query_sql(
     catalog: Catalog,
     sql: str,
+    read_only: bool = False,
 ) -> pa.Table:
     """
     Execute a SQL query using DuckDB against the catalog.
@@ -1014,6 +1030,11 @@ def query_sql(
 
         Memory Limits: DuckDB is configured with memory limits from settings
         to prevent out-of-memory issues. See DUCKDB_MEMORY_LIMIT env var.
+
+        read_only: the SQL, after view expansion, must be a single SELECT
+        (else core.sql_guard.ReadOnlyViolation) and runs on a sandboxed
+        connection with no file or network access. A query the sandbox
+        blocks is not retried.
     """
     from config.settings import get_duckdb_config
 
@@ -1038,18 +1059,24 @@ def query_sql(
     # huge tables, C2-P2-T2). If a streamed single-pass batch reader ever gets
     # scanned more than once by the plan the execution raises — fall back to a
     # fresh full-materialization connection and retry once (fail-safe, correct).
-    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql, streaming=True)
+    con, expanded_sql = _setup_duckdb_with_tables(
+        catalog, sql, streaming=True, read_only=read_only
+    )
     try:
         try:
             return _limit(con.execute(expanded_sql).fetch_arrow_table())
         except Exception as e:
+            import duckdb
+
+            if read_only and isinstance(e, duckdb.PermissionException):
+                raise  # blocked by the sandbox; a retry would only reload the tables
             logger.warning(
                 f"Streaming query execution failed ({e}); "
                 f"retrying with full materialization"
             )
             con.close()
             con, expanded_sql = _setup_duckdb_with_tables(
-                catalog, sql, streaming=False
+                catalog, sql, streaming=False, read_only=read_only
             )
             return _limit(con.execute(expanded_sql).fetch_arrow_table())
     finally:

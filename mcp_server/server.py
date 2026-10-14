@@ -1,12 +1,13 @@
 """FastMCP server definition: proxy tools over the REST API, including the
 Feature Store agent surface (list_entities, search_features,
-get_feature_view, build_training_set, get_entity_features) and
-query_event_log.
+get_feature_view, build_training_set, get_entity_features),
+query_sql_readonly and query_event_log.
 
 Every tool proxies an existing REST endpoint, forwarding the caller's
-``X-API-Key`` / ``Authorization`` headers. No business logic and no
-authorization decisions live here — the API middleware makes them on
-every proxied request.
+``X-API-Key`` / ``Authorization`` headers. No authorization decisions
+live here — the API middleware makes them on every proxied request. The
+one exception is the read-only SQL tools, which also refuse non-SELECT SQL
+locally (fail closed) before proxying with ``read_only=true`` (CAT-214).
 """
 
 from __future__ import annotations
@@ -18,10 +19,14 @@ import httpx
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
+from core.sql_guard import ReadOnlyViolation, require_single_select
+
 # Tool annotations (MCP spec hints). Catalyst Agents' approval pipeline (spec
 # fc2ee8af D9) reads these from tools/list: read-only tools run without a
 # prompt in ask-on-write mode; everything else asks. query_sql can write the
-# shared lake, so it is NOT read-only (DDL/DML through it always asks).
+# shared lake, so it is NOT read-only (DDL/DML through it always asks);
+# query_sql_readonly is, because both this server and the API refuse
+# anything but a single SELECT and the engine runs it sandboxed.
 _READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 _LAKE_SQL = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 _ADDITIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
@@ -346,6 +351,17 @@ def build_mcp() -> MCPServer:
 
     # -- query ----------------------------------------------------------------
 
+    async def _read_only_sql(ctx: Context, sql: str) -> dict[str, Any]:
+        # Checked here as well as by the API: an API that predates the
+        # read_only flag would ignore it, so never rely on it alone.
+        try:
+            require_single_select(sql)
+        except ReadOnlyViolation as exc:
+            return {"error": True, "status_code": 400, "detail": str(exc)}
+        return await _proxy(
+            ctx, "POST", "/query/sql", json_body={"sql": sql, "read_only": True}
+        )
+
     @mcp.tool(annotations=_LAKE_SQL)
     async def query_sql(ctx: Context, sql: str) -> dict[str, Any]:
         """Execute SQL against the lake (DuckDB dialect).
@@ -354,6 +370,20 @@ def build_mcp() -> MCPServer:
         columnar: {"schema": [...], "data": {col: [values]}, "row_count": n}.
         """
         return await _proxy(ctx, "POST", "/query/sql", json_body={"sql": sql})
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def query_sql_readonly(ctx: Context, sql: str) -> dict[str, Any]:
+        """Run a read-only SELECT against the lake (DuckDB dialect).
+
+        Accepts exactly one SELECT statement (WITH ... SELECT, UNION,
+        DESCRIBE, SHOW and SUMMARIZE are fine). Anything else (DDL, DML,
+        COPY, ATTACH, SET, or several statements) is refused before it runs.
+        The query cannot read files or the network. Reference tables as
+        catalog.namespace.table. Results are columnar:
+        {"schema": [...], "data": {col: [values]}, "row_count": n}.
+        Prefer this over query_sql whenever you only need to read.
+        """
+        return await _read_only_sql(ctx, sql)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def query_event_log(
@@ -380,7 +410,7 @@ def build_mcp() -> MCPServer:
             "QUALIFY ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY ingested_at) = 1 "
             f"ORDER BY ts DESC LIMIT {limit}"
         )
-        return await _proxy(ctx, "POST", "/query/sql", json_body={"sql": sql})
+        return await _read_only_sql(ctx, sql)
 
     # -- agent topics -----------------------------------------------------------
 

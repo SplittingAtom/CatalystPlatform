@@ -128,7 +128,7 @@ args: ["/bin/sh","-c","
   "match": { "streams": ["events:ingestion"], "event_types": ["ingestion.completed"],
              "subject_glob": "demo.sensors_raw.*" },
   "dispatch": {
-    "prompt_template": "A batch was just ingested: {{subject.identifier}} (correlation {{correlation_id}}). Use the catalyst MCP describe_table + query_sql to profile it (row count, each column's min/max/distinct). Report a one-paragraph profile. This is READ-ONLY — do not modify any table.",
+    "prompt_template": "A batch was just ingested: {{subject.identifier}} (correlation {{correlation_id}}). Use the catalyst MCP describe_table + query_sql_readonly to profile it (row count, each column's min/max/distinct). Report a one-paragraph profile. This is READ-ONLY — do not modify any table.",
     "runtime": { "container_slug": "opencode-agent", "timeout_seconds": 600 }
   },
   "guardrails": { "dedupe_key": "{{subject.identifier}}", "dedupe_window_seconds": 86400,
@@ -150,7 +150,7 @@ curl -s "$BFF/reactions/$ID" -H "Authorization: Bearer $JWT" | jq '{name,status,
 ```
 
 **What "correct" looks like:** N batches → **N agents, 1:1** (dedupe by subject
-holds); each agent runs only `describe_table` + read-only `query_sql`; the
+holds); each agent runs only `describe_table` + `query_sql_readonly`; the
 reaction stays `armed` (dead-man untripped). That's the whole loop.
 
 ---
@@ -168,7 +168,7 @@ respect — miss any one and the agent silently fails:
    mutation, so headless agents **refuse** `DROP`/`DELETE`/`INSERT OVERWRITE`/
    `ALTER` on shared tables (the baked `AGENTS.md` primer enforces golden-rule 1).
    Record governance output to a namespace you own (e.g. `demo.pii_sentinel.*`),
-   never back into the source table. `query_sql` is read-only, which bounds reads.
+   never back into the source table. Reads go through `query_sql_readonly`, which refuses anything but a single SELECT.
 
 2. **Temp files go under `/home/workspace`, never `/tmp`.** opencode blocks writes
    to external directories; `/tmp/foo.json` is auto-rejected. Always
@@ -180,7 +180,7 @@ respect — miss any one and the agent silently fails:
    | Env var | Use |
    |---------|-----|
    | `CATALYST_API_URL` / `CATALYST_API_KEY` | lake REST (query, catalog, **ingest**); send the key as `X-API-Key` |
-   | `CATALYST_MCP_URL` | wired as the `catalyst` MCP server (query_sql, describe_table, …) |
+   | `CATALYST_MCP_URL` | wired as the `catalyst` MCP server (query_sql_readonly, query_sql, describe_table, …) |
    | `CATALYST_FOUNDRY_API_URL` | read-only self-context (the compute API) |
    | `CATALYST_CORRELATION_ID` / `CATALYST_REACTION_ID` | this run's identity |
 
@@ -269,10 +269,10 @@ for R in "$R3" "$R2" "$R1"; do curl -s -X POST "$BFF/reactions/$R/arm" ...; done
   `{{event_type}} {{source}} {{timestamp}} {{correlation_id}}`,
   `{{subject.identifier|namespace|catalog|type}}`,
   `{{actor.name|type|id}}`, and `{{data.<key>}}`. Missing paths render empty.
-- **Name the tools.** The `catalyst` MCP server exposes `query_sql`,
-  `describe_table`, `list_tables`, `list_namespaces`, `query_event_log`,
+- **Name the tools.** The `catalyst` MCP server exposes `query_sql_readonly`
+  (SELECT only), `query_sql`, `describe_table`, `list_tables`, `list_namespaces`, `query_event_log`,
   `poll_events`, `publish_message`, `read_group`, `ack_group`. Tell the agent
-  which to use ("use the catalyst MCP `query_sql` to run …").
+  which to use ("use the catalyst MCP `query_sql_readonly` to run …").
 - **Be explicit about the write.** Spell out the `curl` (endpoint, `X-API-Key:
   $CATALYST_API_KEY`, `-F file=@/home/workspace/row.json`) and the exact field
   names. Vague prompts → the agent queries but never writes.
