@@ -297,3 +297,13 @@ class TestRoutesDoNotPublishDirectly:
                         a.name == "publish_auth_event" for a in node.names):
                     offenders.append(str(path.relative_to(REPO_ROOT)))
         assert offenders == []
+
+
+class TestIdentityStreamIsServerOnly:
+    def test_events_auth_rest_publishing_needs_admin(self):
+        """A user_management contributor must not be able to forge identity events."""
+        from core.event_stream_access import STREAM_PUBLISH_ACCESS, STREAM_READ_ACCESS
+        from models.auth import AccessLevel
+
+        assert STREAM_PUBLISH_ACCESS["events:auth"] == ("user_management", AccessLevel.ADMIN)
+        assert "events:auth" in STREAM_READ_ACCESS  # still subscribable
