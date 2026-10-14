@@ -1,6 +1,7 @@
 """User management routes for Catalyst AI Datalake."""
 
 import logging
+from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -32,6 +33,19 @@ def _get_auth_repository():
             detail="Application database not configured",
         )
     return AuthRepository(conn_string)
+
+
+def _require_super_admin_to_set_super_admin(current_user: CurrentUser, requested: Optional[bool]) -> None:
+    """Only a super admin may grant or change super-admin status.
+
+    Super admin bypasses every permission check, so letting a
+    user_management contributor set it would be a privilege escalation.
+    """
+    if requested is not None and not current_user.is_super_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a super admin can change super admin status",
+        )
 
 
 @router.get("", response_model=UserListResponse)
@@ -94,6 +108,7 @@ def create_user(
     For full authentication, the user also needs to be created
     in Supabase (or they can self-register if allowed).
     """
+    _require_super_admin_to_set_super_admin(current_user, user_data.is_super_admin or None)
     auth_repo = _get_auth_repository()
 
     # Check if email already exists
@@ -139,6 +154,7 @@ def update_user(
 
     Requires user_management:contributor access.
     """
+    _require_super_admin_to_set_super_admin(current_user, update.is_super_admin)
     auth_repo = _get_auth_repository()
 
     # Check user exists
