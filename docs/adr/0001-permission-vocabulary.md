@@ -50,9 +50,17 @@ Rules for a declared action list, enforced in `ModuleDef` and at
 - the bundle names `none`, `reader`, `contributor` and `admin` cannot be used
   as action names, so a bundle can never be mistaken for an action.
 
-A database row whose action list breaks these rules is skipped by the
-registry, with an error logged. Its grants then stay inert, which is fail
-closed. The rest of the registry keeps loading.
+A database row whose action list breaks these rules stays registered but is
+treated as declaring **no** actions, and an error is logged.
+
+- `authorize()` denies every action on that module, which is fail closed.
+- Existing `require_access(module, level)` guards are unaffected.
+- The rest of the registry keeps loading.
+
+Skipping the row would unregister the module and silently change those
+guards. Failing the whole read would drop every runtime-registered module
+to the seed fallback. An empty action tuple is this inert form only:
+registration always requires at least one action.
 
 ### 3. Access levels are named bundles of actions
 
@@ -199,6 +207,17 @@ tracked as a separate `issue` ticket.
   read access in the browser.
 - A later phase can add per-action grant rows, `(module, action)`, beside the
   level rows without changing the string grammar or the check API.
+- Only the exact action `manage` is admin-tier. A custom action with
+  destructive semantics (`purge`, `grant`, `manage_users`) is contributor-tier
+  under the fixed rule. Until the optional per-action tier field exists,
+  components must guard such operations with `module:manage`.
+- The SQL helper `get_effective_permission` still returns `'contributor'` for
+  super admins, matching the reported Python matrix. So SQL
+  `has_access(super_admin, m, 'admin')` is false, which fails closed. Nothing
+  calls it today. Fix it before any SQL or RLS caller uses the admin level.
+- `require_permission` denials are audited with the action's tier, through
+  the existing `log_permission_denied(module, required_access)` record. The
+  exact permission string is not stored yet.
 
 ## Alternatives considered
 
