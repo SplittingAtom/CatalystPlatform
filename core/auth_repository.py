@@ -2,13 +2,15 @@
 
 import json
 import logging
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from uuid import UUID
 
 from psycopg2.extras import RealDictCursor
 
 from core.api_keys import generate_api_key, verify_api_key
+from core.auth_events import after_commit, record_audit_event
 from core.base_repository import BaseRepository
 from core.permissions import calculate_effective_permissions
 from models.auth import (
@@ -40,6 +42,12 @@ logger = logging.getLogger(__name__)
 class AuthRepository(BaseRepository):
     """Repository for authentication CRUD operations."""
 
+    @contextmanager
+    def _get_cursor(self) -> Iterator[RealDictCursor]:
+        """A transaction cursor whose identity events publish after it commits (CAT-198)."""
+        with after_commit(), super()._get_cursor() as cursor:
+            yield cursor
+
     def _log_audit(
         self,
         cursor: RealDictCursor,
@@ -65,6 +73,9 @@ class AuthRepository(BaseRepository):
                 json.dumps(details) if details else None,
             ),
         )
+        # Identity event for this write; published after the transaction commits.
+        record_audit_event(event_type, actor_id=user_id,
+                           service_account_id=service_account_id, details=details)
 
     def _row_to_permission(self, row: dict) -> Optional[Permission]:
         """Convert a database row to a Permission model.
@@ -274,7 +285,8 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.ROLE_UPDATED,
                 user_id=actor_id,
-                details={"role_id": str(role_id)},
+                details={"role_id": str(role_id),
+                         "permissions_changed": update.permissions is not None},
             )
 
         return self.get_role(role_id)
@@ -296,7 +308,7 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.ROLE_DELETED,
                 user_id=actor_id,
-                details={"role_name": row["name"]},
+                details={"role_id": str(role_id), "role_name": row["name"]},
             )
 
             return True
@@ -617,7 +629,7 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.USER_CREATED,
                 user_id=actor_id,
-                details={"created_user_email": user.email},
+                details={"created_user_id": str(user_id), "created_user_email": user.email},
             )
 
         return self.get_user(user_id)  # type: ignore
@@ -630,6 +642,7 @@ class AuthRepository(BaseRepository):
     ) -> Optional[User]:
         """Update a user."""
         with self._get_cursor() as cursor:
+            before = self._user_audit_snapshot(cursor, user_id)
             updates = []
             params = []
 
@@ -672,10 +685,54 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.USER_UPDATED,
                 user_id=actor_id,
-                details={"updated_user_id": str(user_id)},
+                details={"updated_user_id": str(user_id),
+                         "changes": self._user_audit_changes(before, update)},
             )
 
         return self.get_user(user_id)
+
+    @staticmethod
+    def _user_audit_snapshot(cursor: RealDictCursor, user_id: UUID) -> dict[str, Any]:
+        """The permission-relevant state of a user, for audit change records."""
+        cursor.execute(
+            "SELECT is_active, role_id, is_super_admin FROM public.users WHERE id = %s",
+            (str(user_id),),
+        )
+        row = cursor.fetchone() or {}
+        cursor.execute(
+            "SELECT group_id FROM public.user_groups WHERE user_id = %s", (str(user_id),),
+        )
+        groups = sorted(str(r["group_id"]) for r in (cursor.fetchall() or []))
+        return {
+            "is_active": row.get("is_active"),
+            "role_id": str(row["role_id"]) if row.get("role_id") else None,
+            "is_super_admin": row.get("is_super_admin"),
+            "group_ids": groups,
+        }
+
+    @staticmethod
+    def _user_audit_changes(before: dict[str, Any], update: UserUpdate) -> dict[str, Any]:
+        """What a user update sets, for the audit row.
+
+        State and permission fields record ``{"from", "to"}`` (ids as strings);
+        profile fields record only ``{"changed": True}`` so their values stay
+        out of the audit log and events.
+        """
+        requested = {
+            "role_id": str(update.role_id) if update.role_id is not None else None,
+            "is_active": update.is_active,
+            "is_super_admin": update.is_super_admin,
+            "group_ids": sorted(str(g) for g in update.group_ids) if update.group_ids is not None else None,
+        }
+        changes: dict[str, Any] = {
+            name: {"from": before.get(name), "to": value}
+            for name, value in requested.items()
+            if value is not None
+        }
+        for name in ("email", "display_name"):
+            if getattr(update, name) is not None:
+                changes[name] = {"changed": True}
+        return changes
 
     def delete_user(
         self,
@@ -701,6 +758,10 @@ class AuthRepository(BaseRepository):
                     "UPDATE public.users SET is_active = FALSE WHERE id = %s",
                     (str(user_id),),
                 )
+            # Read before the audit INSERT, which resets rowcount to 1.
+            affected = cursor.rowcount > 0
+            if not affected:
+                return False
 
             self._log_audit(
                 cursor,
@@ -709,7 +770,7 @@ class AuthRepository(BaseRepository):
                 details={"deleted_user_id": str(user_id), "hard": hard},
             )
 
-            return cursor.rowcount > 0
+            return True
 
     def update_last_login(self, user_id: UUID) -> None:
         """Update user's last login timestamp."""
@@ -980,6 +1041,10 @@ class AuthRepository(BaseRepository):
                     )
 
             # Log appropriate audit event
+            change_flags = {
+                "permissions_changed": update.permissions is not None,
+                "members_changed": update.user_ids is not None,
+            }
             if role_id_changed:
                 new_role_id = update.role_id
                 if new_role_id:
@@ -991,6 +1056,7 @@ class AuthRepository(BaseRepository):
                             "group_id": str(group_id),
                             "old_role_id": str(old_role_id) if old_role_id else None,
                             "new_role_id": str(new_role_id),
+                            **change_flags,
                         },
                     )
                 else:
@@ -1001,6 +1067,7 @@ class AuthRepository(BaseRepository):
                         details={
                             "group_id": str(group_id),
                             "old_role_id": str(old_role_id) if old_role_id else None,
+                            **change_flags,
                         },
                     )
             else:
@@ -1008,7 +1075,7 @@ class AuthRepository(BaseRepository):
                     cursor,
                     AuditEventType.GROUP_UPDATED,
                     user_id=actor_id,
-                    details={"group_id": str(group_id)},
+                    details={"group_id": str(group_id), **change_flags},
                 )
 
         return self.get_group(group_id)
@@ -1030,7 +1097,7 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.GROUP_DELETED,
                 user_id=actor_id,
-                details={"group_name": row["name"]},
+                details={"group_id": str(group_id), "group_name": row["name"]},
             )
 
             return True
@@ -1235,6 +1302,7 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.API_KEY_ROTATED,
                 user_id=actor_id,
+                service_account_id=account_id,
                 details={"account_name": row["name"]},
             )
 
@@ -1270,6 +1338,7 @@ class AuthRepository(BaseRepository):
                 cursor,
                 AuditEventType.API_KEY_REVOKED,
                 user_id=actor_id,
+                service_account_id=account_id,
                 details={"account_name": row["name"]},
             )
 
@@ -1396,8 +1465,9 @@ class AuthRepository(BaseRepository):
         user_id: UUID,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> None:
-        """Log a successful login."""
+        """Log a successful login (publishes user.login, CAT-198)."""
         with self._get_cursor() as cursor:
             self._log_audit(
                 cursor,
@@ -1405,6 +1475,23 @@ class AuthRepository(BaseRepository):
                 user_id=user_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
+                details={"email": email} if email else None,
+            )
+
+    def log_password_reset(
+        self,
+        target_user_id: UUID,
+        target_email: str,
+        actor_id: Optional[UUID] = None,
+    ) -> None:
+        """Audit an administrator setting another user's password (publishes user.password_reset)."""
+        with self._get_cursor() as cursor:
+            self._log_audit(
+                cursor,
+                AuditEventType.PASSWORD_CHANGE,
+                user_id=actor_id,
+                details={"target_user_id": str(target_user_id), "target_email": target_email,
+                         "reset_by_admin": True},
             )
 
     def log_login_failure(

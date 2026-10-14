@@ -2,13 +2,15 @@
 
 import json
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Iterator, Optional
 from uuid import UUID
 
 from psycopg2.extras import RealDictCursor
 
 from core.api_keys import generate_personal_api_key, verify_api_key
+from core.auth_events import after_commit, record_audit_event
 from core.base_repository import BaseRepository
 from core.permissions import calculate_effective_permissions
 from models.auth import (
@@ -56,6 +58,12 @@ def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
 class UserApiKeysRepository(BaseRepository):
     """Repository for personal API key CRUD operations."""
 
+    @contextmanager
+    def _get_cursor(self) -> Iterator[RealDictCursor]:
+        """A transaction cursor whose identity events publish after it commits (CAT-198)."""
+        with after_commit(), super()._get_cursor() as cursor:
+            yield cursor
+
     def _log_audit(
         self,
         cursor: RealDictCursor,
@@ -79,6 +87,8 @@ class UserApiKeysRepository(BaseRepository):
                 json.dumps(details) if details else None,
             ),
         )
+        # Identity event for this write; published after the transaction commits.
+        record_audit_event(event_type, actor_id=user_id, details=details)
 
     def _row_to_user_api_key(self, row: dict) -> UserApiKey:
         """Convert a database row to a UserApiKey model."""
@@ -338,7 +348,7 @@ class UserApiKeysRepository(BaseRepository):
                 user_id=user_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
-                details={"key_name": existing.name, "key_prefix": key_prefix},
+                details={"key_id": str(key_id), "key_name": existing.name, "key_prefix": key_prefix},
             )
 
             return UserApiKeyWithKey(
@@ -394,7 +404,7 @@ class UserApiKeysRepository(BaseRepository):
                 user_id=user_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
-                details={"key_name": row["name"]},
+                details={"key_id": str(key_id), "key_name": row["name"]},
             )
 
             return True
