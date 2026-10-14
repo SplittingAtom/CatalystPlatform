@@ -236,6 +236,9 @@ PUBLIC_ENDPOINTS = {
     "/auth/login",
     "/auth/refresh",
     "/auth/webhook/password-changed",  # identity-provider webhook for password changes
+    # Token introspection (CAT-197) authenticates its caller itself: an
+    # inactive credential must get 200 {"active": false}, not a 401.
+    "/auth/introspect",
     "/metrics",
     "/terminal/status",
     "/terminal/ws",
@@ -366,6 +369,25 @@ def extract_api_key(request: Request) -> Optional[str]:
     return None
 
 
+# The process's credential resolver (CAT-197). Token introspection resolves
+# credentials through the live AuthMiddleware instance so it shares that
+# instance's resolution caches and their invalidation, instead of adding a
+# third cache with different semantics. Set by AuthMiddleware.__init__.
+_credential_resolver: Optional["AuthMiddleware"] = None
+
+
+def get_credential_resolver() -> "AuthMiddleware":
+    """The AuthMiddleware that resolves credentials in this process.
+
+    Falls back to a detached instance (same resolution logic, its own caches)
+    when no app has installed the middleware, e.g. a bare test app.
+    """
+    global _credential_resolver
+    if _credential_resolver is None:
+        _credential_resolver = AuthMiddleware(app=None)
+    return _credential_resolver
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """
     Authentication middleware that validates JWT tokens and API keys.
@@ -418,6 +440,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             time_fn=clock,
         )
 
+        global _credential_resolver
+        _credential_resolver = self
+
     @property
     def _positive_cache_enabled(self) -> bool:
         """Whether ANY resolved principal may be served from cache.
@@ -454,6 +479,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
         (``AUTH_RESOLVED_CACHE_TTL``). Kept for tests and future in-process use.
         """
         self._resolved_auth_cache.clear()
+
+    async def resolve_credential(self, credential: str) -> Optional[CurrentUser]:
+        """Resolve a JWT or API key to its principal, or None (CAT-197).
+
+        Exactly the resolution an authenticated request gets, through the same
+        caches: API keys by prefix, anything else as a JWT.
+        """
+        if credential.startswith((PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX)):
+            return await self._validate_api_key(credential, None)
+        return await self._validate_jwt(credential, None)
 
     def _auth_cache_advance_for_test(self, seconds: float) -> None:
         """Test-only: advance the auth cache clock to force TTL expiry."""
