@@ -50,8 +50,6 @@ def app_env(monkeypatch):
     monkeypatch.setattr(authmod.AuthMiddleware, "_get_auth_repository", lambda self: repo)
     monkeypatch.setattr(introspect_routes, "_introspect_rate_limiter",
                         SlidingWindowRateLimiter(requests_per_minute=1000, requests_per_hour=10000))
-    monkeypatch.setattr(introspect_routes, "_introspect_failure_limiter",
-                        SlidingWindowRateLimiter(requests_per_minute=1000, requests_per_hour=10000))
     with patch("api.middleware.auth.is_auth_enabled", return_value=True), \
          patch("api.middleware.auth.is_dev_super_admin_bypass", return_value=False):
         from api.main import app

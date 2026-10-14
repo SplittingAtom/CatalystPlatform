@@ -96,8 +96,6 @@ def env(monkeypatch):
     monkeypatch.setattr(authmod.AuthMiddleware, "_get_module_auth_mode", no_mode)
     monkeypatch.setattr(introspect_routes, "_introspect_rate_limiter", SlidingWindowRateLimiter(
         requests_per_minute=1000, requests_per_hour=10000))
-    monkeypatch.setattr(introspect_routes, "_introspect_failure_limiter", SlidingWindowRateLimiter(
-        requests_per_minute=1000, requests_per_hour=10000))
     authmod.reset_auth_enabled_cache()
 
     app = FastAPI()
@@ -337,18 +335,19 @@ class TestRateLimit:
         codes = [_introspect(client, headers={"X-API-Key": SK}).status_code for _ in range(3)]
         assert codes == [200, 200, 429]
 
-    def test_failure_limit_counts_only_inactive(self, env, monkeypatch):
+    def test_inactive_results_never_lock_out_valid_callers(self, env):
+        """A burst of bad tokens from one IP must not deny that IP's valid users."""
         client, _, repo, _ = env
         repo.service_keys[SK] = _principal(service=True)
-        monkeypatch.setattr(introspect_routes, "_introspect_failure_limiter",
-                            SlidingWindowRateLimiter(requests_per_minute=2, requests_per_hour=100))
-        # Active results never consume the failure budget.
-        for _ in range(5):
-            assert _introspect(client, headers={"X-API-Key": SK}).status_code == 200
-        codes = [_introspect(client, json={"token": "garbage"}).status_code for _ in range(3)]
-        assert codes == [200, 200, 429]
-        # Once the failure budget is spent, the IP is throttled for everything.
-        assert _introspect(client, headers={"X-API-Key": SK}).status_code == 429
+        for _ in range(100):
+            assert _introspect(client, json={"token": "garbage"}).json() == INACTIVE
+        assert _introspect(client, headers={"X-API-Key": SK}).json()["active"] is True
+
+    def test_oversized_body_rejected(self, env):
+        client, *_ = env
+        r = client.post("/auth/introspect", content=b"x" * (16 * 1024 + 1),
+                        headers={"Content-Type": "application/json"})
+        assert r.status_code == 400
 
 
 # --------------------------------------------------------------------------

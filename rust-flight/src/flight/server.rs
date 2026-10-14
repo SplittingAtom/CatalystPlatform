@@ -122,8 +122,9 @@ impl FlightServiceImpl {
         let Some(authenticator) = &self.authenticator else {
             return Ok(unauthenticated_outcome(credential));
         };
-        let forwarded = request.metadata().get("x-forwarded-for").and_then(|v| v.to_str().ok());
-        let ip = client_ip(forwarded, request.remote_addr().map(|a| a.ip()));
+        // gRPC (:8816) has no proxy in front, so a client-sent x-forwarded-for
+        // is untrusted: attribute rate limits to the real transport peer.
+        let ip = client_ip(None, request.remote_addr().map(|a| a.ip()));
         authenticator.authenticate(credential, ip).await.map_err(auth_status)
     }
 

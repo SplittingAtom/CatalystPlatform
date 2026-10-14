@@ -45,18 +45,17 @@ THIRD_PARTY_PERMISSION = "user_management:read"
 MAX_BODY_BYTES = 16 * 1024
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
-# Two per-IP budgets, built like the login limiter (Valkey when available,
-# in-memory otherwise). The general budget is generous because services such
-# as the Flight servers introspect on every cache miss. The failure budget is
-# login-strength and counts only inactive results (token guessing); once it
-# is spent the IP is throttled for every introspection until it refills.
+# Per-client-IP budget, built like the login limiter (Valkey when available,
+# in-memory otherwise). Generous, because services such as the Flight servers
+# introspect on every cache miss on behalf of their users. There is
+# deliberately no stricter "failed attempts" budget: credentials are
+# high-entropy, so it would not slow guessing, and a budget that throttles an
+# IP after N inactive results lets anyone who shares (or spoofs) that IP lock
+# out its valid users (CAT-197 security review).
 _RATE_PER_MINUTE = int(os.getenv("INTROSPECT_RATE_LIMIT_PER_MINUTE", "600"))
 _RATE_PER_HOUR = int(os.getenv("INTROSPECT_RATE_LIMIT_PER_HOUR", "20000"))
-_FAILURES_PER_MINUTE = int(os.getenv("INTROSPECT_FAILURE_LIMIT_PER_MINUTE", "30"))
-_FAILURES_PER_HOUR = int(os.getenv("INTROSPECT_FAILURE_LIMIT_PER_HOUR", "300"))
 
 _introspect_rate_limiter = None
-_introspect_failure_limiter = None
 
 
 def _make_limiter(per_minute: int, per_hour: int):
@@ -82,30 +81,16 @@ def _rate_limiter():
     return _introspect_rate_limiter
 
 
-def _failure_limiter():
-    global _introspect_failure_limiter
-    if _introspect_failure_limiter is None:
-        _introspect_failure_limiter = _make_limiter(_FAILURES_PER_MINUTE, _FAILURES_PER_HOUR)
-    return _introspect_failure_limiter
-
-
 def _error(status: int, error: str, headers: Optional[dict] = None) -> JSONResponse:
     return JSONResponse({"error": error}, status_code=status, headers={**_NO_STORE, **(headers or {})})
 
 
 def _throttled(ip: str) -> Optional[JSONResponse]:
-    """429 if this IP is over either budget; consumes one general request."""
-    per_minute, per_hour = _failure_limiter().get_remaining(f"introspect:fail:{ip}")
-    if per_minute <= 0 or per_hour <= 0:
-        return _error(429, "rate_limited", {"Retry-After": "60"})
+    """429 if this IP is over its budget; consumes one request."""
     allowed, retry_after = _rate_limiter().is_allowed(f"introspect:ip:{ip}")
     if not allowed:
         return _error(429, "rate_limited", {"Retry-After": str(retry_after or 60)})
     return None
-
-
-def _record_failure(ip: str) -> None:
-    _failure_limiter().is_allowed(f"introspect:fail:{ip}")
 
 
 def _header_credential(request: Request) -> Optional[str]:
@@ -121,13 +106,27 @@ class _BadRequest(Exception):
     pass
 
 
+async def _bounded_body(request: Request) -> bytes:
+    """Read the body, refusing anything over MAX_BODY_BYTES without buffering it."""
+    declared = request.headers.get("content-length")
+    if declared is not None and (not declared.isdigit() or int(declared) > MAX_BODY_BYTES):
+        raise _BadRequest()
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            raise _BadRequest()
+        chunks.append(chunk)
+    body = b"".join(chunks)
+    request._body = body  # let request.form() re-read it  # noqa: SLF001
+    return body
+
+
 async def _token_param(request: Request) -> Optional[str]:
     """The RFC 7662 ``token`` parameter from a JSON or form body, if any."""
-    raw = await request.body()
+    raw = await _bounded_body(request)
     if not raw:
         return None
-    if len(raw) > MAX_BODY_BYTES:
-        raise _BadRequest()
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type == "application/json":
         try:
@@ -181,12 +180,9 @@ async def introspect(request: Request) -> JSONResponse:
     ):
         allowed = await _caller_may_introspect_others(header)
         if allowed is None:
-            _record_failure(ip)
             return _error(401, "invalid_client")
         if not allowed:
             return _error(403, "insufficient_scope")
 
     result = await introspect_credential(subject if subject is not None else header)
-    if not result["active"]:
-        _record_failure(ip)
     return JSONResponse(result, headers=_NO_STORE)

@@ -11,8 +11,8 @@
 //! Revocation latency is therefore the TTL. Every failure is fail-closed.
 //!
 //! The end client's IP is forwarded as `X-Forwarded-For` so the endpoint's
-//! per-IP rate limits apply per client, not to this server's pod IP (which
-//! would let one client's bad tokens throttle every Flight user).
+//! per-IP rate limit applies per client, not to this server's pod IP (which
+//! would let one heavy client spend every Flight user's budget).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

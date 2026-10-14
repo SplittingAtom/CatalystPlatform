@@ -18,7 +18,7 @@ use crate::flight::auth::JwtValidator;
 use crate::flight::introspection::{Credential, IntrospectionClient, Principal};
 
 /// The result of authenticating a request.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AuthOutcome {
     /// The caller's credential, forwarded as `Authorization: Bearer` on
     /// catalog calls made on its behalf (JWT or API key; the Python API
@@ -26,6 +26,16 @@ pub struct AuthOutcome {
     pub token: Option<String>,
     /// The introspected principal (introspection mode only).
     pub principal: Option<Principal>,
+}
+
+impl std::fmt::Debug for AuthOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the credential.
+        f.debug_struct("AuthOutcome")
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("principal", &self.principal)
+            .finish()
+    }
 }
 
 /// Why a request was not authenticated. Messages are deliberately generic.
@@ -206,6 +216,12 @@ mod tests {
         let a = Authenticator::from_config(&config).unwrap().unwrap();
         let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into())), None).await;
         assert_eq!(r.unwrap_err(), AuthFailure::Unavailable);
+    }
+
+    #[test]
+    fn auth_outcome_debug_redacts_credential() {
+        let o = AuthOutcome { token: Some("sk_live_secret".into()), principal: None };
+        assert!(!format!("{:?}", o).contains("sk_live_secret"));
     }
 
     #[test]

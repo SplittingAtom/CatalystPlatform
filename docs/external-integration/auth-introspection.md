@@ -133,7 +133,7 @@ This is the **only** inactive response, and it is byte-identical whatever the re
 | `400` | `{"error": "invalid_request"}` | No credential anywhere, unparseable or oversized body, unsupported content type, non-string `token` |
 | `401` | `{"error": "invalid_client"}` | Third-party introspection with an inactive caller credential |
 | `403` | `{"error": "insufficient_scope"}` | Third-party introspection by a caller without `user_management:read` |
-| `429` | `{"error": "rate_limited"}` + `Retry-After` | Rate limit (§6) |
+| `429` | `{"error": "rate_limited"}` + `Retry-After` | Per-IP rate limit (§6) |
 
 **Clients must fail closed:** treat every non-`200` response, timeout, transport error or malformed body as "deny".
 
@@ -156,14 +156,15 @@ Introspection results may be cached, and the consumers below do:
 
 ## 6. Rate limits
 
-Introspection is rate-limited per client IP with the same limiter as login (Valkey when available, in-memory otherwise). It has two budgets:
+Introspection is rate-limited per client IP with the same limiter as login (Valkey when available, in-memory otherwise):
 
 | Budget | Counts | Default | Env |
 |---|---|---|---|
-| General | every request | 600 / min, 20000 / h | `INTROSPECT_RATE_LIMIT_PER_MINUTE`, `INTROSPECT_RATE_LIMIT_PER_HOUR` |
-| Failures | inactive results and `invalid_client` | 30 / min, 300 / h | `INTROSPECT_FAILURE_LIMIT_PER_MINUTE`, `INTROSPECT_FAILURE_LIMIT_PER_HOUR` |
+| Per client IP | every request | 600 / min, 20000 / h | `INTROSPECT_RATE_LIMIT_PER_MINUTE`, `INTROSPECT_RATE_LIMIT_PER_HOUR` |
 
-Once the failure budget is spent, the IP gets `429` on **every** introspection until it refills. The client IP is the first `X-Forwarded-For` entry, or else the TCP peer, the same derivation login uses. Services that introspect on behalf of end users must forward the end user's IP in `X-Forwarded-For`, or one bad client exhausts the shared budget for everyone. The Rust Flight server does this.
+There is deliberately **no stricter budget for failed attempts**. Credentials are high-entropy (256-bit JWT signatures, random API keys), so one wouldn't slow guessing, and every protected endpoint already distinguishes valid from invalid credentials. A budget that throttles an IP after N inactive results also lets anyone who shares, or spoofs, that IP lock out its valid users (CAT-197 security review).
+
+The client IP is the first `X-Forwarded-For` entry, or else the TCP peer, the same derivation login uses. That header is currently trusted from any peer; trusted-proxy handling is tracked separately (§9). A service that introspects on behalf of end users behind a proxy should forward the end user's IP in `X-Forwarded-For`, so one heavy client doesn't spend the shared budget. The Rust Flight server forwards it on its HTTP plane (behind Traefik). On gRPC (:8816, no proxy) it forwards the transport peer and ignores any client-sent `x-forwarded-for`.
 
 ## 7. Consumers
 
@@ -207,3 +208,4 @@ curl -s -X POST "$API/auth/introspect" -H "X-API-Key: $ADMIN_SK_KEY" \
 - Not an OAuth 2.0 authorization server (spec non-goal). The `token_type` field is the extension point for a future MCP OAuth access-token type.
 - No JWKS until GoTrue signs asymmetrically.
 - Resource-level (namespace/table) authorization isn't in the response; that remains Shield's job.
+- `X-Forwarded-For` is trusted from any peer (shared with login). Trusted-proxy handling is a filed follow-up.
