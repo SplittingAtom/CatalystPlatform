@@ -1,6 +1,8 @@
 import type { AccessLevel, ModuleInfo } from "@/types/auth";
 
-export const ACCESS_LEVELS: AccessLevel[] = ["none", "reader", "contributor"];
+// Columns of the permission matrix, lowest to highest. `admin` adds the
+// module's manage-tier actions (ADR 0001); it is not super admin.
+export const ACCESS_LEVELS: AccessLevel[] = ["none", "reader", "contributor", "admin"];
 
 // Fallback module list, used only while GET /modules is loading or
 // unavailable. The backend module registry is the source of truth.

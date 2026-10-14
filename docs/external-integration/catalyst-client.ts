@@ -50,7 +50,7 @@ export interface AuthStatus {
 }
 
 /** Per-module access level. Note: the API uses these string values, not numbers. */
-export type AccessLevel = "none" | "reader" | "contributor";
+export type AccessLevel = "none" | "reader" | "contributor" | "admin";
 
 /** Effective access per module, as returned in `CurrentUser.effective_permissions`. */
 export interface PermissionMatrix {
@@ -252,9 +252,11 @@ export class CatalystClient {
     min: AccessLevel
   ): boolean {
     if (user.is_super_admin) return true;
-    const rank: Record<AccessLevel, number> = { none: 0, reader: 1, contributor: 2 };
+    // "admin" (a per-module bundle above contributor, ADR 0001) ranks highest;
+    // an unrecognised level ranks below "none" so the check fails closed.
+    const rank: Record<AccessLevel, number> = { none: 0, reader: 1, contributor: 2, admin: 3 };
     const have = user.effective_permissions[module] ?? "none";
-    return rank[have] >= rank[min];
+    return (rank[have] ?? -1) >= rank[min];
   }
 }
 

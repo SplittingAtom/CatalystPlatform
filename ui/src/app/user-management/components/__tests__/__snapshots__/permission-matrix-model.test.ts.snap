@@ -1,0 +1,234 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildPermissionMatrixModel > matches the seeded-module snapshot 1`] = `
+{
+  "columns": [
+    "none",
+    "reader",
+    "contributor",
+    "admin",
+  ],
+  "rows": [
+    {
+      "cells": [
+        {
+          "checked": false,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": true,
+          "level": "admin",
+        },
+      ],
+      "key": "catalog",
+      "label": "Neutron",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "ingestion",
+      "label": "Ingestion",
+    },
+    {
+      "cells": [
+        {
+          "checked": false,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": true,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "query",
+      "label": "Query",
+    },
+    {
+      "cells": [
+        {
+          "checked": false,
+          "level": "none",
+        },
+        {
+          "checked": true,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "logs",
+      "label": "Logs",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "scheduler",
+      "label": "Scheduler",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "configurations",
+      "label": "Configurations",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "user_management",
+      "label": "User Management",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "shield",
+      "label": "Data Policies",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "workspaces",
+      "label": "Workspaces",
+    },
+    {
+      "cells": [
+        {
+          "checked": true,
+          "level": "none",
+        },
+        {
+          "checked": false,
+          "level": "reader",
+        },
+        {
+          "checked": false,
+          "level": "contributor",
+        },
+        {
+          "checked": false,
+          "level": "admin",
+        },
+      ],
+      "key": "compute",
+      "label": "Compute",
+    },
+  ],
+}
+`;

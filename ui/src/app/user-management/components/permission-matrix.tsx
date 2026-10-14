@@ -12,7 +12,8 @@ import {
 } from "@/components/ui/table";
 import { listModules } from "@/lib/api";
 import type { Permission, Module, AccessLevel, ModuleInfo } from "@/types/auth";
-import { ACCESS_LEVELS, FALLBACK_MODULES } from "./constants";
+import { FALLBACK_MODULES } from "./constants";
+import { buildPermissionMatrixModel, withAccess } from "./permission-matrix-model";
 
 interface PermissionMatrixProps {
   permissions: Permission[];
@@ -45,18 +46,11 @@ export function PermissionMatrix({
     };
   }, []);
 
-  const getAccess = (module: Module): AccessLevel => {
-    const perm = permissions.find((p) => p.module === module);
-    return perm?.access || "none";
+  const setAccess = (module: Module, access: AccessLevel) => {
+    onChange(withAccess(permissions, module, access));
   };
 
-  const setAccess = (module: Module, access: AccessLevel) => {
-    const newPermissions = permissions.filter((p) => p.module !== module);
-    if (access !== "none") {
-      newPermissions.push({ module, access });
-    }
-    onChange(newPermissions);
-  };
+  const model = buildPermissionMatrixModel(modules, permissions);
 
   return (
     <div className="border rounded-lg overflow-hidden">
@@ -64,7 +58,7 @@ export function PermissionMatrix({
         <TableHeader>
           <TableRow>
             <TableHead className="w-[200px]">Module</TableHead>
-            {ACCESS_LEVELS.map((level) => (
+            {model.columns.map((level) => (
               <TableHead key={level} className="text-center capitalize w-[100px]">
                 {level}
               </TableHead>
@@ -72,16 +66,14 @@ export function PermissionMatrix({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {modules.map((module) => (
-            <TableRow key={module.key}>
-              <TableCell className="font-medium">
-                {module.display_name}
-              </TableCell>
-              {ACCESS_LEVELS.map((level) => (
-                <TableCell key={level} className="text-center">
+          {model.rows.map((row) => (
+            <TableRow key={row.key}>
+              <TableCell className="font-medium">{row.label}</TableCell>
+              {row.cells.map((cell) => (
+                <TableCell key={cell.level} className="text-center">
                   <Checkbox
-                    checked={getAccess(module.key) === level}
-                    onCheckedChange={() => setAccess(module.key, level)}
+                    checked={cell.checked}
+                    onCheckedChange={() => setAccess(row.key, cell.level)}
                     disabled={disabled}
                   />
                 </TableCell>
