@@ -200,7 +200,7 @@ never fails the request. Routes never publish auth events themselves.
 | `user.deactivated` | `user_deleted` (soft) or `user_updated` (`is_active` true→false) | user | `target_user_id` |
 | `user.reactivated` | `user_updated` (`is_active` false→true) | user | `target_user_id` |
 | `user.deleted` | `user_deleted` (hard) | user | `target_user_id` |
-| `user.login` | `login_success` | user (email) | actor = user, actor name = email |
+| `user.login` | `login_success` | user (email) | actor = Catalyst user id (IdP subject if not yet synced), actor name = email |
 | `user.password_reset` | `password_change` (admin reset) | user | `target_user_id`, `target_email` |
 | `permission.changed` | `user_updated` (role / super admin / groups), `role_updated` (permissions), `group_updated` / `group_role_*` (permissions or members), `role_deleted`, `group_deleted`, `permission_changed` | user, role or group | `reason` (`role_id`, `is_super_admin`, `group_ids`, `permissions`, `members`, `deleted`) |
 | `group.role_assigned` / `group.role_removed` | `group_role_assigned` / `group_role_removed` | group | `group_id`, `old_role_id`, `new_role_id` |
@@ -212,6 +212,10 @@ Payloads carry only chosen fields. IP addresses and user agents from the audit
 row are never copied. Login failures and permission denials are not published,
 because of their volume and their use in brute-force probing.
 
+**Writing them.** Only `core/auth_events.py` should produce identity events.
+`POST /event-hub/publish` to `events:auth` requires `user_management:admin`
+(only super admins hold it today), so contributors cannot forge them.
+
 **Reading them.** `events:auth` needs `user_management:reader` to subscribe
 (`core/event_stream_access.py`). It is **excluded from the durable Iceberg log
 by default** (`EVENT_LOG_EXCLUDED_STREAMS=events:auth`): the query engine has
@@ -220,7 +224,9 @@ every query-module user. Removing `events:auth` from that list makes identity
 events land in `catalyst.system.events` and become queryable with the
 `query_event_log` MCP tool. That pipeline is proven by
 `tests/integration/test_auth_events_event_log.py`, but enabling it is an owner
-decision with a privacy trade-off.
+decision with a privacy trade-off (CAT-208). Note that setting
+`EVENT_LOG_EXCLUDED_STREAMS` to *any* value replaces the default, so keep
+`events:auth` in the list unless you mean to persist identity events.
 
 ### How It Works
 
