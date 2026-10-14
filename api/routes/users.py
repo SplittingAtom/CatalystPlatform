@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.middleware.permissions import require_auth, require_contributor
 from config.settings import get_app_db_uri
-from core import event_types
 from models.auth import (
     CurrentUser,
     SetPasswordRequest,
@@ -123,19 +122,8 @@ def create_user(
                 detail=f"Role not found: {user_data.role_id}",
             )
 
+    # user.created is published by core.auth_events after the audit write commits.
     user = auth_repo.create_user(user_data, actor_id=current_user.id)
-
-    try:
-        from core.event_publishers import publish_auth_event
-        publish_auth_event(
-            event_types.USER_CREATED,
-            user_id=str(current_user.id),
-            user_email=current_user.email,
-            target_user_id=str(user.id),
-            target_email=user.email,
-        )
-    except Exception as e:
-        logger.warning("Failed to publish user.created event: %s", e)
 
     return user
 
@@ -289,17 +277,11 @@ async def admin_set_user_password(
         if not ok:
             raise HTTPException(status_code=502, detail=f"Supabase rejected password: {err}")
 
+    # Audit the reset; core.auth_events publishes user.password_reset from it.
     try:
-        from core.event_publishers import publish_auth_event
-        publish_auth_event(
-            event_types.USER_PASSWORD_RESET,
-            user_id=str(current_user.id),
-            user_email=current_user.email,
-            target_user_id=str(target.id),
-            target_email=target.email,
-        )
+        auth_repo.log_password_reset(target.id, target.email, actor_id=current_user.id)
     except Exception as e:
-        logger.warning("Failed to publish user.password_reset event: %s", e)
+        logger.warning("Failed to audit password reset for %s: %s", target.id, type(e).__name__)
 
     return {"success": True, "created_auth_user": created_auth_user}
 
@@ -345,20 +327,11 @@ async def delete_user(
                 "Failed to delete Supabase identity for %s: %s", target.email, e
             )
 
+    # user.deleted (hard) / user.deactivated (soft) is published by
+    # core.auth_events after the audit write commits.
     success = auth_repo.delete_user(user_id, actor_id=current_user.id, hard=hard)
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
-
-    try:
-        from core.event_publishers import publish_auth_event
-        publish_auth_event(
-            event_types.USER_DELETED,
-            user_id=str(current_user.id),
-            user_email=current_user.email,
-            target_user_id=str(user_id),
-        )
-    except Exception as e:
-        logger.warning("Failed to publish user.deleted event: %s", e)
 
     return {"success": True, "message": "User removed" if hard else "User deactivated", "hard": hard}
 

@@ -318,6 +318,7 @@ def _log_login_audit(
                 user_id=UUID(user_id),
                 ip_address=ip_address,
                 user_agent=user_agent,
+                email=email,
             )
         elif not success:
             auth_repo.log_login_failure(
@@ -430,17 +431,7 @@ async def login(request: LoginRequest, http_request: Request):
             request=http_request,
             user_id=str(user_id),
         )
-        # Publish auth event
-        try:
-            from core import event_types
-            from core.event_publishers import publish_auth_event
-            publish_auth_event(
-                event_types.USER_LOGIN,
-                user_id=str(user_id),
-                user_email=email,
-            )
-        except Exception as e:
-            logger.warning("Failed to publish login event: %s", e)
+        # user.login is published by core.auth_events from the LOGIN_SUCCESS audit write.
     else:
         # Failure: record and log
         tracker.record_failure(email)
