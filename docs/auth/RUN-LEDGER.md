@@ -5,7 +5,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 
 ## Current phase
 
-**Phase 2 — CAT-198 (E) in progress on `feat/user-service-foundations`.** CAT-197 completed (in_review) @ `555f184`. Phase 1 closed: gate GREEN @ `2932648`.
+**RUN COMPLETE (2026-10-13).** All four tickets `in_review`; branch `feat/user-service-foundations` pushed @ `16addd0`. Not deployed and no PR opened (Chris decides how it lands relative to `feat/catalyst-agents`). **CAT-198 AC-4 is deliberately not met in the default config; the owner decision is CAT-208.**
 
 ## Tickets
 
@@ -14,7 +14,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 | CAT-195 | B vocabulary + `authorize()` | in_review, merged `79338dc` | `usf/b-vocabulary` (worktree removed) | `0d280b8` |
 | CAT-196 | C IdentityProvider | in_review, merged `2932648` | `usf/c-identity` (worktree removed) | `1ee0209` (rebased from `8d55c4a`) |
 | CAT-197 | D introspection | in_review | `feat/user-service-foundations` | `555f184` (series `a6df554..555f184`) |
-| CAT-198 | E identity events | in_progress (coordinator) | `feat/user-service-foundations` | — |
+| CAT-198 | E identity events | in_review (AC-4 → CAT-208) | `feat/user-service-foundations` | `c1d52d6` (series `968be91..c1d52d6`, docs after) |
 
 ## Branches
 
@@ -29,7 +29,7 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 | Baseline @ c4775c8 (+ CAT-199/200 fixes) | GREEN | unit 2844 passed · integration 163 passed / 4 skipped · conformance 33 passed · UI vitest 165 passed (9 files) |
 | Phase 1 integration gate | **GREEN** @ `2932648` | unit 3160 · integration 168 / 6 skipped · conformance 33 · services/models 28 · services/workspaces 114 · UI vitest 175 (10 files) · `tsc --noEmit` clean · `test_access_level_admin_pg.py` 2/2 against embedded PostgreSQL 16.2 (pgserver, scratch venv; never the live DB) |
 | CAT-197 complete | **GREEN** @ `555f184` | unit 3204 · integration 172 / 6 skipped · conformance 33 · services 28+114 · `cargo test` 88 · Opus security review (no CRITICAL; MEDIUM-HIGH lockout fixed). Not verified: live cluster / end-to-end Rust↔Python |
-| CAT-198 complete | pending | — |
+| CAT-198 complete | **GREEN** (AC-1..3; AC-4 pending owner) | unit 3273 · integration 174 / 8 skipped · conformance 33 · services 28+114 · UI vitest 175 + tsc · PG-gated migration tests 4/4 on embedded PG16 · Opus security review (HIGH regression + pre-existing CRITICAL/HIGH fixed) |
 
 ## How to run the suites
 
@@ -47,6 +47,13 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 | CAT-203 | (C) identity sync links an unknown login to an existing user by email without email-confirmed check → possible account takeover (pre-existing) | open, not fixed — **flag to Chris** |
 | CAT-204 | (D review) `_get_client_ip` trusts X-Forwarded-For from any peer → per-IP limits on login + introspection bypassable/abusable (pre-existing) | open, not fixed |
 | CAT-205 | (D review) Rust executor skips Shield entirely when the caller has no identity (pre-existing; unreachable with auth on + introspection) | open, not fixed |
+| CAT-206 | `delete_user` always returned True (rowcount read after audit INSERT) | fixed `c003f79`, in_review |
+| CAT-208 | **Decision:** persist `events:auth` to the lake? (CAT-198 AC-4 vs no per-table ACL) | open, owner decision |
+| CAT-209 | **CRITICAL** pre-existing: user_management contributors could self-grant super admin | fixed `69729e4`, in_review — **live API exposed until deployed** |
+| CAT-210 | live `audit_event_type` lacks group_role_* / user_group_sync / group_sync_from_idp → group role changes fail | fixed `e3556d9` (migration 24), in_review — apply on deploy |
+| CAT-211 | successful logins never audited (GoTrue sub vs users.id FK; 0 rows live) | fixed `469a253`, in_review |
+| CAT-212 | identity events forgeable via REST publish (contributor) | fixed `c1d52d6` (needs admin), in_review |
+| CAT-213 | `events:auth` readable at user_management:reader | open, owner decision |
 
 ## Decisions taken unattended
 
@@ -66,6 +73,19 @@ Brief: [`PROMPT.md`](PROMPT.md) · Spec: `d45900dd-24f2-42e1-b617-9b97269b94e2`
 13. (D) `exp` is JWT-only in v1. Rust Shield now uses the Catalyst principal id (matches Python /query; previously the GoTrue sub).
 14. (D) **Deploy order:** api (with `/auth/introspect`) BEFORE flight-rust in introspection mode, else Flight denies everything. Rollback: `FLIGHT_AUTH_MODE=local_jwt`. `k8s/data/flight-rust.yaml` updated (not applied).
 
+15. (E) Identity events are staged per transaction (`auth_events.after_commit()` around both auth repositories' `_get_cursor`) and published only after commit. Fire-and-forget + `catalyst_auth_events_publish_failures_total`.
+16. (E) **AC-4 not forced.** `events:auth` stays excluded from the lake (security control). Pipeline proven with the opt-in in a hermetic test → CAT-208.
+17. (E) Soft delete now publishes `user.deactivated` (was `user.deleted`). `user.login` actor is the Catalyst user id. Admin password resets are now audited.
+18. (E review) Fixed pre-existing CAT-209/210/211/212 inline because they were security- or correctness-critical to E. Left CAT-213 and the LOW items (empty actor display name, bulk-revoke actor) open.
+19. Read-only live DB queries (enum values, audit counts) were used as evidence; nothing was written to the cluster.
+
+## Deploy checklist (for Chris, when this lands)
+1. Apply `docker/supabase/init/23-access-level-admin.sql` and `24-audit-event-types-gbac.sql` to the live app DB (idempotent).
+2. Deploy the api image (it serves `/auth/introspect` and includes the CAT-209 fix), then pin the digest on api/scheduler-worker/compute.
+3. Then deploy flight-rust (default `FLIGHT_AUTH_MODE=introspection`; rollback `local_jwt`).
+4. UI (admin level in the permission matrix) after step 1.
+5. Decide CAT-208 / CAT-213; review CAT-201/202/203/204/205.
+
 ## Phase 2 recon (read-only, done while Phase 1 ran)
 
 **CAT-197 / Rust "direct-DB path".** There is no DB path in `rust-flight`: `Cargo.toml` has no Postgres client. Today's path is:
@@ -82,3 +102,5 @@ Also: `core/event_types.py:142` allowlists event types per stream (`events:auth`
 |---|---|---|
 | Phase 1 | `usf/b-vocabulary` (head `0d280b8`) merged `--no-ff` | `79338dc` |
 | Phase 1 | `usf/c-identity` rebased onto `79338dc` (head `1ee0209`, force-pushed) and merged `--no-ff` | `2932648` |
+| Phase 2 | CAT-197 committed directly on the integration branch | `a6df554..555f184` |
+| Phase 2 | CAT-198 committed directly on the integration branch | `968be91..16addd0` |
