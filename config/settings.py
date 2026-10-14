@@ -149,6 +149,10 @@ class AuthConfig:
     supabase_service_key: str = os.getenv("SUPABASE_SERVICE_KEY", "")
     supabase_jwt_secret: str = os.getenv("SUPABASE_JWT_SECRET", "")
 
+    # Identity provider implementation behind core.identity (CAT-196).
+    # Unknown values raise at first use; "supabase" is the only one today.
+    identity_provider: str = os.getenv("IDENTITY_PROVIDER", "supabase")
+
     # Session configuration
     session_lifetime_seconds: int = int(os.getenv("AUTH_SESSION_LIFETIME", "3600"))
     refresh_token_lifetime_seconds: int = int(os.getenv("AUTH_REFRESH_LIFETIME", "604800"))
@@ -602,6 +606,7 @@ class Settings:
             supabase_anon_key=os.getenv("SUPABASE_ANON_KEY", AuthConfig.supabase_anon_key),
             supabase_service_key=os.getenv("SUPABASE_SERVICE_KEY", AuthConfig.supabase_service_key),
             supabase_jwt_secret=os.getenv("SUPABASE_JWT_SECRET", ""),
+            identity_provider=os.getenv("IDENTITY_PROVIDER", "supabase"),
             session_lifetime_seconds=int(os.getenv("AUTH_SESSION_LIFETIME", "3600")),
             refresh_token_lifetime_seconds=int(os.getenv("AUTH_REFRESH_LIFETIME", "604800")),
             api_key_prefix=os.getenv("AUTH_API_KEY_PREFIX", "sk_live_"),

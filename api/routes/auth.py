@@ -5,14 +5,17 @@ import time
 from typing import Optional
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 
 from api.middleware.auth import get_current_user, get_optional_user
 from config.settings import get_settings, is_auth_enabled, get_app_db_uri
-from core.supabase_client import get_supabase_client
+from core.identity import (
+    IdentityProviderUnavailableError,
+    SessionResult,
+    get_identity_provider,
+)
 from models.auth import AuthStatus, ChangePasswordRequest, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
@@ -328,9 +331,21 @@ def _log_login_audit(
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+_PROVIDER_UNAVAILABLE_DETAIL = "Authentication service unavailable"
+
+
+def _provider_unavailable(exc: Exception) -> HTTPException:
+    logger.error("Identity provider unavailable: %s", type(exc).__name__)
+    return HTTPException(status_code=503, detail=_PROVIDER_UNAVAILABLE_DETAIL)
+
+
+def _session_response(result: SessionResult) -> JSONResponse:
+    """Pass the provider's session reply through unchanged (the UI's contract)."""
+    return JSONResponse(status_code=result.status_code, content=dict(result.body))
+
 
 class SyncUserRequest(BaseModel):
-    """Request to sync a user from Supabase."""
+    """Request to sync a user from the identity provider."""
 
     email: EmailStr
     display_name: Optional[str] = None
@@ -364,27 +379,26 @@ async def get_auth_status():
     """
     Check authentication status.
 
-    Returns whether auth is enabled and the Supabase URL if enabled.
+    Returns whether auth is enabled and, if so, the identity provider's
+    public URL (wire field ``supabase_url``, kept for client compatibility).
     This endpoint is always public.
     """
-    settings = get_settings()
-
     if not is_auth_enabled():
         return AuthStatus(enabled=False)
 
     return AuthStatus(
         enabled=True,
-        supabase_url=settings.auth.supabase_url,
+        supabase_url=get_identity_provider().public_url,
     )
 
 
 @router.post("/login")
 async def login(request: LoginRequest, http_request: Request):
     """
-    Proxy login request to Supabase GoTrue.
+    Proxy a password login to the identity provider.
 
-    This endpoint handles the authentication with GoTrue server-side,
-    avoiding CORS issues when GoTrue is accessed directly from the browser.
+    This endpoint authenticates server-side, avoiding CORS issues when the
+    provider is accessed directly from the browser.
 
     Rate-limited to 5 attempts/min per email and per IP.
     Progressive lockout after repeated failures (1min / 5min / 1hr).
@@ -399,114 +413,70 @@ async def login(request: LoginRequest, http_request: Request):
     _check_lockout(email)
     _check_login_rate_limit(email, ip)
 
-    settings = get_settings()
-    gotrue_url = settings.auth.supabase_url
     tracker = _get_lockout_tracker()
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                f"{gotrue_url}/token?grant_type=password",
-                json={
-                    "email": email,
-                    "password": request.password,
-                },
-                headers={
-                    "Content-Type": "application/json",
-                    "apikey": settings.auth.supabase_anon_key,
-                },
-            )
+        result = await get_identity_provider().password_login(email, request.password)
+    except IdentityProviderUnavailableError as e:
+        raise _provider_unavailable(e)
 
-            response_data = response.json()
-
-            if response.status_code == 200:
-                # Success: reset lockout and log
-                tracker.reset(email)
-                user_id = response_data.get("user", {}).get("id", "unknown")
-                _log_login_audit(
-                    success=True,
-                    email=email,
-                    request=http_request,
-                    user_id=str(user_id),
-                )
-                # Publish auth event
-                try:
-                    from core import event_types
-                    from core.event_publishers import publish_auth_event
-                    publish_auth_event(
-                        event_types.USER_LOGIN,
-                        user_id=str(user_id),
-                        user_email=email,
-                    )
-                except Exception as e:
-                    logger.warning("Failed to publish login event: %s", e)
-            else:
-                # Failure: record and log
-                tracker.record_failure(email)
-                reason = response_data.get("error_description", "invalid_credentials")
-                _log_login_audit(
-                    success=False,
-                    email=email,
-                    request=http_request,
-                    reason=reason,
-                )
-
-            return JSONResponse(
-                status_code=response.status_code,
-                content=response_data,
-            )
-    except httpx.RequestError as e:
-        logger.error(f"Failed to connect to GoTrue: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail="Authentication service unavailable",
+    if result.status_code == 200:
+        # Success: reset lockout and log
+        tracker.reset(email)
+        user_id = result.subject or "unknown"
+        _log_login_audit(
+            success=True,
+            email=email,
+            request=http_request,
+            user_id=str(user_id),
         )
+        # Publish auth event
+        try:
+            from core import event_types
+            from core.event_publishers import publish_auth_event
+            publish_auth_event(
+                event_types.USER_LOGIN,
+                user_id=str(user_id),
+                user_email=email,
+            )
+        except Exception as e:
+            logger.warning("Failed to publish login event: %s", e)
+    else:
+        # Failure: record and log
+        tracker.record_failure(email)
+        _log_login_audit(
+            success=False,
+            email=email,
+            request=http_request,
+            reason=result.error or "invalid_credentials",
+        )
+
+    return _session_response(result)
 
 
 @router.post("/refresh")
 async def refresh_token(request: RefreshRequest):
     """
-    Proxy refresh token request to Supabase GoTrue.
+    Proxy a refresh-token exchange to the identity provider.
 
     This endpoint refreshes an access token using a refresh token.
     """
     if not is_auth_enabled():
         raise HTTPException(status_code=400, detail="Authentication is not enabled")
 
-    settings = get_settings()
-    gotrue_url = settings.auth.supabase_url
-
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                f"{gotrue_url}/token?grant_type=refresh_token",
-                json={
-                    "refresh_token": request.refresh_token,
-                },
-                headers={
-                    "Content-Type": "application/json",
-                    "apikey": settings.auth.supabase_anon_key,
-                },
-            )
-
-            return JSONResponse(
-                status_code=response.status_code,
-                content=response.json(),
-            )
-    except httpx.RequestError as e:
-        logger.error(f"Failed to connect to GoTrue: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail="Authentication service unavailable",
-        )
+        result = await get_identity_provider().refresh_session(request.refresh_token)
+    except IdentityProviderUnavailableError as e:
+        raise _provider_unavailable(e)
+    return _session_response(result)
 
 
 @router.get("/user")
 async def get_user_from_token(request: Request):
     """
-    Get user info from access token via GoTrue.
+    Get user info for an access token from the identity provider.
 
-    Validates the token with GoTrue and returns user info.
+    The provider validates the token and returns its view of the user.
     """
     if not is_auth_enabled():
         raise HTTPException(status_code=400, detail="Authentication is not enabled")
@@ -516,29 +486,12 @@ async def get_user_from_token(request: Request):
         raise HTTPException(status_code=401, detail="Missing or invalid authorization header")
 
     token = auth_header.replace("Bearer ", "")
-    settings = get_settings()
-    gotrue_url = settings.auth.supabase_url
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(
-                f"{gotrue_url}/user",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "apikey": settings.auth.supabase_anon_key,
-                },
-            )
-
-            return JSONResponse(
-                status_code=response.status_code,
-                content=response.json(),
-            )
-    except httpx.RequestError as e:
-        logger.error(f"Failed to connect to GoTrue: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail="Authentication service unavailable",
-        )
+        result = await get_identity_provider().get_session_user(token)
+    except IdentityProviderUnavailableError as e:
+        raise _provider_unavailable(e)
+    return _session_response(result)
 
 
 @router.get("/me", response_model=CurrentUser)
@@ -576,9 +529,9 @@ async def sync_user(
     user: CurrentUser = Depends(get_current_user),
 ):
     """
-    Sync current user from Supabase to application database.
+    Sync current user from the identity provider to the application database.
 
-    This is called after Supabase login to ensure the user exists
+    This is called after login to ensure the user exists
     in the application database with proper role/permissions.
 
     The first user to sync becomes a super admin.
@@ -614,22 +567,21 @@ async def sync_user(
     )
 
 
-@router.get("/supabase/health")
-async def check_supabase_health():
+@router.get("/supabase/health")  # path kept for compatibility (docs/configuration.md)
+async def check_identity_provider_health():
     """
-    Check if Supabase GoTrue is healthy.
+    Check if the identity provider is healthy.
 
-    Returns connection status to the Supabase auth server.
+    Returns connection status to the identity provider.
     """
     if not is_auth_enabled():
         return {"healthy": False, "reason": "Auth not enabled"}
 
-    supabase = get_supabase_client()
-    is_healthy = await supabase.health_check()
+    health = await get_identity_provider().health_check()
 
     return {
-        "healthy": is_healthy,
-        "url": supabase.url,
+        "healthy": health.healthy,
+        "url": health.endpoint,
     }
 
 
@@ -642,7 +594,7 @@ async def logout(
     Log out the current user.
 
     Note: Actual token invalidation happens on the client side
-    by clearing the Supabase session. This endpoint is for
+    by clearing the provider session. This endpoint is for
     audit logging purposes.
     """
     if user and user.id != UUID("00000000-0000-0000-0000-000000000000"):
@@ -680,14 +632,16 @@ async def change_own_password(
     """Change the caller's own password.
 
     Requires the current password to be submitted alongside the new one —
-    GoTrue itself doesn't re-verify, so we do it here by attempting a fresh
-    login with the supplied current password before delegating the update
-    to the GoTrue admin API.
+    the provider's admin API doesn't re-verify, so we do it here by
+    checking the supplied current password before delegating the update.
     """
     if not user.supabase_id:
         raise HTTPException(
             status_code=400,
-            detail="Your account is not linked to Supabase; password cannot be changed here.",
+            detail=(
+                "Your account is not linked to the identity provider; "
+                "password cannot be changed here."
+            ),
         )
     if payload.current_password == payload.new_password:
         raise HTTPException(
@@ -695,35 +649,35 @@ async def change_own_password(
             detail="New password must differ from current password.",
         )
 
-    client = get_supabase_client()
-    verified = await client.verify_password(user.email, payload.current_password)
+    provider = get_identity_provider()
+    verified = await provider.verify_password(user.email, payload.current_password)
     if not verified:
         raise HTTPException(status_code=401, detail="Current password is incorrect.")
 
-    ok, err = await client.update_user_password(user.supabase_id, payload.new_password)
-    if not ok:
-        raise HTTPException(status_code=502, detail=f"Supabase rejected password: {err}")
+    result = await provider.set_password(str(user.supabase_id), payload.new_password)
+    if not result.ok:
+        raise HTTPException(
+            status_code=502, detail=f"Identity provider rejected password: {result.error}"
+        )
 
     return {"success": True}
 
 
 class PasswordChangedWebhookRequest(BaseModel):
-    """Request body for password change webhook from Supabase."""
+    """Request body for the identity provider's password-change webhook."""
 
-    user_id: UUID  # Supabase user ID
+    user_id: UUID  # identity-provider (external) user ID
     email: Optional[str] = None
     event_type: str = "password_change"
 
 
 def _verify_webhook_signature(request: Request, body: bytes) -> bool:
     """
-    Verify webhook signature from Supabase.
+    Verify the identity provider's webhook signature.
 
-    The signature should be in X-Webhook-Signature header as HMAC-SHA256.
+    The signature should be in X-Webhook-Signature header as HMAC-SHA256;
+    the timing-safe check is the provider's ``verify_webhook``.
     """
-    import hashlib
-    import hmac
-
     settings = get_settings()
     webhook_secret = settings.auth.webhook_secret
 
@@ -738,35 +692,25 @@ def _verify_webhook_signature(request: Request, body: bytes) -> bool:
         # Auth disabled (dev mode) - allow unsigned requests
         return True
 
-    signature = request.headers.get("X-Webhook-Signature")
-    if not signature:
-        return False
-
-    expected_signature = hmac.new(
-        webhook_secret.encode(),
-        body,
-        hashlib.sha256,
-    ).hexdigest()
-
-    return hmac.compare_digest(signature, expected_signature)
+    return get_identity_provider().verify_webhook(request.headers, body, secret=webhook_secret)
 
 
 @router.post("/webhook/password-changed")
 async def password_changed_webhook(request: Request):
     """
-    Webhook endpoint called by Supabase on password change.
+    Webhook endpoint called by the identity provider on password change.
 
     This endpoint revokes all personal API keys for the user
     whose password was changed, as a security measure.
 
-    Configure Supabase to call this webhook on password change events:
+    Configure the identity provider to call this webhook on password change events:
     ```
     POST /auth/webhook/password-changed
     Headers:
         X-Webhook-Signature: <hmac-sha256-of-body>
     Body:
     {
-        "user_id": "supabase-user-uuid",
+        "user_id": "external-user-uuid",
         "email": "user@example.com",
         "event_type": "password_change"
     }
@@ -817,11 +761,11 @@ async def password_changed_webhook(request: Request):
         auth_repo = AuthRepository(conn_string)
         user_keys_repo = UserApiKeysRepository(conn_string)
 
-        # Look up user by Supabase ID
+        # Look up user by external (identity-provider) ID
         user = auth_repo.get_user_by_supabase_id(payload.user_id)
         if not user:
             logger.warning(
-                f"Password change webhook: User not found for Supabase ID {payload.user_id}"
+                f"Password change webhook: User not found for external ID {payload.user_id}"
             )
             # Return success anyway - user might not be synced yet
             return {"success": True, "keys_revoked": 0}

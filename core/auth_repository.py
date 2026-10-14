@@ -727,21 +727,25 @@ class AuthRepository(BaseRepository):
                 (str(supabase_id), str(user_id)),
             )
 
-    def sync_from_supabase(
+    def sync_external_identity(
         self,
-        supabase_id: UUID,
+        external_id: UUID,
         email: str,
         display_name: Optional[str] = None,
     ) -> User:
-        """Sync a user from Supabase, creating if necessary."""
-        user = self.get_user_by_supabase_id(supabase_id)
+        """Sync a user authenticated by the identity provider, creating if necessary.
+
+        ``external_id`` is the provider's user id. It is stored in the
+        ``supabase_id`` column, whose name is kept for compatibility (CAT-196).
+        """
+        user = self.get_user_by_supabase_id(external_id)
         if user:
             return user
 
         # Check if user exists by email
         user = self.get_user_by_email(email)
         if user:
-            self.link_supabase_id(user.id, supabase_id)
+            self.link_supabase_id(user.id, external_id)
             return self.get_user(user.id)  # type: ignore
 
         # Check if this is the first user (becomes super admin)
@@ -757,7 +761,18 @@ class AuthRepository(BaseRepository):
             display_name=display_name or email.split("@")[0],
             is_super_admin=is_first_user,
         )
-        return self.create_user(user_create, supabase_id=supabase_id)
+        return self.create_user(user_create, supabase_id=external_id)
+
+    def sync_from_supabase(
+        self,
+        supabase_id: UUID,
+        email: str,
+        display_name: Optional[str] = None,
+    ) -> User:
+        """Deprecated alias of :meth:`sync_external_identity` (CAT-196)."""
+        return self.sync_external_identity(
+            external_id=supabase_id, email=email, display_name=display_name
+        )
 
     # =========================================================================
     # Group CRUD
