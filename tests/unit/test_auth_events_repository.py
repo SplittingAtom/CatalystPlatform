@@ -186,3 +186,38 @@ class TestPublishAfterCommit:
         state["cursor"] = FakeCursor(rowcount=1)
         assert _repo().delete_user(uuid4(), hard=True) is True
         assert log == ["commit"]
+
+
+class TestLoginAudit:
+    """Login audit rows must reference users.id (FK), not the IdP subject (CAT-198 review)."""
+
+    def test_idp_subject_is_resolved_to_the_catalyst_user(self, harness):
+        log, state = harness
+        catalyst_id, external_id = uuid4(), uuid4()
+        state["cursor"] = FakeCursor(fetchone=[{"id": catalyst_id}])
+        _repo().log_login_success(user_id=external_id, email="ada@example.com")
+        insert = next(s for s in state["cursor"].executed if "auth_audit_log" in s)
+        assert "INSERT" in insert
+        [(_, event_type, kw)] = [e for e in log if isinstance(e, tuple)]
+        assert event_type == event_types.USER_LOGIN
+        assert kw["user_id"] == str(catalyst_id)
+
+    def test_unsynced_user_still_audits_and_publishes(self, harness):
+        log, state = harness
+        external_id = uuid4()
+        state["cursor"] = FakeCursor(fetchone=[None])
+        _repo().log_login_success(user_id=external_id, email="new@example.com")
+        [(_, event_type, kw)] = [e for e in log if isinstance(e, tuple)]
+        assert event_type == event_types.USER_LOGIN
+        assert kw["user_id"] == str(external_id)  # falls back to the IdP subject
+        assert kw["user_email"] == "new@example.com"
+
+    def test_update_user_snapshot_locks_the_row(self, harness, monkeypatch):
+        log, state = harness
+        state["cursor"] = FakeCursor(
+            fetchone=[{"is_active": True, "role_id": None, "is_super_admin": False}], fetchall=[[]])
+        repo = _repo()
+        monkeypatch.setattr(repo, "get_user", lambda uid: "user")
+        repo.update_user(uuid4(), UserUpdate(is_active=False), actor_id=uuid4())
+        snapshot = next(s for s in state["cursor"].executed if s.startswith("SELECT is_active"))
+        assert snapshot.endswith("FOR UPDATE")

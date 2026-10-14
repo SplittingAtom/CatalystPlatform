@@ -695,7 +695,9 @@ class AuthRepository(BaseRepository):
     def _user_audit_snapshot(cursor: RealDictCursor, user_id: UUID) -> dict[str, Any]:
         """The permission-relevant state of a user, for audit change records."""
         cursor.execute(
-            "SELECT is_active, role_id, is_super_admin FROM public.users WHERE id = %s",
+            # FOR UPDATE: concurrent updates must not both see the same "before"
+            # (a stale snapshot would drop or invert deactivation/permission events).
+            "SELECT is_active, role_id, is_super_admin FROM public.users WHERE id = %s FOR UPDATE",
             (str(user_id),),
         )
         row = cursor.fetchone() or {}
@@ -1467,15 +1469,31 @@ class AuthRepository(BaseRepository):
         user_agent: Optional[str] = None,
         email: Optional[str] = None,
     ) -> None:
-        """Log a successful login (publishes user.login, CAT-198)."""
+        """Log a successful login (publishes user.login, CAT-198).
+
+        ``user_id`` may be the identity-provider subject (what the login flow
+        has) or a Catalyst user id. ``auth_audit_log.user_id`` references
+        ``users.id``, so it is resolved here; an unsynced user is audited with
+        no user_id and the subject kept in details (previously the insert
+        failed on the foreign key and no login was ever audited).
+        """
         with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM public.users WHERE id = %s OR supabase_id = %s LIMIT 1",
+                (str(user_id), str(user_id)),
+            )
+            row = cursor.fetchone()
+            catalyst_id = row["id"] if row else None
+            details = {"external_id": str(user_id)}
+            if email:
+                details["email"] = email
             self._log_audit(
                 cursor,
                 AuditEventType.LOGIN_SUCCESS,
-                user_id=user_id,
+                user_id=catalyst_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
-                details={"email": email} if email else None,
+                details=details,
             )
 
     def log_password_reset(

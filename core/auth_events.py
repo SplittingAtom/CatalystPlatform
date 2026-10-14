@@ -203,10 +203,12 @@ def _group_synced(r: _AuditRow) -> tuple[IdentityEvent, ...]:
 
 
 def _login(r: _AuditRow) -> tuple[IdentityEvent, ...]:
-    if r.actor_id == SYSTEM_ACTOR:
+    # The actor is the Catalyst user; an unsynced user falls back to the IdP subject.
+    actor = r.actor_id if r.actor_id != SYSTEM_ACTOR else r.get("external_id")
+    if not actor:
         return ()
     email = r.get("email") or ""
-    return (r.event(et.USER_LOGIN, "user", email or r.actor_id, {}, actor_name=email),)
+    return (IdentityEvent(et.USER_LOGIN, "user", email or str(actor), str(actor), email),)
 
 
 def _password_change(r: _AuditRow) -> tuple[IdentityEvent, ...]:
