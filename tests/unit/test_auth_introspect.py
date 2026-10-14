@@ -394,3 +394,27 @@ class TestSharedCache:
         assert _introspect(client, json={"token": token}).json()["active"] is True
         provider.expired_tokens = frozenset({token})
         assert _introspect(client, json={"token": token}).json() == INACTIVE
+
+
+# --------------------------------------------------------------------------
+# Contract doc stays in sync with the code
+# --------------------------------------------------------------------------
+
+
+class TestContractDoc:
+    DOC = __import__("pathlib").Path(__file__).resolve().parents[2] / "docs/external-integration/auth-introspection.md"
+
+    def test_doc_declares_current_contract_version(self):
+        assert f"**Contract version: {CONTRACT_VERSION}**" in self.DOC.read_text()
+
+    def test_doc_lists_every_active_response_field(self, env):
+        client, provider, repo, _ = env
+        token, _ = _add_jwt_user(provider, repo)
+        body = _introspect(client, json={"token": token}).json()
+        doc = self.DOC.read_text()
+        missing = [f for f in body if f"| `{f}` |" not in doc]
+        assert not missing, f"undocumented response fields: {missing}"
+
+    def test_api_guide_links_the_contract(self):
+        guide = self.DOC.parent / "CATALYST_API_GUIDE.md"
+        assert "auth-introspection.md" in guide.read_text()
