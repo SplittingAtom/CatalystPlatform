@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
-use crate::flight::introspection::Credential;
+use crate::flight::introspection::{client_ip, Credential};
 use crate::query::executor::QueryExecutor;
 
 /// Arrow Flight server for the Catalyst AI Datalake.
@@ -122,7 +122,9 @@ impl FlightServiceImpl {
         let Some(authenticator) = &self.authenticator else {
             return Ok(unauthenticated_outcome(credential));
         };
-        authenticator.authenticate(credential).await.map_err(auth_status)
+        let forwarded = request.metadata().get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        let ip = client_ip(forwarded, request.remote_addr().map(|a| a.ip()));
+        authenticator.authenticate(credential, ip).await.map_err(auth_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.

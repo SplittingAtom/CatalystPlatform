@@ -21,7 +21,7 @@ use arrow::array::Array;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
-use crate::flight::introspection::Credential;
+use crate::flight::introspection::{client_ip, Credential};
 use crate::query::executor::QueryExecutor;
 
 /// Request body for SQL query execution.
@@ -171,7 +171,10 @@ async fn authenticate(
     let Some(authenticator) = authenticator else {
         return Ok(unauthenticated_outcome(credential));
     };
-    authenticator.authenticate(credential).await.map_err(|failure| {
+    // Behind Traefik the client address arrives in X-Forwarded-For.
+    let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    let ip = client_ip(forwarded, None);
+    authenticator.authenticate(credential, ip).await.map_err(|failure| {
         let status = match failure {
             AuthFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             AuthFailure::Missing | AuthFailure::Invalid => StatusCode::UNAUTHORIZED,

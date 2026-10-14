@@ -9,6 +9,7 @@
 //!   are validated locally and Shield groups are resolved per user by the
 //!   query executor's `GroupResolver`. API keys are not accepted.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
@@ -83,13 +84,17 @@ impl Authenticator {
     }
 
     /// Authenticate the credential a request carried. Fails closed.
+    ///
+    /// `client_ip` is the end client's address (forwarded to introspection
+    /// so its rate limits apply per client).
     pub async fn authenticate(
         &self,
         credential: Option<Credential>,
+        client_ip: Option<IpAddr>,
     ) -> Result<AuthOutcome, AuthFailure> {
         let credential = credential.ok_or(AuthFailure::Missing)?;
         match self {
-            Self::Introspection(client) => match client.introspect(&credential).await {
+            Self::Introspection(client) => match client.introspect(&credential, client_ip).await {
                 Ok(Some(principal)) => Ok(AuthOutcome {
                     token: Some(credential.secret().to_string()),
                     principal: Some(principal),
@@ -171,16 +176,16 @@ mod tests {
     #[tokio::test]
     async fn local_jwt_accepts_valid_and_rejects_expired() {
         let a = Authenticator::from_config(&local_config()).unwrap().unwrap();
-        let ok = a.authenticate(Some(Credential::Bearer(jwt(3600)))).await.unwrap();
+        let ok = a.authenticate(Some(Credential::Bearer(jwt(3600))), None).await.unwrap();
         assert!(ok.token.is_some() && ok.principal.is_none());
-        let expired = a.authenticate(Some(Credential::Bearer(jwt(-3600)))).await;
+        let expired = a.authenticate(Some(Credential::Bearer(jwt(-3600))), None).await;
         assert_eq!(expired.unwrap_err(), AuthFailure::Invalid);
     }
 
     #[tokio::test]
     async fn local_jwt_rejects_api_keys() {
         let a = Authenticator::from_config(&local_config()).unwrap().unwrap();
-        let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into()))).await;
+        let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into())), None).await;
         assert_eq!(r.unwrap_err(), AuthFailure::Invalid);
     }
 
@@ -188,7 +193,7 @@ mod tests {
     async fn missing_credential_is_rejected_in_both_modes() {
         for config in [AuthConfig::default(), local_config()] {
             let a = Authenticator::from_config(&config).unwrap().unwrap();
-            assert_eq!(a.authenticate(None).await.unwrap_err(), AuthFailure::Missing);
+            assert_eq!(a.authenticate(None, None).await.unwrap_err(), AuthFailure::Missing);
         }
     }
 
@@ -199,7 +204,7 @@ mod tests {
             ..AuthConfig::default()
         };
         let a = Authenticator::from_config(&config).unwrap().unwrap();
-        let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into()))).await;
+        let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into())), None).await;
         assert_eq!(r.unwrap_err(), AuthFailure::Unavailable);
     }
 

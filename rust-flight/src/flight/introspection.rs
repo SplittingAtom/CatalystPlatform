@@ -9,10 +9,15 @@
 //! credential, for at most the configured TTL (≤ 60 s) and never past the
 //! credential's own `exp`. Inactive results and errors are never cached.
 //! Revocation latency is therefore the TTL. Every failure is fail-closed.
+//!
+//! The end client's IP is forwarded as `X-Forwarded-For` so the endpoint's
+//! per-IP rate limits apply per client, not to this server's pod IP (which
+//! would let one client's bad tokens throttle every Flight user).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
@@ -221,6 +226,16 @@ impl IntrospectionCache {
     }
 }
 
+/// The end client's IP from an `X-Forwarded-For` value (first entry) or the
+/// transport peer. Only well-formed IP addresses are returned, so nothing a
+/// client sends is forwarded verbatim.
+pub fn client_ip(forwarded_for: Option<&str>, peer: Option<IpAddr>) -> Option<IpAddr> {
+    forwarded_for
+        .and_then(|v| v.split(',').next())
+        .and_then(|first| first.trim().parse::<IpAddr>().ok())
+        .or(peer)
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -251,16 +266,20 @@ impl IntrospectionClient {
     }
 
     /// Resolve a credential: `Ok(Some)` active, `Ok(None)` inactive, `Err` unavailable.
+    ///
+    /// `client_ip` is the end client's address, forwarded for rate limiting.
     pub async fn introspect(
         &self,
         credential: &Credential,
+        client_ip: Option<IpAddr>,
     ) -> Result<Option<Principal>, IntrospectionError> {
-        self.introspect_at(credential, Instant::now()).await
+        self.introspect_at(credential, client_ip, Instant::now()).await
     }
 
     async fn introspect_at(
         &self,
         credential: &Credential,
+        client_ip: Option<IpAddr>,
         now: Instant,
     ) -> Result<Option<Principal>, IntrospectionError> {
         let key = credential.cache_key();
@@ -269,10 +288,13 @@ impl IntrospectionClient {
             return Ok(Some(principal));
         }
 
-        let request = match credential {
+        let mut request = match credential {
             Credential::Bearer(t) => self.http.post(&self.url).bearer_auth(t),
             Credential::ApiKey(k) => self.http.post(&self.url).header("X-API-Key", k),
         };
+        if let Some(ip) = client_ip {
+            request = request.header("X-Forwarded-For", ip.to_string());
+        }
         let response = request.send().await.map_err(|e| {
             warn!("Introspection request failed: {}", e.without_url());
             IntrospectionError::Transport
@@ -317,6 +339,7 @@ mod tests {
         calls: Arc<AtomicUsize>,
         status: Arc<std::sync::Mutex<u16>>,
         ver: Arc<std::sync::Mutex<String>>,
+        forwarded_for: Arc<std::sync::Mutex<Option<String>>>,
     }
 
     fn active(token_type: &str, sub: &str, ver: &str) -> Value {
@@ -332,6 +355,10 @@ mod tests {
 
     async fn handler(State(m): State<Mock>, headers: HeaderMap) -> (axum::http::StatusCode, Json<Value>) {
         m.calls.fetch_add(1, Ordering::SeqCst);
+        *m.forwarded_for.lock().unwrap() = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
         let status = *m.status.lock().unwrap();
         let code = axum::http::StatusCode::from_u16(status).unwrap();
         let ver = m.ver.lock().unwrap().clone();
@@ -403,13 +430,13 @@ mod tests {
     async fn active_for_all_three_credential_types() {
         let (url, _) = mock_server().await;
         let c = client(&url, 30, 100);
-        let jwt = c.introspect(&Credential::Bearer(JWT.into())).await.unwrap().unwrap();
+        let jwt = c.introspect(&Credential::Bearer(JWT.into()), None).await.unwrap().unwrap();
         assert_eq!((jwt.sub.as_str(), jwt.token_type.as_str()), ("user-1", "jwt"));
         assert_eq!(jwt.group_ids, vec!["g1"]);
         assert_eq!(jwt.group_names, vec!["analysts"]);
-        let sk = c.introspect(&Credential::ApiKey(SK.into())).await.unwrap().unwrap();
+        let sk = c.introspect(&Credential::ApiKey(SK.into()), None).await.unwrap().unwrap();
         assert_eq!((sk.sub.as_str(), sk.principal_type.as_str()), ("svc-1", "service_account"));
-        let pk = c.introspect(&Credential::ApiKey(PK.into())).await.unwrap().unwrap();
+        let pk = c.introspect(&Credential::ApiKey(PK.into()), None).await.unwrap().unwrap();
         assert_eq!(pk.token_type, "personal_key");
     }
 
@@ -418,8 +445,8 @@ mod tests {
         let (url, mock) = mock_server().await;
         let c = client(&url, 30, 100);
         let bad = Credential::Bearer("eyJ.revoked".into());
-        assert!(c.introspect(&bad).await.unwrap().is_none());
-        assert!(c.introspect(&bad).await.unwrap().is_none());
+        assert!(c.introspect(&bad, None).await.unwrap().is_none());
+        assert!(c.introspect(&bad, None).await.unwrap().is_none());
         assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
         assert_eq!(c.cache().len().await, 0);
     }
@@ -429,8 +456,8 @@ mod tests {
         let (url, mock) = mock_server().await;
         let c = client(&url, 30, 100);
         let cred = Credential::ApiKey(SK.into());
-        let first = c.introspect(&cred).await.unwrap();
-        let second = c.introspect(&cred).await.unwrap();
+        let first = c.introspect(&cred, None).await.unwrap();
+        let second = c.introspect(&cred, None).await.unwrap();
         assert_eq!(first, second);
         assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
     }
@@ -441,10 +468,10 @@ mod tests {
         let c = client(&url, 30, 100);
         let cred = Credential::ApiKey(SK.into());
         let t0 = Instant::now();
-        c.introspect_at(&cred, t0).await.unwrap();
-        c.introspect_at(&cred, t0 + Duration::from_secs(29)).await.unwrap();
+        c.introspect_at(&cred, None, t0).await.unwrap();
+        c.introspect_at(&cred, None, t0 + Duration::from_secs(29)).await.unwrap();
         assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
-        c.introspect_at(&cred, t0 + Duration::from_secs(31)).await.unwrap();
+        c.introspect_at(&cred, None, t0 + Duration::from_secs(31)).await.unwrap();
         assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
     }
 
@@ -487,10 +514,10 @@ mod tests {
         let c = client(&url, 30, 100);
         *mock.status.lock().unwrap() = 503;
         let cred = Credential::ApiKey(SK.into());
-        assert!(matches!(c.introspect(&cred).await, Err(IntrospectionError::Status(503))));
+        assert!(matches!(c.introspect(&cred, None).await, Err(IntrospectionError::Status(503))));
         assert_eq!(c.cache().len().await, 0);
         *mock.status.lock().unwrap() = 429;
-        assert!(matches!(c.introspect(&cred).await, Err(IntrospectionError::Status(429))));
+        assert!(matches!(c.introspect(&cred, None).await, Err(IntrospectionError::Status(429))));
     }
 
     #[tokio::test]
@@ -498,15 +525,34 @@ mod tests {
         let (url, mock) = mock_server().await;
         *mock.ver.lock().unwrap() = "2".to_string();
         let c = client(&url, 30, 100);
-        let r = c.introspect(&Credential::Bearer(JWT.into())).await;
+        let r = c.introspect(&Credential::Bearer(JWT.into()), None).await;
         assert!(matches!(r, Err(IntrospectionError::UnsupportedVersion)));
     }
 
     #[tokio::test]
     async fn unreachable_endpoint_fails_closed() {
         let c = client("http://127.0.0.1:1/auth/introspect", 30, 100);
-        let r = c.introspect(&Credential::ApiKey(SK.into())).await;
+        let r = c.introspect(&Credential::ApiKey(SK.into()), None).await;
         assert!(matches!(r, Err(IntrospectionError::Transport)));
+    }
+
+    #[tokio::test]
+    async fn end_client_ip_is_forwarded() {
+        let (url, mock) = mock_server().await;
+        let c = client(&url, 30, 100);
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
+    }
+
+    #[test]
+    fn client_ip_prefers_first_forwarded_entry_and_rejects_junk() {
+        let peer: IpAddr = "10.0.0.9".parse().unwrap();
+        assert_eq!(client_ip(Some("203.0.113.7, 10.0.0.1"), Some(peer)), "203.0.113.7".parse().ok());
+        assert_eq!(client_ip(Some("not-an-ip\r\nX-Evil: 1"), Some(peer)), Some(peer));
+        assert_eq!(client_ip(None, Some(peer)), Some(peer));
+        assert_eq!(client_ip(Some("2001:db8::1"), None), "2001:db8::1".parse().ok());
+        assert_eq!(client_ip(None, None), None);
     }
 
     #[test]
