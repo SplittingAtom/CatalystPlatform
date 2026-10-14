@@ -18,7 +18,10 @@ use tower_http::cors::CorsLayer;
 use tracing::{debug, error, info, warn};
 
 use arrow::array::Array;
-use crate::flight::auth::JwtValidator;
+use crate::flight::authenticator::{
+    unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
+};
+use crate::flight::introspection::Credential;
 use crate::query::executor::QueryExecutor;
 
 /// Request body for SQL query execution.
@@ -81,17 +84,17 @@ struct ErrorResponse {
 #[derive(Clone)]
 pub struct AppState {
     executor: Arc<RwLock<QueryExecutor>>,
-    jwt_validator: Option<Arc<JwtValidator>>,
+    authenticator: Option<Arc<Authenticator>>,
 }
 
 /// Create the HTTP router for query execution.
 pub fn create_router(
     executor: Arc<RwLock<QueryExecutor>>,
-    jwt_validator: Option<JwtValidator>,
+    authenticator: Option<Arc<Authenticator>>,
 ) -> Router {
     let state = AppState {
         executor,
-        jwt_validator: jwt_validator.map(Arc::new),
+        authenticator,
     };
 
     // Configure CORS with explicit allowed origins
@@ -151,44 +154,30 @@ async fn health_check() -> &'static str {
     "OK"
 }
 
-/// Extract JWT token from Authorization header.
-fn extract_token(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(String::from)
+/// The credential a request carries (`Authorization: Bearer` or `X-API-Key`).
+fn request_credential(headers: &HeaderMap) -> Option<Credential> {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    Credential::from_headers(authorization, api_key)
 }
 
-/// Validate authentication if enabled.
-fn validate_auth(
+/// Authenticate a request (pass-through when auth is disabled). Fails closed
+/// with a generic message: never why a credential was rejected.
+async fn authenticate(
     headers: &HeaderMap,
-    validator: &Option<Arc<JwtValidator>>,
-) -> Result<Option<String>, (StatusCode, Json<ErrorResponse>)> {
-    let Some(validator) = validator else {
-        // Auth disabled
-        return Ok(extract_token(headers));
+    authenticator: &Option<Arc<Authenticator>>,
+) -> Result<AuthOutcome, (StatusCode, Json<ErrorResponse>)> {
+    let credential = request_credential(headers);
+    let Some(authenticator) = authenticator else {
+        return Ok(unauthenticated_outcome(credential));
     };
-
-    let token = extract_token(headers).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse {
-                error: "Missing Authorization header".to_string(),
-            }),
-        )
-    })?;
-
-    validator.validate(&token).map_err(|e| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse {
-                error: format!("Token validation failed: {}", e),
-            }),
-        )
-    })?;
-
-    Ok(Some(token))
+    authenticator.authenticate(credential).await.map_err(|failure| {
+        let status = match failure {
+            AuthFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            AuthFailure::Missing | AuthFailure::Invalid => StatusCode::UNAUTHORIZED,
+        };
+        (status, Json(ErrorResponse { error: failure.message().to_string() }))
+    })
 }
 
 /// Convert Arrow DataType to string representation.
@@ -555,7 +544,7 @@ async fn execute_sql(
     Json(request): Json<SqlRequest>,
 ) -> Result<Json<QueryResult>, (StatusCode, Json<ErrorResponse>)> {
     // Validate authentication
-    let token = validate_auth(&headers, &state.jwt_validator)?;
+    let AuthOutcome { token, principal } = authenticate(&headers, &state.authenticator).await?;
 
     let sql = request.sql.trim();
     if sql.is_empty() {
@@ -577,7 +566,7 @@ async fn execute_sql(
     let batches = {
         let executor = state.executor.read().await;
         let (raw_batches, masking_directives) = executor
-            .execute_sql_with_token(sql, token.as_deref())
+            .execute_sql_as(sql, token.as_deref(), principal.as_ref())
             .await
             .map_err(|e| {
                 let error_str = e.to_string();
@@ -644,7 +633,7 @@ async fn explain_sql(
     Json(request): Json<ExplainRequest>,
 ) -> Result<Json<ExplainResult>, (StatusCode, Json<ErrorResponse>)> {
     // Validate authentication
-    let token = validate_auth(&headers, &state.jwt_validator)?;
+    let AuthOutcome { token, principal } = authenticate(&headers, &state.authenticator).await?;
 
     let sql = request.sql.trim();
     if sql.is_empty() {
@@ -674,7 +663,7 @@ async fn explain_sql(
     let batches = {
         let executor = state.executor.read().await;
         let (batches, _masking_directives) = executor
-            .execute_sql_with_token(&explain_sql, token.as_deref())
+            .execute_sql_as(&explain_sql, token.as_deref(), principal.as_ref())
             .await
             .map_err(|e| {
                 let error_str = e.to_string();
@@ -790,7 +779,7 @@ async fn invalidate_cache(
     Json(request): Json<InvalidateCacheRequest>,
 ) -> Result<Json<InvalidateCacheResponse>, (StatusCode, Json<ErrorResponse>)> {
     // Validate authentication
-    validate_auth(&headers, &state.jwt_validator)?;
+    authenticate(&headers, &state.authenticator).await?;
 
     let mut executor = state.executor.write().await;
 
@@ -827,7 +816,7 @@ async fn cache_status(
     headers: HeaderMap,
 ) -> Result<Json<CacheStatusResponse>, (StatusCode, Json<ErrorResponse>)> {
     // Validate authentication
-    validate_auth(&headers, &state.jwt_validator)?;
+    authenticate(&headers, &state.authenticator).await?;
 
     let executor = state.executor.read().await;
     let cached = executor.registered_table_ids();
