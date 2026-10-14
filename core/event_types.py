@@ -73,6 +73,18 @@ USER_CREATED = "user.created"
 USER_DELETED = "user.deleted"
 USER_LOGIN = "user.login"
 USER_PASSWORD_RESET = "user.password_reset"
+# Identity events (CAT-198, published by core/auth_events.py)
+USER_DEACTIVATED = "user.deactivated"
+USER_REACTIVATED = "user.reactivated"
+USER_GROUPS_SYNCED = "user.groups_synced"
+PERMISSION_CHANGED = "permission.changed"
+GROUP_ROLE_ASSIGNED = "group.role_assigned"
+GROUP_ROLE_REMOVED = "group.role_removed"
+GROUP_SYNCED = "group.synced"
+APIKEY_REVOKED = "apikey.revoked"
+APIKEY_ROTATED = "apikey.rotated"
+PERSONAL_KEY_REVOKED = "personal_key.revoked"
+PERSONAL_KEY_ROTATED = "personal_key.rotated"
 
 # ---------------------------------------------------------------------------
 # events:scheduler
@@ -141,6 +153,9 @@ EVENT_TYPES_BY_STREAM: dict[str, frozenset[str]] = {
     "events:config": frozenset({FLAG_TOGGLED}),
     "events:auth": frozenset({
         USER_CREATED, USER_DELETED, USER_LOGIN, USER_PASSWORD_RESET,
+        USER_DEACTIVATED, USER_REACTIVATED, USER_GROUPS_SYNCED,
+        PERMISSION_CHANGED, GROUP_ROLE_ASSIGNED, GROUP_ROLE_REMOVED, GROUP_SYNCED,
+        APIKEY_REVOKED, APIKEY_ROTATED, PERSONAL_KEY_REVOKED, PERSONAL_KEY_ROTATED,
     }),
     "events:scheduler": frozenset({
         JOB_STARTED, JOB_COMPLETED, JOB_FAILED, JOB_TIMED_OUT,

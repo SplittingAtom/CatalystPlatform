@@ -13,13 +13,14 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
-def _safe_publish(stream: str, event: Any) -> None:
-    """Publish an event, swallowing all errors."""
+def _safe_publish(stream: str, event: Any) -> Optional[str]:
+    """Publish an event, swallowing all errors. Returns the entry id, or None."""
     try:
         from core.event_publisher import publish_and_fanout
-        publish_and_fanout(stream, event)
+        return publish_and_fanout(stream, event)
     except Exception as e:
         logger.warning("Event publish error on %s: %s", stream, e)
+        return None
 
 
 def _build_envelope(
@@ -290,27 +291,36 @@ def publish_auth_event(
     ip_address: Optional[str] = None,
     target_user_id: Optional[str] = None,
     target_email: Optional[str] = None,
-) -> None:
-    """Publish to events:auth stream."""
-    data: dict[str, Any] = {}
-    if ip_address:
-        data["ip_address"] = ip_address
-    if target_user_id:
-        data["target_user_id"] = target_user_id
-    if target_email:
-        data["target_email"] = target_email
+    subject_type: str = "user",
+    subject_identifier: Optional[str] = None,
+    data: Optional[dict[str, Any]] = None,
+) -> bool:
+    """Publish to events:auth stream. Returns True when the event was published.
+
+    Identity events go through ``core.auth_events`` (CAT-198), which passes
+    ``subject_type``/``subject_identifier``/``data`` explicitly. The legacy
+    keyword arguments keep their old meaning when ``data`` is not given.
+    """
+    if data is None:
+        data = {}
+        if ip_address:
+            data["ip_address"] = ip_address
+        if target_user_id:
+            data["target_user_id"] = target_user_id
+        if target_email:
+            data["target_email"] = target_email
 
     event = _build_envelope(
         event_type=event_type,
         source="auth-service",
-        subject_type="user",
-        subject_identifier=user_email,
+        subject_type=subject_type,
+        subject_identifier=subject_identifier if subject_identifier is not None else user_email,
         user_id=user_id,
         user_email=user_email,
         module="user_management",
         data=data,
     )
-    _safe_publish("events:auth", event)
+    return _safe_publish("events:auth", event) is not None
 
 
 def publish_compute_event(
