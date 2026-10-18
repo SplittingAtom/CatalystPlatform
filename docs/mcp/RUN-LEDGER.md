@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-228 (in_review) — next CAT-229 |
+| Current ticket | CAT-229 (in_review) — next CAT-230 |
 | Last commit | `5b7ca4b` (CAT-228) |
 | Phase / gate | Phase C; **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-229 | in_progress | | preview_table |
 | CAT-228 | in_review | `5b7ca4b` | discovery tools + typed describe_table; evidence `evidence/cat-228.md` |
 | CAT-227 | in_review | `cbab7f7` | Gate B — **acknowledged** 2026-10-18; evidence `evidence/gate-b.md` |
 | CAT-226 | in_review | `b691540` | metrics, logs, OTel; evidence `evidence/cat-226.md` |
@@ -51,6 +52,8 @@ Answered 2026-10-18 (CAT-225): 5th concurrent query tool waits ≤ 15 s then −
 Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one INFO line with `trace_id` for requests carrying `traceparent`) + API redeploy in CAT-226/227; I add the `catalyst-mcp` Prometheus scrape job to the live ConfigMap and commit the snippet.
 
 Answered 2026-10-18 (CAT-228): tier on expand (`list_namespace_tables.quality` from `properties.quality`; `/namespaces` has no tier, spec M10 assumed it did); new tool descriptions approved verbatim.
+
+Answered 2026-10-18 (CAT-229): `preview_table` composes **unquoted** `SELECT * FROM c.n.t LIMIT n` (API loads only unquoted references, `core/query.py:401`; grammar makes quoting unnecessary); limit absent/0 → 50, negative → −32602, >200 → 200. `preview_table` description pending owner approval (batched with CAT-230).
 
 ## Decisions taken
 
