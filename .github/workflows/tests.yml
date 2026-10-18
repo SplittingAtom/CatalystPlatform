@@ -30,3 +30,34 @@ jobs:
       # (hermetic: sqlite catalog + local file warehouse).
       - name: Iceberg REST conformance suite
         run: python -m pytest tests/conformance -q
+
+  mcp:
+    name: "mcp: vet + test + govulncheck + image"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.sum
+
+      - name: gofmt + go vet
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+
+      - name: go test
+        run: go test -race ./...
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+      # Distroless static image; the binary must run as non-root.
+      - name: Image build
+        run: |
+          docker build --build-arg GIT_SHA=${{ github.sha }} -t catalyst-mcp:ci .
+          test "$(docker inspect -f '{{.Config.User}}' catalyst-mcp:ci)" = "nonroot:nonroot"
