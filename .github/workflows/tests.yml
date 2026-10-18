@@ -65,7 +65,23 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: mcp/conformance/package-lock.json
+          cache-dependency-path: |
+            mcp/conformance/package-lock.json
+            mcp/app/package-lock.json
+
+      # Lakehouse Explorer MCP App (CAT-231): unit tests, then a rebuild that
+      # must reproduce the committed artifact and its SHA-256 byte for byte.
+      # check-artifact.mjs fails the build over 300 KB or on any loading
+      # construct or URL outside its allowlist (spec M19).
+      - name: Lakehouse Explorer app
+        working-directory: mcp/app
+        env:
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+          git diff --exit-code -- ../internal/app/dist/
 
       - uses: actions/setup-python@v5
         with:

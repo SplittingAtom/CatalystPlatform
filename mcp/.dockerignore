@@ -4,3 +4,4 @@ testdata/
 Dockerfile
 .dockerignore
 conformance/
+app/
