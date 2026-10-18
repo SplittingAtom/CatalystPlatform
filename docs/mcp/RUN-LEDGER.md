@@ -8,7 +8,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 | Field | Value |
 |---|---|
 | Current ticket | CAT-220 (in_review) — next CAT-221 |
-| Last commit | `0fde452` (CAT-219 evidence) |
+| Last commit | `81b861f` (CAT-220 evidence) |
 | Phase / gate | Phase A, Gate A not started |
 | PR | not opened (opens at end of Phase A) |
 
@@ -18,7 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
-| CAT-220 | in_progress | | 18 tools verbatim + frozen diff |
+| CAT-220 | in_review | `81b861f` | 18 tools + frozen diff + guard; evidence `evidence/cat-220.md` |
 
 ## Open questions to the owner
 
