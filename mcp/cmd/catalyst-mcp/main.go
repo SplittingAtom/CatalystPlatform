@@ -16,6 +16,7 @@ import (
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/health"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/server"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/sqlguard"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/tools"
 )
 
@@ -31,12 +32,6 @@ const (
 	// writeSlack lets a response finish after the upstream call times out.
 	writeSlack = 15 * time.Second
 )
-
-// errClassifierPending fails every read-only SQL call closed until the CAT-214
-// classifier port (CAT-221) is wired in its place.
-var errClassifierPending = errors.New("read-only SQL classifier not available in this build")
-
-func classifierPending(string) error { return errClassifierPending }
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -61,7 +56,7 @@ func run(logger *slog.Logger) error {
 			Logger:           logger,
 			UserAgent:        "catalyst-mcp/" + version,
 		}),
-		CheckSelect: classifierPending,
+		CheckSelect: sqlguard.RequireSingleSelect,
 	})
 	handler := server.NewHandler(server.HandlerOptions{
 		MCP:          mcpServer,

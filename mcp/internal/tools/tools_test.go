@@ -163,7 +163,7 @@ func TestReadOnlyToolsRefuseLocallyWithoutCallingUpstream(t *testing.T) {
 	cs := session(t, api)
 	for tool, args := range map[string]map[string]any{
 		"query_sql_readonly": {"sql": "DROP TABLE a.b.c"},
-		"query_event_log":    {"where": "1=1; DROP TABLE x"},
+		"query_event_log":    {"where": "dropped_at IS NULL"}, // reaches the (fake) classifier
 	} {
 		res, err := call(t, cs, tool, args)
 		if err != nil {

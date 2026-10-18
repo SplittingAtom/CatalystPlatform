@@ -95,11 +95,17 @@ func fakeCheckSelect(sql string) error {
 // to a server whose tools proxy to api.
 func session(t *testing.T, api *stubAPI) *mcp.ClientSession {
 	t.Helper()
+	return sessionWith(t, api, fakeCheckSelect)
+}
+
+// sessionWith is session with an explicit read-only classifier.
+func sessionWith(t *testing.T, api *stubAPI, checkSelect func(string) error) *mcp.ClientSession {
+	t.Helper()
 	client := proxy.New(proxy.Options{BaseURL: api.server.URL, Timeout: 5 * time.Second,
 		MaxResponseBytes: 1 << 20, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), UserAgent: "t"})
 	server := mcp.NewServer(&mcp.Implementation{Name: "catalyst", Version: "test"}, nil)
 	guard.Install(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	Register(server, Deps{Proxy: client, CheckSelect: fakeCheckSelect})
+	Register(server, Deps{Proxy: client, CheckSelect: checkSelect})
 	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true}))
 	t.Cleanup(ts.Close)

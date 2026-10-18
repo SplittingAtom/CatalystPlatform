@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-220 (in_review) — next CAT-221 |
+| Current ticket | CAT-221 (in_review) — next CAT-222 (Gate A) |
 | Last commit | `81b861f` (CAT-220 evidence) |
 | Phase / gate | Phase A, Gate A not started |
 | PR | not opened (opens at end of Phase A) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-221 | in_progress | | classifier port + shared corpus |
 | CAT-220 | in_review | `81b861f` | 18 tools + frozen diff + guard; evidence `evidence/cat-220.md` |
 
 ## Open questions to the owner
@@ -29,6 +30,8 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 Answered 2026-10-18 (all as recommended): module path `github.com/SplittingAtom/CatalystPlatform/mcp`; CI = new `mcp` job in `tests.yml` (no path filter); Gate A access = I mint a 30-day `pk_live_` for claude@ and use admin@/claude@ for Foundry e2e, kubectl via `ssh claude@compute1`; PRs = one PR kept updated (CAT-234 removal separate).
 
 Answered 2026-10-18 (CAT-219): REST ≥400 text block stays byte-identical to Python's 2-space-indented `{"error": true, "status_code": N, "detail": …}`, with `isError: true` and `structuredContent {status_code, detail}` (ac-2 reads "text carries the API detail"); proxy codes `upstream_timeout` −32010, `upstream_unavailable` −32011, `response_too_large` −32012.
+
+Answered 2026-10-18 (CAT-221, ac-4): classifier approach **(a)** — conservative Go tokenizer, strictly stricter than DuckDB, plus the API's `read_only=true` DuckDB re-check; no `/query/classify`. `query_event_log` refuses a `where` with `--`, `/*` or `;` outside literals (local 400); `query_sql_readonly` keeps accepting comments.
 
 ## Decisions taken
 
@@ -58,8 +61,14 @@ Answered 2026-10-18 (CAT-219): REST ≥400 text block stays byte-identical to Py
 - 2026-10-18 (CAT-220) — Path arguments that would change the upstream route (`/ \ % ? #`, dot segments) → −32602 before any upstream call; Python forwarded them raw.
 - 2026-10-18 (CAT-220) — Until CAT-221 lands, `main` wires a fail-closed classifier stub: `query_sql_readonly` and `query_event_log` refuse everything (not deployed before CAT-222).
 
+- 2026-10-18 (CAT-221) — Corpus `tests/sql_guard_corpus.yaml` (85 cases) read by both `tests/unit/test_sql_guard.py` (replacing its hand lists; message assertions kept via `error:`) and `mcp/internal/sqlguard`. Python verdicts are DuckDB 1.5.5 ground truth; `go:` overrides only toward reject, with `why:`; the Go test enforces never-looser.
+- 2026-10-18 (CAT-221) — Go is stricter on: `PRAGMA …`, `$…` (dollar quotes, params), backtick identifiers, nested block comments (DuckDB nests; Go doesn't → fails safe), statements not starting with SELECT/WITH/FROM/VALUES/DESCRIBE/SHOW/SUMMARIZE/TABLE/(, and unquoted columns named like forbidden keywords (`set`, `use`, `load`, …; quoting passes).
+- 2026-10-18 (CAT-221) — **Adversarial review broke v1 of the scanner** (3 bypasses: CR ends `--` in DuckDB; DuckDB nests `/* */`; non-ASCII before `E'`), plus a 4th from post-fix fuzz (`*/` overlapping `/*/*`). All fixed by refusing wherever the lexers could disagree (backslash in literals, non-ASCII outside literals, nested `/*`, non-ASCII whitespace/controls); 2nd review: 0 bypasses in 300k. Lesson: mutation fuzzing missed the lexer-disagreement class; targeted alphabets + adversarial review found it. Harness kept: `scripts/mcp/sqlguard_differential.py` — run before any classifier change.
+- 2026-10-18 (CAT-221) — LOW recorded, not changed: `where` with `UNION ALL SELECT …` skips the event-log dedup on the first branch (no clause cut off; owner scope was comments and `;`).
+- 2026-10-18 (CAT-221) — Differential fuzz (first rounds, before review): 100k mutated inputs, zero cases where DuckDB parsed a non-SELECT/multi-statement that Go accepted; Go "looser" only on DuckDB parse errors (nothing executes). Native `FuzzRequireSingleSelect` found a unicode-digit infinite loop (U+07C7) → fixed, seed kept in `testdata/fuzz`.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
-- CAT-221: decide whether the classifier rejects SQL comments (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
+- ~~CAT-221: decide whether the classifier rejects SQL comments~~ decided (where-only). Was: (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.

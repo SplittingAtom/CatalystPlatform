@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/sqlguard"
 )
 
 const (
@@ -51,6 +52,11 @@ func registerQuery(s *mcp.Server, d Deps) {
 	add(s, toolSpec{name: "query_event_log", description: descQueryEventLog, annotations: readOnly(),
 		defaults: map[string]any{"limit": eventLogDefaultLimit}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in queryEventLogArgs) (*mcp.CallToolResult, error) {
+			if in.Where != nil {
+				if err := sqlguard.CheckPredicate(*in.Where); err != nil {
+					return proxy.LocalErrorResult(classifierRefusalStatus, err.Error()), nil
+				}
+			}
 			return readOnlySQL(ctx, req, d, eventLogSQL(in))
 		})
 }
@@ -66,8 +72,9 @@ func readOnlySQL(ctx context.Context, req *mcp.CallToolRequest, d Deps, sql stri
 }
 
 // eventLogSQL reproduces the Python statement byte for byte; the clamp is
-// max(1, min(limit, 10000)) and the predicate is interpolated as given (the
-// classifier then decides).
+// max(1, min(limit, 10000)). The predicate is interpolated as given once
+// CheckPredicate has refused comments and ';' in it, and the whole statement
+// then goes through the classifier.
 func eventLogSQL(in queryEventLogArgs) string {
 	limit := min(max(in.Limit, eventLogMinLimit), eventLogMaxLimit)
 	where := ""
