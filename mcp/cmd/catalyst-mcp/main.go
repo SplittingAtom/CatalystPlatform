@@ -22,8 +22,10 @@ var version = "dev"
 
 const (
 	readHeaderTimeout = 10 * time.Second
-	idleTimeout       = 120 * time.Second
-	shutdownGrace     = 25 * time.Second
+	// readTimeout bounds reading one request (headers + body, at most 1 MiB).
+	readTimeout   = 30 * time.Second
+	idleTimeout   = 120 * time.Second
+	shutdownGrace = 25 * time.Second
 	// writeSlack lets a response finish after the upstream call times out.
 	writeSlack = 15 * time.Second
 )
@@ -47,11 +49,13 @@ func run(logger *slog.Logger) error {
 		Healthz:      health.Healthz,
 		Readyz:       checker.Readyz,
 		AllowedHosts: cfg.AllowedHosts,
+		Logger:       logger,
 	})
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
 		WriteTimeout:      cfg.ProxyTimeout + writeSlack,
 		IdleTimeout:       idleTimeout,
 	}

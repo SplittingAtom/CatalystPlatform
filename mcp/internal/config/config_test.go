@@ -26,6 +26,9 @@ func TestLoadDefaults(t *testing.T) {
 	if len(cfg.AllowedHosts) != 0 {
 		t.Errorf("AllowedHosts = %v, want empty", cfg.AllowedHosts)
 	}
+	if cfg.MaxResponseBytes != 16<<20 {
+		t.Errorf("MaxResponseBytes = %d, want 16 MiB", cfg.MaxResponseBytes)
+	}
 	if cfg.ReadyTimeout != 2*time.Second {
 		t.Errorf("ReadyTimeout = %v, want 2s", cfg.ReadyTimeout)
 	}
@@ -38,6 +41,7 @@ func TestLoadOverrides(t *testing.T) {
 		"MCP_ALLOWED_HOSTS":         " a.example , ,b.example ",
 		"MCP_HOST":                  "127.0.0.1",
 		"MCP_PORT":                  "9999",
+		"MCP_MAX_RESPONSE_BYTES":    "1024",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -51,6 +55,9 @@ func TestLoadOverrides(t *testing.T) {
 	want := []string{"a.example", "b.example"}
 	if len(cfg.AllowedHosts) != 2 || cfg.AllowedHosts[0] != want[0] || cfg.AllowedHosts[1] != want[1] {
 		t.Errorf("AllowedHosts = %v, want %v", cfg.AllowedHosts, want)
+	}
+	if cfg.MaxResponseBytes != 1024 {
+		t.Errorf("MaxResponseBytes = %d", cfg.MaxResponseBytes)
 	}
 	if cfg.ListenAddr() != "127.0.0.1:9999" {
 		t.Errorf("ListenAddr = %q", cfg.ListenAddr())
@@ -67,6 +74,8 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		"relative url":     {"MCP_PROXY_BASE_URL": "api:8000"},
 		"ftp url":          {"MCP_PROXY_BASE_URL": "ftp://api"},
 		"url with query":   {"MCP_PROXY_BASE_URL": "http://api:8000?x=1"},
+		"zero max bytes":   {"MCP_MAX_RESPONSE_BYTES": "0"},
+		"bad max bytes":    {"MCP_MAX_RESPONSE_BYTES": "16MiB"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {

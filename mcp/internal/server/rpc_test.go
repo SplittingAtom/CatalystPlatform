@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -79,3 +80,5 @@ func statelessMeta(version string) map[string]any {
 		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "test", "version": "0"},
 	}
 }
+
+func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

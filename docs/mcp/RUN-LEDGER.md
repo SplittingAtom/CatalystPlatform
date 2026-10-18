@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-218 (in_review) — next CAT-219 |
+| Current ticket | CAT-219 (in_progress) |
 | Last commit | `098db06` (CAT-218 evidence) |
 | Phase / gate | Phase A, Gate A not started |
 | PR | not opened (opens at end of Phase A) |
@@ -17,6 +17,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 | Ticket | Status | Commit | Notes |
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
+| CAT-219 | in_progress | | credentials + proxy client |
 
 ## Open questions to the owner
 
@@ -25,6 +26,8 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 | — | — | none open | | |
 
 Answered 2026-10-18 (all as recommended): module path `github.com/SplittingAtom/CatalystPlatform/mcp`; CI = new `mcp` job in `tests.yml` (no path filter); Gate A access = I mint a 30-day `pk_live_` for claude@ and use admin@/claude@ for Foundry e2e, kubectl via `ssh claude@compute1`; PRs = one PR kept updated (CAT-234 removal separate).
+
+Answered 2026-10-18 (CAT-219): REST ≥400 text block stays byte-identical to Python's 2-space-indented `{"error": true, "status_code": N, "detail": …}`, with `isError: true` and `structuredContent {status_code, detail}` (ac-2 reads "text carries the API detail"); proxy codes `upstream_timeout` −32010, `upstream_unavailable` −32011, `response_too_large` −32012.
 
 ## Decisions taken
 
@@ -37,7 +40,16 @@ Answered 2026-10-18 (all as recommended): module path `github.com/SplittingAtom/
 - 2026-10-18 — Resources capability declared static now (per CAT-218 text) even though `ui://` resources arrive in CAT-230; `resources/list` returns empty until then.
 - 2026-10-18 — 2025-03-26 "refused" = handshake counter-offer of 2025-11-25 (lifecycle spec forbids erroring) + 400 on any request with that `Mcp-Protocol-Version`.
 
+- 2026-10-18 (CAT-219) — Malformed credentials (non-Bearer `Authorization`, empty value, control characters/whitespace inside) are 400 like two credentials (fail closed); Python forwarded them verbatim.
+- 2026-10-18 (CAT-219) — A JWT sent in `X-API-Key` is forwarded as `Authorization: Bearer` (classification is by value, not by header).
+- 2026-10-18 (CAT-219) — Upstream 3xx is never followed and maps to `upstream_unavailable` (credential must not travel to a `Location`); Python's httpx returned the 3xx body.
+- 2026-10-18 (CAT-219) — Text blocks are `json.Indent` of the raw REST body (key order, number forms and escapes kept) — same bytes as pydantic's `to_json(indent=2)` for the API's compact UTF-8 output. Non-JSON bodies → `{"raw": first 2000 chars}`; non-object JSON → `{"result": …}` as in Python.
+- 2026-10-18 (CAT-219) — Text blocks whose indented size would exceed 32 MiB are emitted compact (security HIGH: depth-multiplied indentation); identical to Python for everything below that.
+- 2026-10-18 (CAT-219) — `proxy.Path` refuses segments with `/ \ % ? #`, control chars or dot segments (uvicorn decodes before routing); tools turn that into −32602 in CAT-220.
+- 2026-10-18 (CAT-219) — Logs carry a route template (`Request.Route`), never the argument-bearing path. `MCP_MAX_RESPONSE_BYTES` (16 MiB) added to config now; the full limits table is CAT-225.
+- 2026-10-18 (CAT-219) — Repo-root `mcp/` is a Python namespace-package candidate for `import mcp`; harmless because the installed `mcp` regular package wins and the API image COPYs explicit dirs. Gone after CAT-234 drops the Python dependency.
+
 ## Follow-ups
 
-- CAT-219: give the upstream `http.Client` a `Transport` with dial/TLS/response-header timeouts; revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
+- ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.

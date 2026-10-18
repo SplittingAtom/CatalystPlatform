@@ -1,12 +1,16 @@
 package server
 
 import (
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/auth"
 )
 
 // MCP endpoint paths. Both are served (spec M3; CAT-194's trailing-slash quirk).
@@ -26,6 +30,8 @@ type HandlerOptions struct {
 	Healthz http.HandlerFunc
 	// AllowedHosts, when non-empty, rejects /mcp requests whose Host is not listed (421).
 	AllowedHosts []string
+	// Logger receives request-level warnings; nil discards them.
+	Logger *slog.Logger
 }
 
 // NewHandler returns the process's root handler.
@@ -35,7 +41,13 @@ func NewHandler(opts HandlerOptions) http.Handler {
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true},
 	)
-	mcpHandler := requireAllowedHost(slices.Clone(opts.AllowedHosts), streamable)
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	// Order: Host policy, then exactly one credential, then JSON-RPC.
+	mcpHandler := requireAllowedHost(slices.Clone(opts.AllowedHosts),
+		auth.RequireSingleCredential(logger, streamable))
 
 	mux := http.NewServeMux()
 	mux.Handle(PathMCP, mcpHandler)

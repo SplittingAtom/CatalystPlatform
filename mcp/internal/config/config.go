@@ -20,12 +20,14 @@ const (
 	defaultHost           = "0.0.0.0"
 	defaultPort           = 8819
 	defaultReadyTimeout   = 2 * time.Second
+	defaultMaxResponse    = 16 << 20 // 16 MiB (spec M16)
 	maxPort               = 65535
 	envProxyBaseURL       = "MCP_PROXY_BASE_URL"
 	envProxyTimeoutSecond = "MCP_PROXY_TIMEOUT_SECONDS"
 	envAllowedHosts       = "MCP_ALLOWED_HOSTS"
 	envHost               = "MCP_HOST"
 	envPort               = "MCP_PORT"
+	envMaxResponseBytes   = "MCP_MAX_RESPONSE_BYTES"
 )
 
 // Config is immutable once loaded; callers receive it by value.
@@ -40,6 +42,8 @@ type Config struct {
 	Port         int
 	// ReadyTimeout bounds the readiness probe's GET /health on the API.
 	ReadyTimeout time.Duration
+	// MaxResponseBytes caps one upstream response body (response_too_large).
+	MaxResponseBytes int64
 }
 
 // ListenAddr is the host:port the HTTP server binds.
@@ -62,13 +66,18 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	maxResponse, err := parsePositiveInt(envMaxResponseBytes, getenv(envMaxResponseBytes), defaultMaxResponse)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		ProxyBaseURL: base,
-		ProxyTimeout: timeout,
-		AllowedHosts: splitList(getenv(envAllowedHosts)),
-		Host:         valueOr(getenv(envHost), defaultHost),
-		Port:         port,
-		ReadyTimeout: defaultReadyTimeout,
+		ProxyBaseURL:     base,
+		ProxyTimeout:     timeout,
+		AllowedHosts:     splitList(getenv(envAllowedHosts)),
+		Host:             valueOr(getenv(envHost), defaultHost),
+		Port:             port,
+		ReadyTimeout:     defaultReadyTimeout,
+		MaxResponseBytes: maxResponse,
 	}, nil
 }
 
@@ -119,6 +128,20 @@ func parsePort(raw string) (int, error) {
 		return 0, errors.New(envPort + " out of range")
 	}
 	return port, nil
+}
+
+func parsePositiveInt(name, raw string, fallback int64) (int64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("%s must be positive, got %d", name, n)
+	}
+	return n, nil
 }
 
 func splitList(raw string) []string {
