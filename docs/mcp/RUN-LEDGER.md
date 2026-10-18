@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-229 (in_review) — next CAT-230 |
+| Current ticket | CAT-230 (in_review) — next CAT-231 |
 | Last commit | `546342f` (CAT-229) |
 | Phase / gate | Phase C; **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-230 | in_progress | | open_lakehouse_explorer + ui:// resources |
 | CAT-229 | in_review | `546342f` | preview_table; evidence `evidence/cat-229.md` |
 | CAT-228 | in_review | `5b7ca4b` | discovery tools + typed describe_table; evidence `evidence/cat-228.md` |
 | CAT-227 | in_review | `cbab7f7` | Gate B — **acknowledged** 2026-10-18; evidence `evidence/gate-b.md` |
@@ -53,7 +54,9 @@ Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one IN
 
 Answered 2026-10-18 (CAT-228): tier on expand (`list_namespace_tables.quality` from `properties.quality`; `/namespaces` has no tier, spec M10 assumed it did); new tool descriptions approved verbatim.
 
-Answered 2026-10-18 (CAT-229): `preview_table` composes **unquoted** `SELECT * FROM c.n.t LIMIT n` (API loads only unquoted references, `core/query.py:401`; grammar makes quoting unnecessary); limit absent/0 → 50, negative → −32602, >200 → 200. `preview_table` description pending owner approval (batched with CAT-230).
+Answered 2026-10-18 (CAT-229): `preview_table` composes **unquoted** `SELECT * FROM c.n.t LIMIT n` (API loads only unquoted references, `core/query.py:401`; grammar makes quoting unnecessary); limit absent/0 → 50, negative → −32602, >200 → 200. `preview_table` description approved 2026-10-18 (with CAT-230's).
+
+Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one cached call); `preview_table` and `open_lakehouse_explorer` descriptions approved verbatim.
 
 ## Decisions taken
 
@@ -105,11 +108,13 @@ Answered 2026-10-18 (CAT-229): `preview_table` composes **unquoted** `SELECT * F
 
 - 2026-10-18 (CAT-228) — Typed tools (outputSchema) return REST failures as isError **text only** (structuredContent must match the schema; SDK validates even error results; TS client validates what it gets). Applies to describe_table now (error structuredContent gone; text unchanged) and to all Phase C typed tools. Names returned by the API that break `^[a-z][a-z0-9_]*$` are dropped (prompt-injection hygiene).
 
+- 2026-10-18 (CAT-230) — Template hash computed from the go:embed bytes at startup (cannot drift). The conformance CLI has no MCP Apps (`ui`) scenarios; the extension is proven by unit tests. `caching / sep-2549-resources-read-caching-hints` now passes → baseline entry removed.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
 - ~~CAT-221: decide whether the classifier rejects SQL comments~~ decided (where-only). Was: (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
 - CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
 - Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
-- CAT-230: `caching / sep-2549-resources-read-caching-hints` should flip from SKIPPED to passing once a ui:// resource exists — the gate will flag it STALE; remove the entry then.
+- CAT-231: CI scan of the built app HTML for external origins (http(s):, //host, <link>, @import, fetch, WebSocket) and size ≤ 300 KB (CAT-230 review LOW-1).
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.
