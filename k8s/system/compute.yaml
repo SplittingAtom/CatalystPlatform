@@ -187,6 +187,12 @@ spec:
           value: git.atom.splittingatom.io/catalyst-containers
         - name: COMPUTE_WORKSPACE_NS_PREFIX
           value: catalyst-ws-
+        # Built-in "catalyst" MCP server URL injected into Foundry agent pods
+        # (CATALYST_MCP_URL). Unset = {api_internal_url}/mcp (the Python
+        # mount). Set at MCP cutover day 0 (CAT-233/CAT-236): running pods
+        # keep their old URL until re-provisioned or woken from hibernation.
+        - name: COMPUTE_MCP_URL
+          value: http://mcp.catalyst.svc.cluster.local:8819/mcp
         - name: COMPUTE_BUILD_NAMESPACE
           value: catalyst-compute-builds
         - name: COMPUTE_TRAEFIK_ENTRYPOINT

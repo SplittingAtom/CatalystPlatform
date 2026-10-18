@@ -30,6 +30,17 @@ spec:
     - host: catalyst-api.atom.splittingatom.io
       http:
         paths:
+          # MCP cutover (CAT-233, spec M3/M23): /mcp and /mcp/ go to the Go
+          # MCP server; the longer prefix wins over the API's "/". Rollback =
+          # delete this path (the Python /mcp mount stays until CAT-234).
+          # Applied by the owner, never by an agent: docs/mcp/CUTOVER.md.
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp
+                port:
+                  number: 8819
           - path: /
             pathType: Prefix
             backend:
