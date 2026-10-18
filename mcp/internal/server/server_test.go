@@ -14,7 +14,9 @@ import (
 func newTestServer(t *testing.T, opts HandlerOptions) *httptest.Server {
 	t.Helper()
 	if opts.MCP == nil {
-		opts.MCP = NewMCPServer("test", discardLogger())
+		// The production middleware stack, telemetry included, so every wire
+		// test exercises what main.go serves.
+		opts.MCP = NewMCPServer("test", discardLogger(), productionTelemetry())
 	}
 	if opts.Authenticate == nil {
 		opts.Authenticate = passthrough // wire tests; the real gate is tested in gate_test.go

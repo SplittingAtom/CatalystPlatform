@@ -59,10 +59,14 @@ func decodeRPC(t *testing.T, resp *http.Response, data []byte) rpcResponse {
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		payload = nil
 		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(nil, 4<<20) // the ui:// template is one ~260 KB data line
 		for sc.Scan() {
 			if line, ok := strings.CutPrefix(sc.Text(), "data:"); ok {
 				payload = []byte(strings.TrimSpace(line))
 			}
+		}
+		if err := sc.Err(); err != nil {
+			t.Fatalf("scan SSE: %v", err)
 		}
 	}
 	var out rpcResponse

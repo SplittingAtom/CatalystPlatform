@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -87,7 +88,12 @@ func metaOf(req mcp.Request) map[string]any {
 		return nil
 	}
 	params := req.GetParams()
+	// An absent params member arrives as a typed-nil pointer inside the
+	// interface; GetMeta on it would dereference nil.
 	if params == nil {
+		return nil
+	}
+	if v := reflect.ValueOf(params); v.Kind() == reflect.Pointer && v.IsNil() {
 		return nil
 	}
 	return params.GetMeta()
