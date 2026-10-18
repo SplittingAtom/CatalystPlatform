@@ -1,0 +1,80 @@
+// Command catalyst-mcp serves the Catalyst MCP server: a thin stateless proxy
+// over the Catalyst REST API (spec 0612ef17, docs/mcp/SPEC.md).
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/config"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/health"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/server"
+)
+
+// version is stamped at build time with -ldflags "-X main.version=<sha>".
+var version = "dev"
+
+const (
+	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 120 * time.Second
+	shutdownGrace     = 25 * time.Second
+	// writeSlack lets a response finish after the upstream call times out.
+	writeSlack = 15 * time.Second
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(logger); err != nil {
+		logger.Error("fatal", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout)
+	handler := server.NewHandler(server.HandlerOptions{
+		MCP:          server.NewMCPServer(version),
+		Healthz:      health.Healthz,
+		Readyz:       checker.Readyz,
+		AllowedHosts: cfg.AllowedHosts,
+	})
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr(),
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		WriteTimeout:      cfg.ProxyTimeout + writeSlack,
+		IdleTimeout:       idleTimeout,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("listening", "addr", cfg.ListenAddr(), "upstream", cfg.ProxyBaseURL, "version", version)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	}
+	logger.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
