@@ -31,6 +31,8 @@ type Deps struct {
 	QuerySlots *limits.QuerySlots
 	// OnNamespacesCache reports GET /namespaces cache hits and misses (metrics); optional.
 	OnNamespacesCache func(hit bool)
+	// PreviewMaxRows caps preview_table (0 means DefaultPreviewMaxRows).
+	PreviewMaxRows int
 }
 
 func (d Deps) observeNamespacesCache(hit bool) {
@@ -63,6 +65,29 @@ func limited[In any](d Deps, h handler[In]) handler[In] {
 	}
 }
 
+// limitedTyped is limited for typed tools.
+func limitedTyped[In, Out any](d Deps, h typedHandler[In, Out]) typedHandler[In, Out] {
+	if d.QuerySlots == nil {
+		return h
+	}
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
+		sub := principalOf(req)
+		if sub == "" {
+			return nil, zero, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "unauthenticated"}
+		}
+		release, err := d.QuerySlots.Acquire(ctx, sub)
+		if errors.Is(err, limits.ErrTooManyQueries) {
+			return nil, zero, proxy.TooManyQueries()
+		}
+		if err != nil {
+			return nil, zero, err
+		}
+		defer release()
+		return h(ctx, req, in)
+	}
+}
+
 // principalOf is the sub the introspection gate stamped on the request.
 func principalOf(req *mcp.CallToolRequest) string {
 	if req == nil || req.Extra == nil || req.Extra.Header == nil {
@@ -81,6 +106,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerQuery(r, d)
 	registerTopics(r, d)
 	registerBrowse(r, d, newNamespacesCache(time.Now))
+	registerPreview(r, d)
 	return slices.Clone(r.names)
 }
 

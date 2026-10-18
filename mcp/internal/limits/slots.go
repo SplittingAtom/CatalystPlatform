@@ -12,8 +12,8 @@ import (
 var ErrTooManyQueries = errors.New("too many concurrent queries for this principal")
 
 // QuerySlots is a per-principal semaphore shared by the query tools
-// (query_sql, query_sql_readonly, query_event_log, build_training_set;
-// preview_table joins in CAT-229). Principals with no query in flight are
+// (query_sql, query_sql_readonly, query_event_log, build_training_set,
+// preview_table). Principals with no query in flight are
 // not tracked.
 type QuerySlots struct {
 	mu    sync.Mutex

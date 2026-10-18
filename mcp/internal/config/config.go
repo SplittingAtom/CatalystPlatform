@@ -33,6 +33,7 @@ const (
 	defaultQuerySlots     = 4
 	defaultQueryWait      = 15 * time.Second // owner decision 2026-10-18
 	defaultRatePrincipals = 10000
+	defaultPreviewMaxRows = 200 // spec M16
 	maxPort               = 65535
 	envProxyBaseURL       = "MCP_PROXY_BASE_URL"
 	envProxyTimeoutSecond = "MCP_PROXY_TIMEOUT_SECONDS"
@@ -50,6 +51,7 @@ const (
 	envRateBurst          = "MCP_RATE_LIMIT_BURST"
 	envQuerySlots         = "MCP_QUERY_CONCURRENCY"
 	envQueryWait          = "MCP_QUERY_WAIT_SECONDS"
+	envPreviewMaxRows     = "MCP_PREVIEW_MAX_ROWS"
 )
 
 // Config is immutable once loaded; callers receive it by value.
@@ -88,6 +90,7 @@ type Limits struct {
 	RatePrincipals int
 	QuerySlots     int
 	QueryWait      time.Duration
+	PreviewMaxRows int
 }
 
 // ListenAddr is the host:port the HTTP server binds.
@@ -164,8 +167,12 @@ func limitsConfig(getenv func(string) string) (Limits, error) {
 	if err != nil {
 		return Limits{}, err
 	}
+	preview, err := parsePositiveInt(envPreviewMaxRows, getenv(envPreviewMaxRows), defaultPreviewMaxRows)
+	if err != nil {
+		return Limits{}, err
+	}
 	return Limits{MaxBodyBytes: body, RateRPS: rps, RateBurst: int(burst), RatePrincipals: defaultRatePrincipals,
-		QuerySlots: int(slots), QueryWait: wait}, nil
+		QuerySlots: int(slots), QueryWait: wait, PreviewMaxRows: int(preview)}, nil
 }
 
 func introspectionConfig(getenv func(string) string, base string) (Config, error) {

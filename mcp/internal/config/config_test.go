@@ -122,7 +122,7 @@ func TestLimitsDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Limits{MaxBodyBytes: 1 << 20, RateRPS: 10, RateBurst: 50, RatePrincipals: 10000, QuerySlots: 4, QueryWait: 15 * time.Second}
+	want := Limits{MaxBodyBytes: 1 << 20, RateRPS: 10, RateBurst: 50, RatePrincipals: 10000, QuerySlots: 4, QueryWait: 15 * time.Second, PreviewMaxRows: 200}
 	if cfg.Limits != want {
 		t.Fatalf("defaults = %+v, want %+v", cfg.Limits, want)
 	}

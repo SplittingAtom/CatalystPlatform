@@ -37,6 +37,7 @@ MCP_PROXY_BASE_URL=http://localhost:8000 go run ./cmd/catalyst-mcp
 | Upstream timeout | 120 s | `MCP_PROXY_TIMEOUT_SECONDS` | JSON-RPC −32010 `upstream_timeout` |
 | Requests per principal | 10/s, burst 50 | `MCP_RATE_LIMIT_RPS`, `MCP_RATE_LIMIT_BURST` | HTTP 429 + `Retry-After` (seconds) |
 | Concurrent query tools per principal | 4 | `MCP_QUERY_CONCURRENCY` | the call **waits** up to `MCP_QUERY_WAIT_SECONDS` (15) for a slot, then JSON-RPC −32013 `too_many_concurrent_queries`. Query tools: `query_sql`, `query_sql_readonly`, `query_event_log`, `build_training_set`, `preview_table` |
+| `preview_table` rows | 200 (default 50) | `MCP_PREVIEW_MAX_ROWS` | capped; a negative `limit` is −32602 |
 | Concurrent introspections | 64 | `MCP_INTROSPECT_MAX_INFLIGHT` | HTTP 503 |
 
 The principal is the `sub` returned by introspection. **Every limit is per pod.** With two replicas,

@@ -21,7 +21,7 @@ type frozenTool struct {
 
 // specOwnedTools are tools the Go server adds beyond the Python surface.
 // Phase C appends the discovery tools and open_lakehouse_explorer here.
-var specOwnedTools = []string{"list_catalogs", "list_catalog_namespaces", "list_namespace_tables"}
+var specOwnedTools = []string{"list_catalogs", "list_catalog_namespaces", "list_namespace_tables", "preview_table"}
 
 func loadFrozen(t *testing.T) []frozenTool {
 	t.Helper()

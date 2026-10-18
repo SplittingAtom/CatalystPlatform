@@ -74,6 +74,7 @@ func run(logger *slog.Logger) error {
 		CheckSelect:       sqlguard.RequireSingleSelect,
 		QuerySlots:        limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
 		OnNamespacesCache: observe.CacheObserver(metrics.NamespacesCache),
+		PreviewMaxRows:    cfg.Limits.PreviewMaxRows,
 	})
 	metrics.KnowTools(toolNames...)
 	gate := introspect.NewGate(
