@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-223 (in_review) — next CAT-224 |
+| Current ticket | CAT-224 (in_review) — next CAT-225 |
 | Last commit | `d7260a5` (CAT-223) |
 | Phase / gate | Phase B; **Gate A acknowledged 2026-10-18** ("approve and move to phase B") |
 | PR | #143 "MCP Go: Phase A parity" (kept updated) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-224 | in_progress | | introspection gate |
 | CAT-223 | in_review | `d7260a5` | wire compliance + conformance; evidence `evidence/cat-223.md` |
 | CAT-222 | in_review | `e49029e` | Gate A — **acknowledged** 2026-10-18; evidence `evidence/gate-a.md` |
 | CAT-221 | in_review | `80021c6` | classifier + corpus; evidence `evidence/cat-221.md` |
@@ -38,6 +39,8 @@ Answered 2026-10-18 (CAT-221, ac-4): classifier approach **(a)** — conservativ
 Answered 2026-10-18 (CAT-222): Gate A ac-2 = in-pod parity probe from claude@'s Foundry agent pod (agents-mcp.spec.ts targets the mcp-test-server fixture, not the Catalyst server); CAT-236 = set `COMPUTE_MCP_URL=http://mcp.catalyst.svc.cluster.local:8819/mcp` on cutover day 0 with the ingress rule, Python mount kept until every workspace pod has cycled.
 
 Answered 2026-10-18 (CAT-223): conformance CI = `@modelcontextprotocol/conformance@0.2.0-alpha.12` pinned at `--spec-version 2026-07-28` and `2025-11-25` with an expected-failures baseline of fixture-absent checks only (the ticket's `core`/`backcompat` suites don't exist); legacy (11-25/06-18) `ping` answered, `logging/setLevel` + `prompts/*` refused everywhere, 07-28 `ping` → −32601.
+
+Answered 2026-10-18 (CAT-224): introspect 429 → MCP 429 + upstream `Retry-After`, no stale serving, and forward the caller's `X-Forwarded-For` on introspect (per-client budget; CAT-204 XFF-trust caveat); cache **active only** per the introspection contract §5 (overrides spec M14's 10 s inactive cache).
 
 ## Decisions taken
 
@@ -80,12 +83,15 @@ Answered 2026-10-18 (CAT-223): conformance CI = `@modelcontextprotocol/conforman
 - 2026-10-18 (CAT-223) — Real gap: SDK answers `prompts/*` (and legacy `logging/setLevel`) without declared capabilities; `guard.refuseUndeclared` → −32601 for prompts/*, logging/setLevel, completion/complete, resources/(un)subscribe at every version (ping untouched).
 - 2026-10-18 (CAT-223) — Conformance gate is per check (`scripts/mcp/conformance_gate.py` + `mcp/conformance/expected-failures.yaml`), not the CLI's per-scenario baseline; gated = `--requirements` set + `enforce` (http-header-validation etc.); SKIPPED not passing; fixture entries must still show a missing-fixture message. CLI pinned by `mcp/conformance/package-lock.json`.
 
+- 2026-10-18 (CAT-224) — Gate is a required `HandlerOptions.Authenticate`; introspect client never follows redirects (review MED); in-flight introspections capped (`MCP_INTROSPECT_MAX_INFLIGHT`=64 → 503); JWT without `exp` not cached; integer-only `Retry-After`. Conformance runs through `cmd/conformance-authproxy` (test-only, not in the image) with a CI-only key the stub introspect accepts.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
 - ~~CAT-221: decide whether the classifier rejects SQL comments~~ decided (where-only). Was: (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
 - CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
 - Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
-- CAT-224: stub API (`mcp/conformance/stub_api.py`) must answer `POST /auth/introspect` once the gate exists, or conformance gets 401s.
 - CAT-230: `caching / sep-2549-resources-read-caching-hints` should flip from SKIPPED to passing once a ui:// resource exists — the gate will flag it STALE; remove the entry then.
+- Owner question (raised 2026-10-18): introspection cache TTL default 60 s (spec) gives ≈ 90 s worst-case revocation; 30 s would match rust-flight and the contract's ≈ 60 s example.
+- Deploy note: the gate makes the mcp pods need a reachable `POST /auth/introspect` on the API (in-cluster `http://api:8000`), already the default; redeploy happens at Gate B.
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.
