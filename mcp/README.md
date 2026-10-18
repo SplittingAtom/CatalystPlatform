@@ -65,7 +65,9 @@ no authorization decision; the API does.
 
 - `GET /metrics` (Prometheus, outside the auth gate, in-cluster only): `catalyst_mcp_requests_total{mcp_method,tool,principal_type,outcome}`,
   `catalyst_mcp_upstream_duration_seconds{tool}`, `catalyst_mcp_introspect_cache_total{result}`,
-  `catalyst_mcp_namespaces_cache_total{result}`, `catalyst_mcp_http_rejections_total{code}`, plus Go runtime and process metrics.
+  `catalyst_mcp_namespaces_cache_total{result}`, `catalyst_mcp_http_rejections_total{code}`,
+  `catalyst_mcp_errors_total{tool,error_class}` (`upstream_4xx`, `upstream_5xx`, `client`, `proxy`, `throttled`,
+  `internal`; the soak error rate counts `proxy|internal|upstream_5xx`), plus Go runtime and process metrics.
   Scrape job: `k8s/observability/prometheus-mcp-job.yaml`.
 - One JSON log line per request on stdout: `request_id`, `trace_id`, `sub`, `mcp_method`, `tool`, `duration_ms`, `outcome`,
   `upstream_status`. Never arguments, never credentials.

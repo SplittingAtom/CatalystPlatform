@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -210,5 +212,65 @@ func TestHTTPRejectionsAreCounted(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
 	if got := testutil.ToFloat64(m.Rejections.WithLabelValues("429")); got != 1 {
 		t.Fatalf("429 rejections = %v", got)
+	}
+}
+
+// CAT-233 soak: errors are classed so the error rate can exclude upstream
+// 4xx and client mistakes (spec §9).
+func TestErrorsAreClassified(t *testing.T) {
+	h := newHarness(t)
+	h.callQuery(t, nil) // ok: not counted
+	h.status.Store(http.StatusNotFound)
+	h.callQuery(t, nil)
+	h.status.Store(http.StatusBadGateway)
+	h.callQuery(t, nil)
+	_, _ = h.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "bogus", Arguments: map[string]any{}})
+
+	for _, c := range []struct {
+		tool, class string
+		want        float64
+	}{
+		{"query_sql", "upstream_4xx", 1},
+		{"query_sql", "upstream_5xx", 1},
+		{"other", "client", 1},
+	} {
+		if got := testutil.ToFloat64(h.metrics.Errors.WithLabelValues(c.tool, c.class)); got != c.want {
+			t.Errorf("errors{%s,%s} = %v, want %v", c.tool, c.class, got, c.want)
+		}
+	}
+	if n := testutil.CollectAndCount(h.metrics.Errors, "catalyst_mcp_errors_total"); n != 3 {
+		t.Errorf("error series = %d, want 3 (ok requests are not errors)", n)
+	}
+}
+
+func TestErrorClassOfJSONRPCCodes(t *testing.T) {
+	for code, want := range map[int64]string{
+		-32010: "proxy", -32011: "proxy", -32012: "proxy", -32013: "throttled",
+		-32603: "internal", -32602: "client", -32601: "client", -32020: "client",
+	} {
+		if got := observe.ErrorClassOf(&jsonrpc.Error{Code: code}, 0, false); got != want {
+			t.Errorf("code %d → %q, want %q", code, got, want)
+		}
+	}
+	if got := observe.ErrorClassOf(errors.New("plain"), 0, false); got != "internal" {
+		t.Errorf("non-JSON-RPC error → %q", got)
+	}
+	if got := observe.ErrorClassOf(nil, 0, true); got != "client" {
+		t.Errorf("tool error without upstream → %q (local validation failure)", got)
+	}
+	if got := observe.ErrorClassOf(nil, 200, false); got != "" {
+		t.Errorf("success → %q", got)
+	}
+}
+
+// The proxy codes observe duplicates must stay in step with internal/proxy.
+func TestErrorClassMatchesProxyCodes(t *testing.T) {
+	if got := observe.ErrorClassOf(proxy.TooManyQueries(), 0, false); got != observe.ErrorClassThrottled {
+		t.Errorf("TooManyQueries → %q", got)
+	}
+	for _, code := range []int64{proxy.CodeUpstreamTimeout, proxy.CodeUpstreamUnavailable, proxy.CodeResponseTooLarge} {
+		if got := observe.ErrorClassOf(&jsonrpc.Error{Code: code}, 0, false); got != observe.ErrorClassProxy {
+			t.Errorf("proxy code %d → %q", code, got)
+		}
 	}
 }

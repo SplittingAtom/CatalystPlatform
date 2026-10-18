@@ -50,6 +50,9 @@ func Middleware(m *Metrics, logger *slog.Logger) mcp.Middleware {
 			if upstreamStatus != 0 {
 				m.UpstreamDuration.WithLabelValues(toolLbl).Observe(upstreamDur.Seconds())
 			}
+			if class := ErrorClassOf(err, upstreamStatus, outcome == OutcomeTool); class != "" {
+				m.Errors.WithLabelValues(toolLbl, class).Inc()
+			}
 			level := slog.LevelInfo
 			if len(method) > len("notifications/") && method[:len("notifications/")] == "notifications/" {
 				level = slog.LevelDebug

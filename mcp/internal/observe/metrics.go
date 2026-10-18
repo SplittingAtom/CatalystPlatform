@@ -42,6 +42,7 @@ type Metrics struct {
 	IntrospectCache  *prometheus.CounterVec
 	NamespacesCache  *prometheus.CounterVec
 	Rejections       *prometheus.CounterVec
+	Errors           *prometheus.CounterVec
 
 	mu    sync.RWMutex
 	tools map[string]bool
@@ -71,9 +72,13 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: metricPrefix + "http_rejections_total",
 			Help: "Requests refused before JSON-RPC, by HTTP status (400, 401, 413, 429, 503).",
 		}, []string{"code"}),
+		Errors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: metricPrefix + "errors_total",
+			Help: "Failed MCP requests by tool and class (upstream_4xx, upstream_5xx, client, proxy, throttled, internal).",
+		}, []string{"tool", "error_class"}),
 		tools: map[string]bool{},
 	}
-	reg.MustRegister(m.Requests, m.UpstreamDuration, m.IntrospectCache, m.NamespacesCache, m.Rejections)
+	reg.MustRegister(m.Requests, m.UpstreamDuration, m.IntrospectCache, m.NamespacesCache, m.Rejections, m.Errors)
 	return m
 }
 
