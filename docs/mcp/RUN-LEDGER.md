@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-232 (in_review) — next CAT-233 (Phase D) |
+| Current ticket | CAT-233 (in_progress) — prepared; **waiting for the owner to apply the ingress rule** |
 | Last commit | `e23c0af` (CAT-231) |
 | Phase / gate | Phase D; **Gate C acknowledged 2026-10-18** ("Gate C confirmed, move to phase D"); **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
@@ -18,7 +18,8 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
-| CAT-232 | in_review | | Gate C; evidence `evidence/gate-c.md` |
+| CAT-233 | in_progress | `c4e26d4` | cutover prepared (`CUTOVER.md`, ingress + COMPUTE_MCP_URL committed, not applied) |
+| CAT-232 | in_review | `262e95e` | Gate C; evidence `evidence/gate-c.md` |
 | CAT-231 | in_review | `e23c0af` | Lakehouse Explorer app (+ fix `8821370`); evidence `evidence/cat-231.md` |
 | CAT-230 | in_review | `b9c0fd7` | explorer tool + ui:// resource; evidence `evidence/cat-230.md` |
 | CAT-229 | in_review | `546342f` | preview_table; evidence `evidence/cat-229.md` |
@@ -115,6 +116,11 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
 - 2026-10-18 (CAT-231) — Found and fixed two latent bugs. (1) A typed-nil params pointer in `observe.metaOf` made every params-less request −32603; this was in the deployed CAT-226 build, and is fixed in `8821370`. (2) The root `.gitignore` rule `dist/` kept the `go:embed` source out of git, so CAT-230 failed on a clean checkout; fixed with a scoped negation and the artifact committed. Deployed mcp `d0362507` (rollback `9c89826b`).
 
 - 2026-10-18 (CAT-232) — Gate C ran over a port-forward plus a local `mcp-remote` 0.14.3 stdio bridge in Claude Desktop with the claude@ gate key (owner decision). The temporary Desktop entry was removed afterwards. MCP Apps render in **regular** Desktop chats only; local agent mode calls the tool but never reads the `ui://` resource.
+- 2026-10-18 (CAT-233) — Added `catalyst_mcp_errors_total{tool,error_class}`, because the §9 error rate excludes upstream 4xx and `requests_total` can't express that. Deployed mcp `164c2abf` (rollback `d0362507`). Ingress `/mcp` rule and `COMPUTE_MCP_URL` committed, not applied; the server-side dry run is valid. The pre-cutover baseline:
+  - API p99 excluding `/mcp`: 0.084 s over 7 days;
+  - Python `/mcp`: 1.44 M requests in 7 days (1.41 M POST, 32 k GET). It grows with API uptime and resets on restarts; a likely looping client, ~0 since the 21:50 UTC API restart, started around 10-07/08, principal unknown;
+  - 7 Foundry pods on the Python URL.
+  `cutover_check.py` tells the servers apart (both are named `catalyst`).
 
 ## Follow-ups
 
