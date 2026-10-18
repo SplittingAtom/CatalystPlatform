@@ -39,26 +39,26 @@ type readOnlySQLBody struct {
 
 func registerQuery(s *mcp.Server, d Deps) {
 	add(s, toolSpec{name: "query_sql", description: descQuerySql, annotations: lakeSQL()},
-		func(ctx context.Context, req *mcp.CallToolRequest, in sqlArgs) (*mcp.CallToolResult, error) {
+		limited(d, func(ctx context.Context, req *mcp.CallToolRequest, in sqlArgs) (*mcp.CallToolResult, error) {
 			return d.Proxy.Call(ctx, req, proxy.Request{Method: http.MethodPost, Path: "/query/sql",
 				Route: "/query/sql", JSON: sqlBody{SQL: in.SQL}})
-		})
+		}))
 
 	add(s, toolSpec{name: "query_sql_readonly", description: descQuerySqlReadonly, annotations: readOnly()},
-		func(ctx context.Context, req *mcp.CallToolRequest, in sqlArgs) (*mcp.CallToolResult, error) {
+		limited(d, func(ctx context.Context, req *mcp.CallToolRequest, in sqlArgs) (*mcp.CallToolResult, error) {
 			return readOnlySQL(ctx, req, d, in.SQL)
-		})
+		}))
 
 	add(s, toolSpec{name: "query_event_log", description: descQueryEventLog, annotations: readOnly(),
 		defaults: map[string]any{"limit": eventLogDefaultLimit}},
-		func(ctx context.Context, req *mcp.CallToolRequest, in queryEventLogArgs) (*mcp.CallToolResult, error) {
+		limited(d, func(ctx context.Context, req *mcp.CallToolRequest, in queryEventLogArgs) (*mcp.CallToolResult, error) {
 			if in.Where != nil {
 				if err := sqlguard.CheckPredicate(*in.Where); err != nil {
 					return proxy.LocalErrorResult(classifierRefusalStatus, err.Error()), nil
 				}
 			}
 			return readOnlySQL(ctx, req, d, eventLogSQL(in))
-		})
+		}))
 }
 
 // readOnlySQL checks locally as well as in the API: an API that predates the

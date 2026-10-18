@@ -13,10 +13,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 )
 
-const gateKey = "pk_live_gate_e2e_secret"
+const (
+	gateKey  = "pk_live_gate_e2e_secret"
+	gateKey2 = "pk_live_gate_e2e_second"
+)
 
 // fakeAPI serves /auth/introspect and one tool route, counting both.
 type fakeAPI struct {
@@ -35,8 +39,12 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		case "/auth/introspect":
 			f.introspectCalls.Add(1)
 			w.WriteHeader(int(f.introspectStatus.Load()))
-			if r.Header.Get("X-API-Key") == gateKey {
+			switch r.Header.Get("X-API-Key") {
+			case gateKey:
 				_, _ = io.WriteString(w, `{"active":true,"ver":"1","sub":"user-9","principal_type":"user","token_type":"personal_key"}`)
+				return
+			case gateKey2:
+				_, _ = io.WriteString(w, `{"active":true,"ver":"1","sub":"user-10","principal_type":"user","token_type":"personal_key"}`)
 				return
 			}
 			_, _ = io.WriteString(w, `{"active":false}`)
@@ -51,6 +59,11 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 
 func gatedServer(t *testing.T, api *fakeAPI) *httptest.Server {
 	t.Helper()
+	return gatedServerWith(t, api, nil)
+}
+
+func gatedServerWith(t *testing.T, api *fakeAPI, rateLimit func(http.Handler) http.Handler) *httptest.Server {
+	t.Helper()
 	srv := NewMCPServer("test", discardLogger())
 	client := proxy.New(proxy.Options{BaseURL: api.server.URL, Timeout: time.Second, MaxResponseBytes: 1 << 20, Logger: discardLogger(), UserAgent: "t"})
 	srv.AddTool(&mcp.Tool{Name: "list_streams", InputSchema: map[string]any{"type": "object"}},
@@ -59,7 +72,7 @@ func gatedServer(t *testing.T, api *fakeAPI) *httptest.Server {
 		})
 	gate := introspect.NewGate(introspect.NewClient(api.server.Client(), api.server.URL+"/auth/introspect", 200*time.Millisecond),
 		introspect.NewCache(60*time.Second, 100, time.Now), discardLogger())
-	return newTestServer(t, HandlerOptions{MCP: srv, Authenticate: gate.Wrap})
+	return newTestServer(t, HandlerOptions{MCP: srv, Authenticate: gate.Wrap, RateLimit: rateLimit})
 }
 
 func toolsListHeaders(extra map[string]string) map[string]string {
@@ -119,5 +132,26 @@ func TestHealthEndpointsAreExemptFromTheGate(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("%s = %d without a credential", path, resp.StatusCode)
 		}
+	}
+}
+
+// CAT-225 ac-2 through the whole stack: the principal's burst is spent, the
+// next request is 429 with Retry-After, another principal is unaffected.
+func TestRateLimitPerPrincipal(t *testing.T) {
+	api := newFakeAPI(t)
+	rl := limits.NewRateLimiter(10, 3, 100, time.Now)
+	ts := gatedServerWith(t, api, limits.RateLimit(rl, discardLogger()))
+	hdr := func(key string) map[string]string { return toolsListHeaders(map[string]string{"X-API-Key": key}) }
+	for i := range 3 {
+		if resp, _ := postRPC(t, ts.URL+"/mcp", hdr(gateKey), toolsListBody); resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d = %d inside the burst", i+1, resp.StatusCode)
+		}
+	}
+	resp, _ := postRPC(t, ts.URL+"/mcp", hdr(gateKey), toolsListBody)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("over-burst request = %d Retry-After %q, want 429 with Retry-After", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	if resp, _ := postRPC(t, ts.URL+"/mcp", hdr(gateKey2), toolsListBody); resp.StatusCode != http.StatusOK {
+		t.Fatalf("other principal = %d", resp.StatusCode)
 	}
 }

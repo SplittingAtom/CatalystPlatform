@@ -11,6 +11,9 @@ const (
 	CodeUpstreamTimeout     int64 = -32010
 	CodeUpstreamUnavailable int64 = -32011
 	CodeResponseTooLarge    int64 = -32012
+	// CodeTooManyQueries: the principal's query slots stayed full for the
+	// whole wait (spec M16; owner decision 2026-10-18, CAT-225).
+	CodeTooManyQueries int64 = -32013
 )
 
 // Names carried in the error message and data.
@@ -18,7 +21,13 @@ const (
 	NameUpstreamTimeout     = "upstream_timeout"
 	NameUpstreamUnavailable = "upstream_unavailable"
 	NameResponseTooLarge    = "response_too_large"
+	NameTooManyQueries      = "too_many_concurrent_queries"
 )
+
+// TooManyQueries is the wire error for exhausted query slots.
+func TooManyQueries() error {
+	return newError(CodeTooManyQueries, NameTooManyQueries, "this principal already has the maximum number of queries running; retry shortly").Wire()
+}
 
 // Error is a failure of the proxy itself, as opposed to an API error status,
 // which becomes an isError tool result instead.

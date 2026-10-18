@@ -84,10 +84,10 @@ func registerFeatures(s *mcp.Server, d Deps) {
 		})
 
 	add(s, toolSpec{name: "build_training_set", description: descBuildTrainingSet, annotations: additive()},
-		func(ctx context.Context, req *mcp.CallToolRequest, in buildTrainingSetArgs) (*mcp.CallToolResult, error) {
+		limited(d, func(ctx context.Context, req *mcp.CallToolRequest, in buildTrainingSetArgs) (*mcp.CallToolResult, error) {
 			return d.Proxy.Call(ctx, req, proxy.Request{Method: http.MethodPost, Path: "/features/training-datasets",
 				Route: "/features/training-datasets", JSON: trainingSetRequest(in)})
-		})
+		}))
 
 	add(s, toolSpec{name: "get_training_dataset", description: descGetTrainingDataset, annotations: readOnly()},
 		func(ctx context.Context, req *mcp.CallToolRequest, in getTrainingDatasetArgs) (*mcp.CallToolResult, error) {

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"io"
 	"log/slog"
 	"net"
@@ -21,6 +23,9 @@ const (
 	PathReadyz   = "/readyz"
 )
 
+// DefaultMaxBodyBytes is the request body limit (spec M16: 1 MiB).
+const DefaultMaxBodyBytes = 1 << 20
+
 // HandlerOptions carries the dependencies of the HTTP surface.
 type HandlerOptions struct {
 	MCP *mcp.Server
@@ -32,6 +37,11 @@ type HandlerOptions struct {
 	AllowedHosts []string
 	// Logger receives request-level warnings; nil discards them.
 	Logger *slog.Logger
+	// MaxBodyBytes caps a request body (413); zero means DefaultMaxBodyBytes.
+	MaxBodyBytes int64
+	// RateLimit wraps the endpoint after authentication (spec M16); nil
+	// means no rate limit (tests).
+	RateLimit func(http.Handler) http.Handler
 	// Authenticate wraps the MCP endpoint with the introspection gate
 	// (spec M14). Required: NewHandler panics without it, so the server can
 	// never start unauthenticated by omission.
@@ -41,9 +51,13 @@ type HandlerOptions struct {
 // NewHandler returns the process's root handler.
 func NewHandler(opts HandlerOptions) http.Handler {
 	server := opts.MCP
+	maxBody := opts.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = DefaultMaxBodyBytes
+	}
 	streamable := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true},
+		&mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxBody},
 	)
 	logger := opts.Logger
 	if logger == nil {
@@ -52,9 +66,15 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	if opts.Authenticate == nil {
 		panic("server: HandlerOptions.Authenticate is required")
 	}
-	// Order: Host policy, exactly one credential, introspection, then JSON-RPC.
+	rateLimit := opts.RateLimit
+	if rateLimit == nil {
+		rateLimit = func(next http.Handler) http.Handler { return next }
+	}
+	// Order: Host policy, body size, exactly one credential, introspection,
+	// rate limit, then JSON-RPC.
 	mcpHandler := requireAllowedHost(slices.Clone(opts.AllowedHosts),
-		auth.RequireSingleCredential(logger, opts.Authenticate(streamable)))
+		limitDeclaredBody(maxBody,
+			auth.RequireSingleCredential(logger, opts.Authenticate(rateLimit(streamable)))))
 
 	mux := http.NewServeMux()
 	mux.Handle(PathMCP, mcpHandler)
@@ -73,6 +93,46 @@ func exactPath(path string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// batchPeekBytes bounds the leading whitespace inspected for a batch.
+const batchPeekBytes = 512
+
+// limitDeclaredBody refuses, before the credential is introspected, a
+// declared oversized body (413) and any JSON-RPC batch (400): batches left the
+// protocol in 2025-06-18, the oldest revision served, and one would otherwise
+// spend a single rate-limit token on many calls (CAT-225 review). Undeclared
+// (chunked) bodies are capped by the SDK while it reads them.
+func limitDeclaredBody(max int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > max {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if r.Method != http.MethodPost || r.Body == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		peeked := bufio.NewReaderSize(r.Body, batchPeekBytes)
+		if isBatch(peeked) {
+			http.Error(w, "JSON-RPC batches are not supported", http.StatusBadRequest)
+			return
+		}
+		body := struct {
+			io.Reader
+			io.Closer
+		}{peeked, r.Body}
+		out := r.Clone(r.Context())
+		out.Body = body
+		next.ServeHTTP(w, out)
+	})
+}
+
+// isBatch reports whether the first non-whitespace byte is '['.
+func isBatch(br *bufio.Reader) bool {
+	buf, _ := br.Peek(batchPeekBytes)
+	trimmed := bytes.TrimLeft(buf, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '['
 }
 
 func orOK(h http.HandlerFunc) http.HandlerFunc {

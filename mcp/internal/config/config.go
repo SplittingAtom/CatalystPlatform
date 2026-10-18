@@ -27,6 +27,12 @@ const (
 	maxCacheTTL           = 60 * time.Second // contract §5: TTL <= 60 s
 	defaultCacheEntries   = 10000
 	defaultMaxInflight    = 64
+	defaultMaxBodyBytes   = 1 << 20 // 1 MiB (spec M16)
+	defaultRateRPS        = 10.0
+	defaultRateBurst      = 50
+	defaultQuerySlots     = 4
+	defaultQueryWait      = 15 * time.Second // owner decision 2026-10-18
+	defaultRatePrincipals = 10000
 	maxPort               = 65535
 	envProxyBaseURL       = "MCP_PROXY_BASE_URL"
 	envProxyTimeoutSecond = "MCP_PROXY_TIMEOUT_SECONDS"
@@ -39,6 +45,11 @@ const (
 	envCacheTTL           = "MCP_INTROSPECT_CACHE_TTL_SECONDS"
 	envCacheEntries       = "MCP_INTROSPECT_CACHE_MAX_ENTRIES"
 	envMaxInflight        = "MCP_INTROSPECT_MAX_INFLIGHT"
+	envMaxBodyBytes       = "MCP_MAX_REQUEST_BODY_BYTES"
+	envRateRPS            = "MCP_RATE_LIMIT_RPS"
+	envRateBurst          = "MCP_RATE_LIMIT_BURST"
+	envQuerySlots         = "MCP_QUERY_CONCURRENCY"
+	envQueryWait          = "MCP_QUERY_WAIT_SECONDS"
 )
 
 // Config is immutable once loaded; callers receive it by value.
@@ -65,6 +76,18 @@ type Config struct {
 	IntrospectCacheEntries int
 	// IntrospectMaxInflight caps concurrent introspection calls (503 beyond).
 	IntrospectMaxInflight int
+	// Limits holds the per-pod limits of spec M16.
+	Limits Limits
+}
+
+// Limits are per pod (two replicas allow twice as much); see mcp/README.md.
+type Limits struct {
+	MaxBodyBytes   int64
+	RateRPS        float64
+	RateBurst      int
+	RatePrincipals int
+	QuerySlots     int
+	QueryWait      time.Duration
 }
 
 // ListenAddr is the host:port the HTTP server binds.
@@ -95,6 +118,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	lim, err := limitsConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		ProxyBaseURL:           base,
 		ProxyTimeout:           timeout,
@@ -108,7 +135,37 @@ func Load(getenv func(string) string) (Config, error) {
 		IntrospectCacheTTL:     introspect.IntrospectCacheTTL,
 		IntrospectCacheEntries: introspect.IntrospectCacheEntries,
 		IntrospectMaxInflight:  introspect.IntrospectMaxInflight,
+		Limits:                 lim,
 	}, nil
+}
+
+func limitsConfig(getenv func(string) string) (Limits, error) {
+	body, err := parsePositiveInt(envMaxBodyBytes, getenv(envMaxBodyBytes), defaultMaxBodyBytes)
+	if err != nil {
+		return Limits{}, err
+	}
+	rps := defaultRateRPS
+	if raw := strings.TrimSpace(getenv(envRateRPS)); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || v <= 0 {
+			return Limits{}, fmt.Errorf("%s must be a positive number, got %q", envRateRPS, raw)
+		}
+		rps = v
+	}
+	burst, err := parsePositiveInt(envRateBurst, getenv(envRateBurst), defaultRateBurst)
+	if err != nil {
+		return Limits{}, err
+	}
+	slots, err := parsePositiveInt(envQuerySlots, getenv(envQuerySlots), defaultQuerySlots)
+	if err != nil {
+		return Limits{}, err
+	}
+	wait, err := parseSeconds(envQueryWait, getenv(envQueryWait), defaultQueryWait)
+	if err != nil {
+		return Limits{}, err
+	}
+	return Limits{MaxBodyBytes: body, RateRPS: rps, RateBurst: int(burst), RatePrincipals: defaultRatePrincipals,
+		QuerySlots: int(slots), QueryWait: wait}, nil
 }
 
 func introspectionConfig(getenv func(string) string, base string) (Config, error) {

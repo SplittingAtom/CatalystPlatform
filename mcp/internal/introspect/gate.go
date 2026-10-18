@@ -10,6 +10,12 @@ import (
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/auth"
 )
 
+// PrincipalHeader carries the authenticated sub from the gate to tool
+// handlers (they see HTTP headers, not the request context). The gate strips
+// any inbound value first, so a client can never supply it; the proxy builds
+// fresh upstream requests, so it never leaves the process.
+const PrincipalHeader = "X-Catalyst-Mcp-Principal"
+
 // wwwAuthenticate is the 401 challenge. No resource_metadata: there is no
 // OAuth authorization server (spec M22).
 const wwwAuthenticate = `Bearer realm="catalyst"`
@@ -56,7 +62,9 @@ func (g *Gate) WithMaxInflight(n int) *Gate {
 
 // Wrap returns next behind the gate.
 func (g *Gate) Wrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, in *http.Request) {
+		r := in.Clone(in.Context()) // headers are edited below; never the caller's map
+		r.Header.Del(PrincipalHeader)
 		cred, ok := auth.FromContext(r.Context())
 		if !ok {
 			unauthorized(w)
@@ -71,6 +79,7 @@ func (g *Gate) Wrap(next http.Handler) http.Handler {
 				return
 			}
 		}
+		r.Header.Set(PrincipalHeader, principal.Sub)
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
 	})
 }

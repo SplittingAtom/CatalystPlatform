@@ -181,3 +181,18 @@ func TestInflightIntrospectionsAreCapped(t *testing.T) {
 		t.Fatalf("first introspection = %d, want 200", got)
 	}
 }
+
+// CAT-225: the gate hands the principal to tool handlers in an internal
+// header, and never lets a client supply that header itself.
+func TestPrincipalHeaderIsStampedAndCannotBeForged(t *testing.T) {
+	f := newFake(t)
+	var seen []string
+	gate := NewGate(f.client(time.Second), NewCache(60*time.Second, 10, time.Now), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	h := auth.RequireSingleCredential(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), gate.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Values(PrincipalHeader)
+	})))
+	serve(h, map[string]string{"X-API-Key": testKey, PrincipalHeader: "admin-forged"})
+	if len(seen) != 1 || seen[0] != "user-1" {
+		t.Fatalf("principal header = %v, want exactly [user-1]", seen)
+	}
+}

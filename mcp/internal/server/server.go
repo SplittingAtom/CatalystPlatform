@@ -2,7 +2,9 @@
 package server
 
 import (
+	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -40,6 +42,34 @@ func capabilities() *mcp.ServerCapabilities {
 	}
 }
 
+// Cache hints (spec M6). Lists are static per release, so hosts may cache
+// them; ui:// templates are content-addressed (contentHash, CAT-230).
+const (
+	listTTLMs       = 300_000   // tools/list, resources/list: 5 minutes
+	uiResourceTTLMs = 3_600_000 // resources/read of ui://: 1 hour
+	cachePublic     = "public"
+	cachePrivate    = "private"
+	uiScheme        = "ui://"
+)
+
+// setCacheable decides ttlMs/cacheScope for every result that carries them
+// (server/discover, the list methods, resources/read). Tool results carry no
+// cache fields in 2026-07-28.
+func setCacheable(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
+	switch r := req.(type) {
+	case *mcp.ListToolsRequest, *mcp.ListResourcesRequest:
+		c.TTLMs, c.CacheScope = listTTLMs, cachePublic
+	case *mcp.ReadResourceRequest:
+		if r.Params != nil && strings.HasPrefix(r.Params.URI, uiScheme) {
+			c.TTLMs, c.CacheScope = uiResourceTTLMs, cachePublic
+			return
+		}
+		c.TTLMs, c.CacheScope = 0, cachePrivate
+	default:
+		c.TTLMs, c.CacheScope = 0, cachePrivate
+	}
+}
+
 // NewMCPServer builds the protocol server with its safety middleware. Tools
 // and resources are registered by their own packages.
 func NewMCPServer(version string, logger *slog.Logger) *mcp.Server {
@@ -49,6 +79,7 @@ func NewMCPServer(version string, logger *slog.Logger) *mcp.Server {
 			Instructions:              Instructions,
 			Capabilities:              capabilities(),
 			SupportedProtocolVersions: SupportedVersions(),
+			SetCacheable:              setCacheable,
 		},
 	)
 	guard.Install(server, logger)

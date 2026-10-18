@@ -29,6 +29,9 @@ trap cleanup EXIT
 
 STUB_PORT="$STUB_PORT" python3 -I "$ROOT/mcp/conformance/stub_api.py" &
 pids+=($!)
+# The suite fires hundreds of requests from one principal: lift the per-pod
+# rate limit so it tests the protocol (the limits have their own tests).
+MCP_RATE_LIMIT_RPS=1000 MCP_RATE_LIMIT_BURST=1000 \
 MCP_PROXY_BASE_URL="http://127.0.0.1:$STUB_PORT" MCP_HOST=127.0.0.1 MCP_PORT="$MCP_PORT" \
   "$OUT/catalyst-mcp" >"$OUT/catalyst-mcp.log" 2>&1 &
 pids+=($!)

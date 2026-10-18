@@ -28,6 +28,26 @@ MCP_PROXY_BASE_URL=http://localhost:8000 go run ./cmd/catalyst-mcp
 | `MCP_ALLOWED_HOSTS` | *(unset)* | comma-separated; when set, `/mcp` rejects other `Host` values with 421 |
 | `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8819` | listen address |
 
+## Limits (spec M16)
+
+| Limit | Default | Env | When exceeded |
+|---|---|---|---|
+| Request body | 1 MiB | `MCP_MAX_REQUEST_BODY_BYTES` | HTTP 413, before the credential is checked when `Content-Length` declares it, otherwise while reading |
+| Upstream response | 16 MiB | `MCP_MAX_RESPONSE_BYTES` | JSON-RPC −32012 `response_too_large` |
+| Upstream timeout | 120 s | `MCP_PROXY_TIMEOUT_SECONDS` | JSON-RPC −32010 `upstream_timeout` |
+| Requests per principal | 10/s, burst 50 | `MCP_RATE_LIMIT_RPS`, `MCP_RATE_LIMIT_BURST` | HTTP 429 + `Retry-After` (seconds) |
+| Concurrent query tools per principal | 4 | `MCP_QUERY_CONCURRENCY` | the call **waits** up to `MCP_QUERY_WAIT_SECONDS` (15) for a slot, then JSON-RPC −32013 `too_many_concurrent_queries`. Query tools: `query_sql`, `query_sql_readonly`, `query_event_log`, `build_training_set`, `preview_table` |
+| Concurrent introspections | 64 | `MCP_INTROSPECT_MAX_INFLIGHT` | HTTP 503 |
+
+The principal is the `sub` returned by introspection. **Every limit is per pod.** With two replicas,
+a client can get up to twice the rate and twice the query slots. That is deliberate: a shared
+limiter would need Valkey, and the server keeps no state store (Event Hub D-12: no Valkey, S3 or
+database client in this layer). The API's own limits stay authoritative.
+
+Cache hints (spec M6): `tools/list` and `resources/list` → `ttlMs` 300000, `public`; `resources/read`
+of a `ui://` template → 3600000, `public`; everything else that carries cache fields → 0, `private`.
+Tool results carry none (2026-07-28).
+
 ## Credentials
 
 Each request carries **one** credential: `X-API-Key: <key>` or `Authorization: Bearer <jwt|key>`.

@@ -116,3 +116,28 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestLimitsDefaultsAndOverrides(t *testing.T) {
+	cfg, err := Load(envFrom(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Limits{MaxBodyBytes: 1 << 20, RateRPS: 10, RateBurst: 50, RatePrincipals: 10000, QuerySlots: 4, QueryWait: 15 * time.Second}
+	if cfg.Limits != want {
+		t.Fatalf("defaults = %+v, want %+v", cfg.Limits, want)
+	}
+	cfg, err = Load(envFrom(map[string]string{"MCP_MAX_REQUEST_BODY_BYTES": "2048", "MCP_RATE_LIMIT_RPS": "2.5",
+		"MCP_RATE_LIMIT_BURST": "5", "MCP_QUERY_CONCURRENCY": "2", "MCP_QUERY_WAIT_SECONDS": "3"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits.MaxBodyBytes != 2048 || cfg.Limits.RateRPS != 2.5 || cfg.Limits.RateBurst != 5 || cfg.Limits.QuerySlots != 2 || cfg.Limits.QueryWait != 3*time.Second {
+		t.Fatalf("overrides = %+v", cfg.Limits)
+	}
+	for _, bad := range []map[string]string{{"MCP_RATE_LIMIT_RPS": "0"}, {"MCP_RATE_LIMIT_RPS": "fast"}, {"MCP_RATE_LIMIT_BURST": "0"},
+		{"MCP_QUERY_CONCURRENCY": "-1"}, {"MCP_QUERY_WAIT_SECONDS": "0"}, {"MCP_MAX_REQUEST_BODY_BYTES": "0"}} {
+		if _, err := Load(envFrom(bad)); err == nil {
+			t.Errorf("Load(%v) accepted", bad)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/config"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/health"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/server"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/sqlguard"
@@ -58,6 +59,7 @@ func run(logger *slog.Logger) error {
 			UserAgent:        "catalyst-mcp/" + version,
 		}),
 		CheckSelect: sqlguard.RequireSingleSelect,
+		QuerySlots:  limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
 	})
 	gate := introspect.NewGate(
 		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout),
@@ -66,6 +68,8 @@ func run(logger *slog.Logger) error {
 	).WithMaxInflight(cfg.IntrospectMaxInflight)
 	handler := server.NewHandler(server.HandlerOptions{
 		Authenticate: gate.Wrap,
+		RateLimit:    limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
+		MaxBodyBytes: cfg.Limits.MaxBodyBytes,
 		MCP:          mcpServer,
 		Healthz:      health.Healthz,
 		Readyz:       checker.Readyz,

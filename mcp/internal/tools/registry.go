@@ -13,6 +13,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 )
 
@@ -22,6 +24,41 @@ type Deps struct {
 	// CheckSelect refuses anything but one read-only SELECT (CAT-214
 	// classifier, ported in CAT-221). It must fail closed.
 	CheckSelect func(sql string) error
+	// QuerySlots limits concurrent query tools per principal (spec M16);
+	// nil means unlimited (tests).
+	QuerySlots *limits.QuerySlots
+}
+
+// limited wraps a query tool so it holds one of the caller's query slots
+// for the duration of the upstream call.
+func limited[In any](d Deps, h handler[In]) handler[In] {
+	if d.QuerySlots == nil {
+		return h
+	}
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, error) {
+		sub := principalOf(req)
+		if sub == "" {
+			// Unreachable behind the gate; fail closed rather than share a bucket.
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "unauthenticated"}
+		}
+		release, err := d.QuerySlots.Acquire(ctx, sub)
+		if errors.Is(err, limits.ErrTooManyQueries) {
+			return nil, proxy.TooManyQueries()
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return h(ctx, req, in)
+	}
+}
+
+// principalOf is the sub the introspection gate stamped on the request.
+func principalOf(req *mcp.CallToolRequest) string {
+	if req == nil || req.Extra == nil || req.Extra.Header == nil {
+		return ""
+	}
+	return req.Extra.Header.Get(introspect.PrincipalHeader)
 }
 
 // Register adds every tool to server. The SDK lists them sorted by name.
