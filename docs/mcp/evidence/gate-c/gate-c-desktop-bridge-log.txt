@@ -1,0 +1,11 @@
+[69852] [Local→Remote] initialize
+      "name": "claude-ai (via mcp-remote 0.14.3)",
+[69852] [Local→Remote] notifications/initialized
+[69852] [Local→Remote] tools/list
+[69852] [Local→Remote] resources/list
+[69852] [Local→Remote] tools/call
+[69852] [Local→Remote] resources/read
+[69852] [Local→Remote] tools/call
+[69852] [Local→Remote] tools/call
+[69852] [Local→Remote] tools/call
+[69852] [Local→Remote] tools/call

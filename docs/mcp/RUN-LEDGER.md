@@ -7,9 +7,9 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-231 (in_review) — next CAT-232 (Gate C) |
+| Current ticket | CAT-232 (in_review) — next CAT-233 (Phase D) |
 | Last commit | `e23c0af` (CAT-231) |
-| Phase / gate | Phase C; **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
+| Phase / gate | Phase D; **Gate C acknowledged 2026-10-18** ("Gate C confirmed, move to phase D"); **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
 
 ## Ticket progress
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-232 | in_review | | Gate C; evidence `evidence/gate-c.md` |
 | CAT-231 | in_review | `e23c0af` | Lakehouse Explorer app (+ fix `8821370`); evidence `evidence/cat-231.md` |
 | CAT-230 | in_review | `b9c0fd7` | explorer tool + ui:// resource; evidence `evidence/cat-230.md` |
 | CAT-229 | in_review | `546342f` | preview_table; evidence `evidence/cat-229.md` |
@@ -112,6 +113,8 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
 - 2026-10-18 (CAT-230) — Template hash computed from the go:embed bytes at startup (cannot drift). The conformance CLI has no MCP Apps (`ui`) scenarios; the extension is proven by unit tests. `caching / sep-2549-resources-read-caching-hints` now passes → baseline entry removed.
 - 2026-10-18 (CAT-231) — The artifact gate enforces the ticket's intent (zero external origins) rather than the literal "no `https://`" rule, because the dependencies contain 11 inert URL constants (schema ids, DOM namespaces, a zod template, a doc example, a repo link). It uses an exact allowlist plus forbidden loading, connecting and evaluating constructs (`artifact-rules.mjs`, 34 tests). Flagged to the owner in the CAT-231 report. Vite's module-preload polyfill is disabled (it was the only `fetch(`).
 - 2026-10-18 (CAT-231) — Found and fixed two latent bugs. (1) A typed-nil params pointer in `observe.metaOf` made every params-less request −32603; this was in the deployed CAT-226 build, and is fixed in `8821370`. (2) The root `.gitignore` rule `dist/` kept the `go:embed` source out of git, so CAT-230 failed on a clean checkout; fixed with a scoped negation and the artifact committed. Deployed mcp `d0362507` (rollback `9c89826b`).
+
+- 2026-10-18 (CAT-232) — Gate C ran over a port-forward plus a local `mcp-remote` 0.14.3 stdio bridge in Claude Desktop with the claude@ gate key (owner decision). The temporary Desktop entry was removed afterwards. MCP Apps render in **regular** Desktop chats only; local agent mode calls the tool but never reads the `ui://` resource.
 
 ## Follow-ups
 
