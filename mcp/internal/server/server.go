@@ -2,7 +2,11 @@
 package server
 
 import (
+	"log/slog"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/guard"
 )
 
 // ServerName is the serverInfo name clients already know from the Python
@@ -36,10 +40,10 @@ func capabilities() *mcp.ServerCapabilities {
 	}
 }
 
-// NewMCPServer builds the protocol server. Tools and resources are registered
-// by their own packages.
-func NewMCPServer(version string) *mcp.Server {
-	return mcp.NewServer(
+// NewMCPServer builds the protocol server with its safety middleware. Tools
+// and resources are registered by their own packages.
+func NewMCPServer(version string, logger *slog.Logger) *mcp.Server {
+	server := mcp.NewServer(
 		&mcp.Implementation{Name: ServerName, Version: version},
 		&mcp.ServerOptions{
 			Instructions:              Instructions,
@@ -47,4 +51,6 @@ func NewMCPServer(version string) *mcp.Server {
 			SupportedProtocolVersions: SupportedVersions(),
 		},
 	)
+	guard.Install(server, logger)
+	return server
 }

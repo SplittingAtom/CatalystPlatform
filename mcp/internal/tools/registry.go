@@ -1,0 +1,150 @@
+// Package tools registers the MCP tools. Every tool is one upstream REST call
+// through the proxy client; none holds state or makes an authorization
+// decision (spec D-12, M2).
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
+)
+
+// Deps are the collaborators every tool shares.
+type Deps struct {
+	Proxy *proxy.Client
+	// CheckSelect refuses anything but one read-only SELECT (CAT-214
+	// classifier, ported in CAT-221). It must fail closed.
+	CheckSelect func(sql string) error
+}
+
+// Register adds every tool to server. The SDK lists them sorted by name.
+func Register(server *mcp.Server, d Deps) {
+	registerEventing(server, d)
+	registerDiscovery(server, d)
+	registerFeatures(server, d)
+	registerQuery(server, d)
+	registerTopics(server, d)
+}
+
+// handler is a tool body: typed input in, tool result or JSON-RPC error out.
+type handler[In any] func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, error)
+
+// toolSpec is the frozen identity of one tool plus its input defaults.
+type toolSpec struct {
+	name        string
+	description string
+	annotations *mcp.ToolAnnotations
+	defaults    map[string]any
+}
+
+func add[In any](server *mcp.Server, spec toolSpec, h handler[In]) {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(fmt.Sprintf("tool %s: input schema: %v", spec.name, err))
+	}
+	relaxLikePydantic(schema)
+	for key, value := range spec.defaults {
+		prop, ok := schema.Properties[key]
+		if !ok {
+			panic(fmt.Sprintf("tool %s: default for unknown property %q", spec.name, key))
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			panic(fmt.Sprintf("tool %s: default %q: %v", spec.name, key, err))
+		}
+		prop.Default = raw
+	}
+	tool := &mcp.Tool{
+		Name:        spec.name,
+		Description: spec.description,
+		Annotations: spec.annotations,
+		InputSchema: schema,
+	}
+	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		res, err := h(ctx, req, in)
+		return res, nil, err
+	})
+}
+
+// relaxLikePydantic aligns the generated schema with what the Python server
+// accepted: unknown arguments are ignored rather than rejected, and a
+// required argument (Go slice/map types generate ["null", T]) is not nullable.
+func relaxLikePydantic(schema *jsonschema.Schema) {
+	schema.AdditionalProperties = nil
+	for _, name := range schema.Required {
+		prop := schema.Properties[name]
+		if prop == nil || len(prop.Types) == 0 {
+			continue
+		}
+		var kept []string
+		for _, t := range prop.Types {
+			if t != "null" {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 1 {
+			prop.Type, prop.Types = kept[0], nil
+		} else {
+			prop.Types = kept
+		}
+	}
+}
+
+// The three annotation sets of the Python server, emitted with all four
+// hints explicit so the objects match byte for byte.
+func readOnly() *mcp.ToolAnnotations { return annotations(true, false, true) }
+func additive() *mcp.ToolAnnotations { return annotations(false, false, false) }
+func lakeSQL() *mcp.ToolAnnotations  { return annotations(false, true, false) }
+
+func annotations(readOnlyHint, destructiveHint, idempotentHint bool) *mcp.ToolAnnotations {
+	destructive, openWorld := destructiveHint, false
+	return &mcp.ToolAnnotations{
+		ReadOnlyHint:    readOnlyHint,
+		DestructiveHint: &destructive,
+		IdempotentHint:  idempotentHint,
+		OpenWorldHint:   &openWorld,
+	}
+}
+
+// path builds an upstream path from argument values, turning a segment that
+// would change the route into -32602 before any upstream call.
+func path(argument string, segments ...string) (string, error) {
+	p, err := proxy.Path(segments...)
+	if errors.Is(err, proxy.ErrBadSegment) {
+		return "", invalidParams(argument + " contains characters that are not allowed in an identifier")
+	}
+	return p, err
+}
+
+func invalidParams(message string) error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: message}
+}
+
+// rawObject returns the argument's original JSON bytes, so free-form objects
+// reach the API with their key order and number forms intact (the SDK may
+// re-encode arguments through a Go map when it applies defaults). Absent or
+// null yields fallback.
+func rawObject(req *mcp.CallToolRequest, key string, fallback json.RawMessage) json.RawMessage {
+	if req == nil || req.Params == nil || len(req.Params.Arguments) == 0 {
+		return fallback
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+		return fallback
+	}
+	v, ok := args[key]
+	if !ok || string(v) == "null" {
+		return fallback
+	}
+	return v
+}
+
+// emptyObject is Python's `filters or {}` fallback.
+func emptyObject() json.RawMessage { return json.RawMessage(`{}`) }

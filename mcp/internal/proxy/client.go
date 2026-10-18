@@ -164,7 +164,7 @@ func (c *Client) build(ctx context.Context, cred auth.Credential, req Request) (
 	}
 	var body io.Reader
 	if req.JSON != nil {
-		raw, err := json.Marshal(req.JSON)
+		raw, err := encodeJSON(req.JSON)
 		if err != nil {
 			return nil, fmt.Errorf("proxy: encode body: %w", err)
 		}
@@ -181,6 +181,18 @@ func (c *Client) build(ctx context.Context, cred auth.Credential, req Request) (
 	}
 	cred.Apply(httpReq.Header)
 	return httpReq, nil
+}
+
+// encodeJSON marshals without HTML escaping, so SQL such as "ts > now()"
+// reaches the API as written rather than as \u003e.
+func encodeJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func (r Request) routeLabel() string {

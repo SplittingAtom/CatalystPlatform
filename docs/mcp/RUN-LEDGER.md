@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-219 (in_review) — next CAT-220 |
+| Current ticket | CAT-220 (in_review) — next CAT-221 |
 | Last commit | `0fde452` (CAT-219 evidence) |
 | Phase / gate | Phase A, Gate A not started |
 | PR | not opened (opens at end of Phase A) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-220 | in_progress | | 18 tools verbatim + frozen diff |
 
 ## Open questions to the owner
 
@@ -49,7 +50,16 @@ Answered 2026-10-18 (CAT-219): REST ≥400 text block stays byte-identical to Py
 - 2026-10-18 (CAT-219) — Logs carry a route template (`Request.Route`), never the argument-bearing path. `MCP_MAX_RESPONSE_BYTES` (16 MiB) added to config now; the full limits table is CAT-225.
 - 2026-10-18 (CAT-219) — Repo-root `mcp/` is a Python namespace-package candidate for `import mcp`; harmless because the installed `mcp` regular package wins and the API image COPYs explicit dirs. Gone after CAT-234 drops the Python dependency.
 
+- 2026-10-18 (CAT-220) — Frozen contract captured from the live Python `/mcp` (deployed `server.py` md5 = main). Descriptions keep Python's raw docstring indentation (that is what clients pinned). `descriptions.go` generated from the frozen file.
+- 2026-10-18 (CAT-220) — Input schemas: pydantic-like relaxations — unknown arguments ignored (no `additionalProperties:false`), optional args nullable (pointer fields), required lists not nullable; Python defaults advertised in the schema and applied by the SDK.
+- 2026-10-18 (CAT-220) — Free-form objects (`data`, `keys`, `filters`) forwarded as the caller's raw JSON (key order, big integers kept); typed bodies use ordered structs mirroring Python's key order; request JSON not HTML-escaped.
+- 2026-10-18 (CAT-220) — **go-sdk v1.8.0 bug**: `"arguments": null` on a tool whose schema has defaults panics in jsonschema-go `ApplyDefaults` on an SDK goroutine net/http doesn't recover → whole process dies. `internal/guard` adds panic recovery + null→`{}` normalization as receiving middleware. Upstream issue not filed (outward-facing; asked owner).
+- 2026-10-18 (CAT-220) — `poll_events` limit passes through unchanged (API enforces 1..1000, as with Python); `query_event_log` clamps 1..10000 in Go, SQL byte-identical to Python. ac-3's "≤ 10,000" applies to `query_event_log`.
+- 2026-10-18 (CAT-220) — Path arguments that would change the upstream route (`/ \ % ? #`, dot segments) → −32602 before any upstream call; Python forwarded them raw.
+- 2026-10-18 (CAT-220) — Until CAT-221 lands, `main` wires a fail-closed classifier stub: `query_sql_readonly` and `query_event_log` refuse everything (not deployed before CAT-222).
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
+- CAT-221: decide whether the classifier rejects SQL comments (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.

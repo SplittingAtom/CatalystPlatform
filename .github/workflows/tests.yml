@@ -53,6 +53,11 @@ jobs:
       - name: go test
         run: go test -race ./...
 
+      # M17 compatibility contract: names, descriptions and annotations of the
+      # 18 Python tools must match mcp/testdata/python-tools-list.json exactly.
+      - name: Frozen tools/list fields
+        run: go test -count=1 -v -run 'TestFrozenFieldsMatchPythonServer|TestToolsAreListedAlphabeticallyAndStably' ./internal/tools/
+
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 

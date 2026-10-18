@@ -14,7 +14,9 @@ import (
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/config"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/health"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/server"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/tools"
 )
 
 // version is stamped at build time with -ldflags "-X main.version=<sha>".
@@ -30,6 +32,12 @@ const (
 	writeSlack = 15 * time.Second
 )
 
+// errClassifierPending fails every read-only SQL call closed until the CAT-214
+// classifier port (CAT-221) is wired in its place.
+var errClassifierPending = errors.New("read-only SQL classifier not available in this build")
+
+func classifierPending(string) error { return errClassifierPending }
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(logger); err != nil {
@@ -44,8 +52,19 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout)
+	mcpServer := server.NewMCPServer(version, logger)
+	tools.Register(mcpServer, tools.Deps{
+		Proxy: proxy.New(proxy.Options{
+			BaseURL:          cfg.ProxyBaseURL,
+			Timeout:          cfg.ProxyTimeout,
+			MaxResponseBytes: cfg.MaxResponseBytes,
+			Logger:           logger,
+			UserAgent:        "catalyst-mcp/" + version,
+		}),
+		CheckSelect: classifierPending,
+	})
 	handler := server.NewHandler(server.HandlerOptions{
-		MCP:          server.NewMCPServer(version),
+		MCP:          mcpServer,
 		Healthz:      health.Healthz,
 		Readyz:       checker.Readyz,
 		AllowedHosts: cfg.AllowedHosts,

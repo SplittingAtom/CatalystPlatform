@@ -14,7 +14,7 @@ import (
 func newTestServer(t *testing.T, opts HandlerOptions) *httptest.Server {
 	t.Helper()
 	if opts.MCP == nil {
-		opts.MCP = NewMCPServer("test")
+		opts.MCP = NewMCPServer("test", discardLogger())
 	}
 	ts := httptest.NewServer(NewHandler(opts))
 	t.Cleanup(ts.Close)

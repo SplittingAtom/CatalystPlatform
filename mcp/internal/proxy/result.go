@@ -142,3 +142,12 @@ func indentedSize(v []byte) int {
 	}
 	return size
 }
+
+// LocalErrorResult is an isError tool result for a refusal decided in this
+// server (e.g. the read-only SQL classifier), shaped exactly like an API
+// error so callers cannot tell the layers apart (Python returned
+// {"error": true, "status_code": 400, "detail": str(exc)}).
+func LocalErrorResult(status int, detail string) *mcp.CallToolResult {
+	encoded, _ := json.Marshal(detail) // a Go string always encodes
+	return errorResult(status, encoded)
+}

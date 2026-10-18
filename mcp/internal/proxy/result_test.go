@@ -168,3 +168,14 @@ func TestInvalidUTF8BodyUsesRawFallback(t *testing.T) {
 		t.Fatalf("structuredContent = %q", s)
 	}
 }
+
+func TestLocalErrorResultMatchesPythonShape(t *testing.T) {
+	r := LocalErrorResult(http.StatusBadRequest, `only SELECT is allowed ("x")`)
+	want := "{\n  \"error\": true,\n  \"status_code\": 400,\n  \"detail\": \"only SELECT is allowed (\\\"x\\\")\"\n}"
+	if !r.IsError || textOf(t, r) != want {
+		t.Fatalf("text = %q", textOf(t, r))
+	}
+	if structured(t, r) != `{"status_code":400,"detail":"only SELECT is allowed (\"x\")"}` {
+		t.Fatalf("structured = %s", structured(t, r))
+	}
+}

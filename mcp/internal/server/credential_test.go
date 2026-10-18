@@ -50,7 +50,7 @@ func TestBearerKeyReachesUpstreamAsXAPIKey(t *testing.T) {
 
 	client := proxy.New(proxy.Options{BaseURL: api.URL, Timeout: time.Second, MaxResponseBytes: 1 << 20,
 		Logger: discardLogger(), UserAgent: "test"})
-	srv := NewMCPServer("test")
+	srv := NewMCPServer("test", discardLogger())
 	srv.AddTool(&mcp.Tool{Name: "probe", InputSchema: map[string]any{"type": "object"}},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return client.Call(ctx, req, proxy.Request{Method: http.MethodGet, Path: "/event-hub/streams", Route: "/event-hub/streams"})
