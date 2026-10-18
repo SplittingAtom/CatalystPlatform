@@ -1,0 +1,316 @@
+{
+  "light": {
+    "initialToolCalls": [
+      "open_lakehouse_explorer",
+      "open_lakehouse_explorer"
+    ],
+    "expandCatalog": [
+      "list_catalog_namespaces"
+    ],
+    "expandNamespace": [
+      "list_namespace_tables"
+    ],
+    "reExpand": [],
+    "select": [
+      "describe_table",
+      "preview_table"
+    ],
+    "modelContext": [
+      {
+        "content": [
+          {
+            "type": "text",
+            "text": "The user selected the table mlb.lahman.batting (22 columns) in the Lakehouse Explorer."
+          }
+        ],
+        "structuredContent": {
+          "catalog": "mlb",
+          "namespace": "lahman",
+          "name": "batting",
+          "kind": "table",
+          "identifier": "mlb.lahman.batting",
+          "columns": [
+            {
+              "name": "player_id",
+              "type": "string",
+              "nullable": true
+            },
+            {
+              "name": "year_id",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "stint",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "team_id",
+              "type": "string",
+              "nullable": true
+            },
+            {
+              "name": "lg_id",
+              "type": "string",
+              "nullable": true
+            },
+            {
+              "name": "g",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "ab",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "r",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "h",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "c_2_b",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "c_3_b",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "hr",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "rbi",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "sb",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "cs",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "bb",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "so",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "ibb",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "hbp",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "sh",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "sf",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "gidp",
+              "type": "long",
+              "nullable": true
+            }
+          ]
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Use table `mlb.lahman.batting`"
+          }
+        ]
+      }
+    ]
+  },
+  "dark": {
+    "initialToolCalls": [
+      "open_lakehouse_explorer",
+      "open_lakehouse_explorer"
+    ],
+    "expandCatalog": [
+      "list_catalog_namespaces"
+    ],
+    "expandNamespace": [
+      "list_namespace_tables"
+    ],
+    "reExpand": [],
+    "select": [
+      "describe_table",
+      "preview_table"
+    ],
+    "modelContext": [
+      {
+        "content": [
+          {
+            "type": "text",
+            "text": "The user selected the table mlb.lahman.batting (22 columns) in the Lakehouse Explorer."
+          }
+        ],
+        "structuredContent": {
+          "catalog": "mlb",
+          "namespace": "lahman",
+          "name": "batting",
+          "kind": "table",
+          "identifier": "mlb.lahman.batting",
+          "columns": [
+            {
+              "name": "player_id",
+              "type": "string",
+              "nullable": true
+            },
+            {
+              "name": "year_id",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "stint",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "team_id",
+              "type": "string",
+              "nullable": true
+            },
+            {
+              "name": "lg_id",
+              "type": "string",
+              "nullable": true
+            },
+            {
+              "name": "g",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "ab",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "r",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "h",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "c_2_b",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "c_3_b",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "hr",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "rbi",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "sb",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "cs",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "bb",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "so",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "ibb",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "hbp",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "sh",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "sf",
+              "type": "long",
+              "nullable": true
+            },
+            {
+              "name": "gidp",
+              "type": "long",
+              "nullable": true
+            }
+          ]
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Use table `mlb.lahman.batting`"
+          }
+        ]
+      }
+    ]
+  }
+}

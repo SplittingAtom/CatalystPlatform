@@ -7,8 +7,8 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-230 (in_review) — next CAT-231 |
-| Last commit | `b9c0fd7` (CAT-230) |
+| Current ticket | CAT-231 (in_review) — next CAT-232 (Gate C) |
+| Last commit | `e23c0af` (CAT-231) |
 | Phase / gate | Phase C; **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
 
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-231 | in_review | `e23c0af` | Lakehouse Explorer app (+ fix `8821370`); evidence `evidence/cat-231.md` |
 | CAT-230 | in_review | `b9c0fd7` | explorer tool + ui:// resource; evidence `evidence/cat-230.md` |
 | CAT-229 | in_review | `546342f` | preview_table; evidence `evidence/cat-229.md` |
 | CAT-228 | in_review | `5b7ca4b` | discovery tools + typed describe_table; evidence `evidence/cat-228.md` |
@@ -109,6 +110,8 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
 - 2026-10-18 (CAT-228) — Typed tools (outputSchema) return REST failures as isError **text only** (structuredContent must match the schema; SDK validates even error results; TS client validates what it gets). Applies to describe_table now (error structuredContent gone; text unchanged) and to all Phase C typed tools. Names returned by the API that break `^[a-z][a-z0-9_]*$` are dropped (prompt-injection hygiene).
 
 - 2026-10-18 (CAT-230) — Template hash computed from the go:embed bytes at startup (cannot drift). The conformance CLI has no MCP Apps (`ui`) scenarios; the extension is proven by unit tests. `caching / sep-2549-resources-read-caching-hints` now passes → baseline entry removed.
+- 2026-10-18 (CAT-231) — The artifact gate enforces the ticket's intent (zero external origins) rather than the literal "no `https://`" rule, because the dependencies contain 11 inert URL constants (schema ids, DOM namespaces, a zod template, a doc example, a repo link). It uses an exact allowlist plus forbidden loading, connecting and evaluating constructs (`artifact-rules.mjs`, 34 tests). Flagged to the owner in the CAT-231 report. Vite's module-preload polyfill is disabled (it was the only `fetch(`).
+- 2026-10-18 (CAT-231) — Found and fixed two latent bugs. (1) A typed-nil params pointer in `observe.metaOf` made every params-less request −32603; this was in the deployed CAT-226 build, and is fixed in `8821370`. (2) The root `.gitignore` rule `dist/` kept the `go:embed` source out of git, so CAT-230 failed on a clean checkout; fixed with a scoped negation and the artifact committed. Deployed mcp `d0362507` (rollback `9c89826b`).
 
 ## Follow-ups
 
@@ -116,5 +119,5 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
 - ~~CAT-221: decide whether the classifier rejects SQL comments~~ decided (where-only). Was: (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
 - CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
 - Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
-- CAT-231: CI scan of the built app HTML for external origins (http(s):, //host, <link>, @import, fetch, WebSocket) and size ≤ 300 KB (CAT-230 review LOW-1).
+- ~~CAT-231: CI scan of the built app HTML for external origins and size ≤ 300 KB (CAT-230 review LOW-1)~~ done (`check-artifact.mjs` + CI rebuild diff).
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.
