@@ -44,6 +44,7 @@ sudo kubectl apply -f ~/catalyst-src/k8s/ingress/catalyst-ingress.yaml
 
 ```bash
 test "$(sudo kubectl get ingress catalyst-ingress -n catalyst -o jsonpath='{.spec.rules[1].host}')" = catalyst-api.atom.splittingatom.io && \
+test "$(sudo kubectl get ingress catalyst-ingress -n catalyst -o jsonpath='{.spec.rules[1].http.paths[0].path}')" != /mcp && \
 sudo kubectl patch ingress catalyst-ingress -n catalyst --type=json -p \
   '[{"op":"add","path":"/spec/rules/1/http/paths/0","value":{"path":"/mcp","pathType":"Prefix","backend":{"service":{"name":"mcp","port":{"number":8819}}}}}]'
 ```
@@ -66,6 +67,12 @@ sudo kubectl rollout status deployment/compute -n catalyst
 ```
 
 Running workspace pods keep the old URL until they are re-provisioned or woken from hibernation (section 5).
+
+Before 2b, confirm the `mcp` Deployment accepts the in-cluster host name. `MCP_ALLOWED_HOSTS` is unset as of 2026-10-18, which disables the host check. If it is ever set, it must include `mcp.catalyst.svc.cluster.local` as well as the public host, or Foundry pods get 421:
+
+```bash
+sudo kubectl get deploy mcp -n catalyst -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="MCP_ALLOWED_HOSTS")].value}'
+```
 
 ### 2c. Verify (agent; same day)
 
@@ -124,7 +131,7 @@ for ns in $(sudo kubectl get ns -o name | sed -n 's#namespace/\(catalyst-ws-.*\)
 done | grep -v 'mcp.catalyst.svc.cluster.local:8819' | grep -P '\t.+'   # must print nothing
 ```
 
-Every pod still on `api…:8000/mcp` must be restarted, or hibernated and woken, before CAT-234 merges. Python `/mcp` residual traffic at 0 for a day confirms it. On 2026-10-18 the check listed **7 running pods** on the Python URL.
+The check lists only pods whose `CATALYST_MCP_URL` is set to something else. Pods without the variable aren't agent runtimes and don't use MCP. Every pod still on `api…:8000/mcp` must be restarted, or hibernated and woken, before CAT-234 merges. Python `/mcp` residual traffic at 0 for a day confirms it. On 2026-10-18 the check listed **7 running pods** on the Python URL.
 
 ## 6. Known risks
 

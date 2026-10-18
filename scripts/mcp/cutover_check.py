@@ -22,6 +22,7 @@ import os
 import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 GO_TOOL_COUNT = 23
@@ -43,6 +44,26 @@ def load_key() -> str:
     return key
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: urllib would copy the Authorization header to
+    whatever host a 301/302/303 names. A redirect is reported as its status."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401, ANN001
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def check_base(base: str) -> None:
+    """The key is only ever sent over https, or plain http to a local port-forward."""
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS):
+        return
+    sys.exit(f"refusing to send the key to {base}: use https, or http://127.0.0.1 for a port-forward")
+
+
 def post(url: str, body: dict, headers: dict[str, str]) -> tuple[int, dict[str, str], dict | None]:
     data = json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method="POST", headers={
@@ -51,7 +72,7 @@ def post(url: str, body: dict, headers: dict[str, str]) -> tuple[int, dict[str, 
         **headers,
     })
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S, context=ssl.create_default_context()) as resp:
+        with _OPENER.open(req, timeout=TIMEOUT_S) as resp:
             return resp.status, {k.lower(): v for k, v in resp.headers.items()}, parse(resp.read().decode())
     except urllib.error.HTTPError as err:
         return err.code, {k.lower(): v for k, v in err.headers.items()}, parse(err.read().decode(errors="replace"))
@@ -115,6 +136,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default="https://catalyst-api.atom.splittingatom.io")
     args = ap.parse_args()
+    check_base(args.base)
     key = load_key()
     ok = True
     for path in ("/mcp", "/mcp/"):
