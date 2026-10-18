@@ -7,10 +7,10 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-222 Gate A (in_review) — **awaiting owner acknowledgement**; CAT-223 not promoted |
+| Current ticket | CAT-223 (in_progress) |
 | Last commit | `80021c6` (CAT-221 evidence) |
-| Phase / gate | Phase A complete pending Gate A acknowledgement |
-| PR | not opened (opens at end of Phase A) |
+| Phase / gate | Phase B; **Gate A acknowledged 2026-10-18** ("approve and move to phase B") |
+| PR | #143 "MCP Go: Phase A parity" (kept updated) |
 
 ## Ticket progress
 
@@ -18,7 +18,8 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
-| CAT-222 | in_review | | Gate A; evidence `evidence/gate-a.md` |
+| CAT-223 | in_progress | | wire compliance + conformance |
+| CAT-222 | in_review | `e49029e` | Gate A — **acknowledged** 2026-10-18; evidence `evidence/gate-a.md` |
 | CAT-221 | in_review | `80021c6` | classifier + corpus; evidence `evidence/cat-221.md` |
 | CAT-220 | in_review | `81b861f` | 18 tools + frozen diff + guard; evidence `evidence/cat-220.md` |
 
@@ -35,6 +36,8 @@ Answered 2026-10-18 (CAT-219): REST ≥400 text block stays byte-identical to Py
 Answered 2026-10-18 (CAT-221, ac-4): classifier approach **(a)** — conservative Go tokenizer, strictly stricter than DuckDB, plus the API's `read_only=true` DuckDB re-check; no `/query/classify`. `query_event_log` refuses a `where` with `--`, `/*` or `;` outside literals (local 400); `query_sql_readonly` keeps accepting comments.
 
 Answered 2026-10-18 (CAT-222): Gate A ac-2 = in-pod parity probe from claude@'s Foundry agent pod (agents-mcp.spec.ts targets the mcp-test-server fixture, not the Catalyst server); CAT-236 = set `COMPUTE_MCP_URL=http://mcp.catalyst.svc.cluster.local:8819/mcp` on cutover day 0 with the ingress rule, Python mount kept until every workspace pod has cycled.
+
+Answered 2026-10-18 (CAT-223): conformance CI = `@modelcontextprotocol/conformance@0.2.0-alpha.12` pinned at `--spec-version 2026-07-28` and `2025-11-25` with an expected-failures baseline of fixture-absent checks only (the ticket's `core`/`backcompat` suites don't exist); legacy (11-25/06-18) `ping` answered, `logging/setLevel` + `prompts/*` refused everywhere, 07-28 `ping` → −32601.
 
 ## Decisions taken
 
@@ -74,10 +77,15 @@ Answered 2026-10-18 (CAT-222): Gate A ac-2 = in-pod parity probe from claude@'s 
 - 2026-10-18 (CAT-222) — Credential for gates: claude@ personal key `mcp-go-gate-a` (id `5c4d3464…`, expires 2026-11-17), value only in the session scratchpad. **Revoke after Gate D.**
 - 2026-10-18 (CAT-222) — Upstream nondeterminism measured: `execution_time_ms` and the order of `/namespaces` and `/tables` vary between identical calls to the same API; `parity_probe.py` normalizes exactly those (shown as `same~`). Relevant for Phase C: discovery tools must sort.
 
+- 2026-10-18 (CAT-223) — Real gap: SDK answers `prompts/*` (and legacy `logging/setLevel`) without declared capabilities; `guard.refuseUndeclared` → −32601 for prompts/*, logging/setLevel, completion/complete, resources/(un)subscribe at every version (ping untouched).
+- 2026-10-18 (CAT-223) — Conformance gate is per check (`scripts/mcp/conformance_gate.py` + `mcp/conformance/expected-failures.yaml`), not the CLI's per-scenario baseline; gated = `--requirements` set + `enforce` (http-header-validation etc.); SKIPPED not passing; fixture entries must still show a missing-fixture message. CLI pinned by `mcp/conformance/package-lock.json`.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
 - ~~CAT-221: decide whether the classifier rejects SQL comments~~ decided (where-only). Was: (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
 - CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
 - Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
+- CAT-224: stub API (`mcp/conformance/stub_api.py`) must answer `POST /auth/introspect` once the gate exists, or conformance gets 401s.
+- CAT-230: `caching / sep-2549-resources-read-caching-hints` should flip from SKIPPED to passing once a ui:// resource exists — the gate will flag it STALE; remove the entry then.
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.
