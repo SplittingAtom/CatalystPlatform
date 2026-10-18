@@ -63,7 +63,7 @@ const (
 	defaultReadCount = 10
 )
 
-func registerEventing(s *mcp.Server, d Deps) {
+func registerEventing(s *registrar, d Deps) {
 	add(s, toolSpec{name: "list_streams", description: descListStreams, annotations: readOnly()},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, error) {
 			return d.Proxy.Call(ctx, req, proxy.Request{Method: http.MethodGet, Path: "/event-hub/streams", Route: "/event-hub/streams"})

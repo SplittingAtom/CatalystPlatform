@@ -16,6 +16,9 @@ import (
 // fresh upstream requests, so it never leaves the process.
 const PrincipalHeader = "X-Catalyst-Mcp-Principal"
 
+// PrincipalTypeHeader carries principal_type the same way (metrics label).
+const PrincipalTypeHeader = "X-Catalyst-Mcp-Principal-Type"
+
 // wwwAuthenticate is the 401 challenge. No resource_metadata: there is no
 // OAuth authorization server (spec M22).
 const wwwAuthenticate = `Bearer realm="catalyst"`
@@ -41,6 +44,14 @@ type Gate struct {
 	cache    *Cache
 	logger   *slog.Logger
 	inflight chan struct{}
+	onCache  func(hit bool)
+}
+
+// WithCacheObserver returns a copy of the gate that reports cache hits and misses.
+func (g *Gate) WithCacheObserver(f func(hit bool)) *Gate {
+	cp := *g
+	cp.onCache = f
+	return &cp
 }
 
 // DefaultMaxInflight caps concurrent introspection calls per pod.
@@ -65,12 +76,16 @@ func (g *Gate) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, in *http.Request) {
 		r := in.Clone(in.Context()) // headers are edited below; never the caller's map
 		r.Header.Del(PrincipalHeader)
+		r.Header.Del(PrincipalTypeHeader)
 		cred, ok := auth.FromContext(r.Context())
 		if !ok {
 			unauthorized(w)
 			return
 		}
 		principal, cached := g.cache.Get(cred.Secret())
+		if g.onCache != nil {
+			g.onCache(cached)
+		}
 		if !cached {
 			var err error
 			principal, err = g.introspect(r, cred)
@@ -80,6 +95,9 @@ func (g *Gate) Wrap(next http.Handler) http.Handler {
 			}
 		}
 		r.Header.Set(PrincipalHeader, principal.Sub)
+		if principal.PrincipalType != "" {
+			r.Header.Set(PrincipalTypeHeader, principal.PrincipalType)
+		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
 	})
 }

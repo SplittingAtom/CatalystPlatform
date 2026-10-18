@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/auth"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/observe"
 )
 
 const (
@@ -135,6 +136,7 @@ func (c *Client) Do(ctx context.Context, cred auth.Credential, req Request) (Res
 	if err != nil {
 		return Response{}, c.classify(ctx, req, err)
 	}
+	observe.RecordUpstream(ctx, resp.StatusCode, time.Since(start))
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
 	if err != nil {
@@ -180,6 +182,7 @@ func (c *Client) build(ctx context.Context, cred auth.Credential, req Request) (
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	cred.Apply(httpReq.Header)
+	observe.InjectTrace(ctx, httpReq.Header) // W3C trace context continues upstream (spec M15)
 	return httpReq, nil
 }
 

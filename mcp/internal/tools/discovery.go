@@ -14,7 +14,7 @@ type describeTableArgs struct {
 	TableName string `json:"table_name"`
 }
 
-func registerDiscovery(s *mcp.Server, d Deps) {
+func registerDiscovery(s *registrar, d Deps) {
 	add(s, toolSpec{name: "list_namespaces", description: descListNamespaces, annotations: readOnly()},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, error) {
 			return d.Proxy.Call(ctx, req, proxy.Request{Method: http.MethodGet, Path: "/namespaces", Route: "/namespaces"})

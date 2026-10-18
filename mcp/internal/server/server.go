@@ -72,7 +72,7 @@ func setCacheable(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 
 // NewMCPServer builds the protocol server with its safety middleware. Tools
 // and resources are registered by their own packages.
-func NewMCPServer(version string, logger *slog.Logger) *mcp.Server {
+func NewMCPServer(version string, logger *slog.Logger, telemetry ...mcp.Middleware) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: ServerName, Version: version},
 		&mcp.ServerOptions{
@@ -82,6 +82,6 @@ func NewMCPServer(version string, logger *slog.Logger) *mcp.Server {
 			SetCacheable:              setCacheable,
 		},
 	)
-	guard.Install(server, logger)
+	guard.Install(server, logger, telemetry...)
 	return server
 }

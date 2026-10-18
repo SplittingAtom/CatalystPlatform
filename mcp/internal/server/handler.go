@@ -21,6 +21,7 @@ const (
 	PathMCPSlash = "/mcp/"
 	PathHealthz  = "/healthz"
 	PathReadyz   = "/readyz"
+	PathMetrics  = "/metrics"
 )
 
 // DefaultMaxBodyBytes is the request body limit (spec M16: 1 MiB).
@@ -42,6 +43,12 @@ type HandlerOptions struct {
 	// RateLimit wraps the endpoint after authentication (spec M16); nil
 	// means no rate limit (tests).
 	RateLimit func(http.Handler) http.Handler
+	// Metrics serves GET /metrics (outside the gate; in-cluster scrape only,
+	// the ingress routes /mcp alone). Nil means no /metrics.
+	Metrics http.Handler
+	// CountRejections wraps the endpoint to count refusals before JSON-RPC;
+	// nil means none.
+	CountRejections func(http.Handler) http.Handler
 	// Authenticate wraps the MCP endpoint with the introspection gate
 	// (spec M14). Required: NewHandler panics without it, so the server can
 	// never start unauthenticated by omission.
@@ -72,15 +79,22 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	}
 	// Order: Host policy, body size, exactly one credential, introspection,
 	// rate limit, then JSON-RPC.
-	mcpHandler := requireAllowedHost(slices.Clone(opts.AllowedHosts),
+	count := opts.CountRejections
+	if count == nil {
+		count = func(next http.Handler) http.Handler { return next }
+	}
+	mcpHandler := requireAllowedHost(slices.Clone(opts.AllowedHosts), count(
 		limitDeclaredBody(maxBody,
-			auth.RequireSingleCredential(logger, opts.Authenticate(rateLimit(streamable)))))
+			auth.RequireSingleCredential(logger, opts.Authenticate(rateLimit(streamable))))))
 
 	mux := http.NewServeMux()
 	mux.Handle(PathMCP, mcpHandler)
 	mux.Handle(PathMCPSlash, exactPath(PathMCPSlash, mcpHandler))
 	mux.HandleFunc("GET "+PathHealthz, orOK(opts.Healthz))
 	mux.HandleFunc("GET "+PathReadyz, orOK(opts.Readyz))
+	if opts.Metrics != nil {
+		mux.Handle("GET "+PathMetrics, opts.Metrics)
+	}
 	return mux
 }
 

@@ -37,7 +37,7 @@ type readOnlySQLBody struct {
 	ReadOnly bool   `json:"read_only"`
 }
 
-func registerQuery(s *mcp.Server, d Deps) {
+func registerQuery(s *registrar, d Deps) {
 	add(s, toolSpec{name: "query_sql", description: descQuerySql, annotations: lakeSQL()},
 		limited(d, func(ctx context.Context, req *mcp.CallToolRequest, in sqlArgs) (*mcp.CallToolResult, error) {
 			return d.Proxy.Call(ctx, req, proxy.Request{Method: http.MethodPost, Path: "/query/sql",

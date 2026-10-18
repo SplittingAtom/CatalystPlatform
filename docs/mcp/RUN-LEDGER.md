@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-225 (in_review) — next CAT-226 |
+| Current ticket | CAT-226 (in_progress) |
 | Last commit | `d9ef693` (CAT-225) |
 | Phase / gate | Phase B; **Gate A acknowledged 2026-10-18** ("approve and move to phase B") |
 | PR | #143 "MCP Go: Phase A parity" (kept updated) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-226 | in_progress | | metrics, logs, OTel |
 | CAT-225 | in_review | `d9ef693` | cache hints + limits; evidence `evidence/cat-225.md` |
 | CAT-224 | in_review | `30be68c` | introspection gate; evidence `evidence/cat-224.md` |
 | CAT-223 | in_review | `d7260a5` | wire compliance + conformance; evidence `evidence/cat-223.md` |
@@ -44,6 +45,8 @@ Answered 2026-10-18 (CAT-223): conformance CI = `@modelcontextprotocol/conforman
 Answered 2026-10-18 (CAT-224): introspect 429 → MCP 429 + upstream `Retry-After`, no stale serving, and forward the caller's `X-Forwarded-For` on introspect (per-client budget; CAT-204 XFF-trust caveat); cache **active only** per the introspection contract §5 (overrides spec M14's 10 s inactive cache).
 
 Answered 2026-10-18 (CAT-225): 5th concurrent query tool waits ≤ 15 s then −32013 `too_many_concurrent_queries`; introspection cache TTL stays 60 s; ac-2 tested as burst 50 (51st immediate → 429), ac-1 tool results carry no cache fields (spec-correct).
+
+Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one INFO line with `trace_id` for requests carrying `traceparent`) + API redeploy in CAT-226/227; I add the `catalyst-mcp` Prometheus scrape job to the live ConfigMap and commit the snippet.
 
 ## Decisions taken
 

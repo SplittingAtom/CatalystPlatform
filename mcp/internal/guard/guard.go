@@ -14,10 +14,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Install adds, outermost first: panic recovery, refusal of methods for
+// Install adds, outermost first: panic recovery, any extra middleware
+// (telemetry, so it observes refusals too), refusal of methods for
 // capabilities this server never declares, then argument normalization.
-func Install(server *mcp.Server, logger *slog.Logger) {
-	server.AddReceivingMiddleware(recoverPanics(logger), refuseUndeclared, normalizeArguments)
+func Install(server *mcp.Server, logger *slog.Logger, extra ...mcp.Middleware) {
+	chain := append([]mcp.Middleware{recoverPanics(logger)}, extra...)
+	server.AddReceivingMiddleware(append(chain, refuseUndeclared, normalizeArguments)...)
 }
 
 // undeclaredMethods belong to capabilities the server does not declare

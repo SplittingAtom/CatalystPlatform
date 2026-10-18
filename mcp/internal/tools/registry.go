@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -61,13 +62,22 @@ func principalOf(req *mcp.CallToolRequest) string {
 	return req.Extra.Header.Get(introspect.PrincipalHeader)
 }
 
-// Register adds every tool to server. The SDK lists them sorted by name.
-func Register(server *mcp.Server, d Deps) {
-	registerEventing(server, d)
-	registerDiscovery(server, d)
-	registerFeatures(server, d)
-	registerQuery(server, d)
-	registerTopics(server, d)
+// Register adds every tool to server and returns their names (the metrics
+// label set). The SDK lists them sorted by name.
+func Register(server *mcp.Server, d Deps) []string {
+	r := &registrar{server: server}
+	registerEventing(r, d)
+	registerDiscovery(r, d)
+	registerFeatures(r, d)
+	registerQuery(r, d)
+	registerTopics(r, d)
+	return slices.Clone(r.names)
+}
+
+// registrar adds tools to the server and remembers their names.
+type registrar struct {
+	server *mcp.Server
+	names  []string
 }
 
 // handler is a tool body: typed input in, tool result or JSON-RPC error out.
@@ -81,7 +91,7 @@ type toolSpec struct {
 	defaults    map[string]any
 }
 
-func add[In any](server *mcp.Server, spec toolSpec, h handler[In]) {
+func add[In any](r *registrar, spec toolSpec, h handler[In]) {
 	schema, err := jsonschema.For[In](nil)
 	if err != nil {
 		panic(fmt.Sprintf("tool %s: input schema: %v", spec.name, err))
@@ -104,10 +114,11 @@ func add[In any](server *mcp.Server, spec toolSpec, h handler[In]) {
 		Annotations: spec.annotations,
 		InputSchema: schema,
 	}
-	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		res, err := h(ctx, req, in)
 		return res, nil, err
 	})
+	r.names = append(r.names, spec.name)
 }
 
 // relaxLikePydantic aligns the generated schema with what the Python server

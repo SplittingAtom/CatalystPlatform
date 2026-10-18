@@ -102,6 +102,7 @@ from api.middleware.auth import AuthMiddleware
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.timeout import TimeoutMiddleware
 from api.middleware.security_headers import SecurityHeadersMiddleware
+from api.middleware.trace_log import TraceLogMiddleware
 from core.catalog import Catalog
 from core.metrics import init_app_info
 from config.settings import get_settings
@@ -157,6 +158,10 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Session-ID"],
     expose_headers=["X-Request-ID"],
 )
+
+# Log the W3C trace id of traced requests (MCP spec M15, CAT-226). Added after
+# CORS so it is the outermost layer and sees every status, including 401/403.
+app.add_middleware(TraceLogMiddleware)
 
 # Global catalog instance
 _catalog: Optional[Catalog] = None

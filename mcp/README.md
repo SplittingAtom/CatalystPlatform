@@ -60,6 +60,19 @@ client spends its own introspection budget. The credential is then forwarded ups
 `sk_live_`/`pk_live_` keys as `X-API-Key`, anything else as `Authorization: Bearer`. The server makes
 no authorization decision; the API does.
 
+## Observability (spec M15)
+
+- `GET /metrics` (Prometheus, outside the auth gate, in-cluster only): `catalyst_mcp_requests_total{mcp_method,tool,principal_type,outcome}`,
+  `catalyst_mcp_upstream_duration_seconds{tool}`, `catalyst_mcp_introspect_cache_total{result}`,
+  `catalyst_mcp_namespaces_cache_total{result}`, `catalyst_mcp_http_rejections_total{code}`, plus Go runtime and process metrics.
+  Scrape job: `k8s/observability/prometheus-mcp-job.yaml`.
+- One JSON log line per request on stdout: `request_id`, `trace_id`, `sub`, `mcp_method`, `tool`, `duration_ms`, `outcome`,
+  `upstream_status`. Never arguments, never credentials.
+- Tracing: W3C `traceparent`/`tracestate`/`baggage` are read from the request `_meta` (SEP-414; HTTP headers as fallback), a
+  server span is started, and the context continues as W3C headers on the upstream API request. The API logs
+  `trace_id=… method=… path=… status=…` for traced requests (`api/middleware/trace_log.py`). Spans are exported over OTLP/HTTP
+  only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
 ## Conformance
 
 `scripts/mcp/conformance.sh` runs the official suite (pinned in `mcp/conformance/`) against the

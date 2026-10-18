@@ -61,7 +61,7 @@ type trainingSetOutput struct {
 	Table     string `json:"table"`
 }
 
-func registerFeatures(s *mcp.Server, d Deps) {
+func registerFeatures(s *registrar, d Deps) {
 	add(s, toolSpec{name: "list_entities", description: descListEntities, annotations: readOnly()},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, error) {
 			return d.Proxy.Call(ctx, req, proxy.Request{Method: http.MethodGet, Path: "/features/entities", Route: "/features/entities"})

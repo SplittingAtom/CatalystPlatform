@@ -32,7 +32,7 @@ type publishBody struct {
 	Data              json.RawMessage `json:"data"`
 }
 
-func registerTopics(s *mcp.Server, d Deps) {
+func registerTopics(s *registrar, d Deps) {
 	add(s, toolSpec{name: "publish_message", description: descPublishMessage, annotations: additive(),
 		defaults: map[string]any{"stream": defaultTopicStream, "event_type": defaultTopicEventType}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in publishMessageArgs) (*mcp.CallToolResult, error) {

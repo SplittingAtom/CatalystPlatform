@@ -12,10 +12,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/config"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/health"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/observe"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/server"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/sqlguard"
@@ -49,8 +54,16 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout)
-	mcpServer := server.NewMCPServer(version, logger)
-	tools.Register(mcpServer, tools.Deps{
+	shutdownTracing, err := observe.SetupTracing(context.Background(), os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = shutdownTracing(context.Background()) }()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	metrics := observe.NewMetrics(registry)
+	mcpServer := server.NewMCPServer(version, logger, observe.Middleware(metrics, logger))
+	toolNames := tools.Register(mcpServer, tools.Deps{
 		Proxy: proxy.New(proxy.Options{
 			BaseURL:          cfg.ProxyBaseURL,
 			Timeout:          cfg.ProxyTimeout,
@@ -61,20 +74,23 @@ func run(logger *slog.Logger) error {
 		CheckSelect: sqlguard.RequireSingleSelect,
 		QuerySlots:  limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
 	})
+	metrics.KnowTools(toolNames...)
 	gate := introspect.NewGate(
 		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout),
 		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
 		logger,
-	).WithMaxInflight(cfg.IntrospectMaxInflight)
+	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))
 	handler := server.NewHandler(server.HandlerOptions{
-		Authenticate: gate.Wrap,
-		RateLimit:    limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
-		MaxBodyBytes: cfg.Limits.MaxBodyBytes,
-		MCP:          mcpServer,
-		Healthz:      health.Healthz,
-		Readyz:       checker.Readyz,
-		AllowedHosts: cfg.AllowedHosts,
-		Logger:       logger,
+		Authenticate:    gate.Wrap,
+		Metrics:         promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+		CountRejections: observe.CountRejections(metrics),
+		RateLimit:       limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
+		MaxBodyBytes:    cfg.Limits.MaxBodyBytes,
+		MCP:             mcpServer,
+		Healthz:         health.Healthz,
+		Readyz:          checker.Readyz,
+		AllowedHosts:    cfg.AllowedHosts,
+		Logger:          logger,
 	})
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),

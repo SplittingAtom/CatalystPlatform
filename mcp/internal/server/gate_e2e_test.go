@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/observe"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
 )
 
@@ -153,5 +156,31 @@ func TestRateLimitPerPrincipal(t *testing.T) {
 	}
 	if resp, _ := postRPC(t, ts.URL+"/mcp", hdr(gateKey2), toolsListBody); resp.StatusCode != http.StatusOK {
 		t.Fatalf("other principal = %d", resp.StatusCode)
+	}
+}
+
+// CAT-226 ac-1: /metrics answers without a credential (it sits outside the
+// gate; only /mcp is ever routed by the ingress) and rejections are counted.
+func TestMetricsEndpointAndRejectionCounter(t *testing.T) {
+	api := newFakeAPI(t)
+	reg := prometheus.NewRegistry()
+	m := observe.NewMetrics(reg)
+	gate := introspect.NewGate(introspect.NewClient(api.server.Client(), api.server.URL+"/auth/introspect", time.Second),
+		introspect.NewCache(time.Minute, 10, time.Now), discardLogger())
+	ts := newTestServer(t, HandlerOptions{Authenticate: gate.Wrap, Metrics: promhttp.HandlerFor(reg, promhttp.HandlerOpts{}),
+		CountRejections: observe.CountRejections(m)})
+
+	resp, _ := postRPC(t, ts.URL+"/mcp", toolsListHeaders(nil), toolsListBody)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous = %d", resp.StatusCode)
+	}
+	resp, err := http.Get(ts.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `catalyst_mcp_http_rejections_total{code="401"} 1`) {
+		t.Fatalf("/metrics = %d\n%s", resp.StatusCode, body)
 	}
 }

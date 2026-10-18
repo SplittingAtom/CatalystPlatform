@@ -41,15 +41,16 @@ class PrometheusMiddleware(BaseHTTPMiddleware):
 
     def _normalize_path(self, path: str) -> str:
         """Normalize path by replacing variable segments."""
-        parts = path.split('/')
-        normalized = []
-        for part in parts:
-            # Replace UUID-like or numeric IDs
-            if part and (
-                len(part) == 36 and '-' in part  # UUID
-                or part.isdigit()  # Numeric ID
-            ):
-                normalized.append('{id}')
-            else:
-                normalized.append(part)
-        return '/'.join(normalized)
+        return normalize_path(path)
+
+
+def normalize_path(path: str) -> str:
+    """Replace UUID and numeric path segments with {id} (bounded labels/logs)."""
+    normalized = []
+    for part in path.split('/'):
+        # Replace UUID-like or numeric IDs
+        if part and (len(part) == 36 and '-' in part or part.isdigit()):
+            normalized.append('{id}')
+        else:
+            normalized.append(part)
+    return '/'.join(normalized)
