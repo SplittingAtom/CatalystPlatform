@@ -8,7 +8,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 | Field | Value |
 |---|---|
 | Current ticket | CAT-225 (in_review) — next CAT-226 |
-| Last commit | `30be68c` (CAT-224) |
+| Last commit | `d9ef693` (CAT-225) |
 | Phase / gate | Phase B; **Gate A acknowledged 2026-10-18** ("approve and move to phase B") |
 | PR | #143 "MCP Go: Phase A parity" (kept updated) |
 
@@ -18,7 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
-| CAT-225 | in_progress | | cache hints + limits |
+| CAT-225 | in_review | `d9ef693` | cache hints + limits; evidence `evidence/cat-225.md` |
 | CAT-224 | in_review | `30be68c` | introspection gate; evidence `evidence/cat-224.md` |
 | CAT-223 | in_review | `d7260a5` | wire compliance + conformance; evidence `evidence/cat-223.md` |
 | CAT-222 | in_review | `e49029e` | Gate A — **acknowledged** 2026-10-18; evidence `evidence/gate-a.md` |
