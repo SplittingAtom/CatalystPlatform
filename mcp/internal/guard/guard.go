@@ -14,9 +14,34 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Install adds, outermost first: panic recovery, then argument normalization.
+// Install adds, outermost first: panic recovery, refusal of methods for
+// capabilities this server never declares, then argument normalization.
 func Install(server *mcp.Server, logger *slog.Logger) {
-	server.AddReceivingMiddleware(recoverPanics(logger), normalizeArguments)
+	server.AddReceivingMiddleware(recoverPanics(logger), refuseUndeclared, normalizeArguments)
+}
+
+// undeclaredMethods belong to capabilities the server does not declare
+// (spec M9: no prompts, logging or completions; resources are static, so no
+// subscribe). The SDK would otherwise answer prompts/* with an empty list,
+// which 2026-07-28 forbids (conformance sep-2575-server-declares-prompts-in-discover).
+// ping is deliberately absent: 2025-11-25 requires it and the SDK already
+// refuses it at 2026-07-28 (owner decision 2026-10-18).
+var undeclaredMethods = map[string]bool{
+	"prompts/list":          true,
+	"prompts/get":           true,
+	"logging/setLevel":      true,
+	"completion/complete":   true,
+	"resources/subscribe":   true,
+	"resources/unsubscribe": true,
+}
+
+func refuseUndeclared(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if undeclaredMethods[method] {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found: " + strconv.Quote(method)}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // recoverPanics turns a handler panic into a JSON-RPC internal error. The SDK

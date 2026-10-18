@@ -73,3 +73,21 @@ func TestPanicsBecomeInternalErrors(t *testing.T) {
 		t.Fatalf("panic not logged with its method: %s", logs.String())
 	}
 }
+
+func TestUndeclaredCapabilityMethodsAreNotFound(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "s", Version: "0"}, nil)
+	Install(server, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	cs := connect(t, server)
+	if _, err := cs.ListPrompts(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "method not found") {
+		t.Fatalf("prompts/list err = %v, want method not found", err)
+	}
+	if _, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "x"}); err == nil || !strings.Contains(err.Error(), "method not found") {
+		t.Fatalf("prompts/get err = %v, want method not found", err)
+	}
+	if err := cs.SetLoggingLevel(context.Background(), &mcp.SetLoggingLevelParams{Level: "debug"}); err == nil || !strings.Contains(err.Error(), "method not found") {
+		t.Fatalf("logging/setLevel err = %v, want method not found", err)
+	}
+	if err := cs.Ping(context.Background(), nil); err != nil {
+		t.Fatalf("legacy ping refused: %v", err)
+	}
+}
