@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -28,6 +29,14 @@ type Deps struct {
 	// QuerySlots limits concurrent query tools per principal (spec M16);
 	// nil means unlimited (tests).
 	QuerySlots *limits.QuerySlots
+	// OnNamespacesCache reports GET /namespaces cache hits and misses (metrics); optional.
+	OnNamespacesCache func(hit bool)
+}
+
+func (d Deps) observeNamespacesCache(hit bool) {
+	if d.OnNamespacesCache != nil {
+		d.OnNamespacesCache(hit)
+	}
 }
 
 // limited wraps a query tool so it holds one of the caller's query slots
@@ -71,6 +80,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerFeatures(r, d)
 	registerQuery(r, d)
 	registerTopics(r, d)
+	registerBrowse(r, d, newNamespacesCache(time.Now))
 	return slices.Clone(r.names)
 }
 

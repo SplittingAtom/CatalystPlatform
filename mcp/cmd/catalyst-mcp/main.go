@@ -71,8 +71,9 @@ func run(logger *slog.Logger) error {
 			Logger:           logger,
 			UserAgent:        "catalyst-mcp/" + version,
 		}),
-		CheckSelect: sqlguard.RequireSingleSelect,
-		QuerySlots:  limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
+		CheckSelect:       sqlguard.RequireSingleSelect,
+		QuerySlots:        limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
+		OnNamespacesCache: observe.CacheObserver(metrics.NamespacesCache),
 	})
 	metrics.KnowTools(toolNames...)
 	gate := introspect.NewGate(

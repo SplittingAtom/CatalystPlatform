@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -36,4 +38,33 @@ func credentialOf(req *mcp.CallToolRequest) (auth.Credential, error) {
 	}
 	cred, _, err := auth.FromHeader(req.Extra.Header)
 	return cred, err
+}
+
+// CallRaw runs one upstream request for a typed tool and returns the raw
+// response; proxy failures and credential errors come back as JSON-RPC errors.
+func (c *Client) CallRaw(ctx context.Context, req *mcp.CallToolRequest, upstream Request) (Response, error) {
+	cred, err := credentialOf(req)
+	if err != nil {
+		return Response{}, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: err.Error()}
+	}
+	resp, err := c.Do(ctx, cred, upstream)
+	if err != nil {
+		var pe *Error
+		if errors.As(err, &pe) {
+			return Response{}, pe.Wire()
+		}
+		return Response{}, err
+	}
+	return resp, nil
+}
+
+// CredentialKey is the SHA-256 of the request's credential (never the
+// credential), for per-caller caches. Empty when there is none.
+func CredentialKey(req *mcp.CallToolRequest) string {
+	cred, err := credentialOf(req)
+	if err != nil || cred.Secret() == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(cred.Secret()))
+	return hex.EncodeToString(sum[:])
 }

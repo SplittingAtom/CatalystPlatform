@@ -4,7 +4,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// typedTools carry a spec-owned outputSchema (spec M7).
+var typedTools = map[string]bool{"describe_table": true}
 
 // toolCase is one tool's happy path: arguments in, the exact upstream request out.
 type toolCase struct {
@@ -83,6 +88,9 @@ func TestEveryToolHappyPath(t *testing.T) {
 			if got.APIKey != testKey {
 				t.Errorf("X-API-Key = %q", got.APIKey)
 			}
+			if typedTools[tc.tool] {
+				return // typed output is asserted in browse_test.go
+			}
 			if s := structuredJSON(t, res); s != canon(t, `{"z":1,"a":[true]}`) {
 				t.Errorf("structuredContent = %s", s)
 			}
@@ -100,6 +108,15 @@ func TestEveryToolSurfacesUpstreamErrors(t *testing.T) {
 			res, err := call(t, cs, tc.tool, tc.args)
 			if err != nil {
 				t.Fatalf("call: %v", err)
+			}
+			if typedTools[tc.tool] {
+				// Typed tools: isError with the Python-shaped text and no
+				// structuredContent (it would have to match the output schema).
+				text := res.Content[0].(*mcp.TextContent).Text
+				if !res.IsError || res.StructuredContent != nil || !strings.Contains(text, `"status_code": 403`) {
+					t.Fatalf("typed error result = %+v %q", res, text)
+				}
+				return
 			}
 			if !res.IsError || structuredJSON(t, res) != canon(t, `{"status_code":403,"detail":"Permission denied"}`) {
 				t.Fatalf("result = %+v %s", res, structuredJSON(t, res))
@@ -183,7 +200,7 @@ func TestPathArgumentsThatChangeTheRouteAreInvalidParams(t *testing.T) {
 	api := newStubAPI(t)
 	cs := session(t, api)
 	_, err := call(t, cs, "describe_table", map[string]any{"namespace": "a/../admin", "table_name": "t"})
-	if err == nil || !strings.Contains(err.Error(), "-32602") && !strings.Contains(err.Error(), "not allowed") {
+	if err == nil || !strings.Contains(err.Error(), "identifier") {
 		t.Fatalf("err = %v, want invalid params", err)
 	}
 	if api.count() != 0 {

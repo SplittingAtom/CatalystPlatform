@@ -40,6 +40,35 @@ type stubAPI struct {
 	block     chan struct{}   // when set, requests wait on it
 	unblocked map[string]bool // paths that never wait
 	active    int
+	routes    map[string]stubRoute // per-path answers (path without query)
+}
+
+type stubRoute struct {
+	status int
+	body   string
+}
+
+// route makes path answer with status/body instead of the default.
+func (s *stubAPI) route(path string, status int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.routes == nil {
+		s.routes = map[string]stubRoute{}
+	}
+	s.routes[path] = stubRoute{status, body}
+}
+
+// calls counts requests to one path.
+func (s *stubAPI) calls(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, r := range s.requests {
+		if r.Path == path {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *stubAPI) unblockPath(p string) {
@@ -92,6 +121,9 @@ func newStubAPI(t *testing.T) *stubAPI {
 			Body: string(body), APIKey: r.Header.Get("X-API-Key"),
 		})
 		status, respBody := s.status, s.body
+		if rt, ok := s.routes[r.URL.Path]; ok {
+			status, respBody = rt.status, rt.body
+		}
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
