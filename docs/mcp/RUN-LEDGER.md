@@ -7,9 +7,9 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-227 Gate B (in_review) — **awaiting owner review + acknowledgement**; CAT-228 not promoted |
+| Current ticket | CAT-228 (in_review) — next CAT-229 |
 | Last commit | `cbab7f7` (Gate B) |
-| Phase / gate | Phase B complete pending Gate B acknowledgement; Gate A acknowledged 2026-10-18 |
+| Phase / gate | Phase C; **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
 
 ## Ticket progress
@@ -18,7 +18,8 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
-| CAT-227 | in_review | `cbab7f7` | Gate B; evidence `evidence/gate-b.md` — awaiting ack |
+| CAT-228 | in_progress | | discovery tools + typed describe_table |
+| CAT-227 | in_review | `cbab7f7` | Gate B — **acknowledged** 2026-10-18; evidence `evidence/gate-b.md` |
 | CAT-226 | in_review | `b691540` | metrics, logs, OTel; evidence `evidence/cat-226.md` |
 | CAT-225 | in_review | `d9ef693` | cache hints + limits; evidence `evidence/cat-225.md` |
 | CAT-224 | in_review | `30be68c` | introspection gate; evidence `evidence/cat-224.md` |
@@ -48,6 +49,8 @@ Answered 2026-10-18 (CAT-224): introspect 429 → MCP 429 + upstream `Retry-Afte
 Answered 2026-10-18 (CAT-225): 5th concurrent query tool waits ≤ 15 s then −32013 `too_many_concurrent_queries`; introspection cache TTL stays 60 s; ac-2 tested as burst 50 (51st immediate → 429), ac-1 tool results carry no cache fields (spec-correct).
 
 Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one INFO line with `trace_id` for requests carrying `traceparent`) + API redeploy in CAT-226/227; I add the `catalyst-mcp` Prometheus scrape job to the live ConfigMap and commit the snippet.
+
+Answered 2026-10-18 (CAT-228): tier on expand (`list_namespace_tables.quality` from `properties.quality`; `/namespaces` has no tier, spec M10 assumed it did); new tool descriptions approved verbatim.
 
 ## Decisions taken
 
@@ -96,6 +99,8 @@ Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one IN
 
 - 2026-10-18 (CAT-226) — DEPLOYED: mcp `9c89826b` (gate+limits+telemetry); api/scheduler-worker/compute `11cf9c10` (git 8cfffdd = live 80caf88 + API TraceLogMiddleware only). Rollback digests: api `b56188f5`, mcp `605e3b3c`. Prometheus `catalyst-mcp` job live (ConfigMap backed up; **subPath mount → pod restart needed, reload alone does nothing**).
 - 2026-10-18 (CAT-226) — Never pipe govulncheck/test commands through `tail` in a pass/fail chain: it hid GO-2026-6617 (x/net 0.59) for one commit; fixed in 8cfffdd.
+
+- 2026-10-18 (CAT-228) — Typed tools (outputSchema) return REST failures as isError **text only** (structuredContent must match the schema; SDK validates even error results; TS client validates what it gets). Applies to describe_table now (error structuredContent gone; text unchanged) and to all Phase C typed tools. Names returned by the API that break `^[a-z][a-z0-9_]*$` are dropped (prompt-injection hygiene).
 
 ## Follow-ups
 
