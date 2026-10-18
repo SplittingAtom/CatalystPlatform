@@ -16,6 +16,9 @@ func newTestServer(t *testing.T, opts HandlerOptions) *httptest.Server {
 	if opts.MCP == nil {
 		opts.MCP = NewMCPServer("test", discardLogger())
 	}
+	if opts.Authenticate == nil {
+		opts.Authenticate = passthrough // wire tests; the real gate is tested in gate_test.go
+	}
 	ts := httptest.NewServer(NewHandler(opts))
 	t.Cleanup(ts.Close)
 	return ts
@@ -231,4 +234,15 @@ func connectClient(t *testing.T, endpoint, version string) *mcp.ClientSession {
 	}
 	t.Cleanup(func() { cs.Close() })
 	return cs
+}
+
+func passthrough(next http.Handler) http.Handler { return next }
+
+func TestHandlerRequiresAnAuthenticator(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewHandler accepted options without Authenticate")
+		}
+	}()
+	NewHandler(HandlerOptions{MCP: NewMCPServer("test", discardLogger())})
 }

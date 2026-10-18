@@ -1,0 +1,141 @@
+package introspect
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/auth"
+)
+
+// wwwAuthenticate is the 401 challenge. No resource_metadata: there is no
+// OAuth authorization server (spec M22).
+const wwwAuthenticate = `Bearer realm="catalyst"`
+
+type principalKey struct{}
+
+// WithPrincipal returns a context carrying p.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, p)
+}
+
+// FromContext returns the authenticated principal of the request.
+func FromContext(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(principalKey{}).(Principal)
+	return p, ok
+}
+
+// Gate authenticates every request before any JSON-RPC is read. It runs
+// after auth.RequireSingleCredential, which has already refused two or
+// malformed credentials.
+type Gate struct {
+	client   *Client
+	cache    *Cache
+	logger   *slog.Logger
+	inflight chan struct{}
+}
+
+// DefaultMaxInflight caps concurrent introspection calls per pod.
+const DefaultMaxInflight = 64
+
+// NewGate builds a Gate.
+func NewGate(client *Client, cache *Cache, logger *slog.Logger) *Gate {
+	return &Gate{client: client, cache: cache, logger: logger, inflight: make(chan struct{}, DefaultMaxInflight)}
+}
+
+// WithMaxInflight returns a copy of the gate allowing at most n concurrent
+// introspection calls; beyond that requests fail closed with 503 rather than
+// piling onto the API (security review, CAT-224).
+func (g *Gate) WithMaxInflight(n int) *Gate {
+	cp := *g
+	cp.inflight = make(chan struct{}, max(n, 1))
+	return &cp
+}
+
+// Wrap returns next behind the gate.
+func (g *Gate) Wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cred, ok := auth.FromContext(r.Context())
+		if !ok {
+			unauthorized(w)
+			return
+		}
+		principal, cached := g.cache.Get(cred.Secret())
+		if !cached {
+			var err error
+			principal, err = g.introspect(r, cred)
+			if err != nil {
+				g.deny(w, err)
+				return
+			}
+		}
+		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
+	})
+}
+
+var (
+	errInactive = errors.New("credential inactive")
+	errBusy     = errors.New("too many concurrent introspections")
+)
+
+func (g *Gate) introspect(r *http.Request, cred auth.Credential) (Principal, error) {
+	select {
+	case g.inflight <- struct{}{}:
+		defer func() { <-g.inflight }()
+	default:
+		return Principal{}, errBusy
+	}
+	res, err := g.client.Introspect(r.Context(), cred, forwardedFor(r))
+	if err != nil {
+		return Principal{}, err
+	}
+	if !res.Active {
+		return Principal{}, errInactive
+	}
+	if res.Cacheable {
+		g.cache.Put(cred.Secret(), res.Principal, res.Expires)
+	}
+	g.logger.Debug("authenticated", "sub", res.Principal.Sub)
+	return res.Principal, nil
+}
+
+func (g *Gate) deny(w http.ResponseWriter, err error) {
+	var limited *RateLimitedError
+	switch {
+	case errors.Is(err, errInactive):
+		g.logger.Info("credential rejected", "reason", "inactive")
+		unauthorized(w)
+	case errors.As(err, &limited):
+		g.logger.Warn("introspection rate limited")
+		if limited.RetryAfter != "" {
+			w.Header().Set("Retry-After", limited.RetryAfter)
+		}
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+	case errors.Is(err, errBusy):
+		g.logger.Warn("introspection saturated; failing closed")
+		http.Error(w, "authentication busy", http.StatusServiceUnavailable)
+	default:
+		g.logger.Warn("introspection unavailable; failing closed")
+		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+	}
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", wwwAuthenticate)
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
+// forwardedFor appends this hop's peer to any inbound X-Forwarded-For, so
+// the API's first entry is the end client as Traefik reported it.
+func forwardedFor(r *http.Request) string {
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(peer); err == nil {
+		peer = host
+	}
+	if inbound := r.Header.Get("X-Forwarded-For"); inbound != "" {
+		return inbound + ", " + peer
+	}
+	return peer
+}

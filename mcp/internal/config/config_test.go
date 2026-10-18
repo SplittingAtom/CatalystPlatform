@@ -32,6 +32,31 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ReadyTimeout != 2*time.Second {
 		t.Errorf("ReadyTimeout = %v, want 2s", cfg.ReadyTimeout)
 	}
+	if cfg.IntrospectURL != "http://api:8000/auth/introspect" || cfg.IntrospectTimeout != 3*time.Second ||
+		cfg.IntrospectCacheTTL != 60*time.Second || cfg.IntrospectCacheEntries != 10000 || cfg.IntrospectMaxInflight != 64 {
+		t.Errorf("introspection defaults = %q %v %v %d", cfg.IntrospectURL, cfg.IntrospectTimeout, cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries)
+	}
+}
+
+func TestIntrospectionOverrides(t *testing.T) {
+	cfg, err := Load(envFrom(map[string]string{
+		"MCP_PROXY_BASE_URL":               "http://localhost:9000",
+		"MCP_INTROSPECT_URL":               "http://auth:8000/auth/introspect",
+		"MCP_INTROSPECT_TIMEOUT_MS":        "1500",
+		"MCP_INTROSPECT_CACHE_TTL_SECONDS": "30",
+		"MCP_INTROSPECT_CACHE_MAX_ENTRIES": "50",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IntrospectURL != "http://auth:8000/auth/introspect" || cfg.IntrospectTimeout != 1500*time.Millisecond ||
+		cfg.IntrospectCacheTTL != 30*time.Second || cfg.IntrospectCacheEntries != 50 {
+		t.Errorf("overrides = %+v", cfg)
+	}
+	cfg, _ = Load(envFrom(map[string]string{"MCP_PROXY_BASE_URL": "http://localhost:9000/"}))
+	if cfg.IntrospectURL != "http://localhost:9000/auth/introspect" {
+		t.Errorf("derived introspect URL = %q", cfg.IntrospectURL)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -76,6 +101,12 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		"url with query":   {"MCP_PROXY_BASE_URL": "http://api:8000?x=1"},
 		"zero max bytes":   {"MCP_MAX_RESPONSE_BYTES": "0"},
 		"bad max bytes":    {"MCP_MAX_RESPONSE_BYTES": "16MiB"},
+		"cache ttl > 60":   {"MCP_INTROSPECT_CACHE_TTL_SECONDS": "61"},
+		"zero cache ttl":   {"MCP_INTROSPECT_CACHE_TTL_SECONDS": "0"},
+		"bad timeout ms":   {"MCP_INTROSPECT_TIMEOUT_MS": "-5"},
+		"zero entries":     {"MCP_INTROSPECT_CACHE_MAX_ENTRIES": "0"},
+		"zero inflight":    {"MCP_INTROSPECT_MAX_INFLIGHT": "0"},
+		"relative intro":   {"MCP_INTROSPECT_URL": "auth/introspect"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {

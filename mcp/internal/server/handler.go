@@ -32,6 +32,10 @@ type HandlerOptions struct {
 	AllowedHosts []string
 	// Logger receives request-level warnings; nil discards them.
 	Logger *slog.Logger
+	// Authenticate wraps the MCP endpoint with the introspection gate
+	// (spec M14). Required: NewHandler panics without it, so the server can
+	// never start unauthenticated by omission.
+	Authenticate func(http.Handler) http.Handler
 }
 
 // NewHandler returns the process's root handler.
@@ -45,9 +49,12 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	// Order: Host policy, then exactly one credential, then JSON-RPC.
+	if opts.Authenticate == nil {
+		panic("server: HandlerOptions.Authenticate is required")
+	}
+	// Order: Host policy, exactly one credential, introspection, then JSON-RPC.
 	mcpHandler := requireAllowedHost(slices.Clone(opts.AllowedHosts),
-		auth.RequireSingleCredential(logger, streamable))
+		auth.RequireSingleCredential(logger, opts.Authenticate(streamable)))
 
 	mux := http.NewServeMux()
 	mux.Handle(PathMCP, mcpHandler)

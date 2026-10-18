@@ -21,6 +21,12 @@ const (
 	defaultPort           = 8819
 	defaultReadyTimeout   = 2 * time.Second
 	defaultMaxResponse    = 16 << 20 // 16 MiB (spec M16)
+	defaultIntrospectPath = "/auth/introspect"
+	defaultIntrospectTO   = 3 * time.Second // as rust-flight INTROSPECTION_TIMEOUT_MS
+	defaultCacheTTL       = 60 * time.Second
+	maxCacheTTL           = 60 * time.Second // contract §5: TTL <= 60 s
+	defaultCacheEntries   = 10000
+	defaultMaxInflight    = 64
 	maxPort               = 65535
 	envProxyBaseURL       = "MCP_PROXY_BASE_URL"
 	envProxyTimeoutSecond = "MCP_PROXY_TIMEOUT_SECONDS"
@@ -28,6 +34,11 @@ const (
 	envHost               = "MCP_HOST"
 	envPort               = "MCP_PORT"
 	envMaxResponseBytes   = "MCP_MAX_RESPONSE_BYTES"
+	envIntrospectURL      = "MCP_INTROSPECT_URL"
+	envIntrospectTimeout  = "MCP_INTROSPECT_TIMEOUT_MS"
+	envCacheTTL           = "MCP_INTROSPECT_CACHE_TTL_SECONDS"
+	envCacheEntries       = "MCP_INTROSPECT_CACHE_MAX_ENTRIES"
+	envMaxInflight        = "MCP_INTROSPECT_MAX_INFLIGHT"
 )
 
 // Config is immutable once loaded; callers receive it by value.
@@ -44,6 +55,16 @@ type Config struct {
 	ReadyTimeout time.Duration
 	// MaxResponseBytes caps one upstream response body (response_too_large).
 	MaxResponseBytes int64
+	// IntrospectURL is POST /auth/introspect on the API (contract v1).
+	IntrospectURL string
+	// IntrospectTimeout bounds one introspection; a timeout denies (503).
+	IntrospectTimeout time.Duration
+	// IntrospectCacheTTL is how long an ACTIVE result is reused (1..60 s).
+	IntrospectCacheTTL time.Duration
+	// IntrospectCacheEntries bounds the introspection cache.
+	IntrospectCacheEntries int
+	// IntrospectMaxInflight caps concurrent introspection calls (503 beyond).
+	IntrospectMaxInflight int
 }
 
 // ListenAddr is the host:port the HTTP server binds.
@@ -70,14 +91,60 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	introspect, err := introspectionConfig(getenv, base)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		ProxyBaseURL:     base,
-		ProxyTimeout:     timeout,
-		AllowedHosts:     splitList(getenv(envAllowedHosts)),
-		Host:             valueOr(getenv(envHost), defaultHost),
-		Port:             port,
-		ReadyTimeout:     defaultReadyTimeout,
-		MaxResponseBytes: maxResponse,
+		ProxyBaseURL:           base,
+		ProxyTimeout:           timeout,
+		AllowedHosts:           splitList(getenv(envAllowedHosts)),
+		Host:                   valueOr(getenv(envHost), defaultHost),
+		Port:                   port,
+		ReadyTimeout:           defaultReadyTimeout,
+		MaxResponseBytes:       maxResponse,
+		IntrospectURL:          introspect.IntrospectURL,
+		IntrospectTimeout:      introspect.IntrospectTimeout,
+		IntrospectCacheTTL:     introspect.IntrospectCacheTTL,
+		IntrospectCacheEntries: introspect.IntrospectCacheEntries,
+		IntrospectMaxInflight:  introspect.IntrospectMaxInflight,
+	}, nil
+}
+
+func introspectionConfig(getenv func(string) string, base string) (Config, error) {
+	url := base + defaultIntrospectPath
+	if raw := strings.TrimSpace(getenv(envIntrospectURL)); raw != "" {
+		parsed, err := parseBaseURL(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: %w", envIntrospectURL, err)
+		}
+		url = parsed
+	}
+	timeoutMs, err := parsePositiveInt(envIntrospectTimeout, getenv(envIntrospectTimeout), defaultIntrospectTO.Milliseconds())
+	if err != nil {
+		return Config{}, err
+	}
+	ttl, err := parseSeconds(envCacheTTL, getenv(envCacheTTL), defaultCacheTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	if ttl > maxCacheTTL {
+		return Config{}, fmt.Errorf("%s must be at most 60 (introspection contract §5)", envCacheTTL)
+	}
+	entries, err := parsePositiveInt(envCacheEntries, getenv(envCacheEntries), defaultCacheEntries)
+	if err != nil {
+		return Config{}, err
+	}
+	inflight, err := parsePositiveInt(envMaxInflight, getenv(envMaxInflight), defaultMaxInflight)
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{
+		IntrospectURL:          url,
+		IntrospectTimeout:      time.Duration(timeoutMs) * time.Millisecond,
+		IntrospectCacheTTL:     ttl,
+		IntrospectCacheEntries: int(entries),
+		IntrospectMaxInflight:  int(inflight),
 	}, nil
 }
 

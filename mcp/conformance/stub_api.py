@@ -2,6 +2,8 @@
 
 The conformance suite only exercises protocol behaviour; every proxied tool
 call just needs an HTTP answer. GET /health makes /readyz green.
+POST /auth/introspect answers contract v1: active only for the CI credential
+the auth proxy injects ($CONFORMANCE_KEY), inactive for anything else.
 """
 
 import json
@@ -14,7 +16,12 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
-        body = json.dumps({"status": "healthy"} if self.path == "/health" else {"ok": True}).encode()
+        if self.path == "/auth/introspect":
+            active = self.headers.get("X-API-Key") == os.environ.get("CONFORMANCE_KEY")
+            body = json.dumps({"active": True, "ver": "1", "sub": "conformance-ci", "principal_type": "service_account",
+                               "token_type": "service_key"} if active else {"active": False}).encode()
+        else:
+            body = json.dumps({"status": "healthy"} if self.path == "/health" else {"ok": True}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

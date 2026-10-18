@@ -1,0 +1,123 @@
+package server
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
+)
+
+const gateKey = "pk_live_gate_e2e_secret"
+
+// fakeAPI serves /auth/introspect and one tool route, counting both.
+type fakeAPI struct {
+	introspectStatus atomic.Int32
+	introspectCalls  atomic.Int32
+	toolCalls        atomic.Int32
+	server           *httptest.Server
+}
+
+func newFakeAPI(t *testing.T) *fakeAPI {
+	t.Helper()
+	f := &fakeAPI{}
+	f.introspectStatus.Store(http.StatusOK)
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/introspect":
+			f.introspectCalls.Add(1)
+			w.WriteHeader(int(f.introspectStatus.Load()))
+			if r.Header.Get("X-API-Key") == gateKey {
+				_, _ = io.WriteString(w, `{"active":true,"ver":"1","sub":"user-9","principal_type":"user","token_type":"personal_key"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"active":false}`)
+		default:
+			f.toolCalls.Add(1)
+			_, _ = io.WriteString(w, `{"streams":[]}`)
+		}
+	}))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func gatedServer(t *testing.T, api *fakeAPI) *httptest.Server {
+	t.Helper()
+	srv := NewMCPServer("test", discardLogger())
+	client := proxy.New(proxy.Options{BaseURL: api.server.URL, Timeout: time.Second, MaxResponseBytes: 1 << 20, Logger: discardLogger(), UserAgent: "t"})
+	srv.AddTool(&mcp.Tool{Name: "list_streams", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return client.Call(ctx, req, proxy.Request{Method: http.MethodGet, Path: "/event-hub/streams", Route: "/event-hub/streams"})
+		})
+	gate := introspect.NewGate(introspect.NewClient(api.server.Client(), api.server.URL+"/auth/introspect", 200*time.Millisecond),
+		introspect.NewCache(60*time.Second, 100, time.Now), discardLogger())
+	return newTestServer(t, HandlerOptions{MCP: srv, Authenticate: gate.Wrap})
+}
+
+func toolsListHeaders(extra map[string]string) map[string]string {
+	h := map[string]string{"Mcp-Protocol-Version": ProtocolStateless, "Mcp-Method": "tools/list"}
+	for k, v := range extra {
+		h[k] = v
+	}
+	return h
+}
+
+var toolsListBody = map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+	"params": map[string]any{"_meta": statelessMeta(ProtocolStateless)}}
+
+// CAT-224 ac-1 through the whole HTTP stack.
+func TestGatedEndpoint401ThenAuthenticated(t *testing.T) {
+	api := newFakeAPI(t)
+	ts := gatedServer(t, api)
+	resp, _ := postRPC(t, ts.URL+"/mcp", toolsListHeaders(nil), toolsListBody)
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != `Bearer realm="catalyst"` {
+		t.Fatalf("anonymous tools/list = %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	resp, data := postRPC(t, ts.URL+"/mcp", toolsListHeaders(map[string]string{"Authorization": "Bearer " + gateKey}), toolsListBody)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "list_streams") {
+		t.Fatalf("authenticated tools/list = %d %s", resp.StatusCode, data)
+	}
+	if api.introspectCalls.Load() != 1 {
+		t.Fatalf("introspect calls = %d, want 1 (anonymous never reaches it)", api.introspectCalls.Load())
+	}
+}
+
+// CAT-224 ac-2: introspect down -> 503 and zero upstream tool calls.
+func TestIntrospectDownMeansNoUpstreamCall(t *testing.T) {
+	api := newFakeAPI(t)
+	api.introspectStatus.Store(http.StatusInternalServerError)
+	ts := gatedServer(t, api)
+	call := map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{
+		"name": "list_streams", "arguments": map[string]any{}, "_meta": statelessMeta(ProtocolStateless)}}
+	resp, _ := postRPC(t, ts.URL+"/mcp", map[string]string{"Mcp-Protocol-Version": ProtocolStateless, "Mcp-Method": "tools/call",
+		"Mcp-Name": "list_streams", "X-API-Key": gateKey}, call)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	if api.toolCalls.Load() != 0 {
+		t.Fatalf("upstream tool route called %d times while introspect was down", api.toolCalls.Load())
+	}
+}
+
+func TestHealthEndpointsAreExemptFromTheGate(t *testing.T) {
+	api := newFakeAPI(t)
+	ts := gatedServer(t, api)
+	for _, path := range []string{"/healthz", "/readyz"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s = %d without a credential", path, resp.StatusCode)
+		}
+	}
+}
