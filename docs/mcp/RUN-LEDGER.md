@@ -7,9 +7,9 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-221 (in_review) — next CAT-222 (Gate A) |
+| Current ticket | CAT-222 Gate A (in_review) — **awaiting owner acknowledgement**; CAT-223 not promoted |
 | Last commit | `80021c6` (CAT-221 evidence) |
-| Phase / gate | Phase A, Gate A not started |
+| Phase / gate | Phase A complete pending Gate A acknowledgement |
 | PR | not opened (opens at end of Phase A) |
 
 ## Ticket progress
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-222 | in_review | | Gate A; evidence `evidence/gate-a.md` |
 | CAT-221 | in_review | `80021c6` | classifier + corpus; evidence `evidence/cat-221.md` |
 | CAT-220 | in_review | `81b861f` | 18 tools + frozen diff + guard; evidence `evidence/cat-220.md` |
 
@@ -32,6 +33,8 @@ Answered 2026-10-18 (all as recommended): module path `github.com/SplittingAtom/
 Answered 2026-10-18 (CAT-219): REST ≥400 text block stays byte-identical to Python's 2-space-indented `{"error": true, "status_code": N, "detail": …}`, with `isError: true` and `structuredContent {status_code, detail}` (ac-2 reads "text carries the API detail"); proxy codes `upstream_timeout` −32010, `upstream_unavailable` −32011, `response_too_large` −32012.
 
 Answered 2026-10-18 (CAT-221, ac-4): classifier approach **(a)** — conservative Go tokenizer, strictly stricter than DuckDB, plus the API's `read_only=true` DuckDB re-check; no `/query/classify`. `query_event_log` refuses a `where` with `--`, `/*` or `;` outside literals (local 400); `query_sql_readonly` keeps accepting comments.
+
+Answered 2026-10-18 (CAT-222): Gate A ac-2 = in-pod parity probe from claude@'s Foundry agent pod (agents-mcp.spec.ts targets the mcp-test-server fixture, not the Catalyst server); CAT-236 = set `COMPUTE_MCP_URL=http://mcp.catalyst.svc.cluster.local:8819/mcp` on cutover day 0 with the ingress rule, Python mount kept until every workspace pod has cycled.
 
 ## Decisions taken
 
@@ -67,8 +70,14 @@ Answered 2026-10-18 (CAT-221, ac-4): classifier approach **(a)** — conservativ
 - 2026-10-18 (CAT-221) — LOW recorded, not changed: `where` with `UNION ALL SELECT …` skips the event-log dedup on the first branch (no clause cut off; owner scope was comments and `;`).
 - 2026-10-18 (CAT-221) — Differential fuzz (first rounds, before review): 100k mutated inputs, zero cases where DuckDB parsed a non-SELECT/multi-statement that Go accepted; Go "looser" only on DuckDB parse errors (nothing executes). Native `FuzzRequireSingleSelect` found a unicode-digit infinite loop (U+07C7) → fixed, seed kept in `testdata/fuzz`.
 
+- 2026-10-18 (CAT-222) — `mcp` deployed internal-only: 2 replicas, digest-pinned (`605e3b3c…`), non-root/RO-rootfs/no SA token, ClusterIP `mcp:8819`; git manifest carries `:latest`, applied via sed to the digest (api pattern).
+- 2026-10-18 (CAT-222) — Credential for gates: claude@ personal key `mcp-go-gate-a` (id `5c4d3464…`, expires 2026-11-17), value only in the session scratchpad. **Revoke after Gate D.**
+- 2026-10-18 (CAT-222) — Upstream nondeterminism measured: `execution_time_ms` and the order of `/namespaces` and `/tables` vary between identical calls to the same API; `parity_probe.py` normalizes exactly those (shown as `same~`). Relevant for Phase C: discovery tools must sort.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
 - ~~CAT-221: decide whether the classifier rejects SQL comments~~ decided (where-only). Was: (`--`, `/*`) and `;` — via `query_event_log.where` a comment can strip the QUALIFY dedup and the LIMIT clamp (security LOW-3, CAT-220). Python's DuckDB-parser classifier accepts it today; changing that is a behaviour change → ask the owner.
+- CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
+- Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.
