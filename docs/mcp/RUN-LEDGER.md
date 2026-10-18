@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-226 (in_progress) |
+| Current ticket | CAT-226 (in_review) — next CAT-227 (Gate B) |
 | Last commit | `d9ef693` (CAT-225) |
 | Phase / gate | Phase B; **Gate A acknowledged 2026-10-18** ("approve and move to phase B") |
 | PR | #143 "MCP Go: Phase A parity" (kept updated) |
@@ -93,6 +93,9 @@ Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one IN
 
 - 2026-10-18 (CAT-225) — Principal reaches tool handlers via internal header `X-Catalyst-Mcp-Principal`, stamped by the gate on a request clone after deleting any inbound value (the SDK's TokenInfo key is unexported). Batch bodies refused (400) before auth (review MED). Conformance runner lifts the rate limit for its run.
 
+- 2026-10-18 (CAT-226) — DEPLOYED: mcp `9c89826b` (gate+limits+telemetry); api/scheduler-worker/compute `11cf9c10` (git 8cfffdd = live 80caf88 + API TraceLogMiddleware only). Rollback digests: api `b56188f5`, mcp `605e3b3c`. Prometheus `catalyst-mcp` job live (ConfigMap backed up; **subPath mount → pod restart needed, reload alone does nothing**).
+- 2026-10-18 (CAT-226) — Never pipe govulncheck/test commands through `tail` in a pass/fail chain: it hid GO-2026-6617 (x/net 0.59) for one commit; fixed in 8cfffdd.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
@@ -100,5 +103,4 @@ Answered 2026-10-18 (CAT-226): API gets a small trace-logging middleware (one IN
 - CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
 - Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
 - CAT-230: `caching / sep-2549-resources-read-caching-hints` should flip from SKIPPED to passing once a ui:// resource exists — the gate will flag it STALE; remove the entry then.
-- Deploy note: the gate makes the mcp pods need a reachable `POST /auth/introspect` on the API (in-cluster `http://api:8000`), already the default; redeploy happens at Gate B.
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.

@@ -5,7 +5,11 @@
 # scraped, like the catalyst-compute job. /metrics is outside the MCP auth gate
 # and is never routed by the ingress (only /mcp is), so it is in-cluster only.
 #
-# Insert under scrape_configs, then: kubectl exec prometheus-0 -- wget -qO- --post-data='' http://localhost:9090/-/reload
+# Insert under scrape_configs (before the alertmanager job), validate with
+#   kubectl exec prometheus-0 -- promtool check config --syntax-only <file>
+# then RESTART the pod (kubectl delete pod prometheus-0): prometheus.yml is mounted
+# with subPath, so ConfigMap edits never reach the running pod and /-/reload
+# re-reads the old file. TSDB is on the PVC; the gap is under a minute.
   - job_name: 'catalyst-mcp'
     kubernetes_sd_configs:
       - role: pod
