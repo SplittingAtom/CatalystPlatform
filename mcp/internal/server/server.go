@@ -4,10 +4,10 @@ package server
 import (
 	"context"
 	"log/slog"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/app"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/guard"
 )
 
@@ -39,6 +39,8 @@ func capabilities() *mcp.ServerCapabilities {
 	return &mcp.ServerCapabilities{
 		Tools:     &mcp.ToolCapabilities{ListChanged: false},
 		Resources: &mcp.ResourceCapabilities{ListChanged: false, Subscribe: false},
+		// MCP Apps (spec M12): advertised in initialize and server/discover alike.
+		Extensions: map[string]any{uiExtension: map[string]any{"mimeTypes": []string{app.MIMEType}}},
 	}
 }
 
@@ -49,7 +51,6 @@ const (
 	uiResourceTTLMs = 3_600_000 // resources/read of ui://: 1 hour
 	cachePublic     = "public"
 	cachePrivate    = "private"
-	uiScheme        = "ui://"
 )
 
 // setCacheable decides ttlMs/cacheScope for every result that carries them
@@ -60,7 +61,7 @@ func setCacheable(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 	case *mcp.ListToolsRequest, *mcp.ListResourcesRequest:
 		c.TTLMs, c.CacheScope = listTTLMs, cachePublic
 	case *mcp.ReadResourceRequest:
-		if r.Params != nil && strings.HasPrefix(r.Params.URI, uiScheme) {
+		if r.Params != nil && r.Params.URI == app.URI { // exactly the served template
 			c.TTLMs, c.CacheScope = uiResourceTTLMs, cachePublic
 			return
 		}
@@ -83,5 +84,6 @@ func NewMCPServer(version string, logger *slog.Logger, telemetry ...mcp.Middlewa
 		},
 	)
 	guard.Install(server, logger, telemetry...)
+	registerUIResource(server)
 	return server
 }

@@ -105,7 +105,9 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerFeatures(r, d)
 	registerQuery(r, d)
 	registerTopics(r, d)
-	registerBrowse(r, d, newNamespacesCache(time.Now))
+	nsCache := newNamespacesCache(time.Now) // shared: opening the Explorer and expanding a catalog cost one call
+	registerBrowse(r, d, nsCache)
+	registerExplorer(r, d, nsCache)
 	registerPreview(r, d)
 	return slices.Clone(r.names)
 }

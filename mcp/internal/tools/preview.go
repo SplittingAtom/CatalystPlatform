@@ -17,8 +17,7 @@ const (
 	previewDefaultRows    = 50 // what the Explorer asks for
 )
 
-// descPreviewTable is the spec-owned description (pending owner approval,
-// batched with open_lakehouse_explorer).
+// descPreviewTable is the spec-owned description (approved by the owner on 2026-10-18).
 const descPreviewTable = "Show sample rows from one table or view: the first rows (default 50, at most 200) as columnar data with the column types. Read-only; for filtering or aggregation use query_sql_readonly."
 
 type previewArgs struct {
