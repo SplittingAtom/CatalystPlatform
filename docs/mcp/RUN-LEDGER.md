@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-224 (in_review) — next CAT-225 |
+| Current ticket | CAT-225 (in_review) — next CAT-226 |
 | Last commit | `30be68c` (CAT-224) |
 | Phase / gate | Phase B; **Gate A acknowledged 2026-10-18** ("approve and move to phase B") |
 | PR | #143 "MCP Go: Phase A parity" (kept updated) |
@@ -18,6 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
+| CAT-225 | in_progress | | cache hints + limits |
 | CAT-224 | in_review | `30be68c` | introspection gate; evidence `evidence/cat-224.md` |
 | CAT-223 | in_review | `d7260a5` | wire compliance + conformance; evidence `evidence/cat-223.md` |
 | CAT-222 | in_review | `e49029e` | Gate A — **acknowledged** 2026-10-18; evidence `evidence/gate-a.md` |
@@ -41,6 +42,8 @@ Answered 2026-10-18 (CAT-222): Gate A ac-2 = in-pod parity probe from claude@'s 
 Answered 2026-10-18 (CAT-223): conformance CI = `@modelcontextprotocol/conformance@0.2.0-alpha.12` pinned at `--spec-version 2026-07-28` and `2025-11-25` with an expected-failures baseline of fixture-absent checks only (the ticket's `core`/`backcompat` suites don't exist); legacy (11-25/06-18) `ping` answered, `logging/setLevel` + `prompts/*` refused everywhere, 07-28 `ping` → −32601.
 
 Answered 2026-10-18 (CAT-224): introspect 429 → MCP 429 + upstream `Retry-After`, no stale serving, and forward the caller's `X-Forwarded-For` on introspect (per-client budget; CAT-204 XFF-trust caveat); cache **active only** per the introspection contract §5 (overrides spec M14's 10 s inactive cache).
+
+Answered 2026-10-18 (CAT-225): 5th concurrent query tool waits ≤ 15 s then −32013 `too_many_concurrent_queries`; introspection cache TTL stays 60 s; ac-2 tested as burst 50 (51st immediate → 429), ac-1 tool results carry no cache fields (spec-correct).
 
 ## Decisions taken
 
@@ -85,6 +88,8 @@ Answered 2026-10-18 (CAT-224): introspect 429 → MCP 429 + upstream `Retry-Afte
 
 - 2026-10-18 (CAT-224) — Gate is a required `HandlerOptions.Authenticate`; introspect client never follows redirects (review MED); in-flight introspections capped (`MCP_INTROSPECT_MAX_INFLIGHT`=64 → 503); JWT without `exp` not cached; integer-only `Retry-After`. Conformance runs through `cmd/conformance-authproxy` (test-only, not in the image) with a CI-only key the stub introspect accepts.
 
+- 2026-10-18 (CAT-225) — Principal reaches tool handlers via internal header `X-Catalyst-Mcp-Principal`, stamped by the gate on a request clone after deleting any inbound value (the SDK's TokenInfo key is unexported). Batch bodies refused (400) before auth (review MED). Conformance runner lifts the rate limit for its run.
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).
@@ -92,6 +97,5 @@ Answered 2026-10-18 (CAT-224): introspect 429 → MCP 429 + upstream `Retry-Afte
 - CAT-236 (filed 2026-10-18, high): fold `COMPUTE_MCP_URL` + pod-cycle check into `docs/mcp/CUTOVER.md` (CAT-233) and the CAT-234 pre-removal checklist.
 - Revoke personal key `mcp-go-gate-a` (5c4d3464) at Gate D (CAT-235).
 - CAT-230: `caching / sep-2549-resources-read-caching-hints` should flip from SKIPPED to passing once a ui:// resource exists — the gate will flag it STALE; remove the entry then.
-- Owner question (raised 2026-10-18): introspection cache TTL default 60 s (spec) gives ≈ 90 s worst-case revocation; 30 s would match rust-flight and the contract's ≈ 60 s example.
 - Deploy note: the gate makes the mcp pods need a reachable `POST /auth/introspect` on the API (in-cluster `http://api:8000`), already the default; redeploy happens at Gate B.
 - GitHub Actions is billing-blocked (see memory `ci-billing-blocked`): CI job steps are also run locally and the output recorded as evidence.
