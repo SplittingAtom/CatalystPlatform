@@ -8,3 +8,6 @@
 .picker .pick:hover { background: var(--bg-2); }
 .picker .pick.leaf { padding-left: 46px; }
 .picker .status { margin: 4px 10px; font-size: var(--font-text-xs-size, 12px); }
+/* A rail is narrow by design: the Explorer's phone-width rule (max-height 220px
+   on .tree, bottom border) must not cap the picker's tree. */
+.picker .picker-tree { max-height: none; border-bottom: 0; }
