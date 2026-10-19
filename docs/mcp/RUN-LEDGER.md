@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-233 (in_progress) — prepared; ingress apply **deferred by the owner** ("skip and we will test with the agent platform kobe"); owner testing Go from Kobe first |
+| Current ticket | CAT-233 (in_progress) — **CUT OVER 2026-10-19T01:15:41Z** (owner applied the ingress); soak day 0; awaiting notices + owner's Kobe test |
 | Last commit | `e23c0af` (CAT-231) |
 | Phase / gate | Phase D; **Gate C acknowledged 2026-10-18** ("Gate C confirmed, move to phase D"); **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
@@ -18,7 +18,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 |---|---|---|---|
 | CAT-218 | in_review | `098db06` | skeleton; evidence `evidence/cat-218.md` |
 | CAT-219 | in_review | `0fde452` | credentials + proxy; evidence `evidence/cat-219.md` |
-| CAT-233 | in_progress | `c4e26d4` | cutover prepared (`CUTOVER.md`, ingress + COMPUTE_MCP_URL committed, not applied) |
+| CAT-233 | in_progress | `c4e26d4` | public /mcp → Go since 2026-10-19T01:15:41Z (owner); COMPUTE_MCP_URL set 01:19:54Z (agent); evidence `evidence/cat-233.md` |
 | CAT-232 | in_review | `262e95e` | Gate C; evidence `evidence/gate-c.md` |
 | CAT-231 | in_review | `e23c0af` | Lakehouse Explorer app (+ fix `8821370`); evidence `evidence/cat-231.md` |
 | CAT-230 | in_review | `b9c0fd7` | explorer tool + ui:// resource; evidence `evidence/cat-230.md` |
@@ -121,6 +121,13 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
   - Python `/mcp`: 1.44 M requests in 7 days (1.41 M POST, 32 k GET). It grows with API uptime and resets on restarts; a likely looping client, ~0 since the 21:50 UTC API restart, started around 10-07/08, principal unknown;
   - 7 Foundry pods on the Python URL.
   `cutover_check.py` tells the servers apart (both are named `catalyst`).
+- 2026-10-19 (CAT-233) — The owner applied the ingress rule at **01:15:41Z** (kubectl-patch). The agent set `COMPUTE_MCP_URL` at 01:19:54Z. `cutover_check.py` passes on the public `/mcp` and `/mcp/`. Day-0 snapshot (15 min): 0 errors, 2 × 401 (checker), API p99 excluding `/mcp` 0.364 s (short window; baseline 0.084 s / 7 days), Python residual 378.
+
+## Soak log
+
+| Day | Window | Error rate | 429 | 401 | API p99 excl /mcp | Python residual | Notes |
+|---|---|---|---|---|---|---|---|
+| 0 (2026-10-19T01:35Z) | 15m | 0.0 | 0 | 2 | 0.364 s | 378 | only checker traffic so far |
 
 ## Follow-ups
 
