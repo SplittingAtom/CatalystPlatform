@@ -138,6 +138,8 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
   - Verified: Go + app suites, local binary → production API, and the ext-apps basic-host with Playwright (evidence `evidence/cat-241.md`, `evidence/cat-242.md`). Review fixes: a host re-fill now supersedes a run in flight; a failed pre-run keeps `{sql, error}` in structuredContent.
   - Sample host `mcp/examples/dual-rail-host` (picker left, Lake Query middle, routing rule) verified live; it surfaced that Lake Query must publish its SQL while typing (fixed, debounced 400 ms).
   - **Not deployed**: adds two public tools → needs the CAT-233-style notice + Kobe re-pin (KOBE-431/430); Kobe routing/rail in KOBE-432.
+  - **DEPLOYED 2026-10-19T21:50Z** (owner: "deploy the new MCP with changes"): mcp `a030912f` (git 7125924), 2/2 Ready on compute2/compute4, no panics. **Rollback digest: mcp `164c2abf`** (the CAT-233 cutover build). Live verification with a throwaway key (revoked): `tools/list` = **25**, `resources/list` = the three `ui://catalyst/*` templates (each reads as `text/html;profile=mcp-app`, ~261–265 KB), `open_lakehouse_picker` → 18 catalogs, `open_lake_query` pre-run `SELECT … LIMIT 3` → 3 rows / 22 columns, `DELETE …` → isError with `{sql, error}`, empty call → hint. Branch pushed (`origin/feat/mcp-apps-picker-query`).
+  - Notices for this rollout (drafts, owner approves wording; same channels as CUTOVER.md §1): Kobe site admin → connector probe will show two changed/new tools (`open_lakehouse_picker`, `open_lake_query`), re-pin needed (KOBE-431/430 still mean the hourly probe cannot see them on its own); Foundry users → Recheck + Allow selected. Picker/Lake Query rails in Kobe remain KOBE-432.
 
 ## Soak log
 
