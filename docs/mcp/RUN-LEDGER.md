@@ -7,7 +7,7 @@ Agent id: `mcp-go-builder` · Branch: `feat/mcp-go` (from `main@32b6db7`)
 
 | Field | Value |
 |---|---|
-| Current ticket | CAT-233 (in_progress) — prepared; **waiting for the owner to apply the ingress rule** |
+| Current ticket | CAT-233 (in_progress) — prepared; ingress apply **deferred by the owner** ("skip and we will test with the agent platform kobe"); owner testing Go from Kobe first |
 | Last commit | `e23c0af` (CAT-231) |
 | Phase / gate | Phase D; **Gate C acknowledged 2026-10-18** ("Gate C confirmed, move to phase D"); **Gate B acknowledged 2026-10-18** ("gate B acknowledged. Move to phase C"); Gate A acknowledged 2026-10-18 |
 | PR | #143 "MCP Go: Phases A–B" (kept updated) |
