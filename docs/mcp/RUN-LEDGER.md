@@ -126,7 +126,7 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
   - Kobe's hourly drift refresh probes with **no credential**, so against the Go server, which requires auth, it gets `auth_required` and never detects the 5 new tools.
   - Deleting and re-adding the connector registered it unpinned: the new connector id had no admin key yet.
   - Fix used: auth=API key, enable the connector for a team, the admin saves their key, then `POST /v1/site/connectors/:id/pin` from the browser console (there is no UI for it). This pinned 23 tools (Go log: `tools/list` ok at 01:52:35Z). The owner confirmed "it worked".
-  - Kobe gaps to file: (1) the refresh should probe with the admin's key; (2) the site console needs a "Pin again" action; (3) MCP Apps host work (SPEC §8).
+  - Kobe gaps **filed** in Hadron project kobe: **KOBE-431** (refresh probes without credentials; bug, high), **KOBE-430** (an existing Re-probe button ticket, note added), **KOBE-432** (companion spec, MCP Apps host per SPEC §8; this is the CAT-235 ac-3 Kobe follow-up).
 
 ## Soak log
 
