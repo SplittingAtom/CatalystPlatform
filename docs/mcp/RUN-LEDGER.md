@@ -127,6 +127,10 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
   - Deleting and re-adding the connector registered it unpinned: the new connector id had no admin key yet.
   - Fix used: auth=API key, enable the connector for a team, the admin saves their key, then `POST /v1/site/connectors/:id/pin` from the browser console (there is no UI for it). This pinned 23 tools (Go log: `tools/list` ok at 01:52:35Z). The owner confirmed "it worked".
   - Kobe gaps **filed** in Hadron project kobe: **KOBE-431** (refresh probes without credentials; bug, high), **KOBE-430** (an existing Re-probe button ticket, note added), **KOBE-432** (companion spec, MCP Apps host per SPEC §8; this is the CAT-235 ac-3 Kobe follow-up).
+- 2026-10-19 (CAT-240 → CAT-241) — Owner asked for a second app, **lakehousepicker**, with drag-to-composer.
+  - The spike (branch `spike/lakehouse-picker`, 7dca7c9, not for merge) showed that a native drag out of the app's sandboxed cross-origin iframe doesn't drop in a real browser, so drag is a no-go for MCP Apps.
+  - Owner decisions: Kobe only; click to insert via `ui/message` (§8.6); contract approved (`open_lakehouse_picker`, `_meta.ui` visibility `["app"]`); the inserted text is just the backticked identifier.
+  - The build is **CAT-241** (backlog; deploying it adds a public tool, so it needs a rollout notice). Kobe requirements are added to KOBE-432.
 
 ## Soak log
 
