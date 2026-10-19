@@ -1,4 +1,5 @@
-.query { display: flex; flex-direction: column; height: 460px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+/* Fills the iframe a rail host gives it; 460px is the inline floor. */
+.query { display: flex; flex-direction: column; height: 100vh; min-height: 460px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .query.is-fullscreen { height: 100vh; border: 0; border-radius: 0; }
 .query .editor { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); min-height: 0; }
 .query textarea { flex: 1; min-height: 110px; max-height: 45%; resize: vertical; padding: 8px 10px; border: 0; outline: none; background: var(--bg); color: var(--fg); font: var(--font-text-xs-size, 12px)/1.5 var(--mono); tab-size: 2; }

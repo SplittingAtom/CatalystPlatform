@@ -3,7 +3,7 @@ import type { Bridge } from "../bridge";
 import { Grid } from "../Grid";
 import { Icon } from "../icons";
 import { TOOLS } from "../model";
-import { MAX_SQL_LENGTH, queryContextFor, queryResultOf, sendToChatText, type Opened, type RunState } from "./model";
+import { MAX_SQL_LENGTH, TYPING_PUBLISH_MS, queryContextFor, queryResultOf, sendToChatText, type Opened, type RunState } from "./model";
 
 /** Something the host handed the app: a tool result or a re-filled tool input. */
 export interface Incoming {
@@ -46,6 +46,16 @@ export function Query({ bridge, incoming }: Props) {
     setRun(next);
     publish(next, opened);
   }, [incoming, publish]);
+
+  // Typing publishes the editor SQL too (debounced), so a host can route a
+  // picker click into the editor while the user is mid-query (CAT-242).
+  const typed = useRef(false);
+  useEffect(() => {
+    if (!typed.current) return;
+    typed.current = false;
+    const t = setTimeout(() => publish(run, sql), TYPING_PUBLISH_MS);
+    return () => clearTimeout(t);
+  }, [sql, run, publish]);
 
   const execute = useCallback(async () => {
     const text = sql.trim();
@@ -109,7 +119,7 @@ export function Query({ bridge, incoming }: Props) {
       </header>
       <section class="editor">
         <textarea ref={textarea} value={sql} spellcheck={false} aria-label="SQL" placeholder="SELECT * FROM catalog.namespace.table LIMIT 100"
-          onInput={(e) => setSql((e.target as HTMLTextAreaElement).value)} onKeyDown={onKeyDown} disabled={running} />
+          onInput={(e) => { typed.current = true; setSql((e.target as HTMLTextAreaElement).value); }} onKeyDown={onKeyDown} disabled={running} />
         <div class="actions">
           <button type="button" class="primary" onClick={() => void execute()} disabled={running || sql.trim() === ""} title="Run (Ctrl/Cmd+Enter)">
             <Icon name="play" title="Run" /> {running ? "Running…" : "Run"}

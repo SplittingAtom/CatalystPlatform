@@ -4,6 +4,8 @@ import { MAX_GRID_ROWS, previewOf, type ModelContext, type Preview } from "../mo
 
 /** Longest SQL the editor sends (the server caps the request body at 1 MiB). */
 export const MAX_SQL_LENGTH = 64 * 1024;
+/** Debounce for publishing the editor SQL while typing. */
+export const TYPING_PUBLISH_MS = 400;
 /** Most of the SQL carried into model context. */
 export const MAX_CONTEXT_SQL = 4 * 1024;
 

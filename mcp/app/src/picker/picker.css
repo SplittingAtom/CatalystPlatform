@@ -1,4 +1,5 @@
-.picker { height: 380px; }
+/* Fills the iframe a rail host gives it; 380px is the inline floor. */
+.picker { height: 100vh; min-height: 380px; }
 .picker-tree { flex: 1; border-right: 0; }
 .picker .row { gap: 4px; }
 .picker .toggle { display: inline-flex; align-items: center; padding: 3px; border: 0; border-radius: var(--radius); background: transparent; cursor: pointer; color: var(--fg-2); }

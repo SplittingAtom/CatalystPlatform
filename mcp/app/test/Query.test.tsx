@@ -70,6 +70,16 @@ describe("Query", () => {
     expect(contexts[0]?.structuredContent).toMatchObject({ sql: "SELECT 4", status: "idle" });
   });
 
+  it("publishes the editor SQL while typing (debounced) so a host can route into it", async () => {
+    const { bridge, contexts } = fakeBridge({});
+    render(<Query bridge={bridge} incoming={null} />);
+    typeSql("SELECT player_id");
+    typeSql("SELECT player_id, hr FROM");
+    expect(contexts.length).toBe(0);
+    await waitFor(() => expect(contexts.length).toBe(1), { timeout: 2000 });
+    expect(contexts[0]?.structuredContent).toMatchObject({ sql: "SELECT player_id, hr FROM", status: "idle" });
+  });
+
   it("sends the SQL to the chat as a fenced block", async () => {
     const { bridge, messages } = fakeBridge({});
     render(<Query bridge={bridge} incoming={null} />);
