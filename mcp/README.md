@@ -47,6 +47,24 @@ database client in this layer). The API's own limits stay authoritative.
 
 Cache hints (spec M6): `tools/list` and `resources/list` → `ttlMs` 300000, `public`; `resources/read`
 of a `ui://` template → 3600000, `public`; everything else that carries cache fields → 0, `private`.
+
+## MCP Apps
+
+Three `ui://` templates are served (`resources/list`), each a single self-contained HTML file built
+from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded with its SHA-256:
+
+| Tool | Resource | Visibility | What it does |
+|---|---|---|---|
+| `open_lakehouse_explorer` | `ui://catalyst/lakehouse-explorer` | model, app | Tree of catalogs → namespaces → tables/views with schema and sample rows (CAT-230/231). |
+| `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | app only | Compact tree; clicking a name sends the backticked identifier (`` `mlb.lahman.batting` ``) via `ui/message` for the host to insert into its composer (CAT-241). |
+| `open_lake_query` | `ui://catalyst/lake-query` | model, app | SQL editor + results grid over `query_sql_readonly`. Optional `sql` opens it pre-filled and already run; the editor publishes its SQL via `ui/update-model-context` after every change of state, and accepts a host `tool-input` re-fill (CAT-242). |
+
+A host that shows the picker in one rail and Lake Query in another routes a picker click to the
+open Lake Query app by re-sending `tool-input {sql: <context sql> + <identifier>}`; otherwise the
+click lands in the composer. Both are host decisions (Kobe: KOBE-432); the server adds no protocol.
+
+Build all three: `cd mcp/app && npm ci && npm run build` (writes `internal/app/dist/*.html` and
+`*.sha256`; CI rebuilds and diffs them).
 Tool results carry none (2026-07-28).
 
 ## Credentials

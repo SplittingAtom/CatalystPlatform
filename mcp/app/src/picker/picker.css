@@ -1,0 +1,9 @@
+.picker { height: 380px; }
+.picker-tree { flex: 1; border-right: 0; }
+.picker .row { gap: 4px; }
+.picker .toggle { display: inline-flex; align-items: center; padding: 3px; border: 0; border-radius: var(--radius); background: transparent; cursor: pointer; color: var(--fg-2); }
+.picker .toggle:hover { color: var(--fg); background: var(--bg-2); }
+.picker .pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; cursor: pointer; }
+.picker .pick:hover { background: var(--bg-2); }
+.picker .pick.leaf { padding-left: 46px; }
+.picker .status { margin: 4px 10px; font-size: var(--font-text-xs-size, 12px); }

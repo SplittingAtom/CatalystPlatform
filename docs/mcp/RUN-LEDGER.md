@@ -132,6 +132,12 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
   - Owner decisions: Kobe only; click to insert via `ui/message` (§8.6); contract approved (`open_lakehouse_picker`, `_meta.ui` visibility `["app"]`); the inserted text is just the backticked identifier.
   - The build is **CAT-241** (backlog; deploying it adds a public tool, so it needs a rollout notice). Kobe requirements are added to KOBE-432.
 
+- 2026-10-19 (CAT-241 + CAT-242, branch `feat/mcp-apps-picker-query`) — Owner asked for two more apps: the **Lakehouse Picker** (CAT-241 contract) and **Lake Query** (editor + results), so a host can show the picker in a left rail and Lake Query in the middle.
+  - Owner decisions: picker→query insertion is **host-routed** (Query publishes its SQL via model context; Kobe re-sends `tool-input`); `open_lake_query` visible to model+app with optional `sql` (pre-run through the read-only path; non-Apps hosts get rows); grid shows the first 200 rows + total, SQL unmodified.
+  - Built: `mcp/internal/app` now a template registry (three `ui://` templates), `open_lakehouse_picker` (app-only) and `open_lake_query`; `mcp/app` builds three single-file artifacts (`APP=` env), `check-artifact` covers all; CI step renamed. `tools/list` 23 → **25**.
+  - Verified: Go + app suites, local binary → production API, and the ext-apps basic-host with Playwright (evidence `evidence/cat-241.md`, `evidence/cat-242.md`). Review fixes: a host re-fill now supersedes a run in flight; a failed pre-run keeps `{sql, error}` in structuredContent.
+  - **Not deployed**: adds two public tools → needs the CAT-233-style notice + Kobe re-pin (KOBE-431/430); Kobe routing/rail in KOBE-432.
+
 ## Soak log
 
 | Day | Window | Error rate | 429 | 401 | API p99 per endpoint (vs 7d) | /health rps | Python residual | Notes |

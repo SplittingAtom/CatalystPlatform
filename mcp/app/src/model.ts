@@ -45,6 +45,9 @@ export const TOOLS = {
   objects: "list_namespace_tables",
   describe: "describe_table",
   preview: "preview_table",
+  picker: "open_lakehouse_picker",
+  query: "query_sql_readonly",
+  lakeQuery: "open_lake_query",
 } as const;
 
 /** Rows the app asks preview_table for (the server caps at 200). */
@@ -76,7 +79,25 @@ export function useInChatText(s: Selection): string {
   return "Use table `" + identifier(s) + "`";
 }
 
+/** What a Lakehouse Picker click sends (CAT-241): exactly the backticked identifier. */
+export type PickTarget =
+  | { kind: "catalog"; catalog: string }
+  | { kind: "namespace"; catalog: string; namespace: string }
+  | { kind: Kind; catalog: string; namespace: string; name: string };
+
+export function pickText(t: PickTarget): string {
+  const id = t.kind === "catalog" ? t.catalog : t.kind === "namespace" ? `${t.catalog}.${t.namespace}` : `${t.catalog}.${t.namespace}.${t.name}`;
+  return "`" + id + "`";
+}
+
+/** One ui/update-model-context message: structured data plus its text rendering. */
 export interface ModelContext {
+  structuredContent: Record<string, unknown>;
+  text: string;
+}
+
+/** The Explorer's selection context (spec M11). */
+export interface SelectionContext extends ModelContext {
   structuredContent: {
     catalog: string;
     namespace: string;
@@ -85,11 +106,10 @@ export interface ModelContext {
     identifier: string;
     columns: { name: string; type: string; nullable: boolean }[];
   };
-  text: string;
 }
 
 /** What ui/update-model-context carries for a selection (spec M11). */
-export function modelContextFor(s: Selection, columns: Column[]): ModelContext {
+export function modelContextFor(s: Selection, columns: Column[]): SelectionContext {
   const id = identifier(s);
   return {
     structuredContent: {

@@ -28,28 +28,63 @@ func inMemory(t *testing.T) *mcp.ClientSession {
 	return cs
 }
 
-// CAT-230 ac-2: resources/list is exactly the ui:// template, with static _meta.ui.
-func TestResourcesListIsExactlyTheUITemplate(t *testing.T) {
+// CAT-230 ac-2 (extended by CAT-241/242): resources/list is exactly the
+// ui:// templates, each with static _meta.ui.
+func TestResourcesListIsExactlyTheUITemplates(t *testing.T) {
 	res, err := inMemory(t).ListResources(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Resources) != 1 {
+	want := []string{app.QueryURI, app.URI, app.PickerURI} // the SDK lists by URI
+	if len(res.Resources) != len(want) {
 		t.Fatalf("resources = %+v", res.Resources)
 	}
-	r := res.Resources[0]
-	if r.URI != app.URI || r.MIMEType != app.MIMEType {
-		t.Fatalf("resource = %+v", r)
+	for i, r := range res.Resources {
+		if r.URI != want[i] || r.MIMEType != app.MIMEType {
+			t.Fatalf("resource %d = %+v, want %s", i, r, want[i])
+		}
+		ui, _ := r.Meta["ui"].(map[string]any)
+		if ui["prefersBorder"] != false {
+			t.Fatalf("%s _meta.ui = %v", r.URI, r.Meta)
+		}
+		if _, ok := ui["csp"]; ok {
+			t.Fatalf("%s csp must be omitted (host default applies): %v", r.URI, ui)
+		}
+		if _, ok := ui["permissions"]; ok {
+			t.Fatalf("%s permissions must be omitted: %v", r.URI, ui)
+		}
 	}
-	ui, _ := r.Meta["ui"].(map[string]any)
-	if ui["prefersBorder"] != false {
-		t.Fatalf("_meta.ui = %v", r.Meta)
-	}
-	if _, ok := ui["csp"]; ok {
-		t.Fatalf("csp must be omitted (host default applies): %v", ui)
-	}
-	if _, ok := ui["permissions"]; ok {
-		t.Fatalf("permissions must be omitted: %v", ui)
+}
+
+// CAT-241/242: every template reads back with its own hash and the cache hint.
+func TestResourcesReadOfEveryTemplate(t *testing.T) {
+	ts := newTestServer(t, HandlerOptions{})
+	for _, tpl := range app.Templates() {
+		_, out := call07(t, ts.URL+"/mcp", "resources/read", map[string]any{"uri": tpl.URI}, nil)
+		if out.Error != nil {
+			t.Fatalf("read %s: %+v", tpl.URI, out.Error)
+		}
+		var res struct {
+			TTLMs    int            `json:"ttlMs"`
+			Meta     map[string]any `json:"_meta"`
+			Contents []struct {
+				URI  string         `json:"uri"`
+				Text string         `json:"text"`
+				Meta map[string]any `json:"_meta"`
+			} `json:"contents"`
+		}
+		if err := json.Unmarshal(out.Result, &res); err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Contents) != 1 || res.Contents[0].URI != tpl.URI || res.Contents[0].Text != tpl.HTML() {
+			t.Fatalf("%s contents = %d", tpl.URI, len(res.Contents))
+		}
+		if res.Meta["io.splittingatom/contentHash"] != tpl.ContentHash() || res.Contents[0].Meta["io.splittingatom/contentHash"] != tpl.ContentHash() {
+			t.Errorf("%s contentHash not the template's", tpl.URI)
+		}
+		if res.TTLMs != 3600000 {
+			t.Errorf("%s ttlMs = %d", tpl.URI, res.TTLMs)
+		}
 	}
 }
 

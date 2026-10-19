@@ -61,7 +61,7 @@ func setCacheable(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 	case *mcp.ListToolsRequest, *mcp.ListResourcesRequest:
 		c.TTLMs, c.CacheScope = listTTLMs, cachePublic
 	case *mcp.ReadResourceRequest:
-		if r.Params != nil && r.Params.URI == app.URI { // exactly the served template
+		if _, served := app.Lookup(uriOf(r)); served { // exactly the served templates
 			c.TTLMs, c.CacheScope = uiResourceTTLMs, cachePublic
 			return
 		}
@@ -69,6 +69,13 @@ func setCacheable(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 	default:
 		c.TTLMs, c.CacheScope = 0, cachePrivate
 	}
+}
+
+func uriOf(r *mcp.ReadResourceRequest) string {
+	if r.Params == nil {
+		return ""
+	}
+	return r.Params.URI
 }
 
 // NewMCPServer builds the protocol server with its safety middleware. Tools

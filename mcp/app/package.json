@@ -1,10 +1,13 @@
 {
-  "name": "catalyst-lakehouse-explorer",
+  "name": "catalyst-mcp-apps",
   "private": true,
   "type": "module",
-  "description": "Lakehouse Explorer MCP App (spec M11/M19), built to one self-contained HTML file embedded by catalyst-mcp",
+  "description": "Catalyst MCP Apps (Lakehouse Explorer, Lakehouse Picker, Lake Query), each built to one self-contained HTML file embedded by catalyst-mcp",
   "scripts": {
-    "build": "tsc --noEmit && vite build && node scripts/check-artifact.mjs",
+    "build": "tsc --noEmit && npm run build:explorer && npm run build:picker && npm run build:query && node scripts/check-artifact.mjs",
+    "build:explorer": "APP=explorer vite build",
+    "build:picker": "APP=picker vite build",
+    "build:query": "APP=query vite build",
     "test": "vitest run"
   },
   "dependencies": {

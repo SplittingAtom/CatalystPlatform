@@ -46,3 +46,36 @@ func registerExplorer(r *registrar, d Deps, cache *namespacesCache) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, out, nil
 		})
 }
+
+// descOpenLakehousePicker is spec-owned (CAT-241 contract, approved 2026-10-19).
+const descOpenLakehousePicker = "Open the Lakehouse Picker, a compact tree of the lake's catalogs, namespaces, tables and views; clicking an item inserts its identifier into the chat composer. Hosts that render MCP Apps show the picker; others receive the catalog list with totals."
+
+// pickerMeta is app-only (CAT-241): no model in any host is offered the
+// picker; an Apps host launches it from its own UI.
+func pickerMeta() mcp.Meta {
+	return mcp.Meta{"ui": map[string]any{"resourceUri": app.PickerURI, "visibility": []string{"app"}}}
+}
+
+// explorerOutput is what both tree-bearing apps render first: the catalogs
+// and totals from the one cached /namespaces call.
+func explorerOutput(ctx context.Context, req *mcp.CallToolRequest, d Deps, cache *namespacesCache) (ExplorerOutput, error) {
+	names, err := namespaces(ctx, req, d, cache)
+	if err != nil {
+		return ExplorerOutput{}, err
+	}
+	catalogs := groupCatalogs(names)
+	return ExplorerOutput{Catalogs: catalogs, Totals: ExplorerTotals{Catalogs: len(catalogs), Namespaces: len(names)}}, nil
+}
+
+func registerPicker(r *registrar, d Deps, cache *namespacesCache) {
+	addTyped(r, toolSpec{name: "open_lakehouse_picker", description: descOpenLakehousePicker, annotations: readOnly()}, pickerMeta(),
+		func(ctx context.Context, req *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, ExplorerOutput, error) {
+			out, err := explorerOutput(ctx, req, d, cache)
+			if err != nil {
+				return nil, ExplorerOutput{}, err
+			}
+			summary := strconv.Itoa(out.Totals.Catalogs) + " catalogs, " + strconv.Itoa(out.Totals.Namespaces) +
+				" namespaces. Click an item in the Lakehouse Picker to insert its identifier into the chat."
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, out, nil
+		})
+}

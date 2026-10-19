@@ -55,6 +55,7 @@ const paths: Record<string, JSX.Element> = {
       <path d="m21 21-4.3-4.3" />
     </>
   ),
+  play: <path d="M6 3 20 12 6 21z" />,
 };
 
 export type IconName = keyof typeof paths;

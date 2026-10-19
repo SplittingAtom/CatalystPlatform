@@ -69,11 +69,12 @@ jobs:
             mcp/conformance/package-lock.json
             mcp/app/package-lock.json
 
-      # Lakehouse Explorer MCP App (CAT-231): unit tests, then a rebuild that
-      # must reproduce the committed artifact and its SHA-256 byte for byte.
+      # MCP Apps (Lakehouse Explorer CAT-231, Lakehouse Picker CAT-241, Lake
+      # Query CAT-242): unit tests, then a rebuild of all three that must
+      # reproduce the committed artifacts and their SHA-256 byte for byte.
       # check-artifact.mjs fails the build over 300 KB or on any loading
       # construct or URL outside its allowlist (spec M19).
-      - name: Lakehouse Explorer app
+      - name: MCP Apps (explorer, picker, lake-query)
         working-directory: mcp/app
         env:
           NPM_CONFIG_UPDATE_NOTIFIER: "false"
