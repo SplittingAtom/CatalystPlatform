@@ -11,7 +11,7 @@ export interface PersonalApiKey {
   key_prefix: string; // e.g., "pk_live_abc123def456"
   is_active: boolean;
   last_used_at?: string;
-  expires_at: string;
+  expires_at: string | null; // null = never expires
   created_at: string;
   updated_at: string;
 }
@@ -20,7 +20,30 @@ export interface PersonalApiKey {
 export interface PersonalApiKeyCreate {
   name: string;
   description?: string;
-  expires_in_days?: number; // 1-30, default 7
+  expires_in_days?: number | null; // 1-365, default 7; null = never expires
+}
+
+/** Expiration presets offered when creating a key. `null` = never expires. */
+export const API_KEY_EXPIRATION_OPTIONS: ReadonlyArray<{
+  value: string;
+  days: number | null;
+  label: string;
+}> = [
+  { value: "1", days: 1, label: "1 day" },
+  { value: "7", days: 7, label: "7 days" },
+  { value: "14", days: 14, label: "14 days" },
+  { value: "30", days: 30, label: "30 days" },
+  { value: "180", days: 180, label: "180 days" },
+  { value: "365", days: 365, label: "365 days" },
+  { value: "never", days: null, label: "Never" },
+];
+
+export const DEFAULT_API_KEY_EXPIRATION_OPTION = "7";
+
+/** Map a select value from API_KEY_EXPIRATION_OPTIONS to the API payload. */
+export function expirationOptionToDays(value: string): number | null | undefined {
+  const option = API_KEY_EXPIRATION_OPTIONS.find((o) => o.value === value);
+  return option ? option.days : undefined;
 }
 
 // Personal API key with the actual key value (only returned on create/rotate)
@@ -43,6 +66,7 @@ export type KeyStatus = "active" | "expiring" | "expired" | "revoked";
  */
 export function getKeyStatus(key: PersonalApiKey): KeyStatus {
   if (!key.is_active) return "revoked";
+  if (!key.expires_at) return "active"; // never expires
 
   const expiresAt = new Date(key.expires_at);
   const now = new Date();
@@ -58,7 +82,7 @@ export function getKeyStatus(key: PersonalApiKey): KeyStatus {
 /**
  * Format a date for display
  */
-export function formatKeyDate(dateString: string | undefined): string {
+export function formatKeyDate(dateString: string | null | undefined): string {
   if (!dateString) return "Never";
 
   const date = new Date(dateString);
@@ -72,7 +96,9 @@ export function formatKeyDate(dateString: string | undefined): string {
 /**
  * Format relative time (e.g., "3 days ago", "in 5 days")
  */
-export function formatRelativeTime(dateString: string): string {
+export function formatRelativeTime(dateString: string | null | undefined): string {
+  if (!dateString) return "Never";
+
   const date = new Date(dateString);
   const now = new Date();
   const diffMs = date.getTime() - now.getTime();

@@ -74,7 +74,7 @@ Authorization: Bearer <your-jwt-token>
 |-------|------|----------|---------|-------------|
 | `name` | string | Yes | - | Unique name for this key (alphanumeric, spaces, underscores, hyphens) |
 | `description` | string | No | null | Optional description |
-| `expires_in_days` | int | No | 7 | Days until expiration (1-30) |
+| `expires_in_days` | int or null | No | 7 | Days until expiration (1-365). Send `null` for a key that never expires. The UI offers 1, 7, 14, 30, 180 and 365 days, or Never. |
 
 ### Example: Create a 30-day key
 
@@ -88,6 +88,21 @@ curl -X POST http://192.168.1.18:8000/api-keys \
     "expires_in_days": 30
   }'
 ```
+
+### Example: Create a key that never expires
+
+```bash
+curl -X POST http://192.168.1.18:8000/api-keys \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "long-lived-integration",
+    "expires_in_days": null
+  }'
+```
+
+A non-expiring key has `"expires_at": null` in every response and stays valid
+until it is revoked, rotated away, or the owner changes their password.
 
 ## Listing Keys
 
@@ -147,7 +162,7 @@ Returns `204 No Content` on success.
 | Limit | Value |
 |-------|-------|
 | Maximum active keys | 3 per user |
-| Maximum expiration | 30 days |
+| Maximum expiration | 365 days, or never (`expires_in_days: null`) |
 | Key name length | 2-100 characters |
 | Key name characters | Alphanumeric, spaces, underscores, hyphens |
 
@@ -296,7 +311,7 @@ You're using a service account key (`sk_live_`) to call the `/api-keys` endpoint
 |---------|---------------------------|---------------------------|
 | Created by | Any user (self-service) | Admins only |
 | Max per user | 3 | Unlimited |
-| Max expiration | 30 days | Unlimited |
+| Max expiration | 365 days or never | Unlimited |
 | Super admin | Never | Configurable |
 | user_management | Always excluded | Configurable |
 | Password revocation | Yes | No |

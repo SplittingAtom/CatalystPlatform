@@ -273,7 +273,7 @@ class TestPersonalApiKeyConstants:
         assert MAX_PERSONAL_KEYS_PER_USER == 3
 
     def test_max_expiration_days(self):
-        assert PERSONAL_KEY_MAX_EXPIRATION_DAYS == 30
+        assert PERSONAL_KEY_MAX_EXPIRATION_DAYS == 365
 
 
 class TestUserApiKeyCreate:
@@ -281,13 +281,18 @@ class TestUserApiKeyCreate:
         key = UserApiKeyCreate(name="My Key")
         assert key.expires_in_days == 7
 
-    def test_valid_expires_in_days(self):
-        key = UserApiKeyCreate(name="My Key", expires_in_days=30)
-        assert key.expires_in_days == 30
+    @pytest.mark.parametrize("days", [1, 7, 14, 30, 180, 365])
+    def test_valid_expires_in_days(self, days):
+        key = UserApiKeyCreate(name="My Key", expires_in_days=days)
+        assert key.expires_in_days == days
+
+    def test_expires_in_days_none_means_never(self):
+        key = UserApiKeyCreate(name="My Key", expires_in_days=None)
+        assert key.expires_in_days is None
 
     def test_expires_in_days_too_high(self):
         with pytest.raises(ValidationError):
-            UserApiKeyCreate(name="My Key", expires_in_days=31)
+            UserApiKeyCreate(name="My Key", expires_in_days=366)
 
     def test_expires_in_days_too_low(self):
         with pytest.raises(ValidationError):

@@ -683,7 +683,7 @@ Create a new personal API key.
 |------|------|----------|---------|-------------|
 | name | string | Yes | - | Key name (2-100 chars, alphanumeric/spaces/underscores/hyphens) |
 | description | string | No | null | Optional description |
-| expires_in_days | int | No | 7 | Days until expiration (1-30) |
+| expires_in_days | int or null | No | 7 | Days until expiration (1-365); `null` = never expires (`expires_at` is then `null`) |
 
 **Response (201 Created):**
 ```json

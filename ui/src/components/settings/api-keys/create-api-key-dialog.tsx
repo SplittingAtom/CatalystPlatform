@@ -23,6 +23,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { createPersonalApiKey } from "@/lib/api";
+import {
+  API_KEY_EXPIRATION_OPTIONS,
+  DEFAULT_API_KEY_EXPIRATION_OPTION,
+  expirationOptionToDays,
+  formatKeyDate,
+} from "@/types/api-keys";
 import type { PersonalApiKey, PersonalApiKeyWithKey } from "@/types/api-keys";
 
 interface CreateApiKeyDialogProps {
@@ -52,7 +58,7 @@ export function CreateApiKeyDialog({
   // Form state
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [expiresInDays, setExpiresInDays] = useState("7");
+  const [expiration, setExpiration] = useState(DEFAULT_API_KEY_EXPIRATION_OPTION);
 
   // Success state
   const [createdKey, setCreatedKey] = useState<PersonalApiKeyWithKey | null>(null);
@@ -63,7 +69,7 @@ export function CreateApiKeyDialog({
     setStep("form");
     setName("");
     setDescription("");
-    setExpiresInDays("7");
+    setExpiration(DEFAULT_API_KEY_EXPIRATION_OPTION);
     setError(null);
     setCreatedKey(null);
     setCopied(false);
@@ -91,6 +97,12 @@ export function CreateApiKeyDialog({
       return;
     }
 
+    const expiresInDays = expirationOptionToDays(expiration);
+    if (expiresInDays === undefined) {
+      setError("Choose a valid expiration");
+      return;
+    }
+
     setIsCreating(true);
     setError(null);
 
@@ -98,7 +110,7 @@ export function CreateApiKeyDialog({
       const result = await createPersonalApiKey({
         name: name.trim(),
         description: description.trim() || undefined,
-        expires_in_days: parseInt(expiresInDays, 10),
+        expires_in_days: expiresInDays,
       });
 
       if (result.error) {
@@ -171,7 +183,7 @@ export function CreateApiKeyDialog({
               <DialogTitle>Create API Key</DialogTitle>
               <DialogDescription>
                 Create a personal API key for programmatic access to Catalyst.
-                Maximum expiration is 30 days.
+                Keys can expire in up to 365 days, or never.
               </DialogDescription>
             </DialogHeader>
 
@@ -219,20 +231,27 @@ export function CreateApiKeyDialog({
               <div className="space-y-2">
                 <Label htmlFor="key-expiration">Expires in</Label>
                 <Select
-                  value={expiresInDays}
-                  onValueChange={setExpiresInDays}
+                  value={expiration}
+                  onValueChange={setExpiration}
                   disabled={!canCreate}
                 >
                   <SelectTrigger id="key-expiration">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="1">1 day</SelectItem>
-                    <SelectItem value="7">7 days</SelectItem>
-                    <SelectItem value="14">14 days</SelectItem>
-                    <SelectItem value="30">30 days</SelectItem>
+                    {API_KEY_EXPIRATION_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
+                {expiration === "never" && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    A key that never expires stays valid until you revoke it.
+                    Prefer a shorter lifetime where possible.
+                  </p>
+                )}
               </div>
 
               {error && (
@@ -318,10 +337,7 @@ export function CreateApiKeyDialog({
                   <strong>Name:</strong> {createdKey?.name}
                 </p>
                 <p>
-                  <strong>Expires:</strong>{" "}
-                  {createdKey?.expires_at
-                    ? new Date(createdKey.expires_at).toLocaleDateString()
-                    : "N/A"}
+                  <strong>Expires:</strong> {formatKeyDate(createdKey?.expires_at)}
                 </p>
               </div>
 
