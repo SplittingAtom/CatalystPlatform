@@ -130,9 +130,10 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
 
 ## Soak log
 
-| Day | Window | Error rate | 429 | 401 | API p99 excl /mcp | Python residual | Notes |
-|---|---|---|---|---|---|---|---|
-| 0 (2026-10-19T01:35Z) | 15m | 0.0 | 0 | 2 | 0.364 s | 378 | only checker traffic so far |
+| Day | Window | Error rate | 429 | 401 | API p99 per endpoint (vs 7d) | /health rps | Python residual | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 0 (2026-10-19T01:35Z) | 15m | 0.0 | 0 | 2 | (API-wide 0.364 s: not comparable, see CAT-237) | — | 378 | only checker traffic so far |
+| 0 (2026-10-19T02:30Z) | 1h | 0.0 (394 req; 4 upstream_4xx excluded) | 0 | 6 | query/sql 4.71 (6.65) ✓; schema 0.49 (0.50) ✓; **namespaces 2.33 (0.99) ⚠; auth/introspect 2.20 (0.49) ⚠** | 62 | 1458 | Kobe test: 180 describe_table + 15 query_sql_readonly; 0 panics, 0 gate 503s. ⚠ rows are API-wide, not from Go (Go makes ~29/1758 introspects/h); likely the CAT-237 load. Watch |
 
 ## Follow-ups
 

@@ -112,7 +112,7 @@ Run `python3 -I scripts/mcp/soak_snapshot.py --window 1d` daily and paste the JS
 | Check | Target (spec §9) | Source |
 |---|---|---|
 | Error rate | **< 0.5 %**, counting `error_class` `proxy`, `internal` and `upstream_5xx` only; upstream 4xx, client mistakes and limit hits are excluded | `catalyst_mcp_errors_total` / `catalyst_mcp_requests_total` |
-| API p99 excluding `/mcp` | unchanged vs. the 0.084 s 7-day baseline (flag > 20 % worse) | `catalyst_http_request_duration_seconds` |
+| API p99 **per endpoint** behind the tools (`/query/sql`, `/namespaces`, `/auth/introspect`, `/tables/*/schema`) | each unchanged vs. its own 7-day p99 (flag > 20 % worse). An API-wide p99 isn't comparable: Python's tools never showed up as API HTTP calls, and an uptime-growing `/health` flood dominated the old mix (CAT-237) | `catalyst_http_request_duration_seconds` |
 | 429s | explained: a looping client or real bursts. Per-principal limits are 10 req/s, burst 50; 4 query slots | `catalyst_mcp_http_rejections_total{code="429"}`, `errors_total{error_class="throttled"}` |
 | 401s | now visible on `/mcp`. Python's mount was auth-exempt, so these are callers without a valid key | `catalyst_mcp_http_rejections_total{code="401"}` |
 | Python `/mcp` residual | falls towards 0 as Foundry pods cycle | `catalyst_http_request_duration_seconds_count{endpoint=~"/mcp.*"}` |
