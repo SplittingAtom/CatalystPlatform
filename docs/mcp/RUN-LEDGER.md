@@ -122,6 +122,11 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
   - 7 Foundry pods on the Python URL.
   `cutover_check.py` tells the servers apart (both are named `catalyst`).
 - 2026-10-19 (CAT-233) — The owner applied the ingress rule at **01:15:41Z** (kubectl-patch). The agent set `COMPUTE_MCP_URL` at 01:19:54Z. `cutover_check.py` passes on the public `/mcp` and `/mcp/`. Day-0 snapshot (15 min): 0 errors, 2 × 401 (checker), API p99 excluding `/mcp` 0.364 s (short window; baseline 0.084 s / 7 days), Python residual 378.
+- 2026-10-19 (CAT-233) — Kobe re-pin.
+  - Kobe's hourly drift refresh probes with **no credential**, so against the Go server, which requires auth, it gets `auth_required` and never detects the 5 new tools.
+  - Deleting and re-adding the connector registered it unpinned: the new connector id had no admin key yet.
+  - Fix used: auth=API key, enable the connector for a team, the admin saves their key, then `POST /v1/site/connectors/:id/pin` from the browser console (there is no UI for it). This pinned 23 tools (Go log: `tools/list` ok at 01:52:35Z). The owner confirmed "it worked".
+  - Kobe gaps to file: (1) the refresh should probe with the admin's key; (2) the site console needs a "Pin again" action; (3) MCP Apps host work (SPEC §8).
 
 ## Soak log
 
