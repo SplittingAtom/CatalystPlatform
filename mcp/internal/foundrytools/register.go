@@ -1,15 +1,22 @@
 // Package foundrytools registers foundry-mcp's tools. Like the catalyst-mcp
-// tools, every tool will be one upstream REST call to the Foundry compute
-// service through the proxy client, making no authorization decision of its
-// own: the caller's credential travels upstream and compute decides.
+// tools, every tool proxies the Foundry compute service through the proxy
+// client and makes no authorization decision of its own (spec D-12): the
+// caller's credential travels upstream and compute decides what it may see.
+// The workspace_ref argument only narrows what compute already returned.
 //
-// F0 ships the server with no tools. The tool groups land in later tickets:
-// F1 (read-only workspace, project and runtime discovery), F2 (runtime
-// lifecycle mutations, gated by EnableMutations and MutationSlots) and F4
-// (runtime logs, capped by LogTailLines and LogMaxBytes).
+// F1 stage 1 ships the read-only Runtime tools (list_runtimes, get_runtime).
+// Later groups: get_runtime_logs and get_runtime_metrics (F1 stage 2, capped
+// by LogTailLines and LogMaxBytes), runtime lifecycle mutations (F2, gated
+// by EnableMutations and MutationSlots).
 package foundrytools
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
@@ -33,7 +40,70 @@ type Deps struct {
 }
 
 // Register adds the Foundry tools to server and returns their names (for
-// the metrics' tool label). It registers nothing yet; see the package doc.
-func Register(_ *mcp.Server, _ Deps) []string {
-	return nil
+// the metrics' tool label). The SDK lists them sorted by name.
+func Register(server *mcp.Server, d Deps) []string {
+	r := &registrar{server: server}
+	registerRuntimes(r, d)
+	registerLogs(r, d)
+	registerMetrics(r, d)
+	return slices.Clone(r.names)
+}
+
+// registrar adds tools to the server and remembers their names.
+type registrar struct {
+	server *mcp.Server
+	names  []string
+}
+
+// typedHandler returns the tool's spec-owned output.
+type typedHandler[In, Out any] func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error)
+
+// toolSpec is the frozen identity of one tool (testdata/foundry-tools-list.json)
+// plus input-schema enums the struct tags cannot express.
+type toolSpec struct {
+	name        string
+	description string
+	annotations *mcp.ToolAnnotations
+	enums       map[string][]string
+}
+
+func addTyped[In, Out any](r *registrar, spec toolSpec, h typedHandler[In, Out]) {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(fmt.Sprintf("tool %s: input schema: %v", spec.name, err))
+	}
+	schema.AdditionalProperties = nil // unknown arguments are ignored, as on catalyst-mcp
+	for key, values := range spec.enums {
+		prop, ok := schema.Properties[key]
+		if !ok {
+			panic(fmt.Sprintf("tool %s: enum for unknown property %q", spec.name, key))
+		}
+		prop.Enum = make([]any, len(values))
+		for i, v := range values {
+			prop.Enum[i] = v
+		}
+	}
+	out, err := jsonschema.For[Out](nil)
+	if err != nil {
+		panic(fmt.Sprintf("tool %s: output schema: %v", spec.name, err))
+	}
+	tool := &mcp.Tool{Name: spec.name, Description: spec.description, Annotations: spec.annotations,
+		InputSchema: schema, OutputSchema: out}
+	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		res, o, err := h(ctx, req, in)
+		var failure toolFailure
+		if errors.As(err, &failure) {
+			var zero Out
+			return nil, zero, failure // SDK: isError, text only
+		}
+		return res, o, err
+	})
+	r.names = append(r.names, spec.name)
+}
+
+// readOnly is the annotation set of every read tool, with all four hints
+// explicit (as catalyst-mcp emits them).
+func readOnly() *mcp.ToolAnnotations {
+	destructive, openWorld := false, false
+	return &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: &openWorld}
 }

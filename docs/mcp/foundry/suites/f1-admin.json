@@ -1,0 +1,160 @@
+[
+ {
+  "name": "list ml-lab runtimes (admin owns them)",
+  "cmd": "call",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "ml-lab"
+  },
+  "expect": {
+   "structured_path": "runtimes",
+   "min_count": 3
+  }
+ },
+ {
+  "name": "list ml-lab filtered to project",
+  "cmd": "call",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "ml-lab",
+   "project_ref": "diabetes-automl",
+   "type": "application"
+  },
+  "expect": {
+   "structured_path": "runtimes",
+   "min_count": 2,
+   "max_count": 2
+  }
+ },
+ {
+  "name": "list foundry-demo agents via name attribution",
+  "cmd": "call",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "foundry-demo",
+   "type": "agent"
+  },
+  "expect": {
+   "structured_path": "runtimes",
+   "min_count": 5
+  }
+ },
+ {
+  "name": "list is redacted",
+  "cmd": "assert-redacted",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "showcase"
+  }
+ },
+ {
+  "name": "get titanic-web app",
+  "cmd": "assert-redacted",
+  "tool": "get_runtime",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
+  }
+ },
+ {
+  "name": "get across workspaces is 404-shaped",
+  "cmd": "expect-error",
+  "tool": "get_runtime",
+  "args": {
+   "workspace_ref": "ml-lab",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
+  },
+  "status": 404
+ },
+ {
+  "name": "bad workspace_ref rejected before upstream",
+  "cmd": "expect-error",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "Bad Name/../x"
+  },
+  "status": -32602
+ },
+ {
+  "name": "bad runtime id rejected",
+  "cmd": "expect-error",
+  "tool": "get_runtime",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "not-a-uuid"
+  },
+  "status": -32602
+ },
+ {
+  "name": "unknown workspace yields empty list",
+  "cmd": "call",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "no-such-org-zz"
+  },
+  "expect": {
+   "structured_path": "runtimes",
+   "min_count": 0,
+   "max_count": 0
+  }
+ },
+ {
+  "name": "logs of titanic-web (running app) redacted",
+  "cmd": "assert-redacted",
+  "tool": "get_runtime_logs",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b",
+   "tail": 50
+  },
+  "expect": {
+   "structured_path": "logs",
+   "min_count": 1
+  }
+ },
+ {
+  "name": "logs tail over cap rejected",
+  "cmd": "expect-error",
+  "tool": "get_runtime_logs",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b",
+   "tail": 5001
+  },
+  "status": -32602
+ },
+ {
+  "name": "logs of a stopped runtime carry compute's note",
+  "cmd": "call",
+  "tool": "get_runtime_logs",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "b33adf62-2917-4739-ad68-f05d671060b7"
+  }
+ },
+ {
+  "name": "metrics of titanic-web redacted (token counts allowed)",
+  "cmd": "assert-redacted",
+  "tool": "get_runtime_metrics",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
+  },
+  "ignore_keys": [
+   "tokens",
+   "prompt_tokens",
+   "completion_tokens",
+   "total_tokens"
+  ]
+ },
+ {
+  "name": "metrics across workspaces is 404-shaped",
+  "cmd": "expect-error",
+  "tool": "get_runtime_metrics",
+  "args": {
+   "workspace_ref": "ml-lab",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
+  },
+  "status": 404
+ }
+]

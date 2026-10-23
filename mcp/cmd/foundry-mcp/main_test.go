@@ -187,7 +187,9 @@ func TestFoundryInitializeIdentity(t *testing.T) {
 	}
 }
 
-func TestFoundryToolsListIsEmpty(t *testing.T) {
+// TestFoundryToolsList: through the real handler, both revisions list
+// exactly the F1 stage 1 read tools, each read-only, with no _meta.
+func TestFoundryToolsList(t *testing.T) {
 	ts := foundryServer(t, newStubUpstream(t))
 	legacy := map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
 	stateless := map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": map[string]any{"_meta": map[string]any{
@@ -209,13 +211,27 @@ func TestFoundryToolsListIsEmpty(t *testing.T) {
 				t.Fatalf("tools/list = %d %+v", code, out.Error)
 			}
 			var res struct {
-				Tools *[]json.RawMessage `json:"tools"`
+				Tools []struct {
+					Name        string          `json:"name"`
+					Meta        json.RawMessage `json:"_meta"`
+					Annotations struct {
+						ReadOnlyHint bool `json:"readOnlyHint"`
+					} `json:"annotations"`
+				} `json:"tools"`
 			}
 			if err := json.Unmarshal(out.Result, &res); err != nil {
 				t.Fatal(err)
 			}
-			if res.Tools == nil || len(*res.Tools) != 0 {
-				t.Fatalf("tools = %s, want []", out.Result)
+			var names []string
+			for _, tool := range res.Tools {
+				names = append(names, tool.Name)
+				if !tool.Annotations.ReadOnlyHint || len(tool.Meta) != 0 {
+					t.Errorf("%s: readOnlyHint=%v _meta=%s", tool.Name, tool.Annotations.ReadOnlyHint, tool.Meta)
+				}
+			}
+			const want = "get_runtime,get_runtime_logs,get_runtime_metrics,list_runtimes"
+			if strings.Join(names, ",") != want {
+				t.Fatalf("tools = %v, want [%s]", names, want)
 			}
 		})
 	}

@@ -263,14 +263,6 @@
   check: sep-2549-resources-read-caching-hints
   category: design
   reason: 'FOUNDRY design: foundry-mcp advertises no resources capability (tools only); the check is SKIPPED'
-- scenario: http-header-validation
-  check: sep-2243-server-accepts-whitespace-header-value
-  category: fixture
-  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
-- scenario: http-header-validation
-  check: sep-2243-server-reject-invalid-headers
-  category: fixture
-  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
 - scenario: completion-complete
   check: completion-complete
   category: design
@@ -553,14 +545,6 @@
   check: sep-2549-resources-read-caching-hints
   category: design
   reason: 'FOUNDRY design: foundry-mcp advertises no resources capability (tools only); the check is SKIPPED'
-- scenario: http-header-validation
-  check: sep-2243-server-accepts-whitespace-header-value
-  category: fixture
-  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
-- scenario: http-header-validation
-  check: sep-2243-server-reject-invalid-headers
-  category: fixture
-  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
 - scenario: caching
   check: sep-2549-prompts-list-caching-hints
   category: design
