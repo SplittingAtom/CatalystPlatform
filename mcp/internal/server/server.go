@@ -11,16 +11,6 @@ import (
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/guard"
 )
 
-// ServerName is the serverInfo name clients already know from the Python
-// server; the binary is catalyst-mcp but the wire identity is unchanged.
-const ServerName = "catalyst"
-
-// Instructions are copied verbatim from mcp_server/server.py.
-const Instructions = "Catalyst AI Datalake. Authenticate every call by sending your " +
-	"X-API-Key (or Authorization bearer) header on the MCP HTTP " +
-	"connection; your key's permissions bound what each tool can " +
-	"touch. Table identifiers are catalog.namespace.table."
-
 // Protocol revisions served (spec M4). 2025-03-26 and earlier are not.
 const (
 	ProtocolStateless = "2026-07-28"
@@ -34,14 +24,17 @@ func SupportedVersions() []string {
 }
 
 // capabilities is static (spec M9): no list-changed notifications, no
-// subscriptions, no logging, no completions.
-func capabilities() *mcp.ServerCapabilities {
-	return &mcp.ServerCapabilities{
-		Tools:     &mcp.ToolCapabilities{ListChanged: false},
-		Resources: &mcp.ResourceCapabilities{ListChanged: false, Subscribe: false},
-		// MCP Apps (spec M12): advertised in initialize and server/discover alike.
-		Extensions: map[string]any{uiExtension: map[string]any{"mimeTypes": []string{app.MIMEType}}},
+// subscriptions, no logging, no completions. Resources and the MCP Apps
+// extension are advertised only by a server that serves the ui:// templates.
+func capabilities(apps bool) *mcp.ServerCapabilities {
+	caps := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: false}}
+	if !apps {
+		return caps
 	}
+	caps.Resources = &mcp.ResourceCapabilities{ListChanged: false, Subscribe: false}
+	// MCP Apps (spec M12): advertised in initialize and server/discover alike.
+	caps.Extensions = map[string]any{uiExtension: map[string]any{"mimeTypes": []string{app.MIMEType}}}
+	return caps
 }
 
 // Cache hints (spec M6). Lists are static per release, so hosts may cache
@@ -78,19 +71,27 @@ func uriOf(r *mcp.ReadResourceRequest) string {
 	return r.Params.URI
 }
 
-// NewMCPServer builds the protocol server with its safety middleware. Tools
-// and resources are registered by their own packages.
+// NewMCPServer builds catalyst-mcp's protocol server (CatalystIdentity).
 func NewMCPServer(version string, logger *slog.Logger, telemetry ...mcp.Middleware) *mcp.Server {
+	return NewServer(CatalystIdentity(), version, logger, telemetry...)
+}
+
+// NewServer builds the protocol server for id with its safety middleware.
+// Tools are registered by their own packages; the ui:// templates only when
+// id.Apps is set.
+func NewServer(id Identity, version string, logger *slog.Logger, telemetry ...mcp.Middleware) *mcp.Server {
 	server := mcp.NewServer(
-		&mcp.Implementation{Name: ServerName, Version: version},
+		&mcp.Implementation{Name: id.Name, Version: version},
 		&mcp.ServerOptions{
-			Instructions:              Instructions,
-			Capabilities:              capabilities(),
+			Instructions:              id.Instructions,
+			Capabilities:              capabilities(id.Apps),
 			SupportedProtocolVersions: SupportedVersions(),
 			SetCacheable:              setCacheable,
 		},
 	)
 	guard.Install(server, logger, telemetry...)
-	registerUIResource(server)
+	if id.Apps {
+		registerUIResource(server)
+	}
 	return server
 }

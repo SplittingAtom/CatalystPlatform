@@ -106,3 +106,45 @@ binary, a stub API and `cmd/conformance-authproxy` (adds a CI-only credential), 
 go vet ./... && go test -race ./... && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 docker build -t catalyst-mcp ./   # distroless, runs as nonroot
 ```
+
+## Foundry MCP (foundry-mcp)
+
+A second binary from this module: the Foundry MCP server. Like `catalyst-mcp` it is a stateless proxy with no
+secrets and no authorization of its own, but it proxies the Foundry **compute** service instead of the datalake
+API. Every request's credential is still checked against the datalake API's `POST /auth/introspect`, then forwarded
+to compute, whose middleware decides each call. Its tools arrive in later tickets (F1 onwards); until then the server
+only provides the shared endpoints (`/mcp`, `/healthz`, `/readyz`, `/metrics`).
+
+Build (same `mcp/` context, `BINARY` picks the command; `GIT_SHA` is stamped into the binary):
+
+```bash
+docker build --build-arg BINARY=foundry-mcp --build-arg GIT_SHA=<sha> \
+  -t localhost:30500/catalyst/foundry-mcp:latest ./mcp
+```
+
+Deployment: `k8s/system/foundry-mcp.yaml` (Service and Deployment `foundry-mcp`, port **8820**, digest-pinned like
+`mcp`). Public host `mcp.foundry.atom.splittingatom.io`, **`/mcp` path only** (`k8s/ingress/foundry-mcp.yaml`,
+applied by the owner in F3); `/healthz`, `/readyz` and `/metrics` stay in-cluster. Scrape job:
+`k8s/observability/prometheus-foundry-mcp-job.yaml`.
+
+The shared variables in the Configuration and Limits tables above apply unchanged. Values that differ for this server:
+
+| Variable | Default | Deployed | Meaning |
+|---|---|---|---|
+| `MCP_PROXY_BASE_URL` | `http://api:8000` | `http://compute:8000` | Foundry compute service every tool proxies to |
+| `MCP_INTROSPECT_URL` | `$MCP_PROXY_BASE_URL/auth/introspect` | `http://api:8000/auth/introspect` | must point at the datalake API (compute has no introspection) |
+| `MCP_PROXY_TIMEOUT_SECONDS` | `120` | `120` | upstream request timeout |
+| `MCP_PORT` | `8819` | `8820` | listen port |
+| `MCP_ALLOWED_HOSTS` | *(unset)* | public host + `foundry-mcp[.catalyst[.svc[.cluster.local]]]` | `/mcp` only; probes and `/metrics` are exempt |
+
+Foundry-specific variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_FOUNDRY_ENABLE_MUTATIONS` | `true` | `false` hides the mutating tools (read-only server) |
+| `MCP_FOUNDRY_MUTATION_CONCURRENCY` | `2` | concurrent mutating calls per principal (per pod) |
+| `MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE` | `10` | mutating calls per principal per minute (per pod) |
+| `MCP_FOUNDRY_LOG_TAIL_LINES` | `500` | maximum log lines a log tool returns |
+| `MCP_FOUNDRY_LOG_MAX_BYTES` | `262144` | maximum log bytes a log tool returns |
+
+The `MCP_FOUNDRY_*` knobs are read by the tools added in later tickets; the defaults here are the spec's.

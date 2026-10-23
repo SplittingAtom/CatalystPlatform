@@ -1,0 +1,853 @@
+# Conformance baseline for foundry-mcp (Foundry MCP spec e369bd69, F0). Read by
+# scripts/mcp/conformance_gate.py via --baseline when BINARY=foundry-mcp.
+# Derived from expected-failures.yaml (catalyst-mcp); differences are marked FOUNDRY.
+#
+# Pinned CLI: @modelcontextprotocol/conformance@0.2.0-alpha.12, run with
+# --requirements <revision> (the scenarios that revision requires, frozen at release).
+# Gated: the revision's required scenarios plus `enforce` (scenarios upstream marks
+# pending only because its reference fixture cannot pass them, but this server can or
+# must). Extensions (tasks-*) are reported, not gated.
+#
+# Every entry is one check allowed to fail, for one of two reasons:
+#   fixture: the check exercises a reference-fixture tool/resource that a product
+#            server does not have (it says "unknown tool test_*" or "not testable")
+#   design:  the check exercises a capability this server deliberately does not
+#            offer (spec M4 stateless, M5 no x-mcp-header, M8 no MRTR, M9 static,
+#            no prompts/completions/logging)
+# A check failing (or SKIPPED) that is NOT listed fails CI, and so does a listed check that
+# passes, an entry naming no real check, or a `fixture` entry whose failure no longer says
+# the fixture is missing (unknown tool "test_…" / Not testable / Resource not found).
+# Owner decision 2026-10-18. Do not add an entry without a reason in one of these two categories.
+
+'2026-07-28':
+- scenario: caching
+  check: sep-2549-prompts-list-caching-hints
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: completion-complete
+  check: completion-complete
+  category: design
+  reason: no completions capability (spec M9); completion/complete answers -32601
+- scenario: input-required-result-basic-elicitation
+  check: sep-2322-elicitation-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-basic-list-roots
+  check: sep-2322-list-roots-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-basic-sampling
+  check: sep-2322-sampling-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-capability-check
+  check: sep-2322-respect-client-capabilities
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-ignore-extra-params
+  check: sep-2322-ignore-unexpected-params
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-missing-input-response
+  check: sep-2322-missing-response-rerequests
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-multi-round
+  check: sep-2322-multi-round-r1
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-multiple-input-requests
+  check: sep-2322-multiple-inputs-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-non-tool-request
+  check: sep-2322-non-tool-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-request-state
+  check: sep-2322-request-state-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-result-type
+  check: sep-2322-result-type-included
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-tampered-state
+  check: sep-2322-reject-tampered-state
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: prompts-get-embedded-resource
+  check: prompts-get-embedded-resource
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-simple
+  check: prompts-get-simple
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-args
+  check: prompts-get-with-args
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-image
+  check: prompts-get-with-image
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-list
+  check: prompts-list
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: resources-read-binary
+  check: resources-read-binary
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-read-text
+  check: resources-read-text
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-templates-read
+  check: resources-templates-read
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: server-stateless
+  check: sep-2575-http-server-no-independent-requests-on-stream
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-missing-capability-http-400
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-no-log-without-loglevel
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-rejects-undeclared-capability
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-audio
+  check: tools-call-audio
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-embedded-resource
+  check: tools-call-embedded-resource
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-error
+  check: tools-call-error
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-image
+  check: tools-call-image
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-mixed-content
+  check: tools-call-mixed-content
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-simple-text
+  check: tools-call-simple-text
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-progress
+  check: tools-call-with-progress
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+'2025-11-25':
+- scenario: completion-complete
+  check: completion-complete
+  category: design
+  reason: no completions capability (spec M9); completion/complete answers -32601
+- scenario: elicitation-sep1034-defaults
+  check: elicitation-sep1034-general
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: elicitation-sep1330-enums
+  check: elicitation-sep1330-general
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: logging-set-level
+  check: logging-set-level
+  category: design
+  reason: no logging capability (spec M9; owner decision 2026-10-18); logging/setLevel answers -32601
+- scenario: prompts-get-embedded-resource
+  check: prompts-get-embedded-resource
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-simple
+  check: prompts-get-simple
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-args
+  check: prompts-get-with-args
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-image
+  check: prompts-get-with-image
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-list
+  check: prompts-list
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: resources-read-binary
+  check: resources-read-binary
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-read-text
+  check: resources-read-text
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-subscribe
+  check: resources-subscribe
+  category: design
+  reason: static resources, no subscribe (spec M9)
+- scenario: resources-templates-read
+  check: resources-templates-read
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-unsubscribe
+  check: resources-unsubscribe
+  category: design
+  reason: static resources, no subscribe (spec M9)
+- scenario: server-sse-multiple-streams
+  check: server-sse-multiple-streams-session
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: tools-call-audio
+  check: tools-call-audio
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-elicitation
+  check: tools-call-elicitation
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-embedded-resource
+  check: tools-call-embedded-resource
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-error
+  check: tools-call-error
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-image
+  check: tools-call-image
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-mixed-content
+  check: tools-call-mixed-content
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-sampling
+  check: tools-call-sampling
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-simple-text
+  check: tools-call-simple-text
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-logging
+  check: tools-call-with-logging
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-progress
+  check: tools-call-with-progress
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+
+'2026-07-28':
+- scenario: caching
+  check: sep-2549-prompts-list-caching-hints
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: caching
+  check: sep-2549-resources-read-caching-hints
+  category: design
+  reason: 'FOUNDRY design: foundry-mcp advertises no resources capability (tools only); the check is SKIPPED'
+- scenario: http-header-validation
+  check: sep-2243-server-accepts-whitespace-header-value
+  category: fixture
+  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
+- scenario: http-header-validation
+  check: sep-2243-server-reject-invalid-headers
+  category: fixture
+  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
+- scenario: completion-complete
+  check: completion-complete
+  category: design
+  reason: no completions capability (spec M9); completion/complete answers -32601
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-decode-base64
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-no-xmcp-tool
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-reject-invalid-param-chars
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-reject-param-mismatch
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-validate-param-match
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: input-required-result-basic-elicitation
+  check: sep-2322-elicitation-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-basic-list-roots
+  check: sep-2322-list-roots-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-basic-sampling
+  check: sep-2322-sampling-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-capability-check
+  check: sep-2322-respect-client-capabilities
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-ignore-extra-params
+  check: sep-2322-ignore-unexpected-params
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-missing-input-response
+  check: sep-2322-missing-response-rerequests
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-multi-round
+  check: sep-2322-multi-round-r1
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-multiple-input-requests
+  check: sep-2322-multiple-inputs-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-non-tool-request
+  check: sep-2322-non-tool-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-request-state
+  check: sep-2322-request-state-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-result-type
+  check: sep-2322-result-type-included
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-tampered-state
+  check: sep-2322-reject-tampered-state
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: json-schema-2020-12
+  check: json-schema-2020-12-tool-found
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: prompts-get-embedded-resource
+  check: prompts-get-embedded-resource
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-simple
+  check: prompts-get-simple
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-args
+  check: prompts-get-with-args
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-image
+  check: prompts-get-with-image
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-list
+  check: prompts-list
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: resources-read-binary
+  check: resources-read-binary
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-read-text
+  check: resources-read-text
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-templates-read
+  check: resources-templates-read
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: server-stateless
+  check: sep-2575-http-server-no-independent-requests-on-stream
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-missing-capability-http-400
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-no-log-without-loglevel
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-rejects-undeclared-capability
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-sends-prompts-list-changed-on-subscription
+  category: design
+  reason: 'SKIPPED: lists are static, listChanged false (spec M9); no list-changed notifications exist'
+- scenario: server-stateless
+  check: sep-2575-server-sends-tools-list-changed-on-subscription
+  category: design
+  reason: 'SKIPPED: lists are static, listChanged false (spec M9); no list-changed notifications exist'
+- scenario: tools-call-audio
+  check: tools-call-audio
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-embedded-resource
+  check: tools-call-embedded-resource
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-error
+  check: tools-call-error
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-image
+  check: tools-call-image
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-mixed-content
+  check: tools-call-mixed-content
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-simple-text
+  check: tools-call-simple-text
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-progress
+  check: tools-call-with-progress
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+'2025-11-25':
+- scenario: completion-complete
+  check: completion-complete
+  category: design
+  reason: no completions capability (spec M9); completion/complete answers -32601
+- scenario: elicitation-sep1034-defaults
+  check: elicitation-sep1034-general
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: elicitation-sep1330-enums
+  check: elicitation-sep1330-general
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: json-schema-2020-12
+  check: json-schema-2020-12-tool-found
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: logging-set-level
+  check: logging-set-level
+  category: design
+  reason: no logging capability (spec M9; owner decision 2026-10-18); logging/setLevel answers -32601
+- scenario: prompts-get-embedded-resource
+  check: prompts-get-embedded-resource
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-simple
+  check: prompts-get-simple
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-args
+  check: prompts-get-with-args
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-image
+  check: prompts-get-with-image
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-list
+  check: prompts-list
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: resources-read-binary
+  check: resources-read-binary
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-read-text
+  check: resources-read-text
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-subscribe
+  check: resources-subscribe
+  category: design
+  reason: static resources, no subscribe (spec M9)
+- scenario: resources-templates-read
+  check: resources-templates-read
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-unsubscribe
+  check: resources-unsubscribe
+  category: design
+  reason: static resources, no subscribe (spec M9)
+- scenario: server-sse-multiple-streams
+  check: server-sse-multiple-streams-session
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: server-sse-polling
+  check: server-sse-polling-session
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: server-sse-polling
+  check: server-sse-priming-event
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: server-sse-polling
+  check: server-sse-retry-field
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: tools-call-audio
+  check: tools-call-audio
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-elicitation
+  check: tools-call-elicitation
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-embedded-resource
+  check: tools-call-embedded-resource
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-error
+  check: tools-call-error
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-image
+  check: tools-call-image
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-mixed-content
+  check: tools-call-mixed-content
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-sampling
+  check: tools-call-sampling
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-simple-text
+  check: tools-call-simple-text
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-logging
+  check: tools-call-with-logging
+  category: design
+  reason: calls logging/setLevel first, which this server refuses (no logging capability, spec M9); the fixture tool is also absent
+- scenario: tools-call-with-progress
+  check: tools-call-with-progress
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+'2026-07-28':
+- scenario: caching
+  check: sep-2549-resources-read-caching-hints
+  category: design
+  reason: 'FOUNDRY design: foundry-mcp advertises no resources capability (tools only); the check is SKIPPED'
+- scenario: http-header-validation
+  check: sep-2243-server-accepts-whitespace-header-value
+  category: fixture
+  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
+- scenario: http-header-validation
+  check: sep-2243-server-reject-invalid-headers
+  category: fixture
+  reason: 'FOUNDRY TEMPORARY (F0): "Not testable: server lists no tools" - remove when F1 registers tools'
+- scenario: caching
+  check: sep-2549-prompts-list-caching-hints
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: completion-complete
+  check: completion-complete
+  category: design
+  reason: no completions capability (spec M9); completion/complete answers -32601
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-decode-base64
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-no-xmcp-tool
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-reject-invalid-param-chars
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-reject-param-mismatch
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: http-custom-header-server-validation
+  check: sep-2243-server-validate-param-match
+  category: design
+  reason: no tool uses x-mcp-header passthrough in v1 (spec M5), so there is nothing to validate
+- scenario: input-required-result-basic-elicitation
+  check: sep-2322-elicitation-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-basic-list-roots
+  check: sep-2322-list-roots-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-basic-sampling
+  check: sep-2322-sampling-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-capability-check
+  check: sep-2322-respect-client-capabilities
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-ignore-extra-params
+  check: sep-2322-ignore-unexpected-params
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-missing-input-response
+  check: sep-2322-missing-response-rerequests
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-multi-round
+  check: sep-2322-multi-round-r1
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-multiple-input-requests
+  check: sep-2322-multiple-inputs-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-non-tool-request
+  check: sep-2322-non-tool-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-request-state
+  check: sep-2322-request-state-incomplete
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-result-type
+  check: sep-2322-result-type-included
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: input-required-result-tampered-state
+  check: sep-2322-reject-tampered-state
+  category: design
+  reason: no multi-round-trip requests in v1 (spec M8); the scenario also needs fixture tools
+- scenario: json-schema-2020-12
+  check: json-schema-2020-12-tool-found
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: prompts-get-embedded-resource
+  check: prompts-get-embedded-resource
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-simple
+  check: prompts-get-simple
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-args
+  check: prompts-get-with-args
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-image
+  check: prompts-get-with-image
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-list
+  check: prompts-list
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: resources-read-binary
+  check: resources-read-binary
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-read-text
+  check: resources-read-text
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-templates-read
+  check: resources-templates-read
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: server-stateless
+  check: sep-2575-http-server-no-independent-requests-on-stream
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-missing-capability-http-400
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-no-log-without-loglevel
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-rejects-undeclared-capability
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: server-stateless
+  check: sep-2575-server-sends-prompts-list-changed-on-subscription
+  category: design
+  reason: 'SKIPPED: lists are static, listChanged false (spec M9); no list-changed notifications exist'
+- scenario: server-stateless
+  check: sep-2575-server-sends-tools-list-changed-on-subscription
+  category: design
+  reason: 'SKIPPED: lists are static, listChanged false (spec M9); no list-changed notifications exist'
+- scenario: tools-call-audio
+  check: tools-call-audio
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-embedded-resource
+  check: tools-call-embedded-resource
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-error
+  check: tools-call-error
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-image
+  check: tools-call-image
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-mixed-content
+  check: tools-call-mixed-content
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-simple-text
+  check: tools-call-simple-text
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-progress
+  check: tools-call-with-progress
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+'2025-11-25':
+- scenario: completion-complete
+  check: completion-complete
+  category: design
+  reason: no completions capability (spec M9); completion/complete answers -32601
+- scenario: elicitation-sep1034-defaults
+  check: elicitation-sep1034-general
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: elicitation-sep1330-enums
+  check: elicitation-sep1330-general
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: json-schema-2020-12
+  check: json-schema-2020-12-tool-found
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: logging-set-level
+  check: logging-set-level
+  category: design
+  reason: no logging capability (spec M9; owner decision 2026-10-18); logging/setLevel answers -32601
+- scenario: prompts-get-embedded-resource
+  check: prompts-get-embedded-resource
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-simple
+  check: prompts-get-simple
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-args
+  check: prompts-get-with-args
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-get-with-image
+  check: prompts-get-with-image
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: prompts-list
+  check: prompts-list
+  category: design
+  reason: no prompts capability (spec M9); prompts/* answer -32601
+- scenario: resources-read-binary
+  check: resources-read-binary
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-read-text
+  check: resources-read-text
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-subscribe
+  check: resources-subscribe
+  category: design
+  reason: static resources, no subscribe (spec M9)
+- scenario: resources-templates-read
+  check: resources-templates-read
+  category: fixture
+  reason: reads reference-fixture test:// resources; this server serves only ui:// templates (spec M13)
+- scenario: resources-unsubscribe
+  check: resources-unsubscribe
+  category: design
+  reason: static resources, no subscribe (spec M9)
+- scenario: server-sse-multiple-streams
+  check: server-sse-multiple-streams-session
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: server-sse-polling
+  check: server-sse-polling-session
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: server-sse-polling
+  check: server-sse-priming-event
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: server-sse-polling
+  check: server-sse-retry-field
+  category: design
+  reason: 'stateless server (spec M4): no Mcp-Session-Id, no standalone GET stream, no SSE resumption'
+- scenario: tools-call-audio
+  check: tools-call-audio
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-elicitation
+  check: tools-call-elicitation
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-embedded-resource
+  check: tools-call-embedded-resource
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-error
+  check: tools-call-error
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-image
+  check: tools-call-image
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-mixed-content
+  check: tools-call-mixed-content
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-sampling
+  check: tools-call-sampling
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-simple-text
+  check: tools-call-simple-text
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+- scenario: tools-call-with-logging
+  check: tools-call-with-logging
+  category: design
+  reason: calls logging/setLevel first, which this server refuses (no logging capability, spec M9); the fixture tool is also absent
+- scenario: tools-call-with-progress
+  check: tools-call-with-progress
+  category: fixture
+  reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
+enforce:
+  '2026-07-28':
+  - http-header-validation
+  - http-custom-header-server-validation
+  - json-schema-2020-12
+  '2025-11-25':
+  - server-session-lifecycle
+  - server-sse-polling
+  - json-schema-2020-12

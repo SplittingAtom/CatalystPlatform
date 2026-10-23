@@ -29,8 +29,14 @@ func ExportEnabled(getenv func(string) string) bool { return getenv(envOTLPEndpo
 // always created, so trace context continues upstream even when nothing is
 // exported; an OTLP/HTTP exporter is attached only when configured.
 func SetupTracing(ctx context.Context, getenv func(string) string) (func(context.Context) error, error) {
+	return SetupTracingFor(ctx, getenv, serviceName)
+}
+
+// SetupTracingFor is SetupTracing with the resource's service.name given
+// (foundry-mcp names its own spans).
+func SetupTracingFor(ctx context.Context, getenv func(string) string, service string) (func(context.Context) error, error) {
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-	res := resource.NewSchemaless(semconv.ServiceName(serviceName))
+	res := resource.NewSchemaless(semconv.ServiceName(service))
 	opts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.AlwaysSample())),

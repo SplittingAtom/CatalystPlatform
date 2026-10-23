@@ -1,0 +1,43 @@
+---
+type: run-ledger
+project: Catalyst Foundry
+spec: WS e369bd69-4fca-4b05-b312-bd68614b4b5b "Foundry MCP — A Separate MCP Server for Catalyst Foundry" (approved 2026-10-23)
+branch: feat/foundry-mcp (from feat/mcp-apps-picker-query @ 4955686)
+hadron: project WS, tickets F0 30eec213 · F1 0d019777 · F2 3c06df8f · F3 4c550d42 · F4 df4430da · F5 a69ab40e
+agent: claude-foundry-mcp
+---
+
+# Foundry MCP — Run Ledger
+
+Re-entry: read this file top to bottom, then `GET $BASE/ignite?agent=claude-foundry-mcp`
+(WS project, key in memory `workspaces-hadron-project`). One ticket in flight at a time;
+inside a ticket up to 4 agents fan out on disjoint files. Commit per ticket. Gates below
+pause the run for the owner.
+
+## Owner decisions (spec §8, 2026-10-23)
+
+1. Dedicated host `mcp.foundry.atom.splittingatom.io` (DNS already resolves via the *.atom wildcard record → 192.168.1.80, verified 2026-10-23 with dig; TLS needs its own Certificate — the existing `app-foundry-wildcard-tls` covers `*.app.foundry` only).
+2. `list_workspaces` stays.
+3. Phase 2 (mutations) in scope and ships enabled; `MCP_FOUNDRY_ENABLE_MUTATIONS` is the kill switch.
+4. Log tail cap 500 lines / 256 KB.
+
+## Gates (pause for the owner)
+
+| Gate | Before | Why |
+|---|---|---|
+| **G1** | F1 build of `list_workspaces` + shared-visibility `list_runtimes` | The compute service's `GET /runtimes` is ownership-scoped; workspace membership checks live in the BFF, which accepts GoTrue JWTs only (not API keys). Serving these honestly needs a membership-enforced read endpoint **in the compute service** (it already has `ForgejoAuthz`). That is a compute (api image) change + compute-only digest deploy — not in the spec's file list. Recommendation: add `services/compute/foundry_read.py` (`GET /foundry/workspaces`, `GET /foundry/workspaces/{ref}/runtimes`). |
+| **G2** | F3 applying the public IngressRoute + rebuilding/pushing agent runtime images (opencode, Pi) | Outward-facing; changes images every Foundry agent boots from. |
+| **G3** | F5 deploying with mutations enabled + sending the rollout notice | Public mutation capability; owner approves notice wording. |
+
+## Log
+
+- 2026-10-23 — Spec approved, F0–F5 filed (F0 ready). Branch `feat/foundry-mcp` created on top of the committed picker work (4955686). F0 claimed. Three agents: Go binary (`cmd/foundry-mcp`, config profile, foundrytools skeleton, Dockerfile BINARY arg, wire tests), k8s (`k8s/system/foundry-mcp.yaml`, `k8s/ingress/foundry-mcp.yaml`, `k8s/observability/prometheus-foundry-mcp-job.yaml`, README section), research (`docs/mcp/foundry/upstream-contract.md`).
+  - k8s agent decisions: `MCP_ALLOWED_HOSTS` = public host + the four in-cluster service names (handler checks Host only on `/mcp`; probes/metrics exempt; port-forward needs `-H 'Host: …'`).
+  - Research done: `docs/mcp/foundry/upstream-contract.md` (1102 lines; §13 redaction cheat-sheet, §14 fixture checklist, §15 open questions). Findings that change the build:
+    - `GET /runtimes?all=true` returns every tenant's runtimes for ANY authenticated caller (`runtimes.py:75`) — the MCP never sends `all=true`; this is also a compute authz hole to flag to the owner (G1).
+    - "Workloads" are Runtimes (no `/workloads` route anywhere) → recommend collapsing `list_workloads` into `list_runtimes(type=…)` (Phase 1 = 9 tools, not 10; spec ac-4 wording to adjust) — owner call at G1.
+    - `GET /runtimes/{id}/metrics` has no authorization and 500s on non-UUID → `get_runtime_metrics` must call `GET /runtimes/{id}` first (R-access) and validate the UUID.
+    - `sk_live_` keys have no Forgejo identity (email `<name>@service-account.local`) → `list_workspaces` is empty for them; Phase 1 targets `pk_live_` + JWT.
+    - `/logs` returns "No pod running." / "Failed to read logs" as HTTP 200; upstream clamps 1–5000 lines, no byte cap → the MCP enforces 500 lines / 256 KB on request and response.
+    - `/capacity` returns 200 with zeros when Prometheus is down; 30 s compute timeout → 504 with extra body keys.
+  - Plan: F0 → F1 without `list_workspaces` (parked on G1) → F2 (without `list_workloads`) → pause at G1+G2 with the owner questions, before anything public.

@@ -1,7 +1,8 @@
 // Package config reads the server's settings from the environment.
 //
 // Variable names mirror the Python mcp_server so a Deployment can switch
-// images without renaming anything.
+// images without renaming anything. Both binaries (catalyst-mcp and
+// foundry-mcp) parse the same knobs; only their defaults differ (Defaults).
 package config
 
 import (
@@ -15,10 +16,7 @@ import (
 )
 
 const (
-	defaultProxyBaseURL   = "http://api:8000"
-	defaultProxyTimeout   = 120 * time.Second
 	defaultHost           = "0.0.0.0"
-	defaultPort           = 8819
 	defaultReadyTimeout   = 2 * time.Second
 	defaultMaxResponse    = 16 << 20 // 16 MiB (spec M16)
 	defaultIntrospectPath = "/auth/introspect"
@@ -64,8 +62,10 @@ type Config struct {
 	AllowedHosts []string
 	Host         string
 	Port         int
-	// ReadyTimeout bounds the readiness probe's GET /health on the API.
+	// ReadyTimeout bounds the readiness probe's GET on the upstream.
 	ReadyTimeout time.Duration
+	// HealthPath is the upstream route the readiness probe checks.
+	HealthPath string
 	// MaxResponseBytes caps one upstream response body (response_too_large).
 	MaxResponseBytes int64
 	// IntrospectURL is POST /auth/introspect on the API (contract v1).
@@ -80,6 +80,8 @@ type Config struct {
 	IntrospectMaxInflight int
 	// Limits holds the per-pod limits of spec M16.
 	Limits Limits
+	// Foundry holds the foundry-mcp knobs; zero for catalyst-mcp.
+	Foundry Foundry
 }
 
 // Limits are per pod (two replicas allow twice as much); see mcp/README.md.
@@ -98,18 +100,24 @@ func (c Config) ListenAddr() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 }
 
-// Load builds a Config from getenv (os.Getenv in production). It fails on any
-// malformed value rather than falling back to a default.
+// Load builds catalyst-mcp's Config from getenv (os.Getenv in production).
+// It fails on any malformed value rather than falling back to a default.
 func Load(getenv func(string) string) (Config, error) {
-	base, err := parseBaseURL(valueOr(getenv(envProxyBaseURL), defaultProxyBaseURL))
+	return LoadWith(getenv, CatalystDefaults())
+}
+
+// LoadWith builds a Config from getenv over the given profile defaults. The
+// MCP_FOUNDRY_* knobs are read only when d.Foundry is set.
+func LoadWith(getenv func(string) string, d Defaults) (Config, error) {
+	base, err := parseBaseURL(valueOr(getenv(envProxyBaseURL), d.ProxyBaseURL))
 	if err != nil {
 		return Config{}, err
 	}
-	timeout, err := parseSeconds(envProxyTimeoutSecond, getenv(envProxyTimeoutSecond), defaultProxyTimeout)
+	timeout, err := parseSeconds(envProxyTimeoutSecond, getenv(envProxyTimeoutSecond), d.ProxyTimeout)
 	if err != nil {
 		return Config{}, err
 	}
-	port, err := parsePort(getenv(envPort))
+	port, err := parsePort(getenv(envPort), d.Port)
 	if err != nil {
 		return Config{}, err
 	}
@@ -117,11 +125,15 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	introspect, err := introspectionConfig(getenv, base)
+	introspect, err := introspectionConfig(getenv, d.introspectURL(base))
 	if err != nil {
 		return Config{}, err
 	}
 	lim, err := limitsConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	foundry, err := d.foundryConfig(getenv)
 	if err != nil {
 		return Config{}, err
 	}
@@ -132,6 +144,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Host:                   valueOr(getenv(envHost), defaultHost),
 		Port:                   port,
 		ReadyTimeout:           defaultReadyTimeout,
+		HealthPath:             d.HealthPath,
 		MaxResponseBytes:       maxResponse,
 		IntrospectURL:          introspect.IntrospectURL,
 		IntrospectTimeout:      introspect.IntrospectTimeout,
@@ -139,6 +152,7 @@ func Load(getenv func(string) string) (Config, error) {
 		IntrospectCacheEntries: introspect.IntrospectCacheEntries,
 		IntrospectMaxInflight:  introspect.IntrospectMaxInflight,
 		Limits:                 lim,
+		Foundry:                foundry,
 	}, nil
 }
 
@@ -175,8 +189,10 @@ func limitsConfig(getenv func(string) string) (Limits, error) {
 		QuerySlots: int(slots), QueryWait: wait, PreviewMaxRows: int(preview)}, nil
 }
 
-func introspectionConfig(getenv func(string) string, base string) (Config, error) {
-	url := base + defaultIntrospectPath
+// introspectionConfig reads the introspection knobs; defaultURL applies when
+// MCP_INTROSPECT_URL is unset.
+func introspectionConfig(getenv func(string) string, defaultURL string) (Config, error) {
+	url := defaultURL
 	if raw := strings.TrimSpace(getenv(envIntrospectURL)); raw != "" {
 		parsed, err := parseBaseURL(raw)
 		if err != nil {
@@ -247,9 +263,9 @@ func parseSeconds(name, raw string, fallback time.Duration) (time.Duration, erro
 	return time.Duration(secs * float64(time.Second)), nil
 }
 
-func parsePort(raw string) (int, error) {
+func parsePort(raw string, fallback int) (int, error) {
 	if strings.TrimSpace(raw) == "" {
-		return defaultPort, nil
+		return fallback, nil
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil {

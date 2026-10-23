@@ -53,7 +53,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout)
+	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout).WithPath(cfg.HealthPath)
 	shutdownTracing, err := observe.SetupTracing(context.Background(), os.Getenv)
 	if err != nil {
 		return err
