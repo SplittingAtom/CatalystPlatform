@@ -33,6 +33,31 @@ describe("Picker", () => {
     expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
   });
 
+  it("sends the text block unchanged plus one resource_link carrying the item kind (Kobe chips)", async () => {
+    const { bridge, sent } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    fireEvent.click(await screen.findByLabelText("Expand lahman"));
+    fireEvent.click(await screen.findByText("batting"));
+    await waitFor(() => expect(sent.length).toBe(1));
+    expect(sent[0]).toEqual([
+      { type: "text", text: "`mlb.lahman.batting`" },
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb/lahman/batting", name: "mlb.lahman.batting", title: "batting", _meta: { "io.kobe/item-kind": "table" } },
+    ]);
+    fireEvent.click(screen.getByText("top_hitters"));
+    fireEvent.click(screen.getByText("lahman"));
+    fireEvent.click(screen.getByText("mlb"));
+    await waitFor(() => expect(sent.length).toBe(4));
+    expect(sent.slice(1).map((c) => c[1])).toEqual([
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb/lahman/top_hitters", name: "mlb.lahman.top_hitters", title: "top_hitters", _meta: { "io.kobe/item-kind": "view" } },
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb/lahman", name: "mlb.lahman", title: "lahman", _meta: { "io.kobe/item-kind": "namespace" } },
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb", name: "mlb", title: "mlb", _meta: { "io.kobe/item-kind": "catalog" } },
+    ]);
+    // One link per click, never more.
+    expect(sent.every((c) => c.length === 2)).toBe(true);
+    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
+  });
+
   it("never publishes model context (the picker only inserts)", async () => {
     const { bridge, contexts, messages } = fakeBridge(responders);
     render(<Picker bridge={bridge} catalogs={catalogs} />);

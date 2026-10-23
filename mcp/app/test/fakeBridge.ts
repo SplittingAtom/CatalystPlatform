@@ -1,4 +1,4 @@
-import type { Bridge, DisplayMode, ToolOutcome } from "../src/bridge";
+import type { Bridge, DisplayMode, MessageContent, ToolOutcome } from "../src/bridge";
 import type { ModelContext } from "../src/model";
 
 export interface Call {
@@ -12,7 +12,10 @@ type Responder = (args: Record<string, unknown>) => ToolOutcome<unknown> | Promi
 export function fakeBridge(responders: Record<string, Responder>, opts: { fullscreen?: boolean } = {}) {
   const calls: Call[] = [];
   const contexts: ModelContext[] = [];
+  /** Text of every ui/message (the first text block), in order. */
   const messages: string[] = [];
+  /** Full content of every ui/message, in order. */
+  const sent: MessageContent[] = [];
   const modes: DisplayMode[] = [];
   const bridge: Bridge = {
     async callTool<T>(name: string, args: Record<string, unknown>) {
@@ -24,8 +27,10 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
     async updateModelContext(c) {
       contexts.push(c);
     },
-    async sendMessage(text) {
-      messages.push(text);
+    async sendMessage(content) {
+      const blocks: MessageContent = typeof content === "string" ? [{ type: "text", text: content }] : content;
+      sent.push(blocks);
+      messages.push(blocks.find((b): b is { type: "text"; text: string } => b.type === "text")?.text ?? "");
     },
     canFullscreen: () => opts.fullscreen ?? false,
     async requestDisplayMode(mode) {
@@ -33,7 +38,7 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
       return mode;
     },
   };
-  return { bridge, calls, contexts, messages, modes };
+  return { bridge, calls, contexts, messages, sent, modes };
 }
 
 export const ok = <T,>(value: T): ToolOutcome<T> => ({ ok: true, value });

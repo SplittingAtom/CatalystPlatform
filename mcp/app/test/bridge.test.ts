@@ -37,6 +37,16 @@ describe("appBridge", () => {
     expect(sent[1]).toEqual(["ctx", { structuredContent: expect.objectContaining({ identifier: "a.b.c" }), content: [{ type: "text", text: "t" }] }]);
   });
 
+  it("sends a content array through untouched", async () => {
+    const { app, sent } = fakeApp({});
+    const content = [
+      { type: "text" as const, text: "`a.b.c`" },
+      { type: "resource_link" as const, uri: "catalyst://lakehouse/a/b/c", name: "a.b.c", title: "c", _meta: { "io.kobe/item-kind": "table" } },
+    ];
+    await appBridge(app).sendMessage(content);
+    expect(sent[0]).toEqual(["msg", { role: "user", content }]);
+  });
+
   it("reports full screen only when the host lists it", () => {
     expect(appBridge(fakeApp({}).app).canFullscreen()).toBe(false);
     expect(appBridge(fakeApp({ getHostContext: () => ({ availableDisplayModes: ["inline", "fullscreen"] }) }).app).canFullscreen()).toBe(true);

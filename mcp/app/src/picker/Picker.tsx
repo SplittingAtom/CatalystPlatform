@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Bridge } from "../bridge";
 import { Icon } from "../icons";
-import { TOOLS, catalogsOf, namespacesOf, objectsOf, pickText, type Catalog, type PickTarget } from "../model";
+import { TOOLS, catalogsOf, namespacesOf, objectsOf, pickContent, pickText, type Catalog, type PickTarget } from "../model";
 import { catalogNodes, updateCatalog, updateNamespace, type CatalogNode, type NamespaceNode } from "../tree";
 
 interface Props {
@@ -13,7 +13,8 @@ interface Props {
 /**
  * Lakehouse Picker (CAT-241): the Explorer's lazy tree without the details
  * pane. The chevron expands a node (one tools/call per first expansion); the
- * name inserts the backticked identifier into the chat via ui/message.
+ * name inserts the backticked identifier into the chat via ui/message, with a
+ * resource_link after it so hosts that render chips (Kobe) know the item's kind.
  */
 export function Picker({ bridge, catalogs }: Props) {
   const [nodes, setNodes] = useState<CatalogNode[]>([]);
@@ -74,7 +75,7 @@ export function Picker({ bridge, catalogs }: Props) {
     async (target: PickTarget) => {
       const text = pickText(target);
       try {
-        await bridge.sendMessage(text);
+        await bridge.sendMessage(pickContent(target));
         setStatus({ text: `Inserted ${text}`, error: false });
       } catch (err) {
         setStatus({ text: err instanceof Error ? err.message : "The host did not accept the insert.", error: true });

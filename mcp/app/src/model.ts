@@ -79,15 +79,65 @@ export function useInChatText(s: Selection): string {
   return "Use table `" + identifier(s) + "`";
 }
 
-/** What a Lakehouse Picker click sends (CAT-241): exactly the backticked identifier. */
+/** What a Lakehouse Picker click sends (CAT-241): the backticked identifier as text, plus a resource_link naming the item for hosts that render chips. */
 export type PickTarget =
   | { kind: "catalog"; catalog: string }
   | { kind: "namespace"; catalog: string; namespace: string }
   | { kind: Kind; catalog: string; namespace: string; name: string };
 
+function pickSegments(t: PickTarget): string[] {
+  return t.kind === "catalog" ? [t.catalog] : t.kind === "namespace" ? [t.catalog, t.namespace] : [t.catalog, t.namespace, t.name];
+}
+
 export function pickText(t: PickTarget): string {
-  const id = t.kind === "catalog" ? t.catalog : t.kind === "namespace" ? `${t.catalog}.${t.namespace}` : `${t.catalog}.${t.namespace}.${t.name}`;
-  return "`" + id + "`";
+  return "`" + pickSegments(t).join(".") + "`";
+}
+
+/** The `_meta` key Kobe reads to pick a chip icon for an inserted item. */
+export const ITEM_KIND_META = "io.kobe/item-kind";
+/** Scheme and authority of the resource_link URI that names a lake item. */
+export const LAKEHOUSE_URI_PREFIX = "catalyst://lakehouse/";
+/** Longest name and uri a pick link may carry (Kobe accepts under 512 and 2048). */
+export const MAX_LINK_NAME = 511;
+export const MAX_LINK_URI = 2047;
+
+export type ItemKind = "catalog" | "namespace" | Kind;
+
+/** The resource_link block a picker click sends after its text block. */
+export interface PickLink {
+  type: "resource_link";
+  uri: string;
+  name: string;
+  title: string;
+  _meta: { [ITEM_KIND_META]: ItemKind };
+}
+
+/** One text block as the SDK accepts it. */
+export interface TextBlock {
+  type: "text";
+  text: string;
+}
+
+/**
+ * The resource_link describing a picked item: `catalyst://lakehouse/<catalog>[/<namespace>[/<name>]]`
+ * with every segment percent-encoded, the dotted name without backticks, the
+ * last segment as the title, and the item's kind in `_meta`. Null when the
+ * name or uri would exceed the caps, so the click still inserts text alone.
+ */
+export function pickLink(t: PickTarget): PickLink | null {
+  const segments = pickSegments(t);
+  const name = segments.join(".");
+  const uri = LAKEHOUSE_URI_PREFIX + segments.map(encodeURIComponent).join("/");
+  const title = t.kind === "catalog" ? t.catalog : t.kind === "namespace" ? t.namespace : t.name;
+  if (name.length > MAX_LINK_NAME || uri.length > MAX_LINK_URI) return null;
+  return { type: "resource_link", uri, name, title, _meta: { [ITEM_KIND_META]: t.kind } };
+}
+
+/** The whole ui/message content of one click: the text block, then at most one link. */
+export function pickContent(t: PickTarget): (TextBlock | PickLink)[] {
+  const text: TextBlock = { type: "text", text: pickText(t) };
+  const link = pickLink(t);
+  return link ? [text, link] : [text];
 }
 
 /** One ui/update-model-context message: structured data plus its text rendering. */

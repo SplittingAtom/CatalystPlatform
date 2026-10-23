@@ -56,7 +56,7 @@ from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded w
 | Tool | Resource | Visibility | What it does |
 |---|---|---|---|
 | `open_lakehouse_explorer` | `ui://catalyst/lakehouse-explorer` | model, app | Tree of catalogs → namespaces → tables/views with schema and sample rows (CAT-230/231). |
-| `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | app only | Compact tree; clicking a name sends the backticked identifier (`` `mlb.lahman.batting` ``) via `ui/message` for the host to insert into its composer (CAT-241). |
+| `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | app only | Compact tree; clicking a name sends one `ui/message` with the backticked identifier (`` `mlb.lahman.batting` ``) as text for the host to insert into its composer (CAT-241), followed by one `resource_link` (`catalyst://lakehouse/<catalog>[/<ns>[/<name>]]`, `name` = dotted identifier, `title` = last segment, `_meta["io.kobe/item-kind"]` = `catalog`/`namespace`/`table`/`view`) so hosts that render chips know the item's kind. Hosts that ignore `resource_link` still get the text. |
 | `open_lake_query` | `ui://catalyst/lake-query` | model, app | SQL editor + results grid over `query_sql_readonly`. Optional `sql` opens it pre-filled and already run; the editor publishes its SQL via `ui/update-model-context` after every change of state, and accepts a host `tool-input` re-fill (CAT-242). |
 
 A host that shows the picker in one rail and Lake Query in another routes a picker click to the

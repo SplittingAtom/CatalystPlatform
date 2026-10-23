@@ -3,14 +3,16 @@
 import type { JSX } from "preact";
 
 const paths: Record<string, JSX.Element> = {
-  catalog: (
+  // Tree icons (owner decision 2026-10-22): a catalog is a folder, a
+  // namespace (the metadata layer) is a database, a table is a table.
+  catalog: <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />,
+  namespace: (
     <>
       <ellipse cx="12" cy="5" rx="9" ry="3" />
       <path d="M3 5V19A9 3 0 0 0 21 19V5" />
       <path d="M3 12A9 3 0 0 0 21 12" />
     </>
   ),
-  namespace: <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />,
   table: (
     <>
       <path d="M12 3v18" />

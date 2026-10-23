@@ -1,7 +1,10 @@
-import type { App } from "@modelcontextprotocol/ext-apps";
+import type { App, McpUiMessageRequest } from "@modelcontextprotocol/ext-apps";
 import { errorText, type ModelContext } from "./model";
 
 export type DisplayMode = "inline" | "fullscreen";
+
+/** The content blocks of one ui/message, as the SDK types them. */
+export type MessageContent = McpUiMessageRequest["params"]["content"];
 
 /** Result of one tools/call as the app consumes it. */
 export type ToolOutcome<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -14,7 +17,8 @@ export type ToolOutcome<T> = { ok: true; value: T } | { ok: false; error: string
 export interface Bridge {
   callTool<T>(name: string, args: Record<string, unknown>): Promise<ToolOutcome<T>>;
   updateModelContext(context: ModelContext): Promise<void>;
-  sendMessage(text: string): Promise<void>;
+  /** Sends one role-user ui/message: a string becomes a single text block; an array is sent as given. */
+  sendMessage(content: string | MessageContent): Promise<void>;
   canFullscreen(): boolean;
   requestDisplayMode(mode: DisplayMode): Promise<DisplayMode>;
 }
@@ -46,8 +50,9 @@ export function appBridge(app: App): Bridge {
         content: [{ type: "text", text: context.text }],
       });
     },
-    async sendMessage(text) {
-      await app.sendMessage({ role: "user", content: [{ type: "text", text }] });
+    async sendMessage(content) {
+      const blocks: MessageContent = typeof content === "string" ? [{ type: "text", text: content }] : content;
+      await app.sendMessage({ role: "user", content: blocks });
     },
     canFullscreen() {
       return app.getHostContext()?.availableDisplayModes?.includes("fullscreen") ?? false;
