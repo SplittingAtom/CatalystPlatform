@@ -45,7 +45,7 @@ func TestListReactionsHappyPathAndWorkspaceNarrowing(t *testing.T) {
 		reactionRow(rxC, "untargeted", "")})
 	out, text := callReactions(t, f, map[string]any{"workspace_ref": "acme"})
 	rows, _ := out["reactions"].([]any)
-	if out["workspace_ref"] != "acme" || out["count"] != 1.0 || len(rows) != 1 {
+	if out["workspace_ref"] != "acme" || out["count"] != 1.0 || out["unscoped_count"] != 3.0 || len(rows) != 1 {
 		t.Fatalf("out = %v", out)
 	}
 	r := rows[0].(map[string]any)
@@ -194,5 +194,27 @@ func TestListReactionsRejectsInvalidWorkspaceRef(t *testing.T) {
 		if n := len(f.requests()); n != 0 {
 			t.Errorf("ref %q: %d upstream calls", ref, n)
 		}
+	}
+}
+
+func TestListReactionsUnscopedCountAndPromptCut(t *testing.T) {
+	long := reactionRow(rxA, "long", "acme")
+	long["dispatch"].(map[string]any)["prompt_template"] = strings.Repeat("x", maxPromptTemplateBytes+10)
+	natural := reactionRow(rxB, "natural", "acme")
+	natural["dispatch"].(map[string]any)["prompt_template"] = "ends with a marker-looking tail …[truncated]"
+	f := newFakeCompute(t)
+	f.replyJSON(t, "/reactions", []any{long, natural, reactionRow(rxC, "elsewhere", "globex"), "junk"})
+	out, _ := callReactions(t, f, map[string]any{"workspace_ref": "acme"})
+	if out["count"] != 2.0 || out["unscoped_count"] != 3.0 {
+		t.Fatalf("count/unscoped_count = %v/%v", out["count"], out["unscoped_count"])
+	}
+	rows, _ := out["reactions"].([]any)
+	d0 := rows[0].(map[string]any)["dispatch"].(map[string]any)
+	d1 := rows[1].(map[string]any)["dispatch"].(map[string]any)
+	if d0["prompt_template_truncated"] != true {
+		t.Errorf("cut prompt not flagged: %v", d0)
+	}
+	if _, ok := d1["prompt_template_truncated"]; ok {
+		t.Errorf("a prompt that merely ends with the marker text was flagged: %v", d1)
 	}
 }

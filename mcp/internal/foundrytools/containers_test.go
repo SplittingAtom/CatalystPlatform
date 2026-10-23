@@ -1,6 +1,7 @@
 package foundrytools
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -32,16 +33,7 @@ func containerRows() []map[string]any {
 	return []map[string]any{
 		{"id": containerA, "slug": "jupyterlab", "name": "JupyterLab", "image": "localhost:30500/catalyst/jupyterlab:v8",
 			"status": "ready", "app_port": 8888, "supported_types": []string{"development", "application"}, "supports_pause": true},
-		{"id": containerB, "slug": "old-lab", "name": "Old Lab", "status": "ready", "deprecated": true,
-			"versions": []map[string]any{
-				{"id": "b-1", "version_number": 1, "status": "ready", "deprecated_at": "2026-01-01T00:00:00Z", "created_at": "2025-12-01T00:00:00Z"},
-				{"id": "b-2", "version": "v2", "status": "ready", "is_active": true, "created_at": "2026-02-01T00:00:00Z"},
-			}},
-		{"id": containerC, "slug": "marimo", "name": "Marimo", "status": "building",
-			"versions": []map[string]any{
-				{"id": "c-1", "version_number": 3, "status": "ready", "deprecated": true},
-				{"id": "c-2", "version_number": 4, "status": "building", "is_active": false},
-			}},
+		{"id": containerC, "slug": "marimo", "name": "Marimo", "description": "Notebooks", "status": "building"},
 	}
 }
 
@@ -75,56 +67,32 @@ func TestListContainersHappyPath(t *testing.T) {
 	}
 }
 
-func TestListContainersDeprecatedFiltering(t *testing.T) {
-	tests := []struct {
-		name      string
-		args      map[string]any
-		wantIDs   []string
-		wantVers  map[string]int // container id -> version count
-		wantDepOn bool
-	}{
-		{"default hides deprecated", map[string]any{"workspace_ref": "acme"}, []string{containerA, containerC}, map[string]int{containerC: 1}, false},
-		{"explicit false", map[string]any{"workspace_ref": "acme", "include_deprecated": false}, []string{containerA, containerC}, map[string]int{containerC: 1}, false},
-		{"include", map[string]any{"workspace_ref": "acme", "include_deprecated": true}, []string{containerA, containerB, containerC}, map[string]int{containerB: 2, containerC: 2}, true},
+func TestListContainersHasNoDeprecationSurface(t *testing.T) {
+	for _, tool := range listTools(t) {
+		if tool.Name != "list_containers" {
+			continue
+		}
+		raw, _ := json.Marshal(tool.InputSchema)
+		if strings.Contains(string(raw), "include_deprecated") {
+			t.Errorf("input schema still advertises include_deprecated: %s", raw)
+		}
+		if strings.Contains(strings.ToLower(tool.Description), "deprecat") || strings.Contains(tool.Description, "version") {
+			t.Errorf("description mentions fields the catalog lacks: %s", tool.Description)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeCompute(t)
-			f.replyJSON(t, "/containers", containerRows())
-			out, _ := callContainers(t, f, tt.args)
-			var ids []string
-			for _, c := range out.Containers {
-				id, _ := c["id"].(string)
-				ids = append(ids, id)
-				if want, ok := tt.wantVers[id]; ok {
-					vs, _ := c["versions"].([]any)
-					if len(vs) != want {
-						t.Errorf("%s versions = %v, want %d", id, vs, want)
-					}
-				}
-				if id == containerB && c["deprecated"] != true {
-					t.Errorf("deprecated flag missing: %v", c)
-				}
-			}
-			if strings.Join(ids, ",") != strings.Join(tt.wantIDs, ",") || out.Count != len(tt.wantIDs) {
-				t.Fatalf("ids = %v, want %v", ids, tt.wantIDs)
-			}
-		})
-	}
-}
-
-func TestListContainersVersionFields(t *testing.T) {
+	// A body that does carry the optional keys is not projected: the live
+	// catalog has no deprecated flag and no versions.
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/containers", containerRows())
-	out, _ := callContainers(t, f, map[string]any{"workspace_ref": "acme", "include_deprecated": true})
-	vs, _ := out.Containers[1]["versions"].([]any)
-	v1, _ := vs[0].(map[string]any)
-	v2, _ := vs[1].(map[string]any)
-	if v1["id"] != "b-1" || v1["version"] != "1" || v1["deprecated"] != true || v1["created_at"] != "2025-12-01T00:00:00Z" {
-		t.Errorf("v1 = %v", v1)
+	f.replyJSON(t, "/containers", []map[string]any{{"id": containerB, "slug": "old", "name": "Old", "status": "ready",
+		"deprecated": true, "versions": []map[string]any{{"id": "b-1", "version_number": 1}}}})
+	out, text := callContainers(t, f, map[string]any{"workspace_ref": "acme"})
+	if out.Count != 1 {
+		t.Fatalf("out = %+v", out)
 	}
-	if v2["version"] != "v2" || v2["active"] != true || v2["status"] != "ready" {
-		t.Errorf("v2 = %v", v2)
+	for _, k := range []string{"deprecated", "versions"} {
+		if _, ok := out.Containers[0][k]; ok {
+			t.Errorf("unexpected key %q: %s", k, text)
+		}
 	}
 }
 
@@ -142,25 +110,17 @@ func TestListContainersRedactsHostileBody(t *testing.T) {
 		"kaniko_job_name":   "kaniko-job-xyz",
 		"versions": []map[string]any{{"id": "v1", "version_number": 1, "dockerfile": "FROM leak-dockerfile",
 			"logs": "leak-version-logs", "started_by": "someone@example.com", "kaniko_job_name": "kj", "note": "n"}},
+		"deprecated": true,
 	}})
 	out, text := callContainers(t, f, map[string]any{"workspace_ref": "acme"})
 	if out.Count != 1 {
 		t.Fatalf("out = %+v", out)
 	}
 	allowed := map[string]bool{"id": true, "slug": true, "name": true, "description": true, "status": true, "app_port": true,
-		"supported_types": true, "supports_pause": true, "deprecated": true, "versions": true}
+		"supported_types": true, "supports_pause": true}
 	for k := range out.Containers[0] {
 		if !allowed[k] {
 			t.Errorf("unexpected container key %q", k)
-		}
-	}
-	vs, _ := out.Containers[0]["versions"].([]any)
-	v, _ := vs[0].(map[string]any)
-	for k := range v {
-		switch k {
-		case "id", "version", "status", "active", "deprecated", "created_at":
-		default:
-			t.Errorf("unexpected version key %q", k)
 		}
 	}
 	for _, leak := range []string{"FROM scratch", "sk_live_", "hunter2", "pw-registry", "ghp_", "supersecret", "env-secret-value",

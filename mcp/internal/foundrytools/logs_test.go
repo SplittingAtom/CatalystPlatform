@@ -274,6 +274,36 @@ func TestGetRuntimeLogsSentinels(t *testing.T) {
 			t.Fatalf("out = %+v", out)
 		}
 	})
+	t.Run("a log that merely starts with the sentinel text is ordinary output", func(t *testing.T) {
+		f := logsFake(t, "Failed to read logs\nreal line 2")
+		out, _ := getLogs(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
+		if out.Note != "" || out.Lines != 2 || out.Truncated || out.Logs != "Failed to read logs\nreal line 2" {
+			t.Fatalf("out = %+v", out)
+		}
+	})
+	t.Run("an ordinary log that starts with the sentinel still honours tail", func(t *testing.T) {
+		f := logsFake(t, "Failed to read logs\nreal line 2")
+		out, _ := getLogs(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA, "tail": 1})
+		if out.Note != "" || out.Lines != 1 || !out.Truncated || out.Logs != "real line 2" {
+			t.Fatalf("out = %+v", out)
+		}
+	})
+	t.Run("a single unrelated line that shares a prefix is ordinary output", func(t *testing.T) {
+		f := logsFake(t, "Failed to read logsfile config.yaml")
+		out, _ := getLogs(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
+		if out.Note != "" || out.Lines != 1 {
+			t.Fatalf("out = %+v", out)
+		}
+	})
+	t.Run("sentinel with trailing punctuation and whitespace", func(t *testing.T) {
+		for _, body := range []string{"Failed to read logs.\n", "  No pod running  ", "Failed to read logs"} {
+			f := logsFake(t, body)
+			out, _ := getLogs(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
+			if out.Note == "" {
+				t.Errorf("body %q: no note, out = %+v", body, out)
+			}
+		}
+	})
 	t.Run("empty logs", func(t *testing.T) {
 		f := logsFake(t, "")
 		out, text := getLogs(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})

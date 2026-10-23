@@ -8,7 +8,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// descGetCapacity is the frozen description of get_capacity.
+// The tool description, descGetCapacity, lives in descriptions.go and is
+// frozen in testdata/foundry-tools-list.json.
 
 var (
 	capacityNodeFields   = []string{"ready", "total"}
@@ -41,11 +42,15 @@ type CapacityVolumes struct {
 
 // GetCapacityOutput is get_capacity's structuredContent.
 type GetCapacityOutput struct {
-	MetricsAvailable bool             `json:"metrics_available" jsonschema:"false when compute reported zero nodes: its Prometheus source is down and every figure is a placeholder zero"`
+	MetricsAvailable bool             `json:"metrics_available" jsonschema:"false when compute reported no usable node count (typically zero nodes because its Prometheus source is down); nodes, cpu, memory and volumes are then omitted"`
 	Nodes            *CapacityNodes   `json:"nodes,omitempty"`
 	CPU              *CapacityAmount  `json:"cpu,omitempty"`
 	Memory           *CapacityAmount  `json:"memory,omitempty"`
 	Volumes          *CapacityVolumes `json:"volumes,omitempty"`
+
+	// NodesReported is whether the body carried a numeric node total; it
+	// only selects the summary wording and is not part of the output.
+	NodesReported bool `json:"-"`
 }
 
 func registerCapacity(r *registrar, d Deps) {
@@ -67,19 +72,26 @@ func registerCapacity(r *registrar, d Deps) {
 func projectCapacity(body map[string]any) GetCapacityOutput {
 	m := Allow(body, capacityFields)
 	out := GetCapacityOutput{}
+	var nodes *CapacityNodes
 	if n, ok := m["nodes"].(map[string]any); ok {
 		n = Allow(n, capacityNodeFields)
-		out.Nodes = &CapacityNodes{Ready: integer(n, "ready"), Total: integer(n, "total")}
+		nodes = &CapacityNodes{Ready: integer(n, "ready"), Total: integer(n, "total")}
 	}
+	// Compute answers 200 with zeros when Prometheus fails; zero nodes is
+	// the only tell (contract §7). A body without a node total is unusable
+	// too. Either way no figure is passed on: they would be placeholders.
+	out.MetricsAvailable = nodes != nil && nodes.Total != nil && *nodes.Total > 0
+	if !out.MetricsAvailable {
+		out.NodesReported = nodes != nil && nodes.Total != nil
+		return out
+	}
+	out.Nodes = nodes
 	out.CPU = capacityAmount(m["cpu"])
 	out.Memory = capacityAmount(m["memory"])
 	if v, ok := m["volumes"].(map[string]any); ok {
 		v = Allow(v, capacityVolumeFields)
 		out.Volumes = &CapacityVolumes{Count: integer(v, "count"), ProvisionedGiB: number(v, "provisioned_gib")}
 	}
-	// Compute answers 200 with zeros when Prometheus fails; zero nodes is
-	// the only tell (contract §7). A body without a node total is unusable too.
-	out.MetricsAvailable = out.Nodes != nil && out.Nodes.Total != nil && *out.Nodes.Total > 0
 	return out
 }
 
@@ -94,7 +106,10 @@ func capacityAmount(v any) *CapacityAmount {
 
 func capacitySummary(out GetCapacityOutput) string {
 	if !out.MetricsAvailable {
-		return "Capacity data is unavailable: compute reported no nodes, which usually means its metrics source (Prometheus) is down. The figures returned are placeholders, not an empty cluster."
+		if !out.NodesReported {
+			return "Cluster capacity rollup unavailable: compute's response carried no usable node count, so no figures are reported."
+		}
+		return "Capacity data is unavailable: compute reported no nodes, which usually means its metrics source (Prometheus) is down. No figures are reported; this is not an empty cluster."
 	}
 	parts := []string{fmt.Sprintf("%s of %s nodes ready", numStr(out.Nodes.Ready), numStr(out.Nodes.Total))}
 	if s := amountSummary("CPU", out.CPU); s != "" {

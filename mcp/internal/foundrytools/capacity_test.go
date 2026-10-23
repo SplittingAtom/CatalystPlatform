@@ -57,27 +57,46 @@ func TestGetCapacityHappyPath(t *testing.T) {
 
 func TestGetCapacityMetricsAvailable(t *testing.T) {
 	tests := []struct {
-		name string
-		body string
-		want bool
+		name     string
+		body     string
+		want     bool
+		wantText string // substring of the summary when unavailable
+		notText  string
 	}{
 		{"all zeros (Prometheus down)", `{"query":"cluster_capacity","nodes":{"ready":0,"total":0},"cpu":{"used":0,"total":0,"unit":"cores","percent":0},
-			"memory":{"used":0,"total":0,"unit":"GiB","percent":0},"volumes":{"count":0,"provisioned_gib":0}}`, false},
-		{"zero nodes but other numbers", `{"nodes":{"ready":0,"total":0},"cpu":{"used":1,"total":2}}`, false},
-		{"nodes missing", `{"cpu":{"used":1,"total":2}}`, false},
-		{"node total not a number", `{"nodes":{"ready":1,"total":"4"}}`, false},
-		{"one node", `{"nodes":{"ready":1,"total":1}}`, true},
+			"memory":{"used":0,"total":0,"unit":"GiB","percent":0},"volumes":{"count":0,"provisioned_gib":0}}`, false, "Prometheus", ""},
+		{"zero nodes but other numbers", `{"nodes":{"ready":0,"total":0},"cpu":{"used":1,"total":2}}`, false, "Prometheus", ""},
+		{"nodes missing", `{"cpu":{"used":1,"total":2}}`, false, "capacity rollup unavailable", "Prometheus"},
+		{"node total not a number", `{"nodes":{"ready":1,"total":"4"}}`, false, "capacity rollup unavailable", "Prometheus"},
+		{"one node", `{"nodes":{"ready":1,"total":1}}`, true, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeCompute(t)
 			f.reply("/capacity", 200, tt.body)
-			out, text := callCapacity(t, f, nil)
-			if out.MetricsAvailable != tt.want {
-				t.Fatalf("metrics_available = %v, want %v", out.MetricsAvailable, tt.want)
+			res, err := call(t, session(t, f), "get_capacity", nil)
+			if err != nil || res.IsError {
+				t.Fatalf("get_capacity: %v %s", err, resultText(res))
 			}
-			if !tt.want && !strings.Contains(text, "unavailable") {
-				t.Errorf("summary does not flag unavailable data: %s", text)
+			var out map[string]any
+			structuredOf(t, res, &out)
+			text := resultText(res)
+			if got, _ := out["metrics_available"].(bool); got != tt.want {
+				t.Fatalf("metrics_available = %v, want %v", got, tt.want)
+			}
+			if tt.want {
+				return
+			}
+			for _, k := range []string{"nodes", "cpu", "memory", "volumes"} {
+				if _, ok := out[k]; ok {
+					t.Errorf("placeholder section %q emitted while unavailable: %v", k, out)
+				}
+			}
+			if !strings.Contains(text, "unavailable") || !strings.Contains(text, tt.wantText) {
+				t.Errorf("summary = %s, want it to contain %q", text, tt.wantText)
+			}
+			if tt.notText != "" && strings.Contains(text, tt.notText) {
+				t.Errorf("summary asserts %q without evidence: %s", tt.notText, text)
 			}
 		})
 	}

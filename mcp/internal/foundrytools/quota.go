@@ -8,9 +8,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// descGetQuota is the description of get_quota. It lives next to the tool
-// (not in descriptions.go) and is frozen in testdata/foundry-tools-list.json
-// once the fixture is regenerated.
+// The tool description, descGetQuota, lives in descriptions.go and is
+// frozen in testdata/foundry-tools-list.json.
 
 // quotaTypes are the Runtime types the quota covers, in display order.
 var quotaTypes = []string{"development", "application", "agent", "model"}

@@ -9,8 +9,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// descListReactions is the description of list_reactions. It lives next to
-// the tool (not in descriptions.go).
+// The tool description, descListReactions, lives in descriptions.go and is
+// frozen in testdata/foundry-tools-list.json.
 
 // Caps on untrusted Reaction text.
 const (
@@ -84,10 +84,11 @@ type ReactionInfo struct {
 
 // ListReactionsOutput is list_reactions' structuredContent.
 type ListReactionsOutput struct {
-	WorkspaceRef string         `json:"workspace_ref"`
-	Reactions    []ReactionInfo `json:"reactions"`
-	Count        int            `json:"count"`
-	Truncated    bool           `json:"truncated,omitempty" jsonschema:"more Reactions matched than the 500 returned"`
+	WorkspaceRef  string         `json:"workspace_ref"`
+	Reactions     []ReactionInfo `json:"reactions"`
+	Count         int            `json:"count"`
+	UnscopedCount int            `json:"unscoped_count" jsonschema:"how many Reactions of yours compute listed before narrowing to workspace_ref; more than count means some target another workspace or none"`
+	Truncated     bool           `json:"truncated,omitempty" jsonschema:"more Reactions matched than the 500 returned"`
 }
 
 func registerReactions(r *registrar, d Deps) {
@@ -124,12 +125,16 @@ func listReactions(ctx context.Context, req *mcp.CallToolRequest, d Deps, in lis
 			continue
 		}
 		rx, ok := projectReaction(row)
-		if !ok || rx.Dispatch.WorkspaceRef != in.WorkspaceRef {
+		if !ok {
+			continue
+		}
+		out.UnscopedCount++
+		if rx.Dispatch.WorkspaceRef != in.WorkspaceRef {
 			continue
 		}
 		if len(out.Reactions) == maxListedRuntimes {
 			out.Truncated = true
-			break
+			continue
 		}
 		out.Reactions = append(out.Reactions, rx)
 	}
@@ -171,8 +176,7 @@ func projectReaction(row map[string]any) (ReactionInfo, bool) {
 func projectDispatch(dm map[string]any) ReactionDispatchInfo {
 	info := ReactionDispatchInfo{}
 	if tmpl, ok := dm["prompt_template"].(string); ok {
-		info.PromptTemplate = cleanHead(tmpl, maxPromptTemplateBytes)
-		info.PromptCut = strings.HasSuffix(info.PromptTemplate, "…[truncated]")
+		info.PromptTemplate, info.PromptCut = cutPrompt(tmpl, maxPromptTemplateBytes)
 	}
 	if rm, ok := dm["runtime"].(map[string]any); ok {
 		rm = Allow(rm, runtimeDispatchFields)
@@ -181,6 +185,12 @@ func projectDispatch(dm map[string]any) ReactionDispatchInfo {
 		info.WorkspaceRef = validWorkspaceRef(rm["workspace_ref"])
 	}
 	return info
+}
+
+// cutPrompt is cleanHead plus whether it cut, decided on the sanitized
+// length rather than on the marker text (a prompt may end with that text).
+func cutPrompt(s string, maxBytes int) (string, bool) {
+	return cleanHead(s, maxBytes), len(sanitizeBlock(s)) > maxBytes
 }
 
 // matchStrings returns the cleaned strings of a JSON array, at most

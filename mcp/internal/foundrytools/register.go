@@ -4,10 +4,9 @@
 // caller's credential travels upstream and compute decides what it may see.
 // The workspace_ref argument only narrows what compute already returned.
 //
-// F1 stage 1 ships the read-only Runtime tools (list_runtimes, get_runtime).
-// Later groups: get_runtime_logs and get_runtime_metrics (F1 stage 2, capped
-// by LogTailLines and LogMaxBytes), runtime lifecycle mutations (F2, gated
-// by EnableMutations and MutationSlots).
+// This package holds the Foundry read tools (F1/F2): Runtimes, logs, metrics,
+// Containers, capacity, quota and Reactions. Mutations arrive in F4 (gated by
+// EnableMutations and MutationSlots).
 package foundrytools
 
 import (

@@ -10,8 +10,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// descGetRuntimeLogs is the tool description (to move to descriptions.go and
-// be frozen in testdata/foundry-tools-list.json).
+// The tool description, descGetRuntimeLogs, lives in descriptions.go and is
+// frozen in testdata/foundry-tools-list.json.
 
 // Texts compute returns as an HTTP 200 log body when there is nothing to
 // read (contract §3).
@@ -96,6 +96,8 @@ func runtimeLogs(ctx context.Context, req *mcp.CallToolRequest, d Deps, in getRu
 		out.Logs, out.Lines, out.Note = logs, 1, note
 		return out, nil
 	}
+	// Anything else, even text that merely starts like a sentinel, is
+	// ordinary process output.
 	logs, byteCut := cleanBlock(text, int(d.LogMaxBytes))
 	logs, lineCut := lastLines(logs, tail)
 	out.Logs, out.Lines, out.Truncated = logs, countLines(logs), byteCut || lineCut
@@ -119,15 +121,31 @@ func decodeLogs(body []byte) string {
 	return string(body)
 }
 
+// sentinelNote recognises compute's "nothing to read" messages. The whole
+// body must be exactly one line: "No pod running." (trailing punctuation
+// optional) or "Failed to read logs", optionally followed by ": <reason>"
+// (contract §3). A multi-line body, or a line that only shares the prefix,
+// is real log text and gets no note.
 func sentinelNote(text string) string {
 	t := strings.TrimSpace(text)
+	if t == "" || strings.ContainsAny(t, "\r\n") {
+		return ""
+	}
 	switch {
-	case t == sentinelNoPod:
+	case strings.TrimRight(t, ".!") == strings.TrimRight(sentinelNoPod, "."):
 		return "Compute reports no running pod for this Runtime (hibernated, stopped or still starting); there are no logs to read. Start it or wait, then call again."
-	case strings.HasPrefix(t, sentinelReadError):
+	case isReadErrorLine(t):
 		return "Compute could not read the pod log; logs holds its message. This may be transient."
 	}
 	return ""
+}
+
+func isReadErrorLine(t string) bool {
+	rest, ok := strings.CutPrefix(t, sentinelReadError)
+	if !ok {
+		return false
+	}
+	return strings.TrimRight(rest, ".!") == "" || strings.HasPrefix(rest, ":")
 }
 
 // lastLines keeps at most n newest lines of s and reports whether it cut.

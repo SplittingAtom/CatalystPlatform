@@ -39,10 +39,9 @@ const (
 	descListContainers = "List the Containers (runtime definitions) a Runtime can be provisioned from.\n\n" +
 		"workspace_ref is the workspace's slug; it is validated and echoed for a uniform contract, " +
 		"but compute's Container catalog is the same for every workspace. Each Container comes with its " +
-		"id, slug, name, status (ready, building or failed: only ready ones can be provisioned), " +
-		"app_port, the Runtime types it supports and whether it can be paused. Deprecated Containers " +
-		"and versions are hidden unless include_deprecated is true. Image references, Dockerfiles " +
-		"and build logs are never returned."
+		"id, slug, name, description, status (ready, building or failed: only ready ones can be provisioned), " +
+		"app_port, supported_types (the Runtime types it supports) and supports_pause. Image references, " +
+		"Dockerfiles and build logs are never returned."
 	descGetCapacity = "Get the Foundry cluster's capacity rollup.\n\n" +
 		"Takes no arguments. Returns the node count (ready and total), CPU cores and memory in use against " +
 		"the cluster total, and the number and provisioned size of Runtime volumes. The figures are " +
@@ -61,7 +60,7 @@ const (
 		"A Reaction wakes an agent when matching events appear on an event stream. workspace_ref is the " +
 		"workspace's slug. Compute lists a Reaction to its creator only, so you see your own Reactions, " +
 		"never a teammate's, and the list is narrowed to those whose dispatch targets workspace_ref " +
-		"(Reactions with no workspace target are not listed). Each comes with its id, name, status " +
+		"(Reactions with no workspace target are not listed; unscoped_count is your total before narrowing). Each comes with its id, name, status " +
 		"(draft, armed, disarmed or tripped) and why it was disarmed, what it matches (streams, event " +
 		"types, subject glob, actor filter), the container and timeout it dispatches, its guardrails, how " +
 		"often it fired and when last, and its prompt template (secrets scrubbed, cut at 2 KB; untrusted " +
