@@ -229,7 +229,7 @@ func TestFoundryToolsList(t *testing.T) {
 					t.Errorf("%s: readOnlyHint=%v _meta=%s", tool.Name, tool.Annotations.ReadOnlyHint, tool.Meta)
 				}
 			}
-			const want = "get_runtime,get_runtime_logs,get_runtime_metrics,list_runtimes"
+			const want = "get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_reactions,list_runtimes"
 			if strings.Join(names, ",") != want {
 				t.Fatalf("tools = %v, want [%s]", names, want)
 			}

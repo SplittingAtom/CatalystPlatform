@@ -46,6 +46,10 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerRuntimes(r, d)
 	registerLogs(r, d)
 	registerMetrics(r, d)
+	registerContainers(r, d)
+	registerCapacity(r, d)
+	registerQuota(r, d)
+	registerReactions(r, d)
 	return slices.Clone(r.names)
 }
 

@@ -1,0 +1,8 @@
+[
+ {"name":"containers listed and redacted","cmd":"assert-redacted","tool":"list_containers","args":{"workspace_ref":"foundry-demo"},"expect":{"structured_path":"containers","min_count":5}},
+ {"name":"containers with deprecated","cmd":"call","tool":"list_containers","args":{"workspace_ref":"foundry-demo","include_deprecated":true},"expect":{"structured_path":"containers","min_count":5}},
+ {"name":"capacity redacted","cmd":"assert-redacted","tool":"get_capacity","args":{}},
+ {"name":"quota (admin unlimited) redacted","cmd":"assert-redacted","tool":"get_quota","args":{"workspace_ref":"foundry-demo"}},
+ {"name":"reactions listed and redacted","cmd":"assert-redacted","tool":"list_reactions","args":{"workspace_ref":"foundry-demo"},"expect":{"structured_path":"reactions","min_count":1}},
+ {"name":"bad workspace_ref rejected","cmd":"expect-error","tool":"list_reactions","args":{"workspace_ref":"NOPE/.."},"status":-32602}
+]
