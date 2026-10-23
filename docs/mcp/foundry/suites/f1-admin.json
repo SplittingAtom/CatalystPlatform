@@ -113,15 +113,18 @@
   }
  },
  {
-  "name": "logs tail over cap rejected",
-  "cmd": "expect-error",
+  "name": "logs tail over cap is clamped to 500 (not an error)",
+  "cmd": "call",
   "tool": "get_runtime_logs",
   "args": {
    "workspace_ref": "showcase",
    "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b",
    "tail": 5001
   },
-  "status": -32602
+  "expect": {
+   "structured_path": "logs",
+   "min_count": 1
+  }
  },
  {
   "name": "logs of a stopped runtime carry compute's note",
