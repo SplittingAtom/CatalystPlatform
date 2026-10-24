@@ -151,3 +151,24 @@ class TestPullTokens:
         assert not verify_pull_token("secret", "v", "")
         with pytest.raises(ValueError):
             pull_token_for("", "v")
+
+
+class TestCloneCommandQuoting:
+    def _clone_cmd(self, url, token=None):
+        p = _provisioner([RuntimeType.DEVELOPMENT])
+        cfg = _resolve(p, runtime_type="development", project_clone_url=url,
+                       project_git_token=token)
+        spec = p._build_pod_spec(cfg, slug="dev-test", token="t")
+        (init,) = [ic for ic in spec.init_containers if ic.name == "clone-repo"]
+        return init.command[2]
+
+    def test_clone_url_is_shell_quoted(self):
+        cmd = self._clone_cmd("https://git.example/acme/site.git; touch /tmp/pwn #")
+        assert "git clone 'https://git.example/acme/site.git; touch /tmp/pwn #' /tmp/repo" in cmd
+
+    def test_token_embedded_url_still_clones(self):
+        import shlex
+        cmd = self._clone_cmd("https://git.example/acme/site.git", token="abc123")
+        assert "git clone https://oauth2:abc123@git.example/acme/site.git /tmp/repo" in cmd
+        assert shlex.split(cmd.split("git clone ", 1)[1])[0] == \
+            "https://oauth2:abc123@git.example/acme/site.git"

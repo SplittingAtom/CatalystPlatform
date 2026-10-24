@@ -195,6 +195,41 @@ class TestUnscopedAndInvalid:
         _assert_refused_untouched(harness)
 
 
+class TestCloneUrlShape:
+    """A clone URL that git and the org regex read differently could attribute a row
+    to the wrong Project/org, so anything but plain http(s)://host/<org>/<repo> is a 400."""
+
+    @pytest.mark.parametrize("url", [
+        "https://git.example/acme/site.git?/globex/site",   # regex sees globex, git clones acme
+        "https://git.example/globex/site.git?/acme/site",
+        "https://git.example/acme/site.git#/globex/site",
+        "https://user:tok@git.example/acme/site.git",
+        "https://tok@git.example/acme/site.git",
+        "https://git.example/extra/acme/site.git",
+        "https://git.example/acme/site/more.git",
+        "https://git.example/acme",
+        "ssh://git.example/acme/site.git",
+        "file:///acme/site.git",
+        "https:///acme/site.git",
+    ])
+    async def test_malformed_clone_url_is_400_and_provisioner_untouched(self, harness, url):
+        with pytest.raises(HTTPException) as e:
+            await ws_routes._create_workspace(_payload(project_clone_url=url), _user())
+        assert e.value.status_code == 400
+        assert "project_clone_url" in e.value.detail
+        _assert_refused_untouched(harness)
+
+    @pytest.mark.parametrize("url", [
+        "https://git.example/acme/site.git",
+        "https://git.example/acme/site/",
+        "https://git.example/acme/site",
+        "http://git.example:3000/acme/site.git",
+    ])
+    async def test_plain_clone_url_still_passes_for_member(self, harness, url):
+        await ws_routes._create_workspace(_payload(project_clone_url=url), _user())
+        assert len(harness.prov.provisioned) == 1
+
+
 class TestHeadlessInProcessPath:
     async def test_headless_in_process_path_skips_the_check(self, harness):
         # core.compute.agent_headless already enforced membership in the agent routes

@@ -17,7 +17,9 @@ Permission model:
 from __future__ import annotations
 
 import logging
+import re
 from typing import Optional
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -471,6 +473,34 @@ def _missing_scope_detail(
     return None
 
 
+_PLAIN_CLONE_PATH_RE = re.compile(r"^/[^/]+/[^/]+?(?:\.git)?/?$")
+
+
+def _clone_url_problem(url: str) -> Optional[str]:
+    """Why ``url`` is not a plain ``http(s)://host/<org>/<repo>[.git][/]`` URL, else None.
+
+    The org used for the membership check is parsed from the END of the string, while git
+    resolves the URL properly; any query, fragment or userinfo (or extra path segments) lets
+    the two disagree, so such URLs are rejected outright.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return "is not a valid URL"
+    if parts.scheme not in ("http", "https"):
+        return "must use http or https"
+    if not host:
+        return "must include a host"
+    if "@" in parts.netloc:
+        return "must not contain credentials"
+    if parts.query or parts.fragment:
+        return "must not contain a query string or fragment"
+    if not _PLAIN_CLONE_PATH_RE.match(parts.path):
+        return "must be of the form https://<host>/<owner>/<repo>.git"
+    return None
+
+
 async def _require_scope_membership(payload: WorkspaceCreate, user: CurrentUser) -> None:
     """The caller must belong to every Foundry Workspace the request scopes to (WS 7645a06e).
 
@@ -485,6 +515,9 @@ async def _require_scope_membership(payload: WorkspaceCreate, user: CurrentUser)
 
     clone_org = None
     if payload.project_clone_url:
+        problem = _clone_url_problem(payload.project_clone_url)
+        if problem:
+            raise HTTPException(status_code=400, detail=f"project_clone_url {problem}.")
         clone_org = wm.normalise_workspace_ref(_project_scope(payload.project_clone_url)[0])
         if clone_org is None:
             raise HTTPException(

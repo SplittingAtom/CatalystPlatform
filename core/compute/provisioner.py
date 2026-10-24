@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 from uuid import UUID
@@ -1042,7 +1043,7 @@ class WorkspaceProvisioner:
             # Guarded on .git absence so resume never re-clones over work.
             clone_cmd = (
                 "if [ ! -d /home/workspace/.git ]; then "
-                f"rm -rf /tmp/repo && git clone {url} /tmp/repo && "
+                f"rm -rf /tmp/repo && git clone {shlex.quote(url)} /tmp/repo && "
                 "cp -a /tmp/repo/. /home/workspace/ && rm -rf /tmp/repo; "
                 "fi; chown -R 1000:1000 /home/workspace || true"
             )
