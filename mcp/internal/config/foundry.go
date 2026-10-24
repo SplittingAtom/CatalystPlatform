@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -12,11 +13,15 @@ const (
 	defaultFoundryMutationRate    = 10
 	defaultFoundryLogTailLines    = 500
 	defaultFoundryLogMaxBytes     = 256 << 10 // 262144
-	envFoundryEnableMutations     = "MCP_FOUNDRY_ENABLE_MUTATIONS"
-	envFoundryMutationSlots       = "MCP_FOUNDRY_MUTATION_CONCURRENCY"
-	envFoundryMutationRate        = "MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE"
-	envFoundryLogTailLines        = "MCP_FOUNDRY_LOG_TAIL_LINES"
-	envFoundryLogMaxBytes         = "MCP_FOUNDRY_LOG_MAX_BYTES"
+	// defaultFoundryGitBaseURL is the public Forgejo the portal builds clone
+	// URLs from (services/workspaces/app/routes/instances.py:202).
+	defaultFoundryGitBaseURL  = "https://git.atom.splittingatom.io"
+	envFoundryEnableMutations = "MCP_FOUNDRY_ENABLE_MUTATIONS"
+	envFoundryMutationSlots   = "MCP_FOUNDRY_MUTATION_CONCURRENCY"
+	envFoundryMutationRate    = "MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE"
+	envFoundryLogTailLines    = "MCP_FOUNDRY_LOG_TAIL_LINES"
+	envFoundryLogMaxBytes     = "MCP_FOUNDRY_LOG_MAX_BYTES"
+	envFoundryGitBaseURL      = "MCP_FOUNDRY_GIT_BASE_URL"
 )
 
 // Foundry are the foundry-mcp-only knobs.
@@ -31,6 +36,9 @@ type Foundry struct {
 	LogTailLines int
 	// LogMaxBytes caps the bytes a log tool returns.
 	LogMaxBytes int64
+	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
+	// URL from (<base>/<workspace>/<repo>.git), without a trailing slash.
+	GitBaseURL string
 }
 
 // foundryConfig reads the MCP_FOUNDRY_* knobs, or returns the zero Foundry
@@ -59,8 +67,25 @@ func (d Defaults) foundryConfig(getenv func(string) string) (Foundry, error) {
 	if err != nil {
 		return Foundry{}, err
 	}
+	gitBase, err := parseGitBaseURL(valueOr(getenv(envFoundryGitBaseURL), defaultFoundryGitBaseURL))
+	if err != nil {
+		return Foundry{}, err
+	}
 	return Foundry{EnableMutations: enable, MutationConcurrency: int(slots), MutationRatePerMinute: int(rate),
-		LogTailLines: int(lines), LogMaxBytes: maxBytes}, nil
+		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase}, nil
+}
+
+// parseGitBaseURL accepts an absolute http(s) URL with no credentials,
+// query or fragment: it ends up in every Runtime's clone command.
+func parseGitBaseURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("%s must be an absolute http(s) URL", envFoundryGitBaseURL)
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", fmt.Errorf("%s must not carry a query, fragment or userinfo", envFoundryGitBaseURL)
+	}
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 func parseBool(name, raw string, fallback bool) (bool, error) {

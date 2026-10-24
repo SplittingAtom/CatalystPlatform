@@ -1,5 +1,15 @@
 [
   {
+    "name": "create_runtime",
+    "description": "Create (provision) a development or application Runtime in a Foundry workspace.\n\ncontainer_id is a ready Container from list_containers. With project_ref (a repository in workspace_ref) the repository is cloned into the Runtime and it is named \u003cworkspace\u003e-\u003cproject\u003e--\u003clabel\u003e (label, else name slugged) so it shows on the portal's Project page; application Runtimes require project_ref. The clone carries no Git token, so a private repository may fail to clone (create those from the portal). Compute decides whether you may (contributor on the workspaces module) and enforces your per-type running caps (see get_quota): its refusals, including quota (429), are passed through. Returns the new Runtime, status pending or provisioning. Foundry Agent and model Runtimes cannot be created here. Mutations are limited per caller (by default 2 at a time and 10 a minute).",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
     "name": "get_capacity",
     "description": "Get the Foundry cluster's capacity rollup.\n\nTakes no arguments. Returns the node count (ready and total), CPU cores and memory in use against the cluster total, and the number and provisioned size of Runtime volumes. The figures are cluster-wide aggregates across all tenants, not limited to your Runtimes, and cached for a few seconds. They come from Prometheus; when it is down compute still answers with all zeros, which metrics_available=false flags (an empty cluster is not what zeros mean).",
     "annotations": {
@@ -50,6 +60,16 @@
     }
   },
   {
+    "name": "hibernate_runtime",
+    "description": "Hibernate a Runtime: stop it and keep its volume, so start_runtime resumes it.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. For development Runtimes this is the same as stop_runtime: the pod goes, any open session in it ends. Application Runtimes cannot be hibernated (compute's 409 is passed through; use stop_runtime). Compute decides whether you may: it needs editor access to the Runtime. Hibernating a Runtime you own needs confirm_self=true, since it may be the one this session runs in; without it nothing is sent. A Runtime outside workspace_ref, or a Foundry Agent Runtime, is reported as not found and nothing is sent. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
     "name": "list_containers",
     "description": "List the Containers (runtime definitions) a Runtime can be provisioned from.\n\nworkspace_ref is the workspace's slug; it is validated and echoed for a uniform contract, but compute's Container catalog is the same for every workspace. Each Container comes with its id, slug, name, description, status (ready, building or failed: only ready ones can be provisioned), app_port, supported_types (the Runtime types it supports) and supports_pause. Image references, Dockerfiles and build logs are never returned.",
     "annotations": {
@@ -77,6 +97,26 @@
       "idempotentHint": true,
       "openWorldHint": false,
       "readOnlyHint": true
+    }
+  },
+  {
+    "name": "start_runtime",
+    "description": "Start (resume) a stopped Runtime.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. Compute decides whether you may: it needs editor access to the Runtime (its owner, or a group grant), and the Runtime must be stopped or in error; otherwise, or while it is already starting, compute's refusal is passed through. Returns the Runtime as compute answered (status starting). The Runtime is looked up in workspace_ref first: one outside it, or a Foundry Agent Runtime, is reported as not found and nothing is sent. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "stop_runtime",
+    "description": "Stop a running Runtime.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. Stopping tears the Runtime's pod down and revokes its Model Gateway key; its volume is kept, so start_runtime resumes it, but any open session in it ends. Compute decides whether you may: it needs editor access to the Runtime and refuses a locked one. Stopping a Runtime you own needs confirm_self=true, since it may be the one this session runs in; without it nothing is sent. A Runtime outside workspace_ref, or a Foundry Agent Runtime, is reported as not found and nothing is sent. Compute's refusals are passed through. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
     }
   }
 ]

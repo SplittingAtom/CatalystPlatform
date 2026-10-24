@@ -119,8 +119,9 @@ spec:
             - name: MCP_ALLOWED_HOSTS
               value: "mcp.foundry.atom.splittingatom.io,foundry-mcp,foundry-mcp.catalyst,foundry-mcp.catalyst.svc,foundry-mcp.catalyst.svc.cluster.local"
             # Foundry-specific knobs (defaults repeated here so they are visible).
+            # F4 deployed dark; flipped to true in F5 after gate G3.
             - name: MCP_FOUNDRY_ENABLE_MUTATIONS
-              value: "true"
+              value: "false"
             - name: MCP_FOUNDRY_MUTATION_CONCURRENCY
               value: "2"
             - name: MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE
@@ -129,6 +130,10 @@ spec:
               value: "500"
             - name: MCP_FOUNDRY_LOG_MAX_BYTES
               value: "262144"
+            # Forgejo base create_runtime builds clone URLs from
+            # (<base>/<workspace>/<repo>.git, as the portal BFF does).
+            - name: MCP_FOUNDRY_GIT_BASE_URL
+              value: "https://git.atom.splittingatom.io"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

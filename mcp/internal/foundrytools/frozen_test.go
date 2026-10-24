@@ -42,6 +42,12 @@ func canonical(t *testing.T, raw []byte) string {
 	return string(out)
 }
 
+// mutationTools are the Phase 2 (F4) tools: registered only with
+// EnableMutations, and the only tools without readOnlyHint.
+var mutationTools = map[string]bool{
+	"create_runtime": true, "hibernate_runtime": true, "start_runtime": true, "stop_runtime": true,
+}
+
 // TestFrozenFieldsMatchFixture: the listed tools are exactly the fixture's,
 // in its (alphabetical) order, with byte-identical descriptions, the same
 // annotation objects and no _meta.
@@ -73,8 +79,8 @@ func TestFrozenFieldsMatchFixture(t *testing.T) {
 		if len(tool.Meta) != 0 || len(want.Meta) != 0 {
 			t.Errorf("%s: _meta must be absent (tool %v, fixture %s)", want.Name, tool.Meta, want.Meta)
 		}
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("%s: not readOnlyHint", want.Name)
+		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == mutationTools[want.Name] {
+			t.Errorf("%s: readOnlyHint must be %v", want.Name, !mutationTools[want.Name])
 		}
 	}
 }
@@ -98,13 +104,12 @@ func TestToolsAreListedAlphabeticallyAndStably(t *testing.T) {
 	}
 }
 
-// Every tool is read-only today, with no output that is not an object.
 func TestRegisterReturnsTheListedNames(t *testing.T) {
 	var listed []string
 	for _, tool := range listTools(t) {
 		listed = append(listed, tool.Name)
 	}
-	got := Register(newBareServer(), Deps{})
+	got := Register(newBareServer(), Deps{EnableMutations: true})
 	slices.Sort(got)
 	if !slices.Equal(got, listed) {
 		t.Fatalf("Register returned %v, listed %v", got, listed)
@@ -129,5 +134,23 @@ func TestWriteFrozenFixture(t *testing.T) {
 	}
 	if err := os.WriteFile("../../testdata/foundry-tools-list.json", append(raw, '\n'), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Mutation descriptions stay short enough to read before consenting.
+func TestMutationDescriptionsAreBounded(t *testing.T) {
+	const maxDescriptionBytes = 900
+	seen := 0
+	for _, tool := range listTools(t) {
+		if !mutationTools[tool.Name] {
+			continue
+		}
+		seen++
+		if n := len(tool.Description); n > maxDescriptionBytes {
+			t.Errorf("%s: description is %d bytes, at most %d", tool.Name, n, maxDescriptionBytes)
+		}
+	}
+	if seen != len(mutationTools) {
+		t.Fatalf("saw %d mutation tools, want %d", seen, len(mutationTools))
 	}
 }

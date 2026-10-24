@@ -86,8 +86,11 @@ func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Reg
 			Logger:           logger,
 			UserAgent:        serviceName + "/" + version,
 		}),
-		MutationSlots:   limits.NewQuerySlots(cfg.Foundry.MutationConcurrency, cfg.Limits.QueryWait),
+		MutationSlots: limits.NewQuerySlots(cfg.Foundry.MutationConcurrency, cfg.Limits.QueryWait),
+		MutationRate: limits.NewWindowLimiter(cfg.Foundry.MutationRatePerMinute, time.Minute,
+			cfg.Limits.RatePrincipals, time.Now),
 		EnableMutations: cfg.Foundry.EnableMutations,
+		GitBaseURL:      cfg.Foundry.GitBaseURL,
 		LogTailLines:    cfg.Foundry.LogTailLines,
 		LogMaxBytes:     cfg.Foundry.LogMaxBytes,
 	})

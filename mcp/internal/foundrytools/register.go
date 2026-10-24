@@ -5,8 +5,11 @@
 // The workspace_ref argument only narrows what compute already returned.
 //
 // This package holds the Foundry read tools (F1/F2): Runtimes, logs, metrics,
-// Containers, capacity and quota. Mutations arrive in F4 (gated by
-// EnableMutations and MutationSlots).
+// Containers, capacity and quota; and the Phase 2 mutation tools (F4):
+// start, stop, hibernate and create a Runtime, registered only with
+// EnableMutations and held to MutationSlots and MutationRate per principal.
+// There is no run_workload: Workloads are Runtimes and compute has no run
+// endpoint (contract §11.3).
 //
 // Foundry Agents are out of scope by owner decision (2026-10-23): there is no
 // Reactions tool, agent Runtimes are hidden from every Runtime tool, and no
@@ -33,6 +36,12 @@ type Deps struct {
 	// MutationSlots limits concurrent mutating calls per principal; nil
 	// means unlimited (tests).
 	MutationSlots *limits.QuerySlots
+	// MutationRate limits mutating calls per principal per minute; nil
+	// means unlimited (tests).
+	MutationRate *limits.WindowLimiter
+	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
+	// URL from (MCP_FOUNDRY_GIT_BASE_URL).
+	GitBaseURL string
 	// EnableMutations registers the mutating tool groups (kill switch,
 	// MCP_FOUNDRY_ENABLE_MUTATIONS).
 	EnableMutations bool
@@ -53,6 +62,10 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerContainers(r, d)
 	registerCapacity(r, d)
 	registerQuota(r, d)
+	if d.EnableMutations {
+		registerLifecycle(r, d)
+		registerCreate(r, d)
+	}
 	return slices.Clone(r.names)
 }
 

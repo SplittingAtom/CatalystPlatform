@@ -117,6 +117,14 @@ to compute, whose middleware decides each call. Phase 1 exposes seven read-only 
 `testdata/foundry-tools-list.json`. **Foundry Agents are out of scope by owner decision:** there is no Reactions tool
 and `agent` Runtimes are hidden from every tool (never listed, reported as not found by id).
 
+Phase 2 (F4) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true: `start_runtime`,
+`stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your
+own Runtime needs `confirm_self=true`) and `create_runtime` (`development` or `application` only, never `agent` or
+`model`; no credential is accepted or forwarded, the clone URL is built from `project_ref`). Each mutation holds one
+of the caller's mutation slots (overflow: JSON-RPC `-32013`) and spends one call of a per-minute sliding window
+(spent: `-32014 rate_limited`, `data.retry_after_seconds`). There is no `run_workload`: Workloads are Runtimes and
+compute has no run endpoint.
+
 Build (same `mcp/` context, `BINARY` picks the command; `GIT_SHA` is stamped into the binary):
 
 ```bash
@@ -148,5 +156,4 @@ Foundry-specific variables:
 | `MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE` | `10` | mutating calls per principal per minute (per pod) |
 | `MCP_FOUNDRY_LOG_TAIL_LINES` | `500` | maximum log lines a log tool returns |
 | `MCP_FOUNDRY_LOG_MAX_BYTES` | `262144` | maximum log bytes a log tool returns |
-
-The `MCP_FOUNDRY_*` knobs are read by the tools added in later tickets; the defaults here are the spec's.
+| `MCP_FOUNDRY_GIT_BASE_URL` | `https://git.atom.splittingatom.io` | Forgejo base of `create_runtime`'s clone URL (`<base>/<workspace>/<repo>.git`, as the portal builds it) |

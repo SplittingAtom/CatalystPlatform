@@ -1,6 +1,7 @@
 package foundrytools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -22,7 +23,7 @@ const testKey = "pk_live_foundry_tools_harness"
 
 // upstreamCall is one request the fake compute service saw.
 type upstreamCall struct {
-	Method, Path, Query, APIKey, Authorization string
+	Method, Path, Query, APIKey, Authorization, Body string
 }
 
 // fakeCompute is the Foundry compute service as the tools see it. Every
@@ -40,10 +41,11 @@ func newFakeCompute(t *testing.T) *fakeCompute {
 	t.Helper()
 	f := &fakeCompute{handlers: map[string]http.HandlerFunc{}}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		f.mu.Lock()
 		f.calls = append(f.calls, upstreamCall{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery,
-			APIKey: r.Header.Get("X-API-Key"), Authorization: r.Header.Get("Authorization")})
+			APIKey: r.Header.Get("X-API-Key"), Authorization: r.Header.Get("Authorization"), Body: string(body)})
 		h, ok := f.handlers[r.URL.EscapedPath()]
 		f.mu.Unlock()
 		if !ok {
@@ -95,12 +97,20 @@ func (f *fakeCompute) requests() []upstreamCall {
 // transport and guard production uses.
 func session(t *testing.T, f *fakeCompute) *mcp.ClientSession {
 	t.Helper()
+	return sessionWith(t, f, Deps{LogTailLines: 500, LogMaxBytes: 1 << 18})
+}
+
+// sessionWith is session with the given Deps (its Proxy is replaced by one
+// pointing at f).
+func sessionWith(t *testing.T, f *fakeCompute, d Deps) *mcp.ClientSession {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	client := proxy.New(proxy.Options{BaseURL: f.server.URL, Timeout: 5 * time.Second,
 		MaxResponseBytes: 1 << 20, Logger: logger, UserAgent: "t"})
 	server := mcp.NewServer(&mcp.Implementation{Name: "foundry", Version: "test"}, nil)
 	guard.Install(server, logger)
-	Register(server, Deps{Proxy: client, LogTailLines: 500, LogMaxBytes: 1 << 18})
+	d.Proxy = client
+	Register(server, d)
 	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true}))
 	t.Cleanup(ts.Close)
@@ -150,12 +160,19 @@ func resultText(res *mcp.CallToolResult) string {
 	return out
 }
 
-// listTools lists the tools Register adds, through an in-memory client.
+// listTools lists the tools Register adds with mutations enabled, through
+// an in-memory client.
 func listTools(t *testing.T) []*mcp.Tool {
+	t.Helper()
+	return listToolsWith(t, Deps{EnableMutations: true, LogTailLines: 500, LogMaxBytes: 1 << 18})
+}
+
+// listToolsWith is listTools for the given Deps.
+func listToolsWith(t *testing.T, d Deps) []*mcp.Tool {
 	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "foundry", Version: "test"},
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
-	Register(server, Deps{EnableMutations: true, LogTailLines: 500, LogMaxBytes: 1 << 18})
+	Register(server, d)
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := server.Connect(context.Background(), st, nil); err != nil {
 		t.Fatal(err)

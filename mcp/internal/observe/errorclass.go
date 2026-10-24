@@ -25,6 +25,7 @@ const (
 	codeUpstreamUnavailable = -32011
 	codeResponseTooLarge    = -32012
 	codeTooManyQueries      = -32013
+	codeRateLimited         = -32014
 )
 
 // ErrorClassOf classes one request's failure; "" means it succeeded.
@@ -39,7 +40,7 @@ func ErrorClassOf(err error, upstreamStatus int, toolError bool) string {
 		switch rpc.Code {
 		case codeUpstreamTimeout, codeUpstreamUnavailable, codeResponseTooLarge:
 			return ErrorClassProxy
-		case codeTooManyQueries:
+		case codeTooManyQueries, codeRateLimited:
 			return ErrorClassThrottled
 		case jsonrpc.CodeInternalError:
 			return ErrorClassInternal
