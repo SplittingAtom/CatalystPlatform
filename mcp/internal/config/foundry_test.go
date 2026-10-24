@@ -67,13 +67,13 @@ func TestFoundryOverrides(t *testing.T) {
 		"MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE": "20",
 		"MCP_FOUNDRY_LOG_TAIL_LINES":           "100",
 		"MCP_FOUNDRY_LOG_MAX_BYTES":            "1024",
-		"MCP_FOUNDRY_GIT_BASE_URL":             "https://forge.example/git/",
+		"MCP_FOUNDRY_GIT_BASE_URL":             "https://forge.example:8443/",
 	})
 	if cfg.Port != 9100 || cfg.ProxyTimeout != 45*time.Second {
 		t.Errorf("port/timeout = %d %v", cfg.Port, cfg.ProxyTimeout)
 	}
 	want := Foundry{EnableMutations: false, MutationConcurrency: 3, MutationRatePerMinute: 20, LogTailLines: 100, LogMaxBytes: 1024,
-		GitBaseURL: "https://forge.example/git"}
+		GitBaseURL: "https://forge.example:8443"}
 	if cfg.Foundry != want {
 		t.Errorf("Foundry = %+v, want %+v", cfg.Foundry, want)
 	}
@@ -97,6 +97,11 @@ func TestFoundryRejectsInvalid(t *testing.T) {
 		"git base userinfo":  {"MCP_FOUNDRY_GIT_BASE_URL": "https://oauth2:tok@git.example"},
 		"git base query":     {"MCP_FOUNDRY_GIT_BASE_URL": "https://git.example/?x=1"},
 		"git base ftp":       {"MCP_FOUNDRY_GIT_BASE_URL": "ftp://git.example"},
+		"git base http":      {"MCP_FOUNDRY_GIT_BASE_URL": "http://git.example"},
+		"git base path":      {"MCP_FOUNDRY_GIT_BASE_URL": "https://git.example/sub"},
+		"git base bare ?":    {"MCP_FOUNDRY_GIT_BASE_URL": "https://git.example/?"},
+		"git base fragment":  {"MCP_FOUNDRY_GIT_BASE_URL": "https://git.example/#x"},
+		"git base no host":   {"MCP_FOUNDRY_GIT_BASE_URL": "https:///acme"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {

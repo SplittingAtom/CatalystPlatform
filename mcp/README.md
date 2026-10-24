@@ -120,7 +120,9 @@ and `agent` Runtimes are hidden from every tool (never listed, reported as not f
 Phase 2 (F4) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true: `start_runtime`,
 `stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your
 own Runtime needs `confirm_self=true`) and `create_runtime` (`development` or `application` only, never `agent` or
-`model`; no credential is accepted or forwarded, the clone URL is built from `project_ref`). Each mutation holds one
+`model`; `project_ref` is required and the clone URL is built from it; the caller's workspace membership is read
+first via `GET /foundry/workspaces/{ref}/runtimes`, a visibility gate, not an authorization decision; no credential
+is accepted or forwarded). Each mutation holds one
 of the caller's mutation slots (overflow: JSON-RPC `-32013`) and spends one call of a per-minute sliding window
 (spent: `-32014 rate_limited`, `data.retry_after_seconds`). There is no `run_workload`: Workloads are Runtimes and
 compute has no run endpoint.
@@ -156,4 +158,4 @@ Foundry-specific variables:
 | `MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE` | `10` | mutating calls per principal per minute (per pod) |
 | `MCP_FOUNDRY_LOG_TAIL_LINES` | `500` | maximum log lines a log tool returns |
 | `MCP_FOUNDRY_LOG_MAX_BYTES` | `262144` | maximum log bytes a log tool returns |
-| `MCP_FOUNDRY_GIT_BASE_URL` | `https://git.atom.splittingatom.io` | Forgejo base of `create_runtime`'s clone URL (`<base>/<workspace>/<repo>.git`, as the portal builds it) |
+| `MCP_FOUNDRY_GIT_BASE_URL` | `https://git.atom.splittingatom.io` | Forgejo base of `create_runtime`'s clone URL (`<base>/<workspace>/<repo>.git`, as the portal builds it); https, host only |

@@ -1,3 +1,13 @@
+// create_runtime: POST /runtimes for a Project in a workspace.
+//
+// Compute's create route checks the workspaces module permission and the
+// caller's quota but not workspace membership, and it attributes the new
+// Runtime (secret env injection, a workspace-scoped serving token) to the
+// workspace named by the clone URL. So before the POST the tool reads the
+// membership-enforced GET /foundry/workspaces/{ref}/runtimes with the
+// caller's credential and passes any refusal through unchanged. That read is
+// a visibility gate, like fetchRuntime's: the server still makes no
+// authorization decision of its own (D-12); compute's answers do.
 package foundrytools
 
 import (
@@ -38,11 +48,11 @@ var (
 
 type createRuntimeArgs struct {
 	WorkspaceRef  string   `json:"workspace_ref" jsonschema:"the Foundry workspace slug (its Forgejo organization), lower case"`
-	Name          string   `json:"name" jsonschema:"the Runtime's name, 1-200 characters; with project_ref and no label it becomes the label slug"`
+	Name          string   `json:"name" jsonschema:"the Runtime's name, 1-200 characters; without label it is slugged into the label"`
 	Type          string   `json:"type" jsonschema:"the Runtime type: development or application"`
 	ContainerID   string   `json:"container_id" jsonschema:"the Container to provision from (a UUID from list_containers)"`
-	ProjectRef    string   `json:"project_ref,omitempty" jsonschema:"the project (repository name within the workspace) to clone into the Runtime; required for application"`
-	Label         string   `json:"label,omitempty" jsonschema:"short label for a project Runtime's name (lower case letters, digits and '-', at most 31)"`
+	ProjectRef    string   `json:"project_ref" jsonschema:"the project the Runtime belongs to: the repository name within workspace_ref, cloned into the Runtime"`
+	Label         string   `json:"label,omitempty" jsonschema:"short label for the Runtime's name (lower case letters, digits and '-', at most 31)"`
 	CPUs          *float64 `json:"cpus,omitempty" jsonschema:"CPU cores, more than 0 and at most 64"`
 	MemoryMB      *int64   `json:"memory_mb,omitempty" jsonschema:"memory in MiB, 128-262144"`
 	StorageGB     *int64   `json:"storage_gb,omitempty" jsonschema:"volume size in GB, 1-1024"`
@@ -83,14 +93,30 @@ func registerCreate(r *registrar, d Deps) {
 			if err != nil {
 				return nil, CreateRuntimeOutput{}, err
 			}
+			if err := checkMembership(ctx, req, d, in.WorkspaceRef); err != nil {
+				return nil, CreateRuntimeOutput{}, err
+			}
 			rt, err := postRuntime(ctx, req, d, "/runtimes", "/runtimes", body)
 			if err != nil {
 				return nil, CreateRuntimeOutput{}, err
 			}
 			out := CreateRuntimeOutput{WorkspaceRef: in.WorkspaceRef, Runtime: rt}
-			summary := fmt.Sprintf("Created %s Runtime %s in workspace %s; status %s.", rt.Type, rt.ID, in.WorkspaceRef, rt.Status)
+			summary := fmt.Sprintf("Created %s Runtime %s for project %s/%s; status %s.",
+				rt.Type, rt.ID, in.WorkspaceRef, in.ProjectRef, rt.Status)
 			return textResult(summary, out), out, nil
 		})
+}
+
+// checkMembership reads the membership-enforced workspace Runtime list with
+// the caller's credential (a non-member gets compute's 403) and discards it.
+// Its failure is returned exactly as getJSON shapes every upstream failure.
+func checkMembership(ctx context.Context, req *mcp.CallToolRequest, d Deps, workspaceRef string) error {
+	p, err := workspaceRuntimesPath(workspaceRef)
+	if err != nil {
+		return err
+	}
+	_, err = getJSON(ctx, req, d, p, routeWorkspaceRuntimes)
+	return err
 }
 
 // buildCreateBody validates the arguments and builds the upstream body.
@@ -111,12 +137,10 @@ func buildCreateBody(in createRuntimeArgs, gitBase string) (createRuntimeBody, e
 	body := createRuntimeBody{Name: name, Type: in.Type, RuntimeID: in.ContainerID,
 		CPUs: in.CPUs, MemoryMB: in.MemoryMB, StorageGB: in.StorageGB,
 		Subdomain: in.Subdomain, AppCommand: strings.TrimSpace(in.AppCommand), AppPort: in.AppPort,
-		AppHealthPath: strings.TrimSpace(in.AppHealthPath)}
-	if in.ProjectRef != "" {
-		if gitBase == "" {
-			return createRuntimeBody{}, toolFailure{text: "create_runtime is not configured with a Git base URL; a project Runtime cannot be created"}
-		}
-		body.ProjectCloneURL = projectCloneURL(gitBase, in.WorkspaceRef, in.ProjectRef)
+		AppHealthPath:   strings.TrimSpace(in.AppHealthPath),
+		ProjectCloneURL: projectCloneURL(gitBase, in.WorkspaceRef, in.ProjectRef)}
+	if gitBase == "" {
+		return createRuntimeBody{}, toolFailure{text: "create_runtime is not configured with a Git base URL; no Runtime can be created"}
 	}
 	return body, nil
 }
@@ -131,13 +155,11 @@ func checkCreateIdentity(in createRuntimeArgs) error {
 	if !validUUID(in.ContainerID) {
 		return invalidParams("container_id is not a Container id (a lower-case UUID as list_containers returns it)")
 	}
-	if in.ProjectRef != "" {
-		if err := checkRepoRef(in.ProjectRef); err != nil {
-			return err
-		}
+	if in.ProjectRef == "" {
+		return invalidParams("project_ref is required: a Runtime created here belongs to a project (the repository name within workspace_ref)")
 	}
-	if in.Type == "application" && in.ProjectRef == "" {
-		return invalidParams("an application Runtime runs a project: pass project_ref (the repository name within the workspace)")
+	if err := checkRepoRef(in.ProjectRef); err != nil {
+		return err
 	}
 	if in.Label != "" && !labelPattern.MatchString(in.Label) {
 		return invalidParams("label must be lower case letters, digits and '-', starting with a letter or digit, at most 31 characters")
@@ -174,17 +196,13 @@ func checkCreateApp(in createRuntimeArgs) error {
 	return nil
 }
 
-// createName is the Runtime's name. With a project it follows the portal's
-// rule (<tag>--<label>, the label or else the name slugged) so the Runtime
-// shows on the Project page; without one it is the name cleaned of control
-// and format characters.
+// createName is the Runtime's name by the portal's rule (<tag>--<label>,
+// the label or else the name cleaned and slugged) so the Runtime shows on
+// the Project page.
 func createName(in createRuntimeArgs) (string, error) {
 	name := cleanLine(in.Name, math.MaxInt32)
 	if name == "" || utf8.RuneCountInString(name) > maxCreateNameRunes {
 		return "", invalidParams("name must be 1-200 characters")
-	}
-	if in.ProjectRef == "" {
-		return name, nil
 	}
 	label := in.Label
 	if label == "" {

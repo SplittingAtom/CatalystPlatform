@@ -29,13 +29,14 @@ const (
 		"outside workspace_ref, or a Foundry Agent Runtime, is reported as not found and nothing is sent. " +
 		"Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails " +
 		"with a retryable error."
-	descCreateRuntime = "Create (provision) a development or application Runtime in a Foundry workspace.\n\n" +
-		"container_id is a ready Container from list_containers. With project_ref (a repository in workspace_ref) " +
-		"the repository is cloned into the Runtime and it is named <workspace>-<project>--<label> (label, else " +
-		"name slugged) so it shows on the portal's Project page; application Runtimes require project_ref. The " +
-		"clone carries no Git token, so a private repository may fail to clone (create those from the portal). " +
-		"Compute decides whether you may (contributor on the workspaces module) and enforces your per-type " +
-		"running caps (see get_quota): its refusals, including quota (429), are passed through. Returns the new " +
-		"Runtime, status pending or provisioning. Foundry Agent and model Runtimes cannot be created here. " +
-		"Mutations are limited per caller (by default 2 at a time and 10 a minute)."
+	descCreateRuntime = "Create (provision) a development or application Runtime for a Project.\n\n" +
+		"project_ref (required) is a repository in workspace_ref, cloned into the Runtime; the Runtime is named " +
+		"<workspace>-<project>--<label> (label, else name slugged) so it shows on the portal's Project page. " +
+		"container_id is a ready Container from list_containers. The clone carries no Git token, so a private " +
+		"repository may fail to clone. Your workspace membership is checked first (a non-member gets " +
+		"compute's refusal and nothing is created); compute then decides whether you may (contributor on the " +
+		"workspaces module) and enforces your per-type running caps (see get_quota), passing its refusals, " +
+		"quota (429) included, through. Returns the new Runtime, pending or provisioning. Foundry Agent and " +
+		"model Runtimes cannot be created here. Mutations are limited per caller (by default 2 at a time and " +
+		"10 a minute)."
 )

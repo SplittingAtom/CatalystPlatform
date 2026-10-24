@@ -37,7 +37,7 @@ type Foundry struct {
 	// LogMaxBytes caps the bytes a log tool returns.
 	LogMaxBytes int64
 	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
-	// URL from (<base>/<workspace>/<repo>.git), without a trailing slash.
+	// URL from (<base>/<workspace>/<repo>.git): https://<host>[:port].
 	GitBaseURL string
 }
 
@@ -75,17 +75,18 @@ func (d Defaults) foundryConfig(getenv func(string) string) (Foundry, error) {
 		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase}, nil
 }
 
-// parseGitBaseURL accepts an absolute http(s) URL with no credentials,
-// query or fragment: it ends up in every Runtime's clone command.
+// parseGitBaseURL accepts an https URL that is a host (and optional port)
+// only: no path, credentials, query or fragment. It ends up in every
+// Runtime's clone command, so anything else is refused at startup.
 func parseGitBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%s must be an absolute http(s) URL", envFoundryGitBaseURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+		return "", fmt.Errorf("%s must be an https URL of a host, such as https://git.example", envFoundryGitBaseURL)
 	}
-	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return "", fmt.Errorf("%s must not carry a query, fragment or userinfo", envFoundryGitBaseURL)
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil {
+		return "", fmt.Errorf("%s must be a host only: no path, query, fragment or userinfo", envFoundryGitBaseURL)
 	}
-	return strings.TrimRight(u.String(), "/"), nil
+	return "https://" + u.Host, nil
 }
 
 func parseBool(name, raw string, fallback bool) (bool, error) {

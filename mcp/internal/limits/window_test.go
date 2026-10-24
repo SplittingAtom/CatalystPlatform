@@ -2,6 +2,7 @@ package limits
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -92,5 +93,61 @@ func TestWindowLimiterClampsItsConfiguration(t *testing.T) {
 	}
 	if ok, _ := wl.Allow("a"); ok {
 		t.Fatal("second call allowed with limit clamped to 1")
+	}
+}
+
+// The principal map is an LRU: the least recently seen principal is the one
+// evicted, so a principal that keeps calling keeps its window.
+func TestWindowLimiterEvictsTheLeastRecentlySeen(t *testing.T) {
+	c := &clock{now: time.Unix(1_700_000_000, 0)}
+	wl := NewWindowLimiter(1, time.Minute, 3, c.Now)
+	for _, p := range []string{"p0", "p1", "p2"} {
+		wl.Allow(p)
+		c.Add(time.Millisecond)
+	}
+	wl.Allow("p0") // refused, but seen: p1 is now the least recent
+	wl.Allow("p3")
+	if wl.Len() != 3 {
+		t.Fatalf("Len = %d, want 3", wl.Len())
+	}
+	if ok, _ := wl.Allow("p0"); ok {
+		t.Fatal("p0 was evicted although it was seen recently")
+	}
+	if ok, _ := wl.Allow("p1"); !ok {
+		t.Fatal("p1, the least recently seen, was not evicted")
+	}
+}
+
+// Timestamps are taken under the lock, so concurrent calls record them in
+// order and the window's oldest entry really is the first.
+func TestWindowLimiterRecordsInOrderUnderConcurrency(t *testing.T) {
+	var mu sync.Mutex
+	tick := time.Unix(1_700_000_000, 0)
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		tick = tick.Add(time.Microsecond)
+		return tick
+	}
+	wl := NewWindowLimiter(10_000, time.Hour, 10, now)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				wl.Allow("a")
+			}
+		}()
+	}
+	wg.Wait()
+	hits := wl.hitsOf("a")
+	if len(hits) != 1600 {
+		t.Fatalf("%d hits recorded, want 1600", len(hits))
+	}
+	for i := 1; i < len(hits); i++ {
+		if hits[i].Before(hits[i-1]) {
+			t.Fatalf("hit %d (%v) is older than hit %d (%v)", i, hits[i], i-1, hits[i-1])
+		}
 	}
 }

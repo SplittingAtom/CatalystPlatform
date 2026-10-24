@@ -171,6 +171,10 @@ func TestScrubTextCoversCommonSecretShapes(t *testing.T) {
 		{"pem unterminated", "log tail -----BEGIN PRIVATE KEY-----\nMIIEvAIBADAN", "MIIEvAIBADAN"},
 		{"url slash password", "clone https://bob:pa/ss%2Fw+rd@git.example/x.git", "pa/ss%2Fw+rd"},
 		{"url plain password", "redis://user:pw123@cache:6379", "pw123"},
+		{"python dict password", "Provisioning failed: {'user': 'bob', 'password': 'hunter2'}", "hunter2"},
+		{"python dict api_key", "Provisioning failed: {'api_key': 'zz-secret-77', 'n': 1}", "zz-secret-77"},
+		{"python dict spaced", "{'token' : 'two words'}", "words"},
+		{"single-quoted key equals", "'secret'=plainval9", "plainval9"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,6 +192,10 @@ func TestScrubTextCoversCommonSecretShapes(t *testing.T) {
 	}
 	if out := ScrubText("a\n" + pem + "\nb"); !strings.Contains(out, "[REDACTED PEM]") || !strings.HasPrefix(out, "a\n") || !strings.HasSuffix(out, "\nb") {
 		t.Errorf("PEM not collapsed to [REDACTED PEM]: %q", out)
+	}
+	if out := ScrubText(`{'other': 'fine', 'password': 'x'}`); !strings.Contains(out, `'other': 'fine'`) ||
+		!strings.Contains(out, `'password': '[REDACTED]'`) {
+		t.Errorf("Python dict not scrubbed in place: %q", out)
 	}
 	if out := ScrubText(`{"other": "fine", "api_key": "x"}`); !strings.Contains(out, `"other": "fine"`) {
 		t.Errorf("neighbouring JSON damaged: %q", out)

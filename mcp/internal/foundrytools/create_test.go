@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // createdFixture is compute's 201 Workspace for a fresh Runtime.
@@ -24,21 +26,26 @@ type createOut struct {
 func createBody(t *testing.T, args map[string]any) (map[string]any, createOut) {
 	t.Helper()
 	f := newFakeCompute(t)
+	ws, _ := args["workspace_ref"].(string)
+	f.replyJSON(t, "/foundry/workspaces/"+ws+"/runtimes", []any{})
 	f.reply("/runtimes", http.StatusCreated, mustJSON(t, createdFixture("x", "development", "acme/site")))
 	res, err := call(t, mutSession(t, f), "create_runtime", args)
 	if err != nil || res.IsError {
 		t.Fatalf("create_runtime: %v %s", err, resultText(res))
 	}
 	reqs := f.requests()
-	if len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/runtimes" || reqs[0].Query != "" {
-		t.Fatalf("upstream = %+v, want exactly one POST /runtimes with no query", reqs)
+	if len(reqs) != 2 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/foundry/workspaces/"+ws+"/runtimes" ||
+		reqs[1].Method != http.MethodPost || reqs[1].Path != "/runtimes" || reqs[0].Query != "" || reqs[1].Query != "" {
+		t.Fatalf("upstream = %+v, want the membership GET then one POST /runtimes, no query", reqs)
 	}
-	if reqs[0].APIKey != testKey && reqs[0].Authorization != "Bearer "+testKey {
-		t.Fatalf("caller credential not forwarded: %+v", reqs[0])
+	for _, r := range reqs {
+		if r.APIKey != testKey && r.Authorization != "Bearer "+testKey {
+			t.Fatalf("caller credential not forwarded: %+v", r)
+		}
 	}
 	var body map[string]any
-	if err := json.Unmarshal([]byte(reqs[0].Body), &body); err != nil {
-		t.Fatalf("body %q: %v", reqs[0].Body, err)
+	if err := json.Unmarshal([]byte(reqs[1].Body), &body); err != nil {
+		t.Fatalf("body %q: %v", reqs[1].Body, err)
 	}
 	var out createOut
 	structuredOf(t, res, &out)
@@ -88,16 +95,54 @@ func TestCreateRuntimeNamesFromTheNameWithoutALabel(t *testing.T) {
 	}
 }
 
-func TestCreateRuntimeWithoutAProjectPassesTheNameCleaned(t *testing.T) {
+func TestCreateRuntimeCleansTheNameBeforeSlugging(t *testing.T) {
 	body, _ := createBody(t, map[string]any{
-		"workspace_ref": "acme", "name": "  Scratch\x07 box​ ", "type": "development", "container_id": containerID,
-		"label": "ignored",
+		"workspace_ref": "acme", "name": "  Scratch\x07 box\u200b ", "type": "development", "container_id": containerID,
+		"project_ref": "site",
 	})
-	if body["name"] != "Scratch box" {
+	if body["name"] != "acme-site--scratch-box" {
 		t.Fatalf("name = %q", body["name"])
 	}
-	if _, ok := body["project_clone_url"]; ok {
-		t.Fatalf("clone url sent without a project: %v", body)
+}
+
+// Every Runtime created here belongs to a Project in workspace_ref:
+// project_ref is required for both types.
+func TestCreateRuntimeRequiresAProject(t *testing.T) {
+	f := newFakeCompute(t)
+	cs := mutSession(t, f)
+	for _, typ := range createTypes {
+		res, err := call(t, cs, "create_runtime", map[string]any{
+			"workspace_ref": "acme", "name": "dev", "type": typ, "container_id": containerID})
+		if msg := refusal(res, err); !strings.Contains(msg, "project_ref") {
+			t.Errorf("%s without project_ref: %q, want a refusal naming project_ref", typ, msg)
+		}
+	}
+	if reqs := f.requests(); len(reqs) != 0 {
+		t.Fatalf("upstream called: %+v", reqs)
+	}
+}
+
+// The membership-enforced list is read first: a non-member gets compute's own
+// refusal and nothing is created (compute's POST /runtimes would otherwise
+// attribute the Runtime to a workspace the caller is not in).
+func TestCreateRuntimeChecksMembershipBeforePosting(t *testing.T) {
+	for status, detail := range map[int]string{403: "You are not a member of this workspace", 404: "Not Found"} {
+		t.Run(itoa(status), func(t *testing.T) {
+			f := newFakeCompute(t)
+			f.reply(listPath, status, mustJSON(t, map[string]any{"detail": detail}))
+			f.reply("/runtimes", http.StatusCreated, mustJSON(t, createdFixture("x", "development", "acme/site")))
+			res, err := call(t, mutSession(t, f), "create_runtime", map[string]any{
+				"workspace_ref": "acme", "name": "dev", "type": "development", "container_id": containerID, "project_ref": "site"})
+			if err != nil || !res.IsError {
+				t.Fatalf("%v %+v", err, res)
+			}
+			if text := resultText(res); !strings.Contains(text, itoa(status)) || !strings.Contains(text, detail) {
+				t.Fatalf("membership failure not passed through: %q", text)
+			}
+			if posts := postsOf(f); len(posts) != 0 {
+				t.Fatalf("POST made for a non-member: %+v", posts)
+			}
+		})
 	}
 }
 
@@ -159,7 +204,7 @@ func TestCreateRuntimeTypeEnumExcludesAgentAndModel(t *testing.T) {
 		if got := schema.Properties["type"].Enum; !slices.Equal(got, []string{"development", "application"}) {
 			t.Fatalf("type enum = %v", got)
 		}
-		for _, req := range []string{"workspace_ref", "name", "type", "container_id"} {
+		for _, req := range []string{"workspace_ref", "name", "type", "container_id", "project_ref"} {
 			if !slices.Contains(schema.Required, req) {
 				t.Errorf("%s not required (%v)", req, schema.Required)
 			}
@@ -193,7 +238,8 @@ func TestCreateRuntimeRejectsBadArgumentsBeforeUpstream(t *testing.T) {
 		"bad label":            {"label": "-dev"},
 		"long label":           {"label": strings.Repeat("a", 32)},
 		"empty name":           {"name": " \x07 "},
-		"long name":            {"name": strings.Repeat("n", 201), "project_ref": nil},
+		"long name":            {"name": strings.Repeat("n", 201)},
+		"no project":           {"project_ref": nil},
 		"tag too long":         {"project_ref": strings.Repeat("r", 100), "workspace_ref": strings.Repeat("w", 100)},
 		"zero cpus":            {"cpus": 0},
 		"too many cpus":        {"cpus": 65},
@@ -214,8 +260,12 @@ func TestCreateRuntimeRejectsBadArgumentsBeforeUpstream(t *testing.T) {
 		}
 	}
 	res, err := call(t, cs, "create_runtime", base(map[string]any{"type": "application", "project_ref": nil}))
-	if err == nil || !strings.Contains(err.Error(), "project_ref") {
-		t.Errorf("application without project_ref: err = %v %v, want a message naming project_ref", err, res)
+	if msg := refusal(res, err); !strings.Contains(msg, "project_ref") {
+		t.Errorf("application without project_ref: %q, want a message naming project_ref", msg)
+	}
+	res, err = call(t, cs, "create_runtime", base(map[string]any{"project_ref": ""}))
+	if msg := refusal(res, err); !strings.Contains(msg, "project_ref") {
+		t.Errorf("empty project_ref: %q, want a message naming project_ref", msg)
 	}
 	if reqs := f.requests(); len(reqs) != 0 {
 		t.Fatalf("upstream called for invalid arguments: %+v", reqs)
@@ -232,9 +282,10 @@ func TestCreateRuntimeUpstreamErrorsPassThroughScrubbed(t *testing.T) {
 	} {
 		t.Run(itoa(status), func(t *testing.T) {
 			f := newFakeCompute(t)
+			f.replyJSON(t, listPath, []any{})
 			f.reply("/runtimes", status, mustJSON(t, map[string]any{"detail": detail}))
 			res, err := call(t, mutSession(t, f), "create_runtime", map[string]any{
-				"workspace_ref": "acme", "name": "dev", "type": "development", "container_id": containerID})
+				"workspace_ref": "acme", "name": "dev", "type": "development", "container_id": containerID, "project_ref": "site"})
 			if err != nil || !res.IsError || res.StructuredContent != nil {
 				t.Fatalf("%v %+v", err, res)
 			}
@@ -254,10 +305,46 @@ func TestCreateRuntimeUpstreamErrorsPassThroughScrubbed(t *testing.T) {
 
 func TestCreateRuntimeUnexpectedResponse(t *testing.T) {
 	f := newFakeCompute(t)
+	f.replyJSON(t, listPath, []any{})
 	f.reply("/runtimes", http.StatusCreated, `["not","an","object"]`)
 	res, err := call(t, mutSession(t, f), "create_runtime", map[string]any{
-		"workspace_ref": "acme", "name": "dev", "type": "development", "container_id": containerID})
+		"workspace_ref": "acme", "name": "dev", "type": "development", "container_id": containerID, "project_ref": "site"})
 	if err != nil || !res.IsError || !strings.Contains(resultText(res), "unexpected") {
 		t.Fatalf("%v %s", err, resultText(res))
 	}
+}
+
+// compute's 500 echoes a Python exception, often with a dict repr in it.
+func TestCreateRuntimeScrubsAPythonReprDetail(t *testing.T) {
+	f := newFakeCompute(t)
+	f.replyJSON(t, listPath, []any{})
+	detail := "Provisioning failed: bad config {'api_key': 'pk_live_zzz', 'password': 'hunter2', 'cpus': 2}"
+	f.reply("/runtimes", 500, mustJSON(t, map[string]any{"detail": detail}))
+	res, err := call(t, mutSession(t, f), "create_runtime", map[string]any{
+		"workspace_ref": "acme", "name": "dev", "type": "development", "container_id": containerID, "project_ref": "site"})
+	if err != nil || !res.IsError {
+		t.Fatalf("%v %+v", err, res)
+	}
+	text := resultText(res)
+	for _, leak := range []string{"pk_live_zzz", "hunter2"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("500 detail leaked %q: %s", leak, text)
+		}
+	}
+	if !strings.Contains(text, "Provisioning failed") || !strings.Contains(text, "'cpus': 2") {
+		t.Errorf("detail over-scrubbed: %s", text)
+	}
+}
+
+// refusal is the text of a refused call: the JSON-RPC error, or the isError
+// result's text (the SDK's own schema validation answers that way); "" when
+// the call succeeded.
+func refusal(res *mcp.CallToolResult, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	if res != nil && res.IsError {
+		return resultText(res)
+	}
+	return ""
 }

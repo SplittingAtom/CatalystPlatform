@@ -145,10 +145,12 @@ var scrubRules = []struct {
 	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9\-]+`), redacted},
 	// NAME=value where the name says it is a secret (API_KEY=…, DB_PASSWORD=…).
 	{regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)[A-Z0-9_]*)=\S+`), "${1}=" + redacted},
-	// key: value, key = value, "key": "value" and X-Api-Key: value forms.
-	// A quoted value keeps its quotes so the rule is idempotent.
-	{regexp.MustCompile(`(?i)(` + secretWord + `"?\s*[:=]\s*)"[^"]*"`), `${1}"` + redacted + `"`},
-	{regexp.MustCompile(`(?i)(` + secretWord + `"?\s*[:=]\s*)[^"\s,;]+`), "${1}" + redacted},
+	// key: value, key = value, "key": "value", Python's 'key': 'value' (the
+	// repr compute echoes in "Provisioning failed: …") and X-Api-Key: value
+	// forms. A quoted value keeps its quotes so the rule is idempotent.
+	{regexp.MustCompile(`(?i)(` + secretWord + `['"]?\s*[:=]\s*)"[^"]*"`), `${1}"` + redacted + `"`},
+	{regexp.MustCompile(`(?i)(` + secretWord + `['"]?\s*[:=]\s*)'[^']*'`), `${1}'` + redacted + `'`},
+	{regexp.MustCompile(`(?i)(` + secretWord + `['"]?\s*[:=]\s*)[^"'\s,;]+`), "${1}" + redacted},
 	// CLI form: --password value, --api-key value.
 	{regexp.MustCompile(`(?i)(--(?:[a-z]+-)*` + secretWord + `\s+)"[^"]*"`), `${1}"` + redacted + `"`},
 	{regexp.MustCompile(`(?i)(--(?:[a-z]+-)*` + secretWord + `\s+)[^"\s]\S*`), "${1}" + redacted},
