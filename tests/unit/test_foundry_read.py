@@ -12,6 +12,7 @@ What these pin down:
   canonical ``/runtimes`` and the Foundry list cannot drift.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -23,8 +24,9 @@ from fastapi.testclient import TestClient
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from core.compute.forgejo_authz import ForgejoAuthz, ForgejoUnavailable
-from models.compute import Workspace, WorkspaceStatus
+from models.compute import RuntimeType, Workspace, WorkspaceStatus
 from services.compute import foundry_read
+from services.compute.foundry_projection import DETAIL_EXTRA_KEYS, REDUCED_ROW_KEYS
 from services.compute import runtimes as runtimes_module
 
 ALICE_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -37,13 +39,15 @@ def _user(email="alice@example.com", *, uid=ALICE_ID, super_admin=False, service
 
 
 def _runtime(slug, *, owner=ALICE_ID, project_ref=None, workspace_ref=None,
-             status=WorkspaceStatus.READY):
+             status=WorkspaceStatus.READY, rtype=RuntimeType.DEVELOPMENT):
     now = datetime.now(timezone.utc)
     return Workspace(
-        id=uuid4(), slug=slug, name=slug, description=None, status=status,
+        id=uuid4(), slug=slug, name=slug, description=None, status=status, type=rtype,
+        app_command="API_KEY=s3cr3t python app.py", agent_output="secret output",
+        lake_key_id=uuid4(),
         status_message=None, runtime_id=uuid4(), package_id=None, template_id=None,
         cpus=1.0, memory_mb=1024, storage_gb=5, namespace=f"catalyst-ws-{slug}",
-        ingress_host=None, ssh_nodeport=None, locked=False, owner_id=owner,
+        ingress_host="h.example", ssh_nodeport=30422, locked=False, owner_id=owner,
         owner_name="Owner", project_ref=project_ref, workspace_ref=workspace_ref,
         created_at=now - timedelta(minutes=5), updated_at=now, ready_at=None,
         last_started_at=None, last_stopped_at=None, terminated_at=None,
@@ -98,7 +102,10 @@ class FakeRepo:
 
 
 class NoopProvisioner:
+    calls = 0
+
     async def refresh_workspace_runtime_status(self, ws_id):
+        NoopProvisioner.calls += 1
         raise RuntimeError("k8s unavailable in unit tests")
 
 
@@ -111,6 +118,10 @@ def harness(monkeypatch):
         "other": _runtime("other", owner=BOB_ID, project_ref="globex/site"),
         "other-ws": _runtime("other-ws", owner=BOB_ID, workspace_ref="globex"),
         "loose": _runtime("loose", owner=BOB_ID),
+        "bob-pod": _runtime("bob-pod", owner=BOB_ID, workspace_ref="acme", rtype=RuntimeType.AGENT),
+        "alice-pod": _runtime("alice-pod", project_ref="acme/site", rtype=RuntimeType.AGENT),
+        # workspace_ref wins over the project_ref org (precedence, not OR).
+        "split": _runtime("split", owner=BOB_ID, workspace_ref="globex", project_ref="acme/x"),
     }
     repo = FakeRepo(list(rows.values()))
     forgejo = FakeForgejo({"acme": {"alice", "bob"}, "globex": {"carol"}},
@@ -215,6 +226,49 @@ def test_member_sees_teammates_runtimes_attributed_to_the_workspace(harness):
     assert harness.repo.list_kwargs == [{"is_super_admin": True, "include_terminated": False}]
 
 
+def test_agent_rows_never_appear(harness):
+    for user in (_user(), _user("admin@example.com", uid=uuid4(), super_admin=True)):
+        harness.state.user = user
+        rows = harness.client.get("/foundry/workspaces/acme/runtimes").json()
+        assert all(r["type"] != "agent" for r in rows)
+        assert not {"bob-pod", "alice-pod"} & {r["slug"] for r in rows}
+
+
+def test_non_owner_rows_use_the_reduced_projection(harness):
+    r = harness.client.get("/foundry/workspaces/acme/runtimes")
+    by_slug = {row["slug"]: row for row in r.json()}
+    teammate = by_slug["bob-app"]
+    assert set(teammate) == REDUCED_ROW_KEYS and teammate["mine"] is False
+    for hidden in ("ssh_nodeport", "namespace", "owner_id", "app_command", "app_port",
+                   "app_health_path", "config_source", "agent_output"):
+        assert hidden not in teammate
+    assert "s3cr3t" not in json.dumps(teammate)
+    # The caller's own row keeps the full /runtimes shape.
+    assert "namespace" in by_slug["alice-dev"] and by_slug["alice-dev"]["mine"] is True
+
+
+def test_super_admin_rows_keep_the_full_shape(harness):
+    harness.state.user = _user("admin@example.com", uid=uuid4(), super_admin=True)
+    rows = harness.client.get("/foundry/workspaces/acme/runtimes").json()
+    assert rows and all("namespace" in r and "owner_id" in r for r in rows)
+
+
+def test_workspace_ref_takes_precedence_over_project_ref(harness):
+    harness.state.user = _user("admin@example.com", uid=uuid4(), super_admin=True)
+    acme = {r["slug"] for r in harness.client.get("/foundry/workspaces/acme/runtimes").json()}
+    globex = {r["slug"] for r in harness.client.get("/foundry/workspaces/globex/runtimes").json()}
+    assert "split" in globex and "split" not in acme
+
+
+def test_foundry_routes_do_not_refresh_on_the_event_loop(harness):
+    NoopProvisioner.calls = 0
+    harness.repo.rows.append(_runtime("spinning", project_ref="acme/x",
+                                      status=WorkspaceStatus.PROVISIONING))
+    harness.client.get("/foundry/workspaces/acme/runtimes")
+    harness.client.get(f"/foundry/workspaces/acme/runtimes/{harness.rows['alice-dev'].id}")
+    assert NoopProvisioner.calls == 0
+
+
 def test_row_shape_matches_the_canonical_list(harness):
     foundry = harness.client.get("/foundry/workspaces/acme/runtimes").json()
     canonical = harness.client.get("/runtimes").json()
@@ -225,21 +279,45 @@ def test_row_shape_matches_the_canonical_list(harness):
 def test_super_admin_passes_membership(harness):
     harness.state.user = _user("admin@example.com", uid=uuid4(), super_admin=True)
     rows = harness.client.get("/foundry/workspaces/globex/runtimes").json()
-    assert {r["slug"] for r in rows} == {"other", "other-ws"}
+    assert {r["slug"] for r in rows} == {"other", "other-ws", "split"}
 
 
 # ── GET /foundry/workspaces/{ref}/runtimes/{id} ──────────────────────────────
 
-def test_detail_of_attributed_runtime_has_the_canonical_detail_shape(harness):
+def test_detail_of_own_runtime_has_the_canonical_detail_shape(harness):
+    rid = harness.rows["alice-dev"].id
+    r = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == str(rid) and body["namespace"] == "catalyst-ws-alice-dev"
+    assert set(body) == set(Workspace.model_fields)
+
+
+def test_detail_of_teammates_runtime_is_the_reduced_projection(harness):
     rid = harness.rows["bob-app"].id
     r = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["id"] == str(rid) and body["project_ref"] == "ACME/shop"
+    assert set(body) == REDUCED_ROW_KEYS | DETAIL_EXTRA_KEYS
+    assert body["mine"] is False and body["project_ref"] == "ACME/shop"
+    assert "s3cr3t" not in r.text and "secret output" not in r.text
+
+
+def test_super_admin_detail_keeps_the_full_shape(harness):
+    harness.state.user = _user("admin@example.com", uid=uuid4(), super_admin=True)
+    rid = harness.rows["bob-app"].id
+    body = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}").json()
     assert set(body) == set(Workspace.model_fields)
 
 
-@pytest.mark.parametrize("slug", ["other", "other-ws", "loose"])
+@pytest.mark.parametrize("slug", ["bob-pod", "alice-pod"])
+def test_detail_of_agent_runtime_is_404(harness, slug):
+    rid = harness.rows[slug].id
+    r = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}")
+    assert r.status_code == 404 and r.json() == {"detail": "Runtime not found"}
+
+
+@pytest.mark.parametrize("slug", ["other", "other-ws", "loose", "split"])
 def test_detail_of_another_workspaces_runtime_is_404(harness, slug):
     rid = harness.rows[slug].id
     r = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}")
