@@ -48,14 +48,14 @@
   }
  },
  {
-  "name": "member logs of a teammate's Runtime are refused upstream (owner-only)",
+  "name": "member logs of a teammate's Runtime are refused upstream (owner-only; compute answers 404)",
   "cmd": "expect-error",
   "tool": "get_runtime_logs",
   "args": {
    "workspace_ref": "featureset-demos",
    "runtime_id": "a19edc97-7380-4375-8a13-318379819848"
   },
-  "status": 403
+  "status": 404
  },
  {
   "name": "empty member workspace lists nothing",
