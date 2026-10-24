@@ -15,10 +15,10 @@ const (
 		"(<workspace_ref>/<repo>); narrow with project_ref (the repo name), type or status. " +
 		"Visibility is workspace membership: every member of the workspace sees every Runtime in it, " +
 		"whoever owns it (a non-member gets a 403), and owner names are shown only on your own Runtimes. " +
-		"Runtimes created without a project are not listed, and Foundry Agent Runtimes are " +
+		"Runtimes that cannot be attributed to a workspace are not listed, and Foundry Agent Runtimes are " +
 		"outside this server's scope. Use get_runtime for one Runtime's detail and health; health, " +
-		"logs and metrics stay available only for Runtimes you own. Call list_workspaces first " +
-		"to find your workspaces."
+		"logs and the usage rollup stay available only for Runtimes you own, while live CPU and memory " +
+		"readings are visible to every member. Call list_workspaces first to find your workspaces."
 	descGetRuntime = "Get one Runtime's detail and live health.\n\n" +
 		"workspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. " +
 		"Returns the Runtime's status, container, sizing and timestamps, plus its pod health " +
@@ -31,8 +31,9 @@ const (
 		"workspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. " +
 		"Returns the last tail lines of the Runtime's pod log (default and maximum 500), capped at " +
 		"256 KB with the newest lines kept, control characters removed and secrets scrubbed. " +
-		"This is a snapshot, not a stream: call it again for newer lines. The Runtime must be " +
-		"visible to you (one you own or that is shared with you through a group grant), and a " +
+		"This is a snapshot, not a stream: call it again for newer lines. You must be a member of " +
+		"workspace_ref to look the Runtime up, and compute serves logs only to the Runtime's owner " +
+		"(a member who does not own it gets compute's refusal passed through); a " +
 		"Runtime outside workspace_ref is reported as not found. A Runtime that is hibernated or " +
 		"not yet running has no pod: the result then carries compute's own message and a note."
 	descGetRuntimeMetrics = "Get one Runtime's current CPU and memory use and its usage rollup.\n\n" +

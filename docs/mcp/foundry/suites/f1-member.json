@@ -1,20 +1,68 @@
 [
  {
-  "name": "list_workspaces (claude@ is a member of foundry-demo)",
+  "name": "list_workspaces (claude@ is a member of 3 workspaces)",
   "cmd": "call",
   "tool": "list_workspaces",
   "args": {},
   "expect": {
    "structured_path": "workspaces",
+   "min_count": 3
+  }
+ },
+ {
+  "name": "member sees a teammate's Runtime in featureset-demos (shared visibility)",
+  "cmd": "call",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "featureset-demos"
+  },
+  "expect": {
+   "structured_path": "runtimes",
    "min_count": 1
   }
  },
  {
-  "name": "claude@ sees nothing in foundry-demo (its only Runtime is an agent, hidden)",
+  "name": "featureset-demos list is redacted",
+  "cmd": "assert-redacted",
+  "tool": "list_runtimes",
+  "args": {
+   "workspace_ref": "featureset-demos"
+  }
+ },
+ {
+  "name": "member reads a teammate's Runtime detail (membership), redacted",
+  "cmd": "assert-redacted",
+  "tool": "get_runtime",
+  "args": {
+   "workspace_ref": "featureset-demos",
+   "runtime_id": "a19edc97-7380-4375-8a13-318379819848"
+  }
+ },
+ {
+  "name": "member metrics of a teammate's Runtime (usage owner-only -> usage_error), redacted",
+  "cmd": "assert-redacted",
+  "tool": "get_runtime_metrics",
+  "args": {
+   "workspace_ref": "featureset-demos",
+   "runtime_id": "a19edc97-7380-4375-8a13-318379819848"
+  }
+ },
+ {
+  "name": "member logs of a teammate's Runtime are refused upstream (owner-only)",
+  "cmd": "expect-error",
+  "tool": "get_runtime_logs",
+  "args": {
+   "workspace_ref": "featureset-demos",
+   "runtime_id": "a19edc97-7380-4375-8a13-318379819848"
+  },
+  "status": 403
+ },
+ {
+  "name": "empty member workspace lists nothing",
   "cmd": "call",
   "tool": "list_runtimes",
   "args": {
-   "workspace_ref": "foundry-demo"
+   "workspace_ref": "demo-ws"
   },
   "expect": {
    "structured_path": "runtimes",
@@ -32,24 +80,33 @@
   "status": 403
  },
  {
-  "name": "claude@ cannot read admin's titanic-web (upstream 403/404 passthrough)",
+  "name": "non-member list of foundry-demo is forbidden",
   "cmd": "expect-error",
-  "tool": "get_runtime",
+  "tool": "list_runtimes",
   "args": {
-   "workspace_ref": "showcase",
-   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
+   "workspace_ref": "foundry-demo"
   },
-  "status": 404
+  "status": 403
  },
  {
-  "name": "own agent runtime is not found (agents out of scope)",
+  "name": "own agent runtime in a non-member workspace is forbidden (and agents are out of scope anyway)",
   "cmd": "expect-error",
   "tool": "get_runtime",
   "args": {
    "workspace_ref": "foundry-demo",
    "runtime_id": "3dc2bf53-689f-4878-bb4e-5a402c6938db"
   },
-  "status": 404
+  "status": 403
+ },
+ {
+  "name": "claude@ cannot read admin's titanic-web (not a member of showcase)",
+  "cmd": "expect-error",
+  "tool": "get_runtime",
+  "args": {
+   "workspace_ref": "showcase",
+   "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
+  },
+  "status": 403
  },
  {
   "name": "claude@ cannot read admin's app logs",
@@ -59,7 +116,7 @@
    "workspace_ref": "showcase",
    "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
   },
-  "status": 404
+  "status": 403
  },
  {
   "name": "claude@ cannot read admin's app metrics (gate before /metrics)",
@@ -69,26 +126,6 @@
    "workspace_ref": "showcase",
    "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
   },
-  "status": 404
- },
- {
-  "name": "own agent metrics are not found (agents out of scope)",
-  "cmd": "expect-error",
-  "tool": "get_runtime_metrics",
-  "args": {
-   "workspace_ref": "foundry-demo",
-   "runtime_id": "3dc2bf53-689f-4878-bb4e-5a402c6938db"
-  },
-  "status": 404
- },
- {
-  "name": "own agent logs are not found (agents out of scope)",
-  "cmd": "expect-error",
-  "tool": "get_runtime_logs",
-  "args": {
-   "workspace_ref": "foundry-demo",
-   "runtime_id": "3dc2bf53-689f-4878-bb4e-5a402c6938db"
-  },
-  "status": 404
+  "status": 403
  }
 ]
