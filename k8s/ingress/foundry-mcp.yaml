@@ -2,8 +2,9 @@
 # (Service foundry-mcp:8820, k8s/system/foundry-mcp.yaml). Dedicated host, owner
 # decision 2026-10-23.
 #
-# NOT APPLIED until ticket F3. Applying this makes the server public, so it is
-# an owner / gate action: no agent applies it.
+# APPLIED 2026-10-24 (F3, owner approval at G2 on 2026-10-23). Certificate
+# Ready after ~3 min (DNS-01); verified: TLS valid, unauthenticated POST /mcp
+# -> 401, /healthz -> 404 (not routed). Re-apply with:
 #   sudo kubectl apply -f ~/catalyst-src/k8s/ingress/foundry-mcp.yaml
 # Rollback = remove the route (the Certificate may stay):
 #   sudo kubectl delete ingressroute foundry-mcp -n catalyst
