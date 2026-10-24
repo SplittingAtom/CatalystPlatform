@@ -25,7 +25,8 @@ from core.compute.agent_definitions import (CatalogUnavailable, DefinitionError,
                                             validate_model_alias)
 from core.compute.agents_repository import VersionConflict, personal_owner_ref
 from core.compute.config import get_compute_settings
-from core.compute.forgejo_authz import ForgejoAuthz, forgejo_username_for
+from core.compute.forgejo_authz import forgejo_username_for
+from services.compute.workspace_membership import get_forgejo, is_workspace_member
 from models.agents import DefinitionScope, Principal, Scope
 from models.auth import CurrentUser
 
@@ -34,7 +35,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agents/definitions", tags=["agents"])
 
 _catalog: Optional[ModelCatalog] = None
-_forgejo: Optional[ForgejoAuthz] = None
 
 
 def get_catalog() -> ModelCatalog:
@@ -42,14 +42,6 @@ def get_catalog() -> ModelCatalog:
     if _catalog is None:
         _catalog = ModelCatalog(get_compute_settings().models_adapter_url)
     return _catalog
-
-
-def get_forgejo() -> ForgejoAuthz:
-    global _forgejo
-    if _forgejo is None:
-        s = get_compute_settings()
-        _forgejo = ForgejoAuthz(s.forgejo_url, s.forgejo_admin_token)
-    return _forgejo
 
 
 def _record():
@@ -86,21 +78,11 @@ async def _require_member(workspace_ref: str, user: CurrentUser) -> None:
 
 
 async def _is_workspace_member(workspace_ref: str, user: CurrentUser) -> bool:
-    """Workspace member+ (Forgejo org membership; owners included). Super-admins always."""
-    if getattr(user, "is_super_admin", False):
-        return True
-    forgejo = get_forgejo()
-    if not forgejo.enabled:
-        return False
-    username = forgejo_username_for(getattr(user, "email", "") or "")
-    try:
-        if await forgejo.is_org_owner(workspace_ref, username):
-            return True
-        status, _ = await forgejo._get_json(f"/orgs/{workspace_ref}/members/{username}")
-    except Exception as e:  # fail closed
-        logger.warning("org membership check failed for %s/%s: %s", workspace_ref, username, e)
-        return False
-    return status == 204
+    """Workspace member+ (shared rule: ``workspace_membership.is_workspace_member``).
+
+    Resolves ``get_forgejo`` through THIS module so existing callers/tests that
+    patch ``agent_definitions_routes.get_forgejo`` keep steering the check."""
+    return await is_workspace_member(workspace_ref, user, lambda: get_forgejo())
 
 
 class DefinitionIn(BaseModel):

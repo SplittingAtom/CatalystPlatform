@@ -30,16 +30,12 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
 from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
+from services.compute.runtime_rows import refresh_transitional_rows, serialize_runtime_row
 
 logger = logging.getLogger(__name__)
 
 # Canonical surface.
 router = APIRouter(prefix="/runtimes", tags=["runtimes"])
-
-# Cap on how many transitional rows one list request will reconcile against
-# k8s — enough for any realistic "spinning up" set without letting a large
-# fleet turn the grid poll into a k8s fan-out.
-_LIST_REFRESH_MAX_ROWS = 5
 
 # Pause ships behind this flag, default off, until validated against every
 # catalog dev image (spec e9523fa8 D12).
@@ -76,56 +72,8 @@ async def _list_runtimes(all: bool, user: CurrentUser):
         include_terminated=False,
     )
 
-    # The portal grid polls THIS endpoint every 5s while a Runtime spins up.
-    # Without a refresh here, a transition only lands on the 60s reconciler
-    # tick, so users watch "provisioning" for up to a minute after the pod is
-    # ready. Opportunistically reconcile the (few) transitional rows, bounded
-    # and fail-soft so a k8s hiccup can never break listing.
-    transitional = [
-        w for w in workspaces
-        if str(getattr(w.status, "value", w.status)) in (
-            "pending", "provisioning", "starting", "stopping",
-        )
-    ][:_LIST_REFRESH_MAX_ROWS]
-    if transitional:
-        import asyncio
-
-        provisioner = ws_routes.get_provisioner()
-        refreshed = await asyncio.gather(
-            *(provisioner.refresh_workspace_runtime_status(w.id)
-              for w in transitional),
-            return_exceptions=True,
-        )
-        fresh_by_id = {
-            r.id: r for r in refreshed if not isinstance(r, BaseException)
-        }
-        workspaces = [fresh_by_id.get(w.id, w) for w in workspaces]
-
-    return [
-        {
-            "id": str(w.id), "slug": w.slug, "name": w.name, "status": w.status,
-            "type": getattr(w.type, "value", w.type),
-            "subdomain": w.subdomain,
-            "access_tier": getattr(w.access_tier, "value", w.access_tier),
-            "project_ref": getattr(w, "project_ref", None),
-            "container_id": str(w.runtime_id), "container": w.runtime_name,
-            "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
-            "storage_gb": int(w.storage_gb), "namespace": w.namespace,
-            "created_at": w.created_at.isoformat() if w.created_at else None,
-            "owner_id": str(w.owner_id),
-            "owner_name": w.owner_name,
-            "mine": w.owner_id == user.id,
-            "package": w.package_name,
-            "status_message": w.status_message,
-            "paused_at": w.paused_at.isoformat() if getattr(w, "paused_at", None) else None,
-            "app_command": w.app_command,
-            "app_port": w.app_port,
-            "app_health_path": w.app_health_path,
-            "config_source": w.config_source,
-            "ssh_nodeport": getattr(w, "ssh_nodeport", None),
-        }
-        for w in workspaces
-    ]
+    workspaces = await refresh_transitional_rows(workspaces, ws_routes.get_provisioner)
+    return [serialize_runtime_row(w, user) for w in workspaces]
 
 
 async def _runtime_metrics(runtime_id: str, user: CurrentUser):
