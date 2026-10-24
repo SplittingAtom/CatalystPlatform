@@ -10,13 +10,12 @@ import (
 )
 
 // metricsFields and usageFields are the allow-lists of GET
-// /runtimes/{id}/metrics and /usage (contract §4). The token counts of the
-// usage body live under tokens; they are projected with Allow because
-// Strip's deny-list would drop every key containing "token".
+// /runtimes/{id}/metrics and /usage (contract §4). The usage body's agent
+// run state, exit code and model token counts are agent-only and are not
+// projected (Foundry Agents are out of scope).
 var (
 	metricsFields = []string{"cpu_millicores", "memory_mib", "cpus", "memory_mb", "sampled_at", "timestamp"}
-	usageFields   = []string{"runtime_minutes", "state", "exit_code", "tokens"}
-	tokenFields   = []string{"requests", "prompt_tokens", "completion_tokens", "total_tokens"}
+	usageFields   = []string{"runtime_minutes"}
 )
 
 type getRuntimeMetricsArgs struct {
@@ -33,22 +32,9 @@ type RuntimeMetrics struct {
 	SampledAt     string   `json:"sampled_at,omitempty"`
 }
 
-// TokenUsage counts the model calls attributed to a Runtime.
-type TokenUsage struct {
-	Requests         *int64 `json:"requests,omitempty"`
-	PromptTokens     *int64 `json:"prompt_tokens,omitempty"`
-	CompletionTokens *int64 `json:"completion_tokens,omitempty"`
-	TotalTokens      *int64 `json:"total_tokens,omitempty"`
-}
-
-// RuntimeUsage is the runtime-minute and token rollup of a Runtime. Token
-// counts are best effort (the last 5000 model events) and meaningful mainly
-// for headless agent runs.
+// RuntimeUsage is the runtime-minute rollup of a Runtime.
 type RuntimeUsage struct {
-	RuntimeMinutes *float64    `json:"runtime_minutes,omitempty"`
-	State          string      `json:"state,omitempty" jsonschema:"the agent run state, for agent Runtimes"`
-	ExitCode       *int64      `json:"exit_code,omitempty"`
-	Tokens         *TokenUsage `json:"tokens,omitempty"`
+	RuntimeMinutes *float64 `json:"runtime_minutes,omitempty"`
 }
 
 // GetRuntimeMetricsOutput is get_runtime_metrics' structuredContent.
@@ -148,16 +134,7 @@ func projectMetrics(body map[string]any) RuntimeMetrics {
 
 func projectUsage(body map[string]any) RuntimeUsage {
 	m := Allow(body, usageFields)
-	u := RuntimeUsage{RuntimeMinutes: number(m, "runtime_minutes"), State: token(m, "state"), ExitCode: integer(m, "exit_code")}
-	if tm, ok := m["tokens"].(map[string]any); ok {
-		tm = Allow(tm, tokenFields)
-		t := TokenUsage{Requests: integer(tm, "requests"), PromptTokens: integer(tm, "prompt_tokens"),
-			CompletionTokens: integer(tm, "completion_tokens"), TotalTokens: integer(tm, "total_tokens")}
-		if t != (TokenUsage{}) {
-			u.Tokens = &t
-		}
-	}
-	return u
+	return RuntimeUsage{RuntimeMinutes: number(m, "runtime_minutes")}
 }
 
 // metricsSummary holds numbers and status only (no user text).
@@ -176,9 +153,6 @@ func metricsSummary(out GetRuntimeMetricsOutput) string {
 	if u := out.Usage; u != nil {
 		if u.RuntimeMinutes != nil {
 			parts = append(parts, "runtime "+strconv.FormatFloat(*u.RuntimeMinutes, 'f', -1, 64)+" min")
-		}
-		if u.Tokens != nil && u.Tokens.TotalTokens != nil {
-			parts = append(parts, fmt.Sprintf("%d tokens", *u.Tokens.TotalTokens))
 		}
 	} else {
 		parts = append(parts, "usage unavailable")

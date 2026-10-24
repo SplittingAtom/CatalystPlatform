@@ -12,9 +12,11 @@ import (
 
 // Runtime enums of models/compute.py. Upstream may add values; they pass
 // through in output, but filters accept only these. "terminated" never
-// appears (the list excludes it).
+// appears (the list excludes it). "agent" is deliberately absent: Foundry
+// Agents are out of this server's scope (owner decision 2026-10-23) and
+// agent Runtimes are hidden from every tool.
 var (
-	runtimeTypes    = []string{"development", "application", "agent", "model"}
+	runtimeTypes    = []string{"development", "application", "model"}
 	runtimeStatuses = []string{"pending", "provisioning", "ready", "stopped", "starting", "stopping", "paused", "terminating", "error"}
 )
 
@@ -97,7 +99,7 @@ func listRuntimes(ctx context.Context, req *mcp.CallToolRequest, d Deps, in list
 			continue
 		}
 		rt, ok := projectRuntime(row)
-		if !ok || !matches(rt, in) {
+		if !ok || hiddenRuntime(rt) || !matches(rt, in) {
 			continue
 		}
 		if len(out.Runtimes) == maxListedRuntimes {
@@ -142,10 +144,21 @@ func fetchRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, workspa
 		return Runtime{}, err
 	}
 	rt, ok := projectRuntime(row)
-	if !ok || rt.ID != runtimeID || rt.WorkspaceRef != workspaceRef {
+	if !ok || hiddenRuntime(rt) || rt.ID != runtimeID || rt.WorkspaceRef != workspaceRef {
 		return Runtime{}, runtimeNotFound()
 	}
 	return rt, nil
+}
+
+// agentRuntimeType is the Runtime type of Foundry Agents (headless and
+// conversational agent pods).
+const agentRuntimeType = "agent"
+
+// hiddenRuntime reports whether a Runtime is outside this server's scope.
+// Agent Runtimes are: they are never listed and every per-Runtime tool
+// reports them as not found, exactly like a Runtime in another workspace.
+func hiddenRuntime(rt Runtime) bool {
+	return rt.Type == agentRuntimeType
 }
 
 // fetchHealth reads GET /runtimes/{id}/health. Its failures do not fail the

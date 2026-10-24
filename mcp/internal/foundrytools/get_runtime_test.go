@@ -85,8 +85,13 @@ func TestGetRuntimeMergesDetailAndHealth(t *testing.T) {
 	if strings.Contains(all, "Alice Example") {
 		t.Errorf("detail output contains the owner's name")
 	}
-	if r["agent_output_bytes"] != float64(len("the agent read pk_live_agentleak")) {
-		t.Errorf("agent_output_bytes = %v", r["agent_output_bytes"])
+	for _, key := range []string{"agent_output_bytes", "agent_state", "agent_exit_code", "agent_output"} {
+		if _, has := r[key]; has {
+			t.Errorf("agent-only field %s projected: %v", key, r[key])
+		}
+	}
+	if strings.Contains(all, "pk_live_agentleak") {
+		t.Errorf("agent_output text leaked into the detail output")
 	}
 	if ip, _ := r["init_progress"].(map[string]any); ip["current"] != "cloning project" || ip["total"] != 4.0 {
 		t.Errorf("init_progress = %v", r["init_progress"])
@@ -171,14 +176,39 @@ func TestGetRuntimeOutsideTheWorkspaceLooksLikeUpstreamNotFound(t *testing.T) {
 	})
 }
 
-func TestGetRuntimeAgentAttributedByWorkspaceRef(t *testing.T) {
+// An agent Runtime is outside the server's scope even when compute attributes
+// it to the workspace: get_runtime reports it as not found and never touches
+// its health route (owner decision 2026-10-23).
+func TestGetRuntimeHidesAgentRuntimes(t *testing.T) {
 	f := newFakeCompute(t)
 	d := detailFixture(idE, nil)
 	d["type"], d["workspace_ref"], d["name"] = "agent", "acme", "agent--acme--claude--4f110fea"
+	d["project_ref"] = "acme/site"
 	f.replyJSON(t, "/runtimes/"+idE, d)
-	f.replyJSON(t, "/runtimes/"+idE+"/health", map[string]any{"health": "ok", "ready": true, "restart_count": 0,
+	f.replyJSON(t, "/runtimes/"+idE+"/health", map[string]any{"health": "ok", "ready": true})
+	res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idE})
+	if err != nil || !res.IsError {
+		t.Fatalf("agent Runtime served: %v %+v", err, res)
+	}
+	if text := resultText(res); !strings.Contains(text, "not found") {
+		t.Fatalf("error text = %q", text)
+	}
+	for _, r := range f.requests() {
+		if strings.HasSuffix(r.Path, "/health") {
+			t.Fatalf("health route called for a hidden Runtime: %+v", r)
+		}
+	}
+}
+
+// A null pre_crash_logs is omitted rather than emitted as null.
+func TestGetRuntimeOmitsNullPreCrashLogs(t *testing.T) {
+	f := newFakeCompute(t)
+	d := detailFixture(idA, nil)
+	d["project_ref"] = "acme/site"
+	f.replyJSON(t, "/runtimes/"+idA, d)
+	f.replyJSON(t, "/runtimes/"+idA+"/health", map[string]any{"health": "ok", "ready": true, "restart_count": 0,
 		"crash_reason": nil, "exit_code": nil, "pre_crash_logs": nil, "replicas": 1, "single_replica": true})
-	out, _ := getRuntime(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idE})
+	out, _ := getRuntime(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 	if out.Runtime["workspace_ref"] != "acme" || out.Health["health"] != "ok" {
 		t.Fatalf("out = %+v", out)
 	}

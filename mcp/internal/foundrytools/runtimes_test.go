@@ -14,8 +14,8 @@ const (
 	idB = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f61" // acme/other application, teammate's
 	idC = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f62" // other/site: another workspace
 	idD = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f63" // legacy dev, no project_ref
-	idE = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f64" // acme agent pod (name-attributed)
-	idF = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f65" // other agent pod
+	idE = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f64" // acme agent pod (hidden: agents are out of scope)
+	idF = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f65" // acme agent pod with a project_ref (still hidden)
 	idG = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f66" // model with a row workspace_ref
 	idH = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f67" // acme/site, unknown status
 
@@ -47,7 +47,7 @@ func listFixture() []any {
 		listRow(idC, "other-site--dev", "development", "ready", "other/site"),
 		listRow(idD, "legacy", "development", "ready", nil),
 		listRow(idE, "agent--acme--claude-splittingatom-com--4f110fea", "agent", "ready", nil),
-		listRow(idF, "agent--other--claude-splittingatom-com--4f110fea", "agent", "ready", nil),
+		listRow(idF, "agent--acme--claude-splittingatom-com--4f110feb", "agent", "ready", "acme/site"),
 		g,
 		listRow(idH, "acme-site--new", "development", "hibernating", "acme/site"),
 		listRow("../../admin", "evil", "development", "ready", "acme/site"),
@@ -86,10 +86,10 @@ func TestListRuntimesNarrowsToTheWorkspace(t *testing.T) {
 	f := newFakeCompute(t)
 	f.replyJSON(t, "/runtimes", listFixture())
 	out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
-	if want := []string{idA, idB, idE, idG, idH}; !slices.Equal(idsOf(out), want) {
+	if want := []string{idA, idB, idG, idH}; !slices.Equal(idsOf(out), want) {
 		t.Fatalf("ids = %v, want %v", idsOf(out), want)
 	}
-	if out.Count != 5 || out.WorkspaceRef != "acme" || out.Truncated {
+	if out.Count != 4 || out.WorkspaceRef != "acme" || out.Truncated {
 		t.Fatalf("envelope = %+v", out)
 	}
 	for _, r := range out.Runtimes {
@@ -111,7 +111,7 @@ func TestListRuntimesNeverAsksForAll(t *testing.T) {
 	f.replyJSON(t, "/runtimes", listFixture())
 	for _, args := range []map[string]any{
 		{"workspace_ref": "acme"}, {"workspace_ref": "acme", "project_ref": "site"},
-		{"workspace_ref": "acme", "type": "agent", "status": "ready"}, {"workspace_ref": "acme", "all": true},
+		{"workspace_ref": "acme", "type": "model", "status": "ready"}, {"workspace_ref": "acme", "all": true},
 	} {
 		callListRuntimes(t, f, args)
 	}
@@ -241,11 +241,9 @@ func TestListRuntimesFilters(t *testing.T) {
 		{map[string]any{"project_ref": "site"}, []string{idA, idH}},
 		{map[string]any{"project_ref": "Site"}, []string{}},
 		{map[string]any{"project_ref": "other"}, []string{idB}},
-		{map[string]any{"type": "agent"}, []string{idE}},
 		{map[string]any{"type": "model"}, []string{idG}},
 		{map[string]any{"status": "stopped"}, []string{idB}},
 		{map[string]any{"type": "development", "status": "ready"}, []string{idA}},
-		{map[string]any{"project_ref": "site", "type": "agent"}, []string{}},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprint(tc.args), func(t *testing.T) {
@@ -334,4 +332,24 @@ func TestListRuntimesHostileBodies(t *testing.T) {
 			t.Fatalf("%v %+v", err, res)
 		}
 	})
+}
+
+// Agent Runtimes never appear in a listing, with or without a project_ref,
+// and "agent" is not an accepted type filter (owner decision 2026-10-23).
+func TestListRuntimesHidesAgentRuntimes(t *testing.T) {
+	f := newFakeCompute(t)
+	f.replyJSON(t, "/runtimes", listFixture())
+	out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
+	for _, r := range out.Runtimes {
+		if r["type"] == "agent" || r["id"] == idE || r["id"] == idF {
+			t.Fatalf("agent Runtime listed: %v", r)
+		}
+	}
+	if got := idsOf(callListRuntimes(t, f, map[string]any{"workspace_ref": "acme", "project_ref": "site"})); slices.Contains(got, idF) {
+		t.Fatalf("agent Runtime with a project_ref listed: %v", got)
+	}
+	res, err := call(t, session(t, f), "list_runtimes", map[string]any{"workspace_ref": "acme", "type": "agent"})
+	if err != nil || !res.IsError {
+		t.Fatalf("type=agent accepted: %v %+v", err, res)
+	}
 }

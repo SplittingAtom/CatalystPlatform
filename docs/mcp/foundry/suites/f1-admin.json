@@ -27,17 +27,24 @@
   }
  },
  {
-  "name": "list foundry-demo agents via name attribution",
-  "cmd": "call",
+  "name": "type=agent is not an accepted filter",
+  "cmd": "expect-error",
   "tool": "list_runtimes",
   "args": {
    "workspace_ref": "foundry-demo",
    "type": "agent"
   },
-  "expect": {
-   "structured_path": "runtimes",
-   "min_count": 5
-  }
+  "contains": "enum: agent does not equal any of"
+ },
+ {
+  "name": "admin's own agent runtime is not found (agents out of scope)",
+  "cmd": "expect-error",
+  "tool": "get_runtime",
+  "args": {
+   "workspace_ref": "foundry-demo",
+   "runtime_id": "3dc2bf53-689f-4878-bb4e-5a402c6938db"
+  },
+  "status": 404
  },
  {
   "name": "list is redacted",
@@ -136,19 +143,13 @@
   }
  },
  {
-  "name": "metrics of titanic-web redacted (token counts allowed)",
+  "name": "metrics of titanic-web redacted",
   "cmd": "assert-redacted",
   "tool": "get_runtime_metrics",
   "args": {
    "workspace_ref": "showcase",
    "runtime_id": "cf72335a-23f7-4f05-a51c-7c3dcbb96e2b"
-  },
-  "ignore_keys": [
-   "tokens",
-   "prompt_tokens",
-   "completion_tokens",
-   "total_tokens"
-  ]
+  }
  },
  {
   "name": "metrics across workspaces is 404-shaped",

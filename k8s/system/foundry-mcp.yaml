@@ -112,7 +112,7 @@ spec:
             # never checked, so probes and the Prometheus pod-IP scrape are
             # unaffected. Port, case and a trailing dot are ignored. The list
             # is the public host plus every in-cluster name of this Service
-            # (Foundry agent pods call http://foundry-mcp.catalyst.svc...:8820).
+            # (in-cluster callers use http://foundry-mcp.catalyst.svc...:8820).
             # The ingress already routes only the public host here, so this is
             # defence in depth. Add a name here if a new in-cluster caller uses
             # another one, or the call fails with 421.

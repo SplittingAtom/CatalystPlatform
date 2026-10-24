@@ -30,7 +30,7 @@ var runtimeFields = []string{
 	// detail only
 	"runtime_name", "runtime_id", "runtime_slug", "package_name", "description", "provision_phase",
 	"init_progress", "effective_access", "always_on", "idle_timeout_minutes", "updated_at", "ready_at",
-	"last_started_at", "last_stopped_at", "agent_state", "agent_exit_code", "agent_output",
+	"last_started_at", "last_stopped_at",
 }
 
 // healthFields is the allow-list of GET /runtimes/{id}/health.
@@ -49,11 +49,11 @@ type Runtime struct {
 	ID            string   `json:"id" jsonschema:"the Runtime id (pass to get_runtime)"`
 	Name          string   `json:"name"`
 	Slug          string   `json:"slug,omitempty"`
-	Type          string   `json:"type" jsonschema:"development, application, agent or model"`
+	Type          string   `json:"type" jsonschema:"development, application or model"`
 	Status        string   `json:"status"`
 	StatusMessage string   `json:"status_message,omitempty"`
 	WorkspaceRef  string   `json:"workspace_ref" jsonschema:"the Foundry workspace the Runtime is attributed to"`
-	ProjectRef    string   `json:"project_ref,omitempty" jsonschema:"<workspace>/<repo>; absent for Project-less Runtimes such as agent pods"`
+	ProjectRef    string   `json:"project_ref,omitempty" jsonschema:"<workspace>/<repo>; absent for Project-less Runtimes"`
 	Container     string   `json:"container,omitempty" jsonschema:"the Container (runtime definition) display name"`
 	ContainerID   string   `json:"container_id,omitempty"`
 	ContainerSlug string   `json:"container_slug,omitempty"`
@@ -78,9 +78,6 @@ type Runtime struct {
 	EffectiveAccess    string        `json:"effective_access,omitempty" jsonschema:"the caller's access level to this Runtime"`
 	AlwaysOn           *bool         `json:"always_on,omitempty"`
 	IdleTimeoutMinutes *int64        `json:"idle_timeout_minutes,omitempty"`
-	AgentState         string        `json:"agent_state,omitempty"`
-	AgentExitCode      *int64        `json:"agent_exit_code,omitempty"`
-	AgentOutputBytes   *int64        `json:"agent_output_bytes,omitempty" jsonschema:"size of the agent run's captured output (the output itself is not returned)"`
 }
 
 // RuntimeHealth is the allow-listed projection of GET /runtimes/{id}/health.
@@ -102,13 +99,11 @@ func projectRuntime(row map[string]any) (Runtime, bool) {
 	if !validUUID(id) {
 		return Runtime{}, false
 	}
-	typ := token(m, "type")
 	projectRef := validProjectRef(m["project_ref"])
-	rawName, _ := m["name"].(string)
 	r := Runtime{
-		ID: id, Name: text(m, "name", maxNameRunes), Type: typ, Status: token(m, "status"),
+		ID: id, Name: text(m, "name", maxNameRunes), Type: token(m, "type"), Status: token(m, "status"),
 		StatusMessage: text(m, "status_message", maxStatusMessageRunes),
-		WorkspaceRef:  attributeWorkspace(validWorkspaceRef(m["workspace_ref"]), projectRef, typ, rawName),
+		WorkspaceRef:  attributeWorkspace(validWorkspaceRef(m["workspace_ref"]), projectRef),
 		ProjectRef:    projectRef,
 		Container:     firstText(m, maxLabelRunes, "container", "runtime_name"),
 		ContainerID:   uuidField(m, "container_id", "runtime_id"),
@@ -123,7 +118,6 @@ func projectRuntime(row map[string]any) (Runtime, bool) {
 		ProvisionPhase: text(m, "provision_phase", maxLabelRunes), InitProgress: initProgress(m["init_progress"]),
 		EffectiveAccess: token(m, "effective_access"), AlwaysOn: boolean(m, "always_on"),
 		IdleTimeoutMinutes: integer(m, "idle_timeout_minutes"),
-		AgentState:         token(m, "agent_state"), AgentExitCode: integer(m, "agent_exit_code"),
 	}
 	// A teammate's name is not the caller's to learn: owner_name survives only
 	// on rows the list route marks mine=true. The detail route has no mine
@@ -133,10 +127,6 @@ func projectRuntime(row map[string]any) (Runtime, bool) {
 	}
 	if s := slugField(m, "slug"); s != "" {
 		r.Slug = s
-	}
-	if out, ok := m["agent_output"].(string); ok {
-		n := int64(len(out))
-		r.AgentOutputBytes = &n
 	}
 	return r, true
 }

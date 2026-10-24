@@ -1,6 +1,37 @@
 [
- {"name":"member quota has limits","cmd":"assert-redacted","tool":"get_quota","args":{"workspace_ref":"foundry-demo"}},
- {"name":"member sees containers","cmd":"call","tool":"list_containers","args":{"workspace_ref":"foundry-demo"},"expect":{"structured_path":"containers","min_count":1}},
- {"name":"member capacity","cmd":"call","tool":"get_capacity","args":{}},
- {"name":"member reactions (own only)","cmd":"assert-redacted","tool":"list_reactions","args":{"workspace_ref":"foundry-demo"}}
+ {
+  "name": "member quota has limits",
+  "cmd": "assert-redacted",
+  "tool": "get_quota",
+  "args": {
+   "workspace_ref": "foundry-demo"
+  }
+ },
+ {
+  "name": "member sees containers",
+  "cmd": "call",
+  "tool": "list_containers",
+  "args": {
+   "workspace_ref": "foundry-demo"
+  },
+  "expect": {
+   "structured_path": "containers",
+   "min_count": 1
+  }
+ },
+ {
+  "name": "member capacity",
+  "cmd": "call",
+  "tool": "get_capacity",
+  "args": {}
+ },
+ {
+  "name": "list_reactions is not a tool",
+  "cmd": "expect-error",
+  "tool": "list_reactions",
+  "args": {
+   "workspace_ref": "foundry-demo"
+  },
+  "status": -32602
+ }
 ]

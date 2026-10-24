@@ -12,7 +12,9 @@ import (
 // frozen in testdata/foundry-tools-list.json.
 
 // quotaTypes are the Runtime types the quota covers, in display order.
-var quotaTypes = []string{"development", "application", "agent", "model"}
+// Compute also reports an agent quota; it is not projected (Foundry Agents
+// are out of scope).
+var quotaTypes = []string{"development", "application", "model"}
 
 type getQuotaArgs struct {
 	WorkspaceRef string `json:"workspace_ref" jsonschema:"the Foundry workspace slug (its Forgejo organization), lower case; quota is per caller, not per workspace"`
@@ -23,7 +25,6 @@ type getQuotaArgs struct {
 type QuotaCounts struct {
 	Development *int64 `json:"development"`
 	Application *int64 `json:"application"`
-	Agent       *int64 `json:"agent"`
 	Model       *int64 `json:"model"`
 }
 
@@ -96,7 +97,7 @@ func nonNegative(m map[string]any, key string) *int64 {
 
 func countsOf(m map[string]any) QuotaCounts {
 	return QuotaCounts{Development: nonNegative(m, "development"), Application: nonNegative(m, "application"),
-		Agent: nonNegative(m, "agent"), Model: nonNegative(m, "model")}
+		Model: nonNegative(m, "model")}
 }
 
 func (c QuotaCounts) get(typ string) *int64 {
@@ -105,8 +106,6 @@ func (c QuotaCounts) get(typ string) *int64 {
 		return c.Development
 	case "application":
 		return c.Application
-	case "agent":
-		return c.Agent
 	}
 	return c.Model
 }
@@ -131,8 +130,7 @@ func remainingOf(unlimited bool, limits, running QuotaCounts) QuotaCounts {
 		left := max(*l-used, 0)
 		return &left
 	}
-	return QuotaCounts{Development: rem("development"), Application: rem("application"),
-		Agent: rem("agent"), Model: rem("model")}
+	return QuotaCounts{Development: rem("development"), Application: rem("application"), Model: rem("model")}
 }
 
 // quotaSummary holds numbers only (for example "application 3/5 running").

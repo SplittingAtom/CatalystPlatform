@@ -24,23 +24,23 @@ func TestGetQuotaShapes(t *testing.T) {
 		{name: "admin unlimited",
 			body:      `{"unlimited":true,"limits":{"development":0,"application":0,"agent":0,"model":0},"running":{"development":0,"application":3,"agent":0,"model":1},"pause":{"enabled":false,"max_minutes":60}}`,
 			unlimited: true,
-			remaining: map[string]any{"development": nil, "application": nil, "agent": nil, "model": nil},
-			running:   map[string]any{"development": 0.0, "application": 3.0, "agent": 0.0, "model": 1.0},
+			remaining: map[string]any{"development": nil, "application": nil, "model": nil},
+			running:   map[string]any{"development": 0.0, "application": 3.0, "model": 1.0},
 			summary:   "application 3 running (no limit)"},
 		{name: "member with limits",
 			body:      `{"unlimited":false,"limits":{"development":3,"application":5,"agent":5,"model":12},"running":{"development":1,"application":3,"agent":0,"model":0},"pause":{"enabled":true,"max_minutes":30}}`,
-			remaining: map[string]any{"development": 2.0, "application": 2.0, "agent": 5.0, "model": 12.0},
-			running:   map[string]any{"development": 1.0, "application": 3.0, "agent": 0.0, "model": 0.0},
+			remaining: map[string]any{"development": 2.0, "application": 2.0, "model": 12.0},
+			running:   map[string]any{"development": 1.0, "application": 3.0, "model": 0.0},
 			summary:   "application 3/5 running"},
 		{name: "over the cap is never negative, zero limit is unlimited",
 			body:      `{"unlimited":false,"limits":{"development":3,"application":0,"agent":5,"model":12},"running":{"development":7,"application":9,"agent":5,"model":0},"pause":{"enabled":false,"max_minutes":60}}`,
-			remaining: map[string]any{"development": 0.0, "application": nil, "agent": 0.0, "model": 12.0},
-			running:   map[string]any{"development": 7.0, "application": 9.0, "agent": 5.0, "model": 0.0},
+			remaining: map[string]any{"development": 0.0, "application": nil, "model": 12.0},
+			running:   map[string]any{"development": 7.0, "application": 9.0, "model": 0.0},
 			summary:   "development 7/3 running"},
 		{name: "garbage values degrade to null",
 			body:      `{"unlimited":"yes","limits":{"development":-1,"application":"x","agent":2.5},"running":null,"pause":[]}`,
-			remaining: map[string]any{"development": nil, "application": nil, "agent": nil, "model": nil},
-			running:   map[string]any{"development": nil, "application": nil, "agent": nil, "model": nil},
+			remaining: map[string]any{"development": nil, "application": nil, "model": nil},
+			running:   map[string]any{"development": nil, "application": nil, "model": nil},
 			summary:   "Quota:"},
 	}
 	for _, tc := range tests {
@@ -62,6 +62,9 @@ func TestGetQuotaShapes(t *testing.T) {
 					if got[typ] != w {
 						t.Errorf("%s.%s = %v, want %v", key, typ, got[typ], w)
 					}
+				}
+				if _, has := got["agent"]; has {
+					t.Errorf("%s.agent projected: Foundry Agents are out of scope", key)
 				}
 			}
 			if !strings.Contains(resultText(res), tc.summary) {

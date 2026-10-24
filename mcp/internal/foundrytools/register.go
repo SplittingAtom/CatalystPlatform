@@ -5,8 +5,12 @@
 // The workspace_ref argument only narrows what compute already returned.
 //
 // This package holds the Foundry read tools (F1/F2): Runtimes, logs, metrics,
-// Containers, capacity, quota and Reactions. Mutations arrive in F4 (gated by
+// Containers, capacity and quota. Mutations arrive in F4 (gated by
 // EnableMutations and MutationSlots).
+//
+// Foundry Agents are out of scope by owner decision (2026-10-23): there is no
+// Reactions tool, agent Runtimes are hidden from every Runtime tool, and no
+// agent-only field (run state, token usage) is projected.
 package foundrytools
 
 import (
@@ -48,7 +52,6 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerContainers(r, d)
 	registerCapacity(r, d)
 	registerQuota(r, d)
-	registerReactions(r, d)
 	return slices.Clone(r.names)
 }
 

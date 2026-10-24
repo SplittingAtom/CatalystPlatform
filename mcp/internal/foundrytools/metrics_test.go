@@ -56,13 +56,11 @@ func TestGetRuntimeMetricsMergesMetricsAndUsage(t *testing.T) {
 		t.Fatalf("metrics = %v", m)
 	}
 	u := out.Usage
-	tk, _ := u["tokens"].(map[string]any)
-	if u["runtime_minutes"] != 7.5 || u["state"] != "succeeded" || u["exit_code"] != 0.0 ||
-		tk["requests"] != 3.0 || tk["prompt_tokens"] != 1200.0 || tk["completion_tokens"] != 300.0 || tk["total_tokens"] != 1500.0 {
-		t.Fatalf("usage = %v", u)
+	if len(u) != 1 || u["runtime_minutes"] != 7.5 {
+		t.Fatalf("usage = %v (agent-only state, exit_code and tokens must not be projected)", u)
 	}
-	if !strings.Contains(all, "1500 tokens") || !strings.Contains(all, "12.5 millicores") {
-		t.Errorf("summary missing numbers: %s", all)
+	if !strings.Contains(all, "runtime 7.5 min") || !strings.Contains(all, "12.5 millicores") || strings.Contains(all, "1500") {
+		t.Errorf("summary wrong: %s", all)
 	}
 	reqs := f.requests()
 	if len(reqs) != 3 || reqs[0].Path != "/runtimes/"+idA || reqs[1].Path != "/runtimes/"+idA+"/metrics" ||
@@ -209,12 +207,12 @@ func TestGetRuntimeMetricsProjectsOnlyAllowlistedFields(t *testing.T) {
 			t.Errorf("output contains %q:\n%s", banned, all)
 		}
 	}
-	tk, _ := out.Usage["tokens"].(map[string]any)
-	if len(tk) != 4 || tk["prompt_tokens"] != 10.0 || tk["completion_tokens"] != 5.0 || tk["total_tokens"] != 15.0 || tk["requests"] != 2.0 {
-		t.Fatalf("token counts = %v", tk)
-	}
-	if out.Usage["runtime_minutes"] != 1.5 || out.Usage["exit_code"] != 1.0 {
+	// Agent-only usage (run state, exit code, model token counts) is not projected.
+	if len(out.Usage) != 1 || out.Usage["runtime_minutes"] != 1.5 {
 		t.Fatalf("usage = %v", out.Usage)
+	}
+	if strings.Contains(all, "tokens") || strings.Contains(all, "stateleak") {
+		t.Fatalf("agent-only usage leaked:\n%s", all)
 	}
 	if len(out.Metrics) != 5 || out.Metrics["sampled_at"] != "2026-10-23T10:00:00Z" {
 		t.Fatalf("metrics = %v", out.Metrics)
@@ -226,14 +224,14 @@ func TestGetRuntimeMetricsIgnoresMalformedNumbers(t *testing.T) {
 	f.reply("/runtimes/"+idA+"/metrics", 200, `{"cpu_millicores":"12","memory_mib":null,"memory_mb":1.5}`)
 	f.reply("/runtimes/"+idA+"/usage", 200, `{"tokens":{"total_tokens":"many"}}`)
 	out, _ := callMetrics(t, f)
-	if len(out.Metrics) != 0 || out.Usage["tokens"] != nil {
+	if len(out.Metrics) != 0 || len(out.Usage) != 0 {
 		t.Fatalf("out = %+v", out)
 	}
 }
 
-func TestProjectUsageWithoutTokens(t *testing.T) {
-	u := projectUsage(map[string]any{"runtime_minutes": 2.0, "tokens": "nope"})
-	if u.Tokens != nil || u.RuntimeMinutes == nil || *u.RuntimeMinutes != 2 {
+func TestProjectUsageKeepsRuntimeMinutesOnly(t *testing.T) {
+	u := projectUsage(map[string]any{"runtime_minutes": 2.0, "tokens": map[string]any{"total_tokens": 9.0}, "state": "succeeded"})
+	if u.RuntimeMinutes == nil || *u.RuntimeMinutes != 2 {
 		t.Fatalf("u = %+v", u)
 	}
 }

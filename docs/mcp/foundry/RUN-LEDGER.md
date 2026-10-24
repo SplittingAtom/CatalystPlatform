@@ -20,13 +20,14 @@ pause the run for the owner.
 2. `list_workspaces` stays.
 3. Phase 2 (mutations) in scope and ships enabled; `MCP_FOUNDRY_ENABLE_MUTATIONS` is the kill switch.
 4. Log tail cap 500 lines / 256 KB.
+5. **2026-10-23, G1+G2 answers.** (1) membership-enforced compute endpoint: **approved**; (2) 8 Phase-1 tools, amend ac-4: **approved**; (3) apply the public Certificate + IngressRoute: **approved**; (4) runtime-image rebuild: **DO NOT DO** — and **the Foundry MCP server must have nothing related to Foundry Agents**: `list_reactions` removed, `agent` Runtimes hidden from every Runtime tool (not listed; `get_runtime`/logs/metrics report them not found; `type=agent` is not an accepted filter), agent-only fields dropped (`agent_state`, `agent_exit_code`, `agent_output*`, usage `state`/`exit_code`/`tokens`, quota `agent`). Phase 1 is therefore **7 tools**. F3 loses the opencode/Pi image work; F4 `create_runtime` must reject `type=agent`; (5) `pk_live_` + JWT scope: **approved**.
 
 ## Gates (pause for the owner)
 
 | Gate | Before | Why |
 |---|---|---|
 | **G1** | F1 build of `list_workspaces` + shared-visibility `list_runtimes` | The compute service's `GET /runtimes` is ownership-scoped; workspace membership checks live in the BFF, which accepts GoTrue JWTs only (not API keys). Serving these honestly needs a membership-enforced read endpoint **in the compute service** (it already has `ForgejoAuthz`). That is a compute (api image) change + compute-only digest deploy — not in the spec's file list. Recommendation: add `services/compute/foundry_read.py` (`GET /foundry/workspaces`, `GET /foundry/workspaces/{ref}/runtimes`). |
-| **G2** | F3 applying the public IngressRoute + rebuilding/pushing agent runtime images (opencode, Pi) | Outward-facing; changes images every Foundry agent boots from. |
+| **G2** | F3 applying the public IngressRoute (~~+ rebuilding/pushing agent runtime images~~ — dropped by the owner 2026-10-23) | Outward-facing. |
 | **G3** | F5 deploying with mutations enabled + sending the rollout notice | Public mutation capability; owner approves notice wording. |
 
 ## Log
@@ -49,7 +50,9 @@ pause the run for the owner.
 - 2026-10-23 — **F2 built + deployed** (commit fdb3bb8; image `d4cb38a2…` live 2/2; evidence `evidence/f2.md`). tools/list = **8** read-only tools. Live suites 6/6 admin + 4/4 member. Review of F2 (+ logs/metrics) pending → then Hadron completion and the **G1+G2 pause**.
 - 2026-10-23 — **F2 DONE** (724f1eb; image `de076235…` live 2/2; evidence `evidence/f2.md`). Review fixes applied; F1+F2 suites all PASS on the final image (31 live steps). **PAUSED at G1+G2** — owner questions below; nothing public has been applied (no IngressRoute, no runtime-image rebuilds).
 
-## G1 + G2 — questions for the owner (2026-10-23)
+- 2026-10-23 — **G1+G2 answered** (decision 5 above). Agent surface removed from the server (commit below): `reactions.go` deleted, `hiddenRuntime` gate in `listRuntimes`/`fetchRuntime`, attribution reduced to `workspace_ref` → `project_ref` org (the lossy agent-name rule is gone with the agents), usage = `runtime_minutes` only, quota without `agent`. Frozen fixture regenerated (**7 tools**), Go tests + conformance (both revisions) PASS. Live suites rewritten: the member's only foundry-demo Runtime is an agent pod, so `list_runtimes foundry-demo` → 0 and get_runtime/logs/metrics of it → 404-shaped; `list_reactions` → -32602 unknown tool. Evidence addendum in `evidence/f2.md`.
+
+## G1 + G2 — questions for the owner (2026-10-23) — ANSWERED, see decision 5
 
 1. **Membership-enforced compute endpoint (G1).** `list_workspaces` cannot be served today (no compute route; the BFF route is JWT-only) and `list_runtimes` can only show the caller's own + group-granted runtimes (compute's `GET /runtimes?all=true` returns every tenant's runtimes to ANY caller — an authz hole in compute worth its own ticket). Recommendation: add `services/compute/foundry_read.py` with `GET /foundry/workspaces` (orgs via a new `ForgejoAuthz.list_user_orgs`) and `GET /foundry/workspaces/{ref}/runtimes` (membership via the existing `_is_workspace_member`, filtered on `project_ref`/`workspace_ref`), plus `workspace_ref` in the list serializer. Cost: one compute-only digest deploy of the shared api image. Approve / defer to a follow-up spec?
 2. **Tool count (G1).** Phase 1 is 8 tools, not 10: `list_workspaces` parked (above) and `list_workloads` dropped (Workloads are Runtimes; `list_runtimes(type=…)` covers it). OK to amend spec ac-4?

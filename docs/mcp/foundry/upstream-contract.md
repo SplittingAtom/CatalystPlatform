@@ -733,7 +733,7 @@ below), `/output` (R-owner, headless agent result, `:718-739`), `/pv-files`
 
 ---
 
-## 9. `list_reactions`: `GET /reactions`
+## 9. `list_reactions`: `GET /reactions` — **NOT BUILT (owner decision 2026-10-23: no Foundry Agents surface in this server)**
 
 **Handler**: `services/compute/reactions.py:93-99`. Auth: authenticated only (no module check).
 

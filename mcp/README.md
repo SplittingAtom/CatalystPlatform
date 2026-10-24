@@ -112,8 +112,10 @@ docker build -t catalyst-mcp ./   # distroless, runs as nonroot
 A second binary from this module: the Foundry MCP server. Like `catalyst-mcp` it is a stateless proxy with no
 secrets and no authorization of its own, but it proxies the Foundry **compute** service instead of the datalake
 API. Every request's credential is still checked against the datalake API's `POST /auth/introspect`, then forwarded
-to compute, whose middleware decides each call. Its tools arrive in later tickets (F1 onwards); until then the server
-only provides the shared endpoints (`/mcp`, `/healthz`, `/readyz`, `/metrics`).
+to compute, whose middleware decides each call. Phase 1 exposes seven read-only tools (`list_runtimes`,
+`get_runtime`, `get_runtime_logs`, `get_runtime_metrics`, `list_containers`, `get_capacity`, `get_quota`), frozen in
+`testdata/foundry-tools-list.json`. **Foundry Agents are out of scope by owner decision:** there is no Reactions tool
+and `agent` Runtimes are hidden from every tool (never listed, reported as not found by id).
 
 Build (same `mcp/` context, `BINARY` picks the command; `GIT_SHA` is stamped into the binary):
 

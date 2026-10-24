@@ -258,10 +258,16 @@ def check_redacted(cfg: Config, tool: str, args: dict, ignore_keys=(), expect=No
     return (1 if fails else 0), ["no denylisted keys or secret-looking values"] + [f"EXPECT FAIL: {f}" for f in fails]
 
 
-def check_error(cfg: Config, tool: str, args: dict, status: int):
+def check_error(cfg: Config, tool: str, args: dict, status: int, contains: str = ""):
+    """An isError result that mentions `status` (a number) or, when `contains` is given, that text
+    (the SDK reports schema violations as isError text without a code)."""
     out = call_tool(cfg, tool, args)
     if not out.is_error:
-        return 1, [f"expected an error mentioning {status}, got success"] + describe(out)
+        return 1, [f"expected an error mentioning {contains or status}, got success"] + describe(out)
+    if contains:
+        if contains not in out.text:
+            return 1, [f"error did not contain {contains!r}"] + describe(out)
+        return 0, [f"got expected error containing {contains!r}:"] + describe(out)
     if not status_mentioned(out, status):
         return 1, [f"error did not mention status {status}"] + describe(out)
     return 0, [f"got expected error ({status}):"] + describe(out)
@@ -276,7 +282,7 @@ def run_step(cfg: Config, step: dict):
             return check_call(cfg, tool, args, bool(step.get("allow_error")), expect)
         if cmd == "assert-redacted":
             return check_redacted(cfg, tool, args, step.get("ignore_keys", ()), expect)
-        return check_error(cfg, tool, args, int(step.get("status", 0)))
+        return check_error(cfg, tool, args, int(step.get("status", 0)), str(step.get("contains", "")))
     except (ProbeError, ValueError) as exc:
         return 3, [str(exc)]
 
