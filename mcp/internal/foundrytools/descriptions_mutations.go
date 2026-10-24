@@ -32,11 +32,11 @@ const (
 	descCreateRuntime = "Create (provision) a development or application Runtime for a Project.\n\n" +
 		"project_ref (required) is a repository in workspace_ref, cloned into the Runtime; the Runtime is named " +
 		"<workspace>-<project>--<label> (label, else name slugged) so it shows on the portal's Project page. " +
-		"container_id is a ready Container from list_containers. The clone carries no Git token, so a private " +
-		"repository may fail to clone. Your workspace membership is checked first (a non-member gets " +
-		"compute's refusal and nothing is created); compute then decides whether you may (contributor on the " +
-		"workspaces module) and enforces your per-type running caps (see get_quota), passing its refusals, " +
-		"quota (429) included, through. Returns the new Runtime, pending or provisioning. Foundry Agent and " +
+		"container_id is a ready Container from list_containers. Public repositories only: no Git token is " +
+		"sent, so a private repository fails to clone and the Runtime starts without the repo. " +
+		"Your workspace membership is checked first (a non-member gets compute's refusal and nothing is " +
+		"created); compute then checks your module permission and per-type running caps (see get_quota), " +
+		"passing its refusals, quota (429) included, through. Returns the new Runtime, pending or provisioning. Foundry Agent and " +
 		"model Runtimes cannot be created here. Mutations are limited per caller (by default 2 at a time and " +
 		"10 a minute)."
 )

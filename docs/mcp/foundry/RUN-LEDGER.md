@@ -22,6 +22,8 @@ pause the run for the owner.
 4. Log tail cap 500 lines / 256 KB.
 5. **2026-10-23, G1+G2 answers.** (1) membership-enforced compute endpoint: **approved**; (2) 8 Phase-1 tools, amend ac-4: **approved**; (3) apply the public Certificate + IngressRoute: **approved**; (4) runtime-image rebuild: **DO NOT DO** — and **the Foundry MCP server must have nothing related to Foundry Agents**: `list_reactions` removed, `agent` Runtimes hidden from every Runtime tool (not listed; `get_runtime`/logs/metrics report them not found; `type=agent` is not an accepted filter), agent-only fields dropped (`agent_state`, `agent_exit_code`, `agent_output*`, usage `state`/`exit_code`/`tokens`, quota `agent`). Phase 1 is therefore **7 tools**. F3 loses the opencode/Pi image work; F4 `create_runtime` must reject `type=agent`; (5) `pk_live_` + JWT scope: **approved**.
 
+6. **2026-10-24, G3 answers.** (1) enable mutations + two-account E2E: **approved**; (2) notice wording (`NOTICE-phase1.md` + Phase 2 paragraph): **approved**; (3) private repositories: **public repos only for now** — `create_runtime` forwards no Git token, the tool description and the notice say so; compute-minted clone tokens are a follow-up; (4) compute authz holes WS 7645a06e + c17e48c1: **fix first**, before mutations are enabled (compute-only digest deploy, same path as F3). WS be5f708e (shadow-username collision, medium) stays a follow-up.
+
 ## Gates (pause for the owner)
 
 | Gate | Before | Why |
@@ -60,7 +62,7 @@ pause the run for the owner.
 
 - 2026-10-24 — **F4 DONE (dark)** (a282359; `foundry-mcp@sha256:46912230…` 2/2, switch off; evidence `evidence/f4.md`). Review: HIGH fixed — `create_runtime` now runs a membership pre-check (`GET /foundry/workspaces/{ref}/runtimes`) before `POST /runtimes`; compute itself injects a workspace's env secrets + serving token from the clone URL without any membership check → filed WS **7645a06e** (HIGH). `project_ref` now required; scrubber handles `'key': 'value'`; limiter LRU + lock order; git base URL https/host-only. Live: 8 tools, `stop_runtime` → -32602. ac-4 (two-account live tenancy) deferred to F5. **PAUSED at G3** — questions below.
 
-## G3 — questions for the owner (2026-10-24)
+## G3 — questions for the owner (2026-10-24) — ANSWERED, see decision 6
 
 1. **Enable mutations** (flip `MCP_FOUNDRY_ENABLE_MUTATIONS` to true on the live Deployment) and run the two-account E2E (F5)? Rollback = set it back to false (tools vanish from tools/list on the next initialize).
 2. **Notice wording**: approve `docs/mcp/foundry/NOTICE-phase1.md` (+ a Phase 2 paragraph listing the four mutation tools, `confirm_self`, 2 concurrent / 10 per minute).
@@ -74,3 +76,5 @@ pause the run for the owner.
 3. **Public exposure (G2).** Apply `k8s/ingress/foundry-mcp.yaml` (Certificate + IngressRoute on `mcp.foundry.atom.splittingatom.io`)? Rollback = delete the IngressRoute.
 4. **Runtime images (G2).** F3 wires `CATALYST_FOUNDRY_MCP_URL` as MCP server `foundry` into the opencode and Pi agent images (rebuild + push, every new agent pod picks it up). Proceed as part of F3?
 5. **Credential scope.** `sk_live_` service-account keys have no Forgejo identity (email `<name>@service-account.local`); Phase 1 targets `pk_live_` + JWT. Acceptable?
+
+- 2026-10-24 — **G3 answered** (decision 6). **F5 started** (a69ab40e claimed). Order: (a) compute fixes c17e48c1 (`all=true` → own + member-org rows for non-admins; the BFF's Project page depends on `all=true` for members, so the naive admin-only fix would break it) and 7645a06e (`_create_workspace` requires membership of the clone-URL/workspace_ref org on the public path) — two agents, TDD; (b) compute-only digest deploy + live re-check as claude@; (c) `create_runtime` description + notice say public-repo-only; (d) flip `MCP_FOUNDRY_ENABLE_MUTATIONS` to true in the manifest, apply, verify tools/list = 12; (e) two-account mutation E2E on a throwaway dev Runtime, cleanup without tombstones; (f) evidence `docs/mcp/evidence/foundry-mcp-phase2.md`, Hadron, memory.

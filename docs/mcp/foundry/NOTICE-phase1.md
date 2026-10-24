@@ -1,4 +1,4 @@
-# Foundry MCP — Phase 1 rollout notice (DRAFT, owner wording to approve at G3)
+# Foundry MCP — rollout notice (Phase 1 read-only + Phase 2 mutations; wording approved by the owner at G3, 2026-10-24)
 
 **What:** Catalyst Foundry now has its own MCP server, read-only in Phase 1.
 
@@ -11,6 +11,13 @@
 
 **Connecting (Kobe / Claude / any MCP client):** add a remote MCP server at the endpoint above with your API key header. The datalake server at `mcp.catalyst…` is unchanged; this is a second, separate server.
 
-**What changes for existing users:** nothing. No agent runtime image was changed and no existing connection is affected. Phase 2 (start / stop / hibernate / create) follows under its own notice.
+**Phase 2 — mutations (enabled 2026-10-24):** four more tools, none marked read-only: `start_runtime`, `stop_runtime`, `hibernate_runtime`, `create_runtime`. The server still makes no authorization decision of its own: compute checks your credential, your workspace membership and your per-type running caps on every call, and its refusals (including quota, HTTP 429) are passed through.
+
+- `create_runtime` provisions a development or application Runtime for a Project (`project_ref`, a repository in your workspace) from a ready Container. **Public repositories only for now:** no Git token is sent, so a private repository fails to clone and the Runtime starts without the repo. Foundry Agent and model Runtimes cannot be created here.
+- Stopping or hibernating a Runtime you own requires `confirm_self: true`, so a client cannot stop your own work by accident.
+- Mutations are limited per caller: 2 in flight at a time (error `-32013`) and 10 per minute (error `-32014`, with `retry_after_seconds`).
+- The complete tool list is now 12 (8 read-only + 4 mutations). Clients that pin the tool list by hash (Kobe's connector probe, the Foundry agent connection registry) will see the change and must re-pin / re-consent; the default selection should stay read-only. Kill switch: `MCP_FOUNDRY_ENABLE_MUTATIONS=false` on the `foundry-mcp` Deployment hides the four tools again on the next initialize.
+
+**What changes for existing users:** the tool list grows from 8 to 12. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
 
 **Questions / problems:** Hadron project WS, spec e369bd69 (tickets F0–F5).
