@@ -27,7 +27,7 @@ const (
 func metricsFake(t *testing.T, projectRef any) *fakeCompute {
 	t.Helper()
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, projectRef))
+	f.replyJSON(t, detailPath(idA), detailFixture(idA, projectRef))
 	return f
 }
 
@@ -63,7 +63,7 @@ func TestGetRuntimeMetricsMergesMetricsAndUsage(t *testing.T) {
 		t.Errorf("summary wrong: %s", all)
 	}
 	reqs := f.requests()
-	if len(reqs) != 3 || reqs[0].Path != "/runtimes/"+idA || reqs[1].Path != "/runtimes/"+idA+"/metrics" ||
+	if len(reqs) != 3 || reqs[0].Path != detailPath(idA) || reqs[1].Path != "/runtimes/"+idA+"/metrics" ||
 		reqs[2].Path != "/runtimes/"+idA+"/usage" {
 		t.Fatalf("upstream requests = %+v", reqs)
 	}
@@ -134,7 +134,7 @@ func TestGetRuntimeMetricsBothFailingIsAnError(t *testing.T) {
 func TestGetRuntimeMetricsGatedOnVisibility(t *testing.T) {
 	notFound := func() string {
 		f := newFakeCompute(t)
-		f.reply("/runtimes/"+idA, 404, `{"detail":"Workspace not found"}`)
+		f.reply(detailPath(idA), 404, `{"detail":"Workspace not found"}`)
 		res, err := call(t, session(t, f), "get_runtime_metrics", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 		if err != nil || !res.IsError {
 			t.Fatalf("%v %+v", err, res)
@@ -162,7 +162,7 @@ func TestGetRuntimeMetricsGatedOnVisibility(t *testing.T) {
 	}
 	t.Run("upstream 404 on the detail", func(t *testing.T) {
 		f := newFakeCompute(t)
-		f.reply("/runtimes/"+idA, 404, `{"detail":"Workspace not found"}`)
+		f.reply(detailPath(idA), 404, `{"detail":"Workspace not found"}`)
 		f.reply("/runtimes/"+idA+"/metrics", 200, metricsOK)
 		_, _ = call(t, session(t, f), "get_runtime_metrics", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 		if reqs := f.requests(); len(reqs) != 1 {

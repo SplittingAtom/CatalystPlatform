@@ -1,5 +1,15 @@
 [
  {
+  "name": "list_workspaces (claude@ is a member of foundry-demo)",
+  "cmd": "call",
+  "tool": "list_workspaces",
+  "args": {},
+  "expect": {
+   "structured_path": "workspaces",
+   "min_count": 1
+  }
+ },
+ {
   "name": "claude@ sees nothing in foundry-demo (its only Runtime is an agent, hidden)",
   "cmd": "call",
   "tool": "list_runtimes",
@@ -13,17 +23,13 @@
   }
  },
  {
-  "name": "claude@ sees nothing in ml-lab (not owner, no grant)",
-  "cmd": "call",
+  "name": "member lists ml-lab is forbidden (not a member)",
+  "cmd": "expect-error",
   "tool": "list_runtimes",
   "args": {
    "workspace_ref": "ml-lab"
   },
-  "expect": {
-   "structured_path": "runtimes",
-   "min_count": 0,
-   "max_count": 0
-  }
+  "status": 403
  },
  {
   "name": "claude@ cannot read admin's titanic-web (upstream 403/404 passthrough)",

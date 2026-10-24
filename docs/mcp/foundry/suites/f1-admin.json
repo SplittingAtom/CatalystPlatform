@@ -1,5 +1,15 @@
 [
  {
+  "name": "list_workspaces (admin sees every org)",
+  "cmd": "call",
+  "tool": "list_workspaces",
+  "args": {},
+  "expect": {
+   "structured_path": "workspaces",
+   "min_count": 2
+  }
+ },
+ {
   "name": "list ml-lab runtimes (admin owns them)",
   "cmd": "call",
   "tool": "list_runtimes",

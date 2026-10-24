@@ -56,7 +56,7 @@ func failingGetRuntime(t *testing.T, detail string) string {
 	t.Helper()
 	f := newFakeCompute(t)
 	raw, _ := json.Marshal(map[string]string{"detail": detail})
-	f.reply("/runtimes/"+idA, 500, string(raw))
+	f.reply(detailPath(idA), 500, string(raw))
 	res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 	if err != nil || !res.IsError {
 		t.Fatalf("%v %+v", err, res)
@@ -88,7 +88,7 @@ func TestFailureDetailIsCleanedAndScrubbed(t *testing.T) {
 
 func TestFailureNonStringDetailIsStillCappedAndScrubbed(t *testing.T) {
 	f := newFakeCompute(t)
-	f.reply("/runtimes/"+idA, 422, `{"detail":[{"msg":"`+strings.Repeat("y", 1<<16)+` token=leaky"}]}`)
+	f.reply(detailPath(idA), 422, `{"detail":[{"msg":"`+strings.Repeat("y", 1<<16)+` token=leaky"}]}`)
 	res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 	if err != nil || !res.IsError {
 		t.Fatalf("%v %+v", err, res)

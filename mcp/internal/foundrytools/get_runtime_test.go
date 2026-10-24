@@ -70,7 +70,7 @@ func getRuntime(t *testing.T, f *fakeCompute, args map[string]any) (getOut, stri
 
 func TestGetRuntimeMergesDetailAndHealth(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "acme/site"))
+	f.replyJSON(t, detailPath(idA), detailFixture(idA, "acme/site"))
 	f.replyJSON(t, "/runtimes/"+idA+"/health", healthFixture())
 	out, all := getRuntime(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 	r := out.Runtime
@@ -109,7 +109,7 @@ func TestGetRuntimeMergesDetailAndHealth(t *testing.T) {
 		}
 	}
 	reqs := f.requests()
-	if len(reqs) != 2 || reqs[0].Path != "/runtimes/"+idA || reqs[1].Path != "/runtimes/"+idA+"/health" {
+	if len(reqs) != 2 || reqs[0].Path != detailPath(idA) || reqs[1].Path != "/runtimes/"+idA+"/health" {
 		t.Fatalf("upstream requests = %+v", reqs)
 	}
 	for _, rq := range reqs {
@@ -121,7 +121,7 @@ func TestGetRuntimeMergesDetailAndHealth(t *testing.T) {
 
 func TestGetRuntimeCapsPreCrashLogs(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "acme/site"))
+	f.replyJSON(t, detailPath(idA), detailFixture(idA, "acme/site"))
 	h := healthFixture()
 	h["pre_crash_logs"] = strings.Repeat("x", 200<<10) + "\nTHE END"
 	f.replyJSON(t, "/runtimes/"+idA+"/health", h)
@@ -137,7 +137,7 @@ func TestGetRuntimeCapsPreCrashLogs(t *testing.T) {
 func TestGetRuntimeOutsideTheWorkspaceLooksLikeUpstreamNotFound(t *testing.T) {
 	notFound := func() string {
 		f := newFakeCompute(t)
-		f.reply("/runtimes/"+idA, 404, `{"detail":"Workspace not found"}`)
+		f.reply(detailPath(idA), 404, `{"detail":"Workspace not found"}`)
 		res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 		if err != nil || !res.IsError {
 			t.Fatalf("%v %+v", err, res)
@@ -147,7 +147,7 @@ func TestGetRuntimeOutsideTheWorkspaceLooksLikeUpstreamNotFound(t *testing.T) {
 	for name, projectRef := range map[string]any{"other workspace": "other/site", "unattributed": nil, "prefix collision": "acme2/site"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCompute(t)
-			f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, projectRef))
+			f.replyJSON(t, detailPath(idA), detailFixture(idA, projectRef))
 			f.replyJSON(t, "/runtimes/"+idA+"/health", healthFixture())
 			res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 			if err != nil || !res.IsError {
@@ -168,7 +168,7 @@ func TestGetRuntimeOutsideTheWorkspaceLooksLikeUpstreamNotFound(t *testing.T) {
 	}
 	t.Run("upstream returns another id", func(t *testing.T) {
 		f := newFakeCompute(t)
-		f.replyJSON(t, "/runtimes/"+idA, detailFixture(idB, "acme/site"))
+		f.replyJSON(t, detailPath(idA), detailFixture(idB, "acme/site"))
 		res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 		if err != nil || !res.IsError || resultText(res) != notFound {
 			t.Fatalf("%v %+v", err, res)
@@ -184,7 +184,7 @@ func TestGetRuntimeHidesAgentRuntimes(t *testing.T) {
 	d := detailFixture(idE, nil)
 	d["type"], d["workspace_ref"], d["name"] = "agent", "acme", "agent--acme--claude--4f110fea"
 	d["project_ref"] = "acme/site"
-	f.replyJSON(t, "/runtimes/"+idE, d)
+	f.replyJSON(t, detailPath(idE), d)
 	f.replyJSON(t, "/runtimes/"+idE+"/health", map[string]any{"health": "ok", "ready": true})
 	res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idE})
 	if err != nil || !res.IsError {
@@ -205,7 +205,7 @@ func TestGetRuntimeOmitsNullPreCrashLogs(t *testing.T) {
 	f := newFakeCompute(t)
 	d := detailFixture(idA, nil)
 	d["project_ref"] = "acme/site"
-	f.replyJSON(t, "/runtimes/"+idA, d)
+	f.replyJSON(t, detailPath(idA), d)
 	f.replyJSON(t, "/runtimes/"+idA+"/health", map[string]any{"health": "ok", "ready": true, "restart_count": 0,
 		"crash_reason": nil, "exit_code": nil, "pre_crash_logs": nil, "replicas": 1, "single_replica": true})
 	out, _ := getRuntime(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
@@ -221,7 +221,7 @@ func TestGetRuntimePassesUpstreamErrorsThrough(t *testing.T) {
 	for status, detail := range map[int]string{403: "Workspaces read access required", 404: "Workspaces feature is not enabled"} {
 		f := newFakeCompute(t)
 		raw, _ := json.Marshal(map[string]string{"detail": detail})
-		f.reply("/runtimes/"+idA, status, string(raw))
+		f.reply(detailPath(idA), status, string(raw))
 		res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 		if err != nil || !res.IsError {
 			t.Fatalf("%d: %v %+v", status, err, res)
@@ -239,7 +239,7 @@ func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 // (contract §2.2): the detail still comes back, with the reason.
 func TestGetRuntimeHealthUnavailableDegrades(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "acme/site"))
+	f.replyJSON(t, detailPath(idA), detailFixture(idA, "acme/site"))
 	f.reply("/runtimes/"+idA+"/health", 403, `{"detail":"not your runtime"}`)
 	out, _ := getRuntime(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 	if out.Runtime["id"] != idA || out.Health != nil || !strings.Contains(out.HealthError, "403") ||
@@ -277,5 +277,18 @@ func TestGetRuntimeRejectsBadArgumentsBeforeUpstream(t *testing.T) {
 	}
 	if n := len(f.requests()); n != 0 {
 		t.Fatalf("invalid arguments reached the upstream %d times", n)
+	}
+}
+
+func TestGetRuntimeNonMemberIsForbiddenAndOldRouteUnused(t *testing.T) {
+	f := newFakeCompute(t)
+	f.reply("/foundry/workspaces/ml-lab/runtimes/"+idA, 403, `{"detail":"not a member of this Workspace"}`)
+	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "ml-lab/x"))
+	res, err := call(t, session(t, f), "get_runtime", map[string]any{"workspace_ref": "ml-lab", "runtime_id": idA})
+	if err != nil || !res.IsError || !strings.Contains(resultText(res), "not a member of this Workspace") {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if reqs := f.requests(); len(reqs) != 1 {
+		t.Fatalf("requests = %+v", reqs)
 	}
 }

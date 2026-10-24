@@ -4,21 +4,28 @@ package foundrytools
 // here is a change to what connected clients consented to, so the frozen
 // test fails until the fixture is updated deliberately.
 const (
+	descListWorkspaces = "List the Foundry workspaces you belong to.\n\n" +
+		"Takes no arguments. Each workspace comes with its ref (the slug to pass as workspace_ref to the " +
+		"other tools) and display name. Super-admins see every workspace; a member sees the workspaces " +
+		"they belong to; a service-account key has no workspace identity and gets an empty list with a " +
+		"reason (identity says which case applies)."
 	descListRuntimes = "List the Runtimes (workloads) in one Foundry workspace.\n\n" +
 		"workspace_ref is the workspace's slug (its Forgejo organization, for example acme). " +
 		"Each Runtime comes with its id, name, type, status, container and project_ref " +
 		"(<workspace_ref>/<repo>); narrow with project_ref (the repo name), type or status. " +
-		"Visibility is the compute API's own: Runtimes you own plus Runtimes shared with you " +
-		"through a group grant, so a teammate's Runtime without a grant is not listed. " +
+		"Visibility is workspace membership: every member of the workspace sees every Runtime in it, " +
+		"whoever owns it (a non-member gets a 403), and owner names are shown only on your own Runtimes. " +
 		"Runtimes created without a project are not listed, and Foundry Agent Runtimes are " +
-		"outside this server's scope. Use get_runtime for one Runtime's detail and health."
+		"outside this server's scope. Use get_runtime for one Runtime's detail and health; health, " +
+		"logs and metrics stay available only for Runtimes you own. Call list_workspaces first " +
+		"to find your workspaces."
 	descGetRuntime = "Get one Runtime's detail and live health.\n\n" +
 		"workspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. " +
 		"Returns the Runtime's status, container, sizing and timestamps, plus its pod health " +
 		"(ok, starting, stopped, crashed or degraded) with the crash " +
-		"reason and the previous container's last log lines after a crash. Visibility is the " +
-		"compute API's own: Runtimes you own or that are shared with you through a group grant; " +
-		"health is only available for Runtimes you own (health_error says why otherwise). " +
+		"reason and the previous container's last log lines after a crash. Visibility is workspace " +
+		"membership: every member sees every Runtime in the workspace, but health is only available " +
+		"for Runtimes you own (health_error says why otherwise). " +
 		"A Runtime outside workspace_ref is reported as not found."
 	descGetRuntimeLogs = "Get the most recent log lines of one Runtime.\n\n" +
 		"workspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. " +

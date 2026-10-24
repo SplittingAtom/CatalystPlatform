@@ -73,8 +73,14 @@ func registerRuntimes(r *registrar, d Deps) {
 		})
 }
 
-// listRuntimes is GET /runtimes (never ?all=true: that widens visibility to
-// every tenant, contract §1) narrowed to the workspace and the filters.
+// Upstream routes of the membership-scoped Runtime reads (F3).
+const (
+	routeWorkspaceRuntimes = "/foundry/workspaces/{ref}/runtimes"
+	routeWorkspaceRuntime  = "/foundry/workspaces/{ref}/runtimes/{id}"
+)
+
+// listRuntimes is GET /foundry/workspaces/{ref}/runtimes (compute scopes it
+// to the caller's membership; never ?all=true) narrowed by the filters.
 func listRuntimes(ctx context.Context, req *mcp.CallToolRequest, d Deps, in listRuntimesArgs) (ListRuntimesOutput, error) {
 	if err := checkWorkspaceRef(in.WorkspaceRef); err != nil {
 		return ListRuntimesOutput{}, err
@@ -84,13 +90,17 @@ func listRuntimes(ctx context.Context, req *mcp.CallToolRequest, d Deps, in list
 			return ListRuntimesOutput{}, err
 		}
 	}
-	body, err := getJSON(ctx, req, d, "/runtimes", "/runtimes")
+	listPath, err := workspaceRuntimesPath(in.WorkspaceRef)
+	if err != nil {
+		return ListRuntimesOutput{}, err
+	}
+	body, err := getJSON(ctx, req, d, listPath, routeWorkspaceRuntimes)
 	if err != nil {
 		return ListRuntimesOutput{}, err
 	}
 	var rows []json.RawMessage
 	if trimmed := strings.TrimSpace(string(body)); !strings.HasPrefix(trimmed, "[") || json.Unmarshal(body, &rows) != nil {
-		return ListRuntimesOutput{}, unexpected("/runtimes")
+		return ListRuntimesOutput{}, unexpected(routeWorkspaceRuntimes)
 	}
 	out := ListRuntimesOutput{WorkspaceRef: in.WorkspaceRef, Runtimes: []Runtime{}}
 	for _, raw := range rows {
@@ -119,8 +129,8 @@ func matches(rt Runtime, in listRuntimesArgs) bool {
 		(in.Status == "" || rt.Status == in.Status)
 }
 
-// fetchRuntime validates the arguments, reads GET /runtimes/{id} with the
-// caller's credential and returns its projection, or the upstream's own
+// fetchRuntime validates the arguments, reads
+// GET /foundry/workspaces/{ref}/runtimes/{id} with the caller's credential and returns its projection, or the upstream's own
 // not-found failure when the Runtime is not attributed to workspaceRef.
 // Every per-Runtime tool goes through it first (get_runtime_metrics uses it
 // to gate the unauthenticated /metrics route, contract §15.5).
@@ -131,15 +141,15 @@ func fetchRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, workspa
 	if err := checkRuntimeID(runtimeID); err != nil {
 		return Runtime{}, err
 	}
-	p, err := runtimePath(runtimeID)
+	p, err := workspaceRuntimesPath(workspaceRef, runtimeID)
 	if err != nil {
 		return Runtime{}, err
 	}
-	body, err := getJSON(ctx, req, d, p, "/runtimes/{id}")
+	body, err := getJSON(ctx, req, d, p, routeWorkspaceRuntime)
 	if err != nil {
 		return Runtime{}, err
 	}
-	row, err := decodeObject(body, "/runtimes/{id}")
+	row, err := decodeObject(body, routeWorkspaceRuntime)
 	if err != nil {
 		return Runtime{}, err
 	}
@@ -205,7 +215,7 @@ func textResult(summary string, out any) *mcp.CallToolResult {
 // other users' text).
 func listSummary(out ListRuntimesOutput) string {
 	if out.Count == 0 {
-		return fmt.Sprintf("No Runtimes visible to you in workspace %s.", out.WorkspaceRef)
+		return fmt.Sprintf("No matching Runtimes in workspace %s.", out.WorkspaceRef)
 	}
 	byStatus := map[string]int{}
 	for _, r := range out.Runtimes {

@@ -10,6 +10,10 @@ import (
 )
 
 const (
+	// listPath and detailPath are the membership-scoped compute routes (F3)
+	// for workspace acme.
+	listPath = "/foundry/workspaces/acme/runtimes"
+
 	idA = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f60" // acme/site development, mine
 	idB = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f61" // acme/other application, teammate's
 	idC = "3f2b8c1e-5d4a-4e8b-9c7a-1b2c3d4e5f62" // other/site: another workspace
@@ -84,7 +88,7 @@ func callListRuntimes(t *testing.T, f *fakeCompute, args map[string]any) listOut
 
 func TestListRuntimesNarrowsToTheWorkspace(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes", listFixture())
+	f.replyJSON(t, listPath, listFixture())
 	out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
 	if want := []string{idA, idB, idG, idH}; !slices.Equal(idsOf(out), want) {
 		t.Fatalf("ids = %v, want %v", idsOf(out), want)
@@ -98,8 +102,8 @@ func TestListRuntimesNarrowsToTheWorkspace(t *testing.T) {
 		}
 	}
 	reqs := f.requests()
-	if len(reqs) != 1 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/runtimes" || reqs[0].Query != "" {
-		t.Fatalf("upstream requests = %+v, want one GET /runtimes with no query", reqs)
+	if len(reqs) != 1 || reqs[0].Method != http.MethodGet || reqs[0].Path != listPath || reqs[0].Query != "" {
+		t.Fatalf("upstream requests = %+v, want one GET /foundry/workspaces/acme/runtimes with no query", reqs)
 	}
 	if reqs[0].APIKey != testKey && reqs[0].Authorization != "Bearer "+testKey {
 		t.Fatalf("caller credential not forwarded: %+v", reqs[0])
@@ -108,7 +112,7 @@ func TestListRuntimesNarrowsToTheWorkspace(t *testing.T) {
 
 func TestListRuntimesNeverAsksForAll(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes", listFixture())
+	f.replyJSON(t, listPath, listFixture())
 	for _, args := range []map[string]any{
 		{"workspace_ref": "acme"}, {"workspace_ref": "acme", "project_ref": "site"},
 		{"workspace_ref": "acme", "type": "model", "status": "ready"}, {"workspace_ref": "acme", "all": true},
@@ -124,7 +128,7 @@ func TestListRuntimesNeverAsksForAll(t *testing.T) {
 
 func TestListRuntimesProjectsAnAllowlist(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes", listFixture())
+	f.replyJSON(t, listPath, listFixture())
 	res, err := call(t, session(t, f), "list_runtimes", map[string]any{"workspace_ref": "acme"})
 	if err != nil || res.IsError {
 		t.Fatalf("%v %s", err, resultText(res))
@@ -162,7 +166,7 @@ func TestListRuntimesDropsOwnerNameOfOthersRuntimes(t *testing.T) {
 	delete(noMine, "mine")
 	notBool := listRow(idD, "acme-site--str", "development", "ready", "acme/site")
 	notBool["mine"] = "true"
-	f.replyJSON(t, "/runtimes", append(rows, noMine, notBool))
+	f.replyJSON(t, listPath, append(rows, noMine, notBool))
 	res, err := call(t, session(t, f), "list_runtimes", map[string]any{"workspace_ref": "acme"})
 	if err != nil || res.IsError {
 		t.Fatalf("%v %s", err, resultText(res))
@@ -204,7 +208,7 @@ func matchingRows(n int) []any {
 func TestListRuntimesCapBoundary(t *testing.T) {
 	t.Run("exactly the cap is not truncated", func(t *testing.T) {
 		f := newFakeCompute(t)
-		f.replyJSON(t, "/runtimes", matchingRows(maxListedRuntimes))
+		f.replyJSON(t, listPath, matchingRows(maxListedRuntimes))
 		out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
 		if out.Count != maxListedRuntimes || len(out.Runtimes) != maxListedRuntimes || out.Truncated {
 			t.Fatalf("count=%d len=%d truncated=%v", out.Count, len(out.Runtimes), out.Truncated)
@@ -217,7 +221,7 @@ func TestListRuntimesCapBoundary(t *testing.T) {
 		}
 		rows = append(rows, "junk", 7, map[string]any{"name": "no-id"})
 		f := newFakeCompute(t)
-		f.replyJSON(t, "/runtimes", rows)
+		f.replyJSON(t, listPath, rows)
 		out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
 		if out.Count != maxListedRuntimes || len(out.Runtimes) != maxListedRuntimes || out.Truncated {
 			t.Fatalf("count=%d len=%d truncated=%v", out.Count, len(out.Runtimes), out.Truncated)
@@ -225,7 +229,7 @@ func TestListRuntimesCapBoundary(t *testing.T) {
 	})
 	t.Run("one matching row past the cap truncates", func(t *testing.T) {
 		f := newFakeCompute(t)
-		f.replyJSON(t, "/runtimes", matchingRows(maxListedRuntimes+1))
+		f.replyJSON(t, listPath, matchingRows(maxListedRuntimes+1))
 		out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
 		if out.Count != maxListedRuntimes || !out.Truncated {
 			t.Fatalf("count=%d truncated=%v", out.Count, out.Truncated)
@@ -248,7 +252,7 @@ func TestListRuntimesFilters(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(fmt.Sprint(tc.args), func(t *testing.T) {
 			f := newFakeCompute(t)
-			f.replyJSON(t, "/runtimes", listFixture())
+			f.replyJSON(t, listPath, listFixture())
 			tc.args["workspace_ref"] = "acme"
 			if got := idsOf(callListRuntimes(t, f, tc.args)); !slices.Equal(got, tc.want) {
 				t.Fatalf("ids = %v, want %v", got, tc.want)
@@ -263,7 +267,7 @@ func TestListRuntimesCapsRows(t *testing.T) {
 		rows = append(rows, listRow(fmt.Sprintf("3f2b8c1e-5d4a-4e8b-9c7a-%012d", i), "r", "development", "ready", "acme/site"))
 	}
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes", rows)
+	f.replyJSON(t, listPath, rows)
 	out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
 	if out.Count != maxListedRuntimes || len(out.Runtimes) != maxListedRuntimes || !out.Truncated {
 		t.Fatalf("count=%d len=%d truncated=%v", out.Count, len(out.Runtimes), out.Truncated)
@@ -272,7 +276,7 @@ func TestListRuntimesCapsRows(t *testing.T) {
 
 func TestListRuntimesRejectsBadArgumentsBeforeUpstream(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes", listFixture())
+	f.replyJSON(t, listPath, listFixture())
 	cs := session(t, f)
 	for _, args := range []map[string]any{
 		{"workspace_ref": "Acme"}, {"workspace_ref": "../x"}, {"workspace_ref": ""}, {"workspace_ref": "acme/site"},
@@ -309,7 +313,7 @@ func TestListRuntimesHostileBodies(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCompute(t)
-			f.reply("/runtimes", tc.status, tc.body)
+			f.reply(listPath, tc.status, tc.body)
 			res, err := call(t, session(t, f), "list_runtimes", map[string]any{"workspace_ref": "acme"})
 			if err != nil || !res.IsError {
 				t.Fatalf("want isError result, got %v %+v", err, res)
@@ -322,7 +326,7 @@ func TestListRuntimesHostileBodies(t *testing.T) {
 	}
 	t.Run("500 plain text", func(t *testing.T) {
 		f := newFakeCompute(t)
-		f.handle("/runtimes", func(w http.ResponseWriter, _ *http.Request) {
+		f.handle(listPath, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(500)
 			_, _ = w.Write([]byte("Internal Server Error"))
@@ -338,7 +342,7 @@ func TestListRuntimesHostileBodies(t *testing.T) {
 // and "agent" is not an accepted type filter (owner decision 2026-10-23).
 func TestListRuntimesHidesAgentRuntimes(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes", listFixture())
+	f.replyJSON(t, listPath, listFixture())
 	out := callListRuntimes(t, f, map[string]any{"workspace_ref": "acme"})
 	for _, r := range out.Runtimes {
 		if r["type"] == "agent" || r["id"] == idE || r["id"] == idF {
@@ -353,3 +357,6 @@ func TestListRuntimesHidesAgentRuntimes(t *testing.T) {
 		t.Fatalf("type=agent accepted: %v %+v", err, res)
 	}
 }
+
+// detailPath is the membership-scoped detail route of a Runtime in acme.
+func detailPath(id string) string { return listPath + "/" + id }

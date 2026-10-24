@@ -46,6 +46,7 @@ type Deps struct {
 // the metrics' tool label). The SDK lists them sorted by name.
 func Register(server *mcp.Server, d Deps) []string {
 	r := &registrar{server: server}
+	registerWorkspaces(r, d)
 	registerRuntimes(r, d)
 	registerLogs(r, d)
 	registerMetrics(r, d)

@@ -21,7 +21,7 @@ type logsOut struct {
 func logsFake(t *testing.T, logs string) *fakeCompute {
 	t.Helper()
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "acme/site"))
+	f.replyJSON(t, detailPath(idA), detailFixture(idA, "acme/site"))
 	f.replyJSON(t, "/runtimes/"+idA+"/logs", map[string]any{"logs": logs})
 	return f
 }
@@ -134,7 +134,7 @@ func TestGetRuntimeLogsOutsideTheWorkspaceReadsNoLogs(t *testing.T) {
 	for name, projectRef := range map[string]any{"other workspace": "other/site", "unattributed": nil, "prefix collision": "acme2/site"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCompute(t)
-			f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, projectRef))
+			f.replyJSON(t, detailPath(idA), detailFixture(idA, projectRef))
 			f.replyJSON(t, "/runtimes/"+idA+"/logs", map[string]any{"logs": "secret output"})
 			res, err := call(t, session(t, f), "get_runtime_logs", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 			if err != nil || !res.IsError {
@@ -155,7 +155,7 @@ func TestGetRuntimeLogsPassesUpstreamErrorsThrough(t *testing.T) {
 	for status, detail := range map[int]string{403: "Workspaces read access required", 404: "Workspace not found", 502: "Log read failed: boom"} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f := newFakeCompute(t)
-			f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "acme/site"))
+			f.replyJSON(t, detailPath(idA), detailFixture(idA, "acme/site"))
 			f.reply("/runtimes/"+idA+"/logs", status, `{"detail":"`+detail+`"}`)
 			res, err := call(t, session(t, f), "get_runtime_logs", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 			if err != nil || !res.IsError {
@@ -169,7 +169,7 @@ func TestGetRuntimeLogsPassesUpstreamErrorsThrough(t *testing.T) {
 	}
 	t.Run("detail 403 on the Runtime itself", func(t *testing.T) {
 		f := newFakeCompute(t)
-		f.reply("/runtimes/"+idA, 403, `{"detail":"Workspaces read access required"}`)
+		f.reply(detailPath(idA), 403, `{"detail":"Workspaces read access required"}`)
 		res, err := call(t, session(t, f), "get_runtime_logs", map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 		if err != nil || !res.IsError || !strings.Contains(resultText(res), "Workspaces read access required") {
 			t.Fatalf("%v %+v", err, res)
@@ -330,7 +330,7 @@ func TestDecodeLogsShapes(t *testing.T) {
 
 func TestGetRuntimeLogsPlainTextUpstreamBody(t *testing.T) {
 	f := newFakeCompute(t)
-	f.replyJSON(t, "/runtimes/"+idA, detailFixture(idA, "acme/site"))
+	f.replyJSON(t, detailPath(idA), detailFixture(idA, "acme/site"))
 	f.reply("/runtimes/"+idA+"/logs", 200, "plain one\nplain two Bearer abc.def\n")
 	out, _ := getLogs(t, f, map[string]any{"workspace_ref": "acme", "runtime_id": idA})
 	if out.Lines != 2 || !strings.Contains(out.Logs, "plain two Bearer [REDACTED]") {

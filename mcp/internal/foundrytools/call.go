@@ -67,6 +67,16 @@ func runtimePath(runtimeID string, suffix ...string) (string, error) {
 	return p, err
 }
 
+// workspaceRuntimesPath is /foundry/workspaces/{ref}/runtimes[/{id}] for an
+// already validated workspace ref (and id).
+func workspaceRuntimesPath(workspaceRef string, suffix ...string) (string, error) {
+	p, err := proxy.Path(append([]string{"foundry", "workspaces", workspaceRef, "runtimes"}, suffix...)...)
+	if errors.Is(err, proxy.ErrBadSegment) {
+		return "", invalidParams("workspace_ref or runtime_id contains characters that are not allowed in an identifier")
+	}
+	return p, err
+}
+
 // toolFailure is an upstream or local refusal surfaced as an isError result
 // carrying only the text block (typed tools never send structuredContent
 // that does not match their output schema).
