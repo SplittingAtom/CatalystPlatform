@@ -32,7 +32,7 @@ from core.compute.metrics import (
     record_action,
     record_quota_rejection,
 )
-from core.compute.provisioner import WorkspaceProvisioner
+from core.compute.provisioner import WorkspaceProvisioner, _project_scope
 from core.compute.repository import ComputeRepository
 from core.permissions import has_access
 from models.auth import AccessLevel, CurrentUser
@@ -471,6 +471,33 @@ def _missing_scope_detail(
     return None
 
 
+async def _require_scope_membership(payload: WorkspaceCreate, user: CurrentUser) -> None:
+    """The caller must belong to every Foundry Workspace the request scopes to (WS 7645a06e).
+
+    The provisioner injects the scoped Workspace's and Project's secret env vars and mints a
+    Workspace-scoped serving token into the pod, so scope is authority. Two scopes can be
+    named and both are used downstream (Project secrets come from the clone-URL org, the
+    serving token from ``workspace_ref`` when set), so BOTH must pass. Service accounts have
+    no Forgejo identity and are never members. No scope at all (plain development Runtime)
+    is not gated here. Fails closed on Forgejo errors (inside ``is_workspace_member``).
+    """
+    from services.compute import workspace_membership as wm
+
+    clone_org = None
+    if payload.project_clone_url:
+        clone_org = wm.normalise_workspace_ref(_project_scope(payload.project_clone_url)[0])
+        if clone_org is None:
+            raise HTTPException(
+                status_code=400,
+                detail="project_clone_url does not name a valid Foundry Workspace/Project.")
+    refs = tuple(dict.fromkeys(
+        r for r in (wm.normalise_workspace_ref(payload.workspace_ref), clone_org) if r))
+    for ref in refs:
+        if wm.is_service_account(user) or not await wm.is_workspace_member(ref, user, wm.get_forgejo):
+            raise HTTPException(
+                status_code=403, detail=f"You are not a member of workspace '{ref}'")
+
+
 @router.post("", response_model=Workspace, status_code=201)
 async def create_workspace(
     payload: WorkspaceCreate,
@@ -491,6 +518,12 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
     if headless_service_account_id is None and is_headless_pod_name(payload.name):
         raise HTTPException(status_code=400, detail="that Runtime name is reserved for Workspace headless agents")
     _require_module_edit(user)
+    # Workspace/Project scope is authority (secrets + serving token are injected), so gate it
+    # before any quota read or provisioning. The in-process headless path is exempt: the agent
+    # routes / Reaction dispatcher already enforced Workspace membership, and it runs as the
+    # Workspace's service account, which has no Forgejo identity to check.
+    if headless_service_account_id is None:
+        await _require_scope_membership(payload, user)
     repo = get_repository()
     settings = get_compute_settings()
 

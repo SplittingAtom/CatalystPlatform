@@ -22,6 +22,26 @@ def _value(v: Any) -> Any:
     return getattr(v, "value", v)
 
 
+def attributed_ref(w: Any) -> str:
+    """The Workspace (Forgejo org) a Runtime row is attributed to, lower-cased.
+
+    A non-empty ``workspace_ref`` alone decides; only without one does the org
+    part of ``project_ref`` (``<org>/<repo>``). ``""`` means unattributed. The
+    one attribution rule: ``foundry_read`` and ``GET /runtimes?all=true`` share it.
+    """
+    row_ref = (getattr(w, "workspace_ref", None) or "").strip().lower()
+    if row_ref:
+        return row_ref
+    return (getattr(w, "project_ref", None) or "").split("/", 1)[0].strip().lower()
+
+
+def visible_to_member(rows: list, user_id: Any, member_refs: frozenset[str]) -> list:
+    """Rows the caller owns, or attributed to a Workspace in ``member_refs``.
+    Unattributed rows are visible only to their owner. Returns a new list."""
+    return [w for w in rows
+            if w.owner_id == user_id or (attributed_ref(w) and attributed_ref(w) in member_refs)]
+
+
 def serialize_runtime_row(w: Any, user: Any) -> dict[str, Any]:
     """The list-view dict of one Runtime row, relative to ``user`` (``mine``)."""
     paused_at = getattr(w, "paused_at", None)

@@ -31,6 +31,7 @@ from api.routes.workspaces import require_workspaces_enabled
 from core.compute.forgejo_authz import ForgejoUnavailable, forgejo_username_for
 from models.auth import CurrentUser
 from services.compute.foundry_projection import project_detail, project_list_row
+from services.compute.runtime_rows import attributed_ref
 from services.compute.workspace_membership import (get_forgejo, is_service_account, is_workspace_member,
                                                    normalise_workspace_ref)
 
@@ -100,13 +101,9 @@ def _is_agent(w: Any) -> bool:
 
 
 def _attributed(w: Any, ref: str) -> bool:
-    """Is Runtime row ``w`` attributed to Workspace ``ref``? A non-empty
-    ``workspace_ref`` alone decides; only without one does the project_ref org."""
-    row_ref = (getattr(w, "workspace_ref", None) or "").strip().lower()
-    if row_ref:
-        return row_ref == ref
-    project_org = (getattr(w, "project_ref", None) or "").split("/", 1)[0].strip().lower()
-    return bool(project_org) and project_org == ref
+    """Is Runtime row ``w`` attributed to Workspace ``ref``? (shared rule:
+    ``runtime_rows.attributed_ref``)."""
+    return bool(ref) and attributed_ref(w) == ref
 
 
 def _visible(w: Any, ref: str) -> bool:

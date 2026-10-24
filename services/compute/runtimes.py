@@ -30,7 +30,9 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
 from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
-from services.compute.runtime_rows import refresh_transitional_rows, serialize_runtime_row
+from services.compute.runtime_rows import (refresh_transitional_rows, serialize_runtime_row,
+                                            visible_to_member)
+from services.compute.workspace_membership import get_forgejo, member_workspace_refs
 
 logger = logging.getLogger(__name__)
 
@@ -58,19 +60,31 @@ alias_router = APIRouter(prefix="/instances", tags=["runtimes-deprecated"],
 async def _list_runtimes(all: bool, user: CurrentUser):
     """Runtimes visible to the caller.
 
-    With ``all=true`` every user's Runtimes are returned (with owner labels)
-    so shared-project members get visibility; lifecycle routes still enforce
-    per-Runtime ownership, and the portal checks project access first.
+    ``all=false``: the caller's own Runtimes plus whatever the repository
+    already grants (group / explicit access); super-admins see every row.
+
+    ``all=true`` exists so the portal BFF can show every member of a Project
+    every Runtime in it, so it must work for ordinary members -- but it never
+    widens beyond what the caller may see. A super-admin gets every row; anyone
+    else gets only rows they own plus rows attributed to a Forgejo org they are
+    a member of (``workspace_ref``, else the org of ``project_ref``,
+    case-insensitive). Unattributed rows are owner-only. Service accounts have
+    no Forgejo identity (own rows only); a Forgejo error fails closed to own
+    rows. Lifecycle routes still enforce per-Runtime ownership.
     """
+    is_admin = bool(getattr(user, "is_super_admin", False))
     # Offload the blocking psycopg query to the threadpool so it does not
     # serialize the single-worker asyncio event loop (Cycle 1 T1). The
     # repository borrows from a thread-safe ThreadedConnectionPool.
     workspaces = await run_in_threadpool(
         get_repository().list_workspaces_for_user,
         user.id,
-        is_super_admin=all or getattr(user, "is_super_admin", False),
+        is_super_admin=all or is_admin,
         include_terminated=False,
     )
+    if all and not is_admin:
+        member_refs = await member_workspace_refs(user, get_forgejo)
+        workspaces = visible_to_member(workspaces, user.id, member_refs)
 
     workspaces = await refresh_transitional_rows(workspaces, ws_routes.get_provisioner)
     return [serialize_runtime_row(w, user) for w in workspaces]

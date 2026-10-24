@@ -67,3 +67,24 @@ async def is_workspace_member(workspace_ref: str, user,
         logger.warning("org membership check failed for %s/%s: %s", workspace_ref, username, e)
         return False
     return status == 204
+
+
+async def member_workspace_refs(user, forgejo_factory: Callable[[], ForgejoAuthz] = get_forgejo) -> frozenset[str]:
+    """Normalised refs of every Workspace (Forgejo org) ``user`` belongs to, in
+    ONE paginated Forgejo call. Fail closed: service accounts, a disabled
+    Forgejo, no shadow identity, or any Forgejo error yield the empty set."""
+    if is_service_account(user):
+        return frozenset()
+    username = forgejo_username_for(getattr(user, "email", "") or "")
+    if not username:
+        return frozenset()
+    try:
+        forgejo = forgejo_factory()
+        if not forgejo.enabled:
+            return frozenset()
+        orgs = await forgejo.list_user_orgs(username)
+    except Exception as e:  # fail closed, never widen on error
+        logger.warning("workspace membership lookup failed for %s: %s", username, e)
+        return frozenset()
+    refs = (normalise_workspace_ref(str(o.get("username") or o.get("name") or "")) for o in orgs)
+    return frozenset(r for r in refs if r)
