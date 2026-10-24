@@ -77,21 +77,19 @@ func NewMCPServer(version string, logger *slog.Logger, telemetry ...mcp.Middlewa
 }
 
 // NewServer builds the protocol server for id with its safety middleware.
-// Tools are registered by their own packages; the ui:// templates only when
-// id.Apps is set.
+// Tools are registered by their own packages; the ui:// templates are
+// id.Templates (none for a tools-only server).
 func NewServer(id Identity, version string, logger *slog.Logger, telemetry ...mcp.Middleware) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: id.Name, Version: version},
 		&mcp.ServerOptions{
 			Instructions:              id.Instructions,
-			Capabilities:              capabilities(id.Apps),
+			Capabilities:              capabilities(id.Apps()),
 			SupportedProtocolVersions: SupportedVersions(),
 			SetCacheable:              setCacheable,
 		},
 	)
 	guard.Install(server, logger, telemetry...)
-	if id.Apps {
-		registerUIResource(server)
-	}
+	registerUIResources(server, id.Templates)
 	return server
 }

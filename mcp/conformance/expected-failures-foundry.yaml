@@ -259,10 +259,6 @@
   check: sep-2549-prompts-list-caching-hints
   category: design
   reason: no prompts capability (spec M9); prompts/* answer -32601
-- scenario: caching
-  check: sep-2549-resources-read-caching-hints
-  category: design
-  reason: 'FOUNDRY design: foundry-mcp advertises no resources capability (tools only); the check is SKIPPED'
 - scenario: completion-complete
   check: completion-complete
   category: design
@@ -541,10 +537,6 @@
   category: fixture
   reason: needs a reference-fixture tool (test_* or json_schema_2020_12_tool) that a product server does not register
 '2026-07-28':
-- scenario: caching
-  check: sep-2549-resources-read-caching-hints
-  category: design
-  reason: 'FOUNDRY design: foundry-mcp advertises no resources capability (tools only); the check is SKIPPED'
 - scenario: caching
   check: sep-2549-prompts-list-caching-hints
   category: design

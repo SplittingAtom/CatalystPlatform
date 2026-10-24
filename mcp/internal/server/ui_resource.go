@@ -22,11 +22,13 @@ func templateUIMeta() map[string]any {
 	return map[string]any{"prefersBorder": false}
 }
 
-// registerUIResource serves the MCP App templates (Explorer, Picker, Lake
-// Query). Resources are templates only (spec M13): nothing else is listed or
-// readable, and a read of any other URI is resource-not-found (-32602).
-func registerUIResource(server *mcp.Server) {
-	for _, tpl := range app.Templates() {
+// registerUIResources serves the given MCP App templates (catalyst-mcp: the
+// Explorer, Picker and Lake Query; foundry-mcp: the Workspace Picker).
+// Resources are templates only (spec M13): nothing else is listed or
+// readable, and a read of any other URI, including another server's
+// template, is resource-not-found (-32602).
+func registerUIResources(server *mcp.Server, templates []app.Template) {
+	for _, tpl := range templates {
 		server.AddResource(&mcp.Resource{
 			URI:         tpl.URI,
 			Name:        tpl.Name,
@@ -34,27 +36,31 @@ func registerUIResource(server *mcp.Server) {
 			Description: tpl.Description,
 			MIMEType:    app.MIMEType,
 			Meta:        mcp.Meta{"ui": templateUIMeta()},
-		}, readUITemplate)
+		}, readUITemplate(tpl))
 	}
 }
 
-func readUITemplate(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-	uri := ""
-	if req.Params != nil {
-		uri = req.Params.URI
+// readUITemplate serves exactly tpl: the SDK routes a read to the handler
+// registered for that URI, and the handler re-checks the URI so a template
+// is never served under another name.
+func readUITemplate(tpl app.Template) mcp.ResourceHandler {
+	return func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		uri := ""
+		if req.Params != nil {
+			uri = req.Params.URI
+		}
+		if uri != tpl.URI {
+			return nil, mcp.ResourceNotFoundError(uri)
+		}
+		hash := tpl.ContentHash()
+		return &mcp.ReadResourceResult{
+			Meta: mcp.Meta{contentHashKey: hash},
+			Contents: []*mcp.ResourceContents{{
+				URI:      tpl.URI,
+				MIMEType: app.MIMEType,
+				Text:     tpl.HTML(),
+				Meta:     mcp.Meta{"ui": templateUIMeta(), contentHashKey: hash},
+			}},
+		}, nil
 	}
-	tpl, ok := app.Lookup(uri)
-	if !ok {
-		return nil, mcp.ResourceNotFoundError(uri)
-	}
-	hash := tpl.ContentHash()
-	return &mcp.ReadResourceResult{
-		Meta: mcp.Meta{contentHashKey: hash},
-		Contents: []*mcp.ResourceContents{{
-			URI:      tpl.URI,
-			MIMEType: app.MIMEType,
-			Text:     tpl.HTML(),
-			Meta:     mcp.Meta{"ui": templateUIMeta(), contentHashKey: hash},
-		}},
-	}, nil
 }

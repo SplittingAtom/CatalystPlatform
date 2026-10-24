@@ -6,6 +6,7 @@ const ENTRIES: Record<string, string> = {
   explorer: "lakehouse-explorer.html",
   picker: "lakehouse-picker.html",
   query: "lake-query.html",
+  workspace: "workspace-picker.html",
 };
 
 // One self-contained HTML file (spec M19): every script and style inlined, no
@@ -18,7 +19,7 @@ export default defineConfig({
     target: "es2022",
     // The preload polyfill fetch()es module URLs; a single inlined file needs none.
     modulePreload: { polyfill: false },
-    // One app per build (APP=explorer|picker|query); `npm run build` runs all three.
+    // One app per build (APP=explorer|picker|query|workspace); `npm run build` runs all four.
     rollupOptions: { input: ENTRIES[process.env.APP ?? "explorer"] ?? ENTRIES.explorer },
   },
   test: { environment: "happy-dom", globals: true },

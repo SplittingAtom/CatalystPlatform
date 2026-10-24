@@ -1,6 +1,7 @@
-// Package app embeds the Catalyst MCP App templates (spec M11, M19): the
-// Lakehouse Explorer (CAT-230/231), the Lakehouse Picker (CAT-241) and Lake
-// Query (CAT-242). Each dist/*.html is the single-file build of mcp/app; its
+// Package app embeds the MCP App templates (spec M11, M19). catalyst-mcp
+// serves the Lakehouse Explorer (CAT-230/231), the Lakehouse Picker (CAT-241)
+// and Lake Query (CAT-242); foundry-mcp serves the Workspace Picker (WS
+// 79b07e43). Each dist/*.html is the single-file build of mcp/app; its
 // SHA-256 is computed from the embedded bytes, so the hash surfaced in
 // resources/read can never drift from what is served.
 package app
@@ -20,6 +21,10 @@ const PickerURI = "ui://catalyst/lakehouse-picker"
 // QueryURI is the Lake Query app's template resource (CAT-242).
 const QueryURI = "ui://catalyst/lake-query"
 
+// WorkspacePickerURI is the Foundry Workspace Picker's template resource
+// (WS 79b07e43), served by foundry-mcp only.
+const WorkspacePickerURI = "ui://foundry/workspace-picker"
+
 // MIMEType is the MCP Apps HTML profile.
 const MIMEType = "text/html;profile=mcp-app"
 
@@ -31,6 +36,9 @@ var pickerHTML string
 
 //go:embed dist/lake-query.html
 var queryHTML string
+
+//go:embed dist/workspace-picker.html
+var workspacePickerHTML string
 
 // Template is one embedded MCP App: its resource identity and content.
 type Template struct {
@@ -65,14 +73,28 @@ var templates = []Template{
 		html:        queryHTML, hash: hashOf(queryHTML)},
 }
 
-// Templates lists every served template, in registration order.
+// foundryTemplates are the templates foundry-mcp serves.
+var foundryTemplates = []Template{
+	{URI: WorkspacePickerURI, Name: "workspace-picker", Title: "Workspace Picker",
+		Description: "Compact tree of your Foundry workspaces, their projects and the applications deployed in each; clicking an item inserts its identifier into the chat composer (MCP App).",
+		html:        workspacePickerHTML, hash: hashOf(workspacePickerHTML)},
+}
+
+// Templates lists every template catalyst-mcp serves, in registration order.
 func Templates() []Template { return append([]Template(nil), templates...) }
 
-// Lookup returns the template at uri, or false when nothing is served there.
+// FoundryTemplates lists every template foundry-mcp serves.
+func FoundryTemplates() []Template { return append([]Template(nil), foundryTemplates...) }
+
+// Lookup returns the template at uri from either server's set, or false when
+// nothing is served there. Which server actually registers a template is the
+// server's Identity; this only answers "is uri a content-addressed template".
 func Lookup(uri string) (Template, bool) {
-	for _, t := range templates {
-		if t.URI == uri {
-			return t, true
+	for _, set := range [][]Template{templates, foundryTemplates} {
+		for _, t := range set {
+			if t.URI == uri {
+				return t, true
+			}
 		}
 	}
 	return Template{}, false

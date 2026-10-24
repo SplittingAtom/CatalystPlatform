@@ -201,24 +201,31 @@ func TestFoundryInitializeIdentity(t *testing.T) {
 	if _, ok := res.Capabilities["tools"]; !ok {
 		t.Errorf("no tools capability: %s", out.Result)
 	}
-	for _, absent := range []string{"resources", "extensions"} {
-		if raw, ok := res.Capabilities[absent]; ok {
-			t.Errorf("foundry advertises %s: %s", absent, raw)
+	// WS 79b07e43: the Workspace Picker MCP App brings the resources
+	// capability and the ui extension to this server too.
+	for _, present := range []string{"resources", "extensions"} {
+		if _, ok := res.Capabilities[present]; !ok {
+			t.Errorf("foundry does not advertise %s: %s", present, out.Result)
 		}
+	}
+	if !strings.Contains(string(res.Capabilities["extensions"]), "io.modelcontextprotocol/ui") {
+		t.Errorf("ui extension missing: %s", res.Capabilities["extensions"])
 	}
 }
 
-// Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 8 read tools always, the
+// Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 10 read tools always, the
 // 4 F4 mutation tools only when it is true (its default).
 const (
-	readTools     = "get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_runtimes,list_workspaces"
-	allTools      = "create_runtime,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_runtimes,list_workspaces,start_runtime,stop_runtime"
+	readTools     = "get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker"
+	allTools      = "create_runtime,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker,start_runtime,stop_runtime"
 	mutationNames = "create_runtime,hibernate_runtime,start_runtime,stop_runtime"
+	// uiTool is the one tool with a _meta (the Workspace Picker's ui.resourceUri).
+	uiTool = "open_workspace_picker"
 )
 
 // TestFoundryToolsList: through the real handler, both revisions list the
-// read tools (read-only, no _meta), plus the mutation tools (not read-only)
-// unless the kill switch is off.
+// read tools (read-only; _meta only on the MCP App launch tool), plus the
+// mutation tools (not read-only) unless the kill switch is off.
 func TestFoundryToolsList(t *testing.T) {
 	for setting, want := range map[string]string{"": allTools, "true": allTools, "false": readTools} {
 		t.Run("mutations="+setting, func(t *testing.T) {
@@ -270,7 +277,7 @@ func listToolsBothRevisions(t *testing.T, ts *httptest.Server) map[string][]stri
 		for _, tool := range res.Tools {
 			out[rev] = append(out[rev], tool.Name)
 			mutation := strings.Contains(","+mutationNames+",", ","+tool.Name+",")
-			if tool.Annotations.ReadOnlyHint == mutation || len(tool.Meta) != 0 {
+			if tool.Annotations.ReadOnlyHint == mutation || (len(tool.Meta) != 0) != (tool.Name == uiTool) {
 				t.Errorf("%s %s: readOnlyHint=%v _meta=%s", rev, tool.Name, tool.Annotations.ReadOnlyHint, tool.Meta)
 			}
 		}

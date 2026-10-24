@@ -130,6 +130,14 @@ class ForgejoAuthz:
             return []
         return await self._get_all_pages("/user/orgs", sudo=username, missing_ok=True) or []
 
+    async def list_org_repos(self, org: str, sudo: "str | None" = None) -> "list[dict]":
+        """Repositories of ``org`` (``GET /orgs/{org}/repos``). With ``sudo`` the
+        listing is impersonated, so only repos that user can see come back;
+        without it the admin token sees all. Unknown org/user (403/404) -> []."""
+        if not (self.enabled and org):
+            return []
+        return await self._get_all_pages(f"/orgs/{org}/repos", sudo=sudo, missing_ok=True) or []
+
     async def list_all_orgs(self) -> "list[dict]":
         """Every org (admin token). Falls back to ``GET /orgs`` when the admin
         listing is refused, which an admin token also sees in full."""

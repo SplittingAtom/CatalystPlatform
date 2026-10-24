@@ -1,5 +1,7 @@
 package server
 
+import "github.com/SplittingAtom/CatalystPlatform/mcp/internal/app"
+
 // ServerName is the serverInfo name clients already know from the Python
 // server; the binary is catalyst-mcp but the wire identity is unchanged.
 const ServerName = "catalyst"
@@ -25,17 +27,23 @@ type Identity struct {
 	Name string
 	// Instructions are the initialize instructions.
 	Instructions string
-	// Apps serves the MCP Apps ui:// templates and advertises the resources
-	// capability and the ui extension (spec M12/M13).
-	Apps bool
+	// Templates are the MCP App ui:// templates this server serves. A
+	// non-empty set advertises the resources capability and the ui
+	// extension (spec M12/M13); resources/list is exactly these.
+	Templates []app.Template
 }
 
-// CatalystIdentity is catalyst-mcp's identity: the lake tools plus MCP Apps.
+// Apps reports whether the identity serves MCP Apps.
+func (id Identity) Apps() bool { return len(id.Templates) > 0 }
+
+// CatalystIdentity is catalyst-mcp's identity: the lake tools plus the lake
+// MCP Apps (Explorer, Lakehouse Picker, Lake Query).
 func CatalystIdentity() Identity {
-	return Identity{Name: ServerName, Instructions: Instructions, Apps: true}
+	return Identity{Name: ServerName, Instructions: Instructions, Templates: app.Templates()}
 }
 
-// FoundryIdentity is foundry-mcp's identity: tools only, no ui:// resources.
+// FoundryIdentity is foundry-mcp's identity: the Foundry tools plus the
+// Workspace Picker MCP App (WS 79b07e43).
 func FoundryIdentity() Identity {
-	return Identity{Name: FoundryServerName, Instructions: FoundryInstructions}
+	return Identity{Name: FoundryServerName, Instructions: FoundryInstructions, Templates: app.FoundryTemplates()}
 }

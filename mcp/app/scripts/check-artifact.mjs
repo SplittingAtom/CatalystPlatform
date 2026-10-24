@@ -11,7 +11,7 @@ import { artifactProblems, sourceProblems } from "./artifact-rules.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DIST = join(here, "../../internal/app/dist");
-const ARTIFACTS = ["lakehouse-explorer.html", "lakehouse-picker.html", "lake-query.html"];
+const ARTIFACTS = ["lakehouse-explorer.html", "lakehouse-picker.html", "lake-query.html", "workspace-picker.html"];
 const SOURCE = join(here, "../src");
 
 function sourceFiles(dir) {

@@ -6,6 +6,8 @@ two Workspace-shaped questions for ANY credential compute authenticates, with
 Forgejo org membership as the authorization rule:
 
 * ``GET /foundry/workspaces`` — the caller's Workspaces + their identity;
+* ``GET /foundry/workspaces/{ref}/projects`` — the Workspace's Forgejo repos
+  (members see them impersonated via ``Sudo``, so hidden repos stay hidden);
 * ``GET /foundry/workspaces/{ref}/runtimes[/{id}]`` — every owner's Runtimes
   attributed to one Workspace the caller is a member of (shared visibility).
 
@@ -19,6 +21,7 @@ cut to the ``foundry_projection`` allowlist.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from uuid import UUID
 
@@ -46,6 +49,8 @@ NOT_A_MEMBER = "not a member of this Workspace"
 RUNTIME_NOT_FOUND = "Runtime not found"
 DIRECTORY_UNAVAILABLE = "Workspace directory is unavailable"
 _MAX_NAME_CHARS = 200
+_MAX_DESCRIPTION_CHARS = 500
+_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 
 
 def workspaces_feature_enabled() -> bool:
@@ -149,3 +154,37 @@ async def get_workspace_runtime(workspace_ref: str, runtime_id: UUID,
     # Stored status only (no refresh_workspace_runtime_status: blocking DB on the loop).
     hydrated = await run_in_threadpool(ws_routes._hydrate_workspace_effective, user, ws)
     return project_detail(hydrated, user)
+
+
+def _public_projects(ref: str, repos: list[dict]) -> list[dict[str, Any]]:
+    """Forgejo repo objects -> allowlisted rows: valid names only, deduped,
+    sorted. Everything else Forgejo returns (ids, urls, owner) is dropped."""
+    by_name: dict[str, dict[str, Any]] = {}
+    for repo in repos:
+        name = str(repo.get("name") or "")
+        if name in (".", "..") or not _REPO_NAME_RE.fullmatch(name) or name in by_name:
+            continue
+        updated = repo.get("updated_at")
+        by_name[name] = {"ref": name, "project_ref": f"{ref}/{name}", "name": name,
+                         "description": str(repo.get("description") or "")[:_MAX_DESCRIPTION_CHARS],
+                         "private": bool(repo.get("private")),
+                         "updated_at": str(updated) if updated else None}
+    return [by_name[n] for n in sorted(by_name)]
+
+
+@router.get("/workspaces/{workspace_ref}/projects")
+async def list_workspace_projects(workspace_ref: str,
+                                  user: CurrentUser = Depends(get_current_user),
+                                  _: None = Depends(require_workspaces_enabled)):
+    ref = await _member_workspace_ref(workspace_ref, user)
+    super_admin = bool(getattr(user, "is_super_admin", False))
+    sudo = None if super_admin else forgejo_username_for(getattr(user, "email", "") or "")
+    if not (super_admin or sudo):  # never fall back to the unscoped admin listing
+        raise HTTPException(status_code=403, detail=NOT_A_MEMBER)
+    try:
+        repos = await get_forgejo().list_org_repos(ref, sudo=sudo)
+    except ForgejoUnavailable as e:
+        logger.warning("foundry project listing failed (user %s, %s): %s", user.id, ref, e)
+        raise HTTPException(status_code=502, detail=DIRECTORY_UNAVAILABLE)
+    projects = _public_projects(ref, repos)
+    return {"workspace_ref": ref, "projects": projects, "count": len(projects)}

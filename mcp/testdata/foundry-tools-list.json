@@ -80,6 +80,16 @@
     }
   },
   {
+    "name": "list_projects",
+    "description": "List the Projects (repositories) in one Foundry workspace.\n\nworkspace_ref is the workspace's slug (its Forgejo organization, for example acme). Each Project comes with its ref (the repository name, which list_runtimes takes as project_ref), its project_ref (\u003cworkspace_ref\u003e/\u003crepo\u003e, as Runtimes carry it), description, whether it is private and when it was last updated. Visibility is workspace membership: a non-member gets a 403, and a member sees the repositories Forgejo lets them see. Call list_workspaces first to find your workspaces, then list_runtimes with project_ref for what is deployed in a Project.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    }
+  },
+  {
     "name": "list_runtimes",
     "description": "List the Runtimes (workloads) in one Foundry workspace.\n\nworkspace_ref is the workspace's slug (its Forgejo organization, for example acme). Each Runtime comes with its id, name, type, status, container and project_ref (\u003cworkspace_ref\u003e/\u003crepo\u003e); narrow with project_ref (the repo name), type or status. Visibility is workspace membership: every member of the workspace sees every Runtime in it, whoever owns it (a non-member gets a 403), and owner names are shown only on your own Runtimes. Runtimes that cannot be attributed to a workspace are not listed, and Foundry Agent Runtimes are outside this server's scope. Use get_runtime for one Runtime's detail and health; health, logs and the usage rollup stay available only for Runtimes you own, while live CPU and memory readings are visible to every member. Call list_workspaces first to find your workspaces.",
     "annotations": {
@@ -97,6 +107,24 @@
       "idempotentHint": true,
       "openWorldHint": false,
       "readOnlyHint": true
+    }
+  },
+  {
+    "name": "open_workspace_picker",
+    "description": "Open the Workspace Picker, a compact tree of your Foundry workspaces, their Projects and the applications deployed in each; clicking an item inserts its identifier into the chat composer. Hosts that render MCP Apps show the picker; others receive the workspace list.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://foundry/workspace-picker",
+        "visibility": [
+          "app"
+        ]
+      }
     }
   },
   {

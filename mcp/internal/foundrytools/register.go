@@ -4,8 +4,9 @@
 // caller's credential travels upstream and compute decides what it may see.
 // The workspace_ref argument only narrows what compute already returned.
 //
-// This package holds the Foundry read tools (F1/F2): Runtimes, logs, metrics,
-// Containers, capacity and quota; and the Phase 2 mutation tools (F4):
+// This package holds the Foundry read tools (F1/F2/WS 79b07e43): workspaces,
+// Projects, Runtimes, logs, metrics, Containers, capacity and quota, plus the
+// Workspace Picker MCP App's launch tool; and the Phase 2 mutation tools (F4):
 // start, stop, hibernate and create a Runtime, registered only with
 // EnableMutations and held to MutationSlots and MutationRate per principal.
 // There is no run_workload: Workloads are Runtimes and compute has no run
@@ -56,6 +57,8 @@ type Deps struct {
 func Register(server *mcp.Server, d Deps) []string {
 	r := &registrar{server: server}
 	registerWorkspaces(r, d)
+	registerProjects(r, d)
+	registerPicker(r, d)
 	registerRuntimes(r, d)
 	registerLogs(r, d)
 	registerMetrics(r, d)
@@ -85,6 +88,8 @@ type toolSpec struct {
 	description string
 	annotations *mcp.ToolAnnotations
 	enums       map[string][]string
+	// meta is the tool's _meta (only the MCP App launch tool has one).
+	meta mcp.Meta
 }
 
 func addTyped[In, Out any](r *registrar, spec toolSpec, h typedHandler[In, Out]) {
@@ -108,7 +113,7 @@ func addTyped[In, Out any](r *registrar, spec toolSpec, h typedHandler[In, Out])
 		panic(fmt.Sprintf("tool %s: output schema: %v", spec.name, err))
 	}
 	tool := &mcp.Tool{Name: spec.name, Description: spec.description, Annotations: spec.annotations,
-		InputSchema: schema, OutputSchema: out}
+		InputSchema: schema, OutputSchema: out, Meta: spec.meta}
 	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, o, err := h(ctx, req, in)
 		var failure toolFailure

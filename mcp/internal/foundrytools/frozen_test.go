@@ -48,9 +48,13 @@ var mutationTools = map[string]bool{
 	"create_runtime": true, "hibernate_runtime": true, "start_runtime": true, "stop_runtime": true,
 }
 
+// appTools are the MCP App launch tools: the only tools with a _meta (its
+// ui.resourceUri), frozen in the fixture like everything else.
+var appTools = map[string]bool{"open_workspace_picker": true}
+
 // TestFrozenFieldsMatchFixture: the listed tools are exactly the fixture's,
 // in its (alphabetical) order, with byte-identical descriptions, the same
-// annotation objects and no _meta.
+// annotation objects and the same _meta (absent except on appTools).
 func TestFrozenFieldsMatchFixture(t *testing.T) {
 	frozen := loadFrozen(t)
 	listed := listTools(t)
@@ -76,8 +80,12 @@ func TestFrozenFieldsMatchFixture(t *testing.T) {
 		if g, w := canonical(t, ann), canonical(t, want.Annotations); g != w {
 			t.Errorf("%s: annotations differ\n got: %s\nwant: %s", want.Name, g, w)
 		}
-		if len(tool.Meta) != 0 || len(want.Meta) != 0 {
-			t.Errorf("%s: _meta must be absent (tool %v, fixture %s)", want.Name, tool.Meta, want.Meta)
+		meta, _ := json.Marshal(tool.Meta)
+		if g, w := canonical(t, meta), canonical(t, want.Meta); g != w {
+			t.Errorf("%s: _meta differs\n got: %s\nwant: %s", want.Name, g, w)
+		}
+		if (len(tool.Meta) != 0) != appTools[want.Name] {
+			t.Errorf("%s: _meta present=%v, want %v (only the MCP App launch tool carries one)", want.Name, len(tool.Meta) != 0, appTools[want.Name])
 		}
 		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == mutationTools[want.Name] {
 			t.Errorf("%s: readOnlyHint must be %v", want.Name, !mutationTools[want.Name])
@@ -126,7 +134,11 @@ func TestWriteFrozenFixture(t *testing.T) {
 	var out []frozenTool
 	for _, tool := range listTools(t) {
 		ann, _ := json.Marshal(tool.Annotations)
-		out = append(out, frozenTool{Name: tool.Name, Description: tool.Description, Annotations: ann})
+		f := frozenTool{Name: tool.Name, Description: tool.Description, Annotations: ann}
+		if len(tool.Meta) != 0 {
+			f.Meta, _ = json.Marshal(tool.Meta)
+		}
+		out = append(out, f)
 	}
 	raw, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {

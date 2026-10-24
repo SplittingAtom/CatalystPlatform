@@ -2,7 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/app"
 )
 
 // initializeResult is the subset of an initialize result the identity tests read.
@@ -42,14 +45,16 @@ func TestCatalystIdentityIsUnchanged(t *testing.T) {
 	if _, ok := res.Capabilities["resources"]; !ok {
 		t.Fatalf("catalyst lost its resources capability: %v", res.Capabilities)
 	}
-	if id := CatalystIdentity(); id.Name != ServerName || id.Instructions != Instructions || !id.Apps {
+	if id := CatalystIdentity(); id.Name != ServerName || id.Instructions != Instructions || !id.Apps() {
 		t.Fatalf("CatalystIdentity() = %+v", id)
 	}
 }
 
-// Foundry serves tools only: no ui:// templates, no resources capability, no
-// MCP Apps extension, on either protocol era.
-func TestFoundryIdentityAdvertisesToolsOnly(t *testing.T) {
+// Foundry serves its tools plus one MCP App (the Workspace Picker, WS
+// 79b07e43): the resources capability and the ui extension are advertised on
+// either protocol era, resources/list is exactly its template, and the lake
+// templates are not readable here.
+func TestFoundryIdentityAdvertisesToolsAndItsOwnApp(t *testing.T) {
 	ts := newTestServer(t, HandlerOptions{MCP: NewServer(FoundryIdentity(), "test", discardLogger(), productionTelemetry())})
 	res := initializeLegacy(t, ts.URL+"/mcp")
 	if res.ServerInfo.Name != "foundry" || res.Instructions != FoundryInstructions {
@@ -74,28 +79,39 @@ func TestFoundryIdentityAdvertisesToolsOnly(t *testing.T) {
 		t.Errorf("server/discover _meta.serverInfo.name = %q", discovered.Meta.ServerInfo.Name)
 	}
 	for era, caps := range map[string]map[string]json.RawMessage{"initialize": res.Capabilities, "server/discover": discovered.Capabilities} {
-		if _, ok := caps["tools"]; !ok {
-			t.Errorf("%s: no tools capability: %v", era, caps)
+		for _, present := range []string{"tools", "resources", "extensions"} {
+			if _, ok := caps[present]; !ok {
+				t.Errorf("%s: no %s capability: %v", era, present, caps)
+			}
 		}
-		for _, absent := range []string{"resources", "extensions", "logging", "prompts", "completions"} {
+		if !strings.Contains(string(caps["extensions"]), app.MIMEType) {
+			t.Errorf("%s: ui extension = %s", era, caps["extensions"])
+		}
+		for _, absent := range []string{"logging", "prompts", "completions"} {
 			if raw, ok := caps[absent]; ok {
 				t.Errorf("%s advertises %s: %s", era, absent, raw)
 			}
 		}
 	}
-	// No templates are registered, so nothing is listed and no ui:// is readable.
 	list := callLegacy(t, ts.URL+"/mcp", "resources/list", nil)
-	if list.Error == nil {
-		var listed struct {
-			Resources []json.RawMessage `json:"resources"`
-		}
-		_ = json.Unmarshal(list.Result, &listed)
-		if len(listed.Resources) != 0 {
-			t.Errorf("resources/list = %s, want empty", list.Result)
+	if list.Error != nil {
+		t.Fatalf("resources/list: %+v", list.Error)
+	}
+	var listed struct {
+		Resources []struct {
+			URI string `json:"uri"`
+		} `json:"resources"`
+	}
+	_ = json.Unmarshal(list.Result, &listed)
+	if len(listed.Resources) != 1 || listed.Resources[0].URI != app.WorkspacePickerURI {
+		t.Errorf("resources/list = %s, want exactly %s", list.Result, app.WorkspacePickerURI)
+	}
+	for _, uri := range []string{app.URI, app.PickerURI, app.QueryURI} {
+		if read := callLegacy(t, ts.URL+"/mcp", "resources/read", map[string]any{"uri": uri}); read.Error == nil {
+			t.Errorf("resources/read of %s succeeded on foundry: %s", uri, read.Result)
 		}
 	}
-	read := callLegacy(t, ts.URL+"/mcp", "resources/read", map[string]any{"uri": "ui://catalyst/lakehouse-explorer"})
-	if read.Error == nil {
-		t.Errorf("resources/read of a catalyst template succeeded on foundry: %s", read.Result)
+	if id := FoundryIdentity(); !id.Apps() || len(id.Templates) != 1 {
+		t.Errorf("FoundryIdentity() = %+v", id)
 	}
 }

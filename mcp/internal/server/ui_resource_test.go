@@ -134,7 +134,7 @@ func TestResourcesReadOfTheTemplate(t *testing.T) {
 
 func TestResourcesReadOfAnythingElseIs32602(t *testing.T) {
 	ts := newTestServer(t, HandlerOptions{})
-	for _, uri := range []string{"file:///etc/passwd", "https://example.com/x", "ui://catalyst/other", "catalyst://tables"} {
+	for _, uri := range []string{"file:///etc/passwd", "https://example.com/x", "ui://catalyst/other", "catalyst://tables", app.WorkspacePickerURI} {
 		_, out := call07(t, ts.URL+"/mcp", "resources/read", map[string]any{"uri": uri}, nil)
 		if errCode(out) != codeInvalidParams {
 			t.Errorf("read %s -> %+v, want -32602", uri, out.Error)
@@ -163,6 +163,45 @@ func TestUIExtensionIsAdvertised(t *testing.T) {
 		ext, ok := res.Capabilities.Extensions["io.modelcontextprotocol/ui"]
 		if !ok || len(ext.MIMETypes) != 1 || ext.MIMETypes[0] != app.MIMEType {
 			t.Errorf("%s extensions = %s", name, strings.TrimSpace(string(r.Result)))
+		}
+	}
+}
+
+// WS 79b07e43: the Foundry identity serves exactly the Workspace Picker
+// template, reads it back content-addressed, and knows nothing of the lake
+// templates.
+func TestFoundryIdentityServesOnlyTheWorkspacePicker(t *testing.T) {
+	srv := NewServer(FoundryIdentity(), "test", discardLogger())
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.ListResources(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Resources) != 1 || res.Resources[0].URI != app.WorkspacePickerURI || res.Resources[0].MIMEType != app.MIMEType {
+		t.Fatalf("foundry resources = %+v", res.Resources)
+	}
+	if ext, ok := cs.InitializeResult().Capabilities.Extensions["io.modelcontextprotocol/ui"]; !ok {
+		t.Errorf("ui extension not advertised: %v", ext)
+	}
+	tpl, _ := app.Lookup(app.WorkspacePickerURI)
+	read, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: app.WorkspacePickerURI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Contents) != 1 || read.Contents[0].Text != tpl.HTML() || read.Meta[contentHashKey] != tpl.ContentHash() {
+		t.Errorf("read = %d contents, hash %v", len(read.Contents), read.Meta[contentHashKey])
+	}
+	for _, uri := range []string{app.URI, app.PickerURI, app.QueryURI, "ui://foundry/other"} {
+		if _, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: uri}); err == nil {
+			t.Errorf("foundry served %s", uri)
 		}
 	}
 }

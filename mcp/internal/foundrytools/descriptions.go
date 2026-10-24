@@ -9,6 +9,16 @@ const (
 		"other tools) and display name. Super-admins see every workspace; a member sees the workspaces " +
 		"they belong to; a service-account key has no workspace identity and gets an empty list with a " +
 		"reason (identity says which case applies)."
+	descListProjects = "List the Projects (repositories) in one Foundry workspace.\n\n" +
+		"workspace_ref is the workspace's slug (its Forgejo organization, for example acme). " +
+		"Each Project comes with its ref (the repository name, which list_runtimes takes as project_ref), " +
+		"its project_ref (<workspace_ref>/<repo>, as Runtimes carry it), description, whether it is private " +
+		"and when it was last updated. Visibility is workspace membership: a non-member gets a 403, and a " +
+		"member sees the repositories Forgejo lets them see. Call list_workspaces first to find your workspaces, " +
+		"then list_runtimes with project_ref for what is deployed in a Project."
+	descOpenWorkspacePicker = "Open the Workspace Picker, a compact tree of your Foundry workspaces, their Projects " +
+		"and the applications deployed in each; clicking an item inserts its identifier into the chat composer. " +
+		"Hosts that render MCP Apps show the picker; others receive the workspace list."
 	descListRuntimes = "List the Runtimes (workloads) in one Foundry workspace.\n\n" +
 		"workspace_ref is the workspace's slug (its Forgejo organization, for example acme). " +
 		"Each Runtime comes with its id, name, type, status, container and project_ref " +
