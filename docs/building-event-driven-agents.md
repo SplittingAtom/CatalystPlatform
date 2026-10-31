@@ -5,6 +5,10 @@ platform. This is the **hands-on cookbook** — it takes you from zero to a work
 Reaction, then to an agent that *acts*, then to a multi-hop cascade. Every recipe
 is a **real, deployed, verified example** you can copy from `deploy/demos/`.
 
+> **Note (2026-10-31):** the live demos were decommissioned (their per-batch
+> tables had grown the catalog to 2,300+ tables). `deploy/demos/` is kept as
+> reference material; see `deploy/demos/README.md` before redeploying one.
+
 For the underlying concepts and full API, read these first (or alongside):
 
 | Doc | Read it for |
