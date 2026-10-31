@@ -1,9 +1,16 @@
 """Application metrics for Prometheus."""
 
-from prometheus_client import Counter, Histogram, Gauge, Info
+from prometheus_client import Counter, Histogram, Gauge
 
-# Application info
-APP_INFO = Info('catalyst_app', 'Catalyst AI Datalake information')
+# Application info. A Gauge (not Info): Info values are held in-memory only and
+# are dropped by MultiProcessCollector, so under --workers 2 the metric would
+# vanish. Exposition is identical: catalyst_app_info{version=..} 1.0
+APP_INFO = Gauge(
+    'catalyst_app_info',
+    'Catalyst AI Datalake information',
+    ['version', 'catalog_type'],
+    multiprocess_mode="mostrecent",
+)
 
 # HTTP request metrics
 HTTP_REQUEST_TOTAL = Counter(
@@ -35,12 +42,14 @@ AUTH_EVENTS_PUBLISH_FAILURES = Counter(
 # Catalog metrics
 CATALOG_TABLES_TOTAL = Gauge(
     'catalyst_catalog_tables_total',
-    'Total number of tables in the catalog'
+    'Total number of tables in the catalog',
+    multiprocess_mode="mostrecent",
 )
 
 CATALOG_NAMESPACES_TOTAL = Gauge(
     'catalyst_catalog_namespaces_total',
-    'Total number of namespaces in the catalog'
+    'Total number of namespaces in the catalog',
+    multiprocess_mode="mostrecent",
 )
 
 # Query metrics
@@ -86,7 +95,8 @@ EVENTS_PUBLISH_ERRORS_TOTAL = Counter(
 EVENTS_STREAM_LENGTH = Gauge(
     'catalyst_events_stream_length',
     'Current length of each Event Hub stream',
-    ['stream']
+    ['stream'],
+    multiprocess_mode="mostrecent",
 )
 
 WEBHOOK_DELIVERIES_TOTAL = Counter(
@@ -97,7 +107,8 @@ WEBHOOK_DELIVERIES_TOTAL = Counter(
 
 SSE_CONNECTIONS_ACTIVE = Gauge(
     'catalyst_sse_connections_active',
-    'Number of active SSE connections'
+    'Number of active SSE connections',
+    multiprocess_mode="livesum",
 )
 
 EVENTS_CONSUMED_TOTAL = Counter(
@@ -109,7 +120,4 @@ EVENTS_CONSUMED_TOTAL = Counter(
 
 def init_app_info(version: str = "0.1.0", catalog_type: str = "sqlite"):
     """Initialize application info metric."""
-    APP_INFO.info({
-        'version': version,
-        'catalog_type': catalog_type
-    })
+    APP_INFO.labels(version=version, catalog_type=catalog_type).set(1)

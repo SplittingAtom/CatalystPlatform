@@ -35,6 +35,7 @@ HEALTH_MONITOR_STATUS = Gauge(
     "catalyst_health_monitor_status",
     "Current monitor status (1=passing, 0=failing, -1=unknown)",
     ["check_key"],
+    multiprocess_mode="mostrecent",
 )
 
 

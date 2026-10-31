@@ -33,6 +33,7 @@ WORKSPACES_BY_STATUS = Gauge(
     "catalyst_compute_workspaces",
     "Current workspace count bucketed by status",
     ["status"],
+    multiprocess_mode="mostrecent",
 )
 
 WORKSPACE_PROVISIONING_SECONDS = Histogram(
@@ -77,6 +78,7 @@ QUOTA_REJECTIONS_TOTAL = Counter(
 WORKSPACE_PODS_GAUGE = Gauge(
     "catalyst_compute_workspace_pods",
     "Workspace pods currently running in the cluster (from metrics-server snapshot)",
+    multiprocess_mode="mostrecent",
 )
 
 
@@ -102,6 +104,7 @@ AGENT_ACTIVE_RUNS = Gauge(
     "catalyst_agent_active_runs",
     "Agent runs currently in flight (queue depth proxy) by namespace",
     ["namespace"],
+    multiprocess_mode="mostrecent",
 )
 
 
