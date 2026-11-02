@@ -33,6 +33,16 @@ from models.env_vars import EnvScopeLevel
 
 logger = logging.getLogger(__name__)
 
+# Org listing pagination: Forgejo caps ``limit`` at MAX_RESPONSE_ITEMS (50 by
+# default) and may silently clamp it lower, so a short page is NOT treated as
+# the last one — only an empty page (or a page adding nothing new) stops.
+_ORG_PAGE_LIMIT = 50
+_ORG_MAX_PAGES = 200
+
+
+class ForgejoUnavailable(Exception):
+    """Forgejo could not answer a directory query. Never carries the body."""
+
 # Mirrors services/workspaces/app/auth.py — Forgejo rejects these as usernames.
 _RESERVED_FORGE_NAMES = {
     "admin", "api", "assets", "attachments", "avatar", "avatars", "captcha",
@@ -83,6 +93,61 @@ class ForgejoAuthz:
             else resp.text
         )
 
+    async def _get_all_pages(self, path: str, sudo: "str | None" = None,
+                             *, missing_ok: bool = False) -> "list[dict] | None":
+        """Every item of a paginated Forgejo list endpoint.
+
+        Returns ``None`` when ``missing_ok`` and Forgejo answers 403/404 on the
+        first page (unknown Sudo user / no admin rights). Any other non-200 or
+        transport error raises :class:`ForgejoUnavailable` with the status only
+        (the Forgejo body may echo the admin user, so it is never forwarded).
+        """
+        items: list[dict] = []
+        seen: set[str] = set()
+        for page in range(1, _ORG_MAX_PAGES + 1):
+            try:
+                status, body = await self._get_json(
+                    f"{path}?page={page}&limit={_ORG_PAGE_LIMIT}", sudo=sudo)
+            except Exception as e:
+                raise ForgejoUnavailable(f"GET {path} failed: {type(e).__name__}") from e
+            if status in (403, 404) and missing_ok and page == 1:
+                return None
+            if status != 200 or not isinstance(body, list):
+                raise ForgejoUnavailable(f"GET {path} returned HTTP {status}")
+            fresh = [o for o in body if isinstance(o, dict)
+                     and _org_key(o) and _org_key(o) not in seen]
+            if not fresh:
+                return items
+            seen.update(_org_key(o) for o in fresh)
+            items.extend(fresh)
+        logger.warning("GET %s: stopped after %d pages; listing truncated", path, _ORG_MAX_PAGES)
+        return items
+
+    async def list_user_orgs(self, username: str) -> "list[dict]":
+        """Orgs ``username`` belongs to (``GET /user/orgs`` impersonated via
+        ``Sudo``). An unknown shadow user (403/404) has none — fail closed."""
+        if not (self.enabled and username):
+            return []
+        return await self._get_all_pages("/user/orgs", sudo=username, missing_ok=True) or []
+
+    async def list_org_repos(self, org: str, sudo: "str | None" = None) -> "list[dict]":
+        """Repositories of ``org`` (``GET /orgs/{org}/repos``). With ``sudo`` the
+        listing is impersonated, so only repos that user can see come back;
+        without it the admin token sees all. Unknown org/user (403/404) -> []."""
+        if not (self.enabled and org):
+            return []
+        return await self._get_all_pages(f"/orgs/{org}/repos", sudo=sudo, missing_ok=True) or []
+
+    async def list_all_orgs(self) -> "list[dict]":
+        """Every org (admin token). Falls back to ``GET /orgs`` when the admin
+        listing is refused, which an admin token also sees in full."""
+        if not self.enabled:
+            return []
+        orgs = await self._get_all_pages("/admin/orgs", missing_ok=True)
+        if orgs is None:
+            orgs = await self._get_all_pages("/orgs") or []
+        return orgs
+
     async def is_org_owner(self, org: str, username: str) -> bool:
         """True iff ``username`` is in ``org``'s built-in ``Owners`` team."""
         if not (self.enabled and org and username):
@@ -119,6 +184,11 @@ class ForgejoAuthz:
                 "has_repo_admin(%s/%s, %s) failed: %s", owner, repo, username, e
             )
             return False
+
+
+def _org_key(org: dict) -> str:
+    """An org object's login (Forgejo emits ``username``; older ``name``)."""
+    return str(org.get("username") or org.get("name") or "")
 
 
 def split_project_ref(scope_ref: str) -> "tuple[str, str]":

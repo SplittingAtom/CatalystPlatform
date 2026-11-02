@@ -1,4 +1,4 @@
-// Gate on the built Lakehouse Explorer (spec M19): one self-contained file,
+// Gate on every built MCP App (spec M19): one self-contained file each,
 // at most 300 KB, nothing that loads or connects at run time, and no URL
 // outside a reviewed allowlist of inert string constants (rules in
 // artifact-rules.mjs). Writes the SHA-256 beside the artifact so CI can diff
@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { artifactProblems, sourceProblems } from "./artifact-rules.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const ARTIFACT = join(here, "../../internal/app/dist/lakehouse-explorer.html");
+const DIST = join(here, "../../internal/app/dist");
+const ARTIFACTS = ["lakehouse-explorer.html", "lakehouse-picker.html", "lake-query.html", "workspace-picker.html"];
 const SOURCE = join(here, "../src");
 
 function sourceFiles(dir) {
@@ -19,17 +20,20 @@ function sourceFiles(dir) {
   );
 }
 
-const bytes = readFileSync(ARTIFACT);
-const problems = [
-  ...artifactProblems(bytes.toString("utf8"), bytes.length),
-  ...sourceFiles(SOURCE).flatMap((f) => sourceProblems(f, readFileSync(f, "utf8"))),
-];
+const problems = sourceFiles(SOURCE).flatMap((f) => sourceProblems(f, readFileSync(f, "utf8")));
+const built = ARTIFACTS.map((name) => {
+  const bytes = readFileSync(join(DIST, name));
+  problems.push(...artifactProblems(bytes.toString("utf8"), bytes.length).map((p) => `${name}: ${p}`));
+  return { name, bytes };
+});
 
 if (problems.length > 0) {
   for (const p of problems) console.error(`check-artifact: ${p}`);
   process.exit(1);
 }
 
-const sha = createHash("sha256").update(bytes).digest("hex");
-writeFileSync(`${ARTIFACT}.sha256`, `${sha}  lakehouse-explorer.html\n`);
-console.log(`check-artifact: ok, ${bytes.length} bytes, sha256 ${sha}`);
+for (const { name, bytes } of built) {
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(join(DIST, `${name}.sha256`), `${sha}  ${name}\n`);
+  console.log(`check-artifact: ok, ${name} ${bytes.length} bytes, sha256 ${sha}`);
+}

@@ -1,0 +1,165 @@
+# foundry-mcp — the Foundry MCP server (Go, mcp/cmd/foundry-mcp; Foundry MCP
+# spec). A second binary built from the same mcp/ module as the Catalyst MCP
+# server (k8s/system/mcp.yaml). It is a thin, stateless proxy over the Foundry
+# compute service (http://compute:8000): no secrets, no database, no
+# authorization of its own. Credentials are checked against the DATALAKE API's
+# /auth/introspect (api:8000, not compute), then forwarded to compute, whose
+# middleware decides every proxied call.
+#
+# Public path: https://mcp.foundry.atom.splittingatom.io/mcp (dedicated host,
+# owner decision 2026-10-23). The ingress is NOT part of this file: it lives in
+# k8s/ingress/foundry-mcp.yaml and is applied separately by the owner in
+# ticket F3. Until then reach this server in-cluster only, or with
+#   sudo kubectl port-forward svc/foundry-mcp 8820:8820 -n catalyst
+# (port-forward sends Host: localhost:8820, which MCP_ALLOWED_HOSTS below
+# rejects on /mcp with 421; pass -H 'Host: foundry-mcp.catalyst' to curl.
+# /healthz, /readyz and /metrics are exempt from the host check.)
+#
+# Deploy like api and mcp: build, push, then pin the Deployment to the digest
+# (`:latest` below is only the bootstrap tag; `rollout restart` would redeploy
+# the stale image):
+#   sudo docker build --build-arg BINARY=foundry-mcp --build-arg GIT_SHA=<sha> \
+#     -t localhost:30500/catalyst/foundry-mcp:latest ./mcp
+#   sudo docker push localhost:30500/catalyst/foundry-mcp:latest   # note sha256 digest
+#   sudo kubectl set image deployment/foundry-mcp \
+#     foundry-mcp=localhost:30500/catalyst/foundry-mcp@sha256:<digest> -n catalyst
+#   sudo kubectl rollout status deployment/foundry-mcp -n catalyst
+apiVersion: v1
+kind: Service
+metadata:
+  name: foundry-mcp
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: foundry-mcp
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: catalyst
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: foundry-mcp
+  ports:
+    - port: 8820
+      targetPort: 8820
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foundry-mcp
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: foundry-mcp
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: catalyst
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: foundry-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: foundry-mcp
+        app.kubernetes.io/component: mcp-server
+        app.kubernetes.io/part-of: catalyst
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: foundry-mcp
+      containers:
+        - name: foundry-mcp
+          image: localhost:30500/catalyst/foundry-mcp:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8820
+              name: http
+          env:
+            # Shared knobs (same names as the Catalyst MCP server).
+            - name: MCP_PROXY_BASE_URL
+              value: "http://compute:8000"
+            - name: MCP_PROXY_TIMEOUT_SECONDS
+              value: "120"
+            - name: MCP_PORT
+              value: "8820"
+            # Introspection goes to the datalake API, not to compute (which
+            # has no /auth/introspect); without this the default would be
+            # $MCP_PROXY_BASE_URL/auth/introspect = compute.
+            - name: MCP_INTROSPECT_URL
+              value: "http://api:8000/auth/introspect"
+            # Host policy (mcp/internal/server/handler.go, requireAllowedHost):
+            # when set, ONLY /mcp (and /mcp/) rejects other Host values with
+            # 421; /healthz, /readyz and /metrics are on the bare mux and are
+            # never checked, so probes and the Prometheus pod-IP scrape are
+            # unaffected. Port, case and a trailing dot are ignored. The list
+            # is the public host plus every in-cluster name of this Service
+            # (in-cluster callers use http://foundry-mcp.catalyst.svc...:8820).
+            # The ingress already routes only the public host here, so this is
+            # defence in depth. Add a name here if a new in-cluster caller uses
+            # another one, or the call fails with 421.
+            - name: MCP_ALLOWED_HOSTS
+              value: "mcp.foundry.atom.splittingatom.io,foundry-mcp,foundry-mcp.catalyst,foundry-mcp.catalyst.svc,foundry-mcp.catalyst.svc.cluster.local"
+            # Foundry-specific knobs (defaults repeated here so they are visible).
+            # Kill switch (spec e369bd69 decision 3). F4 shipped dark; enabled in F5
+            # after gate G3 (owner, 2026-10-24). Set "false" to hide the four mutation
+            # tools again on the next initialize.
+            - name: MCP_FOUNDRY_ENABLE_MUTATIONS
+              value: "true"
+            - name: MCP_FOUNDRY_MUTATION_CONCURRENCY
+              value: "2"
+            - name: MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE
+              value: "10"
+            - name: MCP_FOUNDRY_LOG_TAIL_LINES
+              value: "500"
+            - name: MCP_FOUNDRY_LOG_MAX_BYTES
+              value: "262144"
+            # Forgejo base create_runtime builds clone URLs from
+            # (<base>/<workspace>/<repo>.git, as the portal BFF does).
+            - name: MCP_FOUNDRY_GIT_BASE_URL
+              value: "https://git.atom.splittingatom.io"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            # Headroom for a 16 MiB upstream body plus its indented text block.
+            limits:
+              memory: 512Mi
+              cpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3

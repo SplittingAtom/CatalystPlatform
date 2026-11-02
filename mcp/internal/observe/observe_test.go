@@ -245,7 +245,7 @@ func TestErrorsAreClassified(t *testing.T) {
 
 func TestErrorClassOfJSONRPCCodes(t *testing.T) {
 	for code, want := range map[int64]string{
-		-32010: "proxy", -32011: "proxy", -32012: "proxy", -32013: "throttled",
+		-32010: "proxy", -32011: "proxy", -32012: "proxy", -32013: "throttled", -32014: "throttled",
 		-32603: "internal", -32602: "client", -32601: "client", -32020: "client",
 	} {
 		if got := observe.ErrorClassOf(&jsonrpc.Error{Code: code}, 0, false); got != want {

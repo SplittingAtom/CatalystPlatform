@@ -69,11 +69,13 @@ jobs:
             mcp/conformance/package-lock.json
             mcp/app/package-lock.json
 
-      # Lakehouse Explorer MCP App (CAT-231): unit tests, then a rebuild that
-      # must reproduce the committed artifact and its SHA-256 byte for byte.
+      # MCP Apps (Lakehouse Explorer CAT-231, Lakehouse Picker CAT-241, Lake
+      # Query CAT-242, Foundry Workspace Picker WS 79b07e43): unit tests, then
+      # a rebuild of all four that must reproduce the committed artifacts and
+      # their SHA-256 byte for byte.
       # check-artifact.mjs fails the build over 300 KB or on any loading
       # construct or URL outside its allowlist (spec M19).
-      - name: Lakehouse Explorer app
+      - name: MCP Apps (explorer, picker, lake-query, workspace-picker)
         working-directory: mcp/app
         env:
           NPM_CONFIG_UPDATE_NOTIFIER: "false"
@@ -98,8 +100,19 @@ jobs:
           python -m pip install pyyaml==6.0.3
           scripts/mcp/conformance.sh "$RUNNER_TEMP/mcp-conformance"
 
+      # Same suite and gate against the Foundry MCP binary (stub answers
+      # /healthz for compute and /auth/introspect for the credential gate).
+      - name: MCP conformance (foundry-mcp)
+        working-directory: .
+        env:
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        run: |
+          BINARY=foundry-mcp scripts/mcp/conformance.sh "$RUNNER_TEMP/foundry-conformance"
+
       # Distroless static image; the binary must run as non-root.
       - name: Image build
         run: |
           docker build --build-arg GIT_SHA=${{ github.sha }} -t catalyst-mcp:ci .
           test "$(docker inspect -f '{{.Config.User}}' catalyst-mcp:ci)" = "nonroot:nonroot"
+          docker build --build-arg GIT_SHA=${{ github.sha }} --build-arg BINARY=foundry-mcp -t foundry-mcp:ci .
+          test "$(docker inspect -f '{{.Config.User}}' foundry-mcp:ci)" = "nonroot:nonroot"

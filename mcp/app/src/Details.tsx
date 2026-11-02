@@ -1,5 +1,6 @@
 import { Icon } from "./icons";
-import { cellText, identifier, useInChatText, type Column, type Preview, type Selection } from "./model";
+import { Grid } from "./Grid";
+import { identifier, useInChatText, type Column, type Preview, type Selection } from "./model";
 
 type Loaded<T> = { state: "loading" } | { state: "error"; error: string } | ({ state: "ready" } & T);
 
@@ -44,28 +45,7 @@ export function Details({ state, onUseInChat }: { state: DetailState; onUseInCha
       <h3>Sample rows</h3>
       {state.preview.state === "loading" && <p class="muted">Loading rows…</p>}
       {state.preview.state === "error" && <p class="error">{state.preview.error}</p>}
-      {state.preview.state === "ready" && <PreviewGrid preview={state.preview.value} />}
-    </div>
-  );
-}
-
-function PreviewGrid({ preview }: { preview: Preview }) {
-  const names = preview.schema.map((c) => c.name);
-  const rows = Array.from({ length: preview.row_count }, (_, i) => i);
-  if (preview.row_count === 0) return <p class="muted">No rows.</p>;
-  return (
-    <div class="grid-wrap">
-      <table class="grid">
-        <thead>
-          <tr>{names.map((n) => <th key={n}>{n}</th>)}</tr>
-        </thead>
-        <tbody>
-          {rows.map((i) => (
-            <tr key={i}>{names.map((n) => <td key={n}>{cellText(preview.data[n]?.[i])}</td>)}</tr>
-          ))}
-        </tbody>
-      </table>
-      <p class="muted small">{preview.row_count} rows shown</p>
+      {state.preview.state === "ready" && <Grid result={state.preview.value} />}
     </div>
   );
 }

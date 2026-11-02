@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// upstreamHealthPath is the API route the readiness probe checks.
-const upstreamHealthPath = "/health"
+// DefaultHealthPath is the REST API route the readiness probe checks unless
+// WithPath names another (the Foundry compute service serves /healthz).
+const DefaultHealthPath = "/health"
 
 // maxDrainBytes bounds how much of the API's /health body is read.
 const maxDrainBytes = 64 << 10
@@ -19,19 +20,30 @@ func Healthz(w http.ResponseWriter, _ *http.Request) {
 	writeStatus(w, http.StatusOK, "ok")
 }
 
-// Checker answers readiness by asking the REST API for its own health.
+// Checker answers readiness by asking the upstream for its own health.
 type Checker struct {
 	client  *http.Client
-	url     string
+	base    string
+	path    string
 	timeout time.Duration
 }
 
-// NewChecker builds a Checker against apiBaseURL (no trailing slash).
+// NewChecker builds a Checker against apiBaseURL (no trailing slash) that
+// probes DefaultHealthPath.
 func NewChecker(client *http.Client, apiBaseURL string, timeout time.Duration) Checker {
-	return Checker{client: client, url: apiBaseURL + upstreamHealthPath, timeout: timeout}
+	return Checker{client: client, base: apiBaseURL, path: DefaultHealthPath, timeout: timeout}
 }
 
-// Readyz is 200 only when the API answers GET /health with 2xx within the timeout.
+// WithPath returns a copy of c that probes path instead; an empty path keeps
+// the current one.
+func (c Checker) WithPath(path string) Checker {
+	if path != "" {
+		c.path = path
+	}
+	return c
+}
+
+// Readyz is 200 only when the upstream answers GET <path> with 2xx within the timeout.
 func (c Checker) Readyz(w http.ResponseWriter, r *http.Request) {
 	if err := c.check(r.Context()); err != nil {
 		writeStatus(w, http.StatusServiceUnavailable, "upstream unavailable")
@@ -43,7 +55,7 @@ func (c Checker) Readyz(w http.ResponseWriter, r *http.Request) {
 func (c Checker) check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+c.path, nil)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,119 @@
+{
+  "picker": {
+    "messages": [
+      "[HOST] Message from MCP App: {role: user, content: Array(1)}",
+      "[HOST] Message from MCP App: {role: user, content: Array(1)}",
+      "[HOST] Message from MCP App: {role: user, content: Array(1)}"
+    ],
+    "contextUpdates": [],
+    "toolCalls": [
+      "[HOST] Calling tool open_lakehouse_picker with input {}"
+    ]
+  },
+  "query": {
+    "prefilled": "SELECT player_id, year_id, hr FROM mlb.lahman.batting ORDER BY hr DESC LIMIT 3",
+    "cells": [
+      "bondsba01",
+      "2001",
+      "73",
+      "mcgwima01",
+      "1998",
+      "70",
+      "sosasa01",
+      "1998",
+      "66"
+    ],
+    "secondCells": [
+      "COL",
+      "53",
+      "TEX",
+      "51",
+      "CIN",
+      "50",
+      "PIT",
+      "49",
+      "BOS",
+      "48"
+    ],
+    "contextUpdates": [
+      "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}",
+      "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}",
+      "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}"
+    ],
+    "messages": [
+      "[HOST] Message from MCP App: {role: user, content: Array(1)}"
+    ],
+    "toolCalls": [
+      "[HOST] Calling tool open_lake_query with input {sql: SELECT player_id, year_id, hr FROM mlb.lahman.batting ORDER BY hr DESC LIMIT 3}"
+    ]
+  },
+  "queryError": {
+    "alert": "Only SELECT queries are allowed (got DELETE)",
+    "sql": "DELETE FROM mlb.lahman.batting"
+  },
+  "ok": true,
+  "pageErrors": [],
+  "allHostLog": [
+    "[HOST] Connecting to server: http://localhost:3001/mcp",
+    "[HOST] Connected via Streamable HTTP transport",
+    "[HOST] Server tools: [ack_group, build_training_set, describe_table, get_entity_features, get_feature_view, get_training_dataset, list_catalog_namespaces, list_catalogs, list_entities, list_namespace_",
+    "[HOST] Server resources: [ui://catalyst/lake-query, ui://catalyst/lakehouse-explorer, ui://catalyst/lakehouse-picker]",
+    "[HOST] Calling tool open_lakehouse_picker with input {}",
+    "[HOST] Reading UI resource: ui://catalyst/lakehouse-picker",
+    "[HOST] Resource content keys: [uri, mimeType, _meta, text]",
+    "[HOST] Resource content._meta: {io.splittingatom/contentHash: 254d9f873e01347f3b7bc2b7f86d5efd5e1b59b69a6ec8772b54dc0e652ff226, ui: Object}",
+    "[HOST] Resource listing._meta: {ui: Object}",
+    "[HOST] Loading sandbox proxy... ",
+    "[HOST] Sandbox proxy loaded",
+    "[HOST] Sending UI resource HTML to MCP App  ",
+    "[HOST] Waiting for MCP App to initialize...",
+    "[HOST] MCP App initialized",
+    "[HOST] Sending tool call input to MCP App: {}",
+    "[HOST] Sending tool call result to MCP App: {content: Array(1), structuredContent: Object}",
+    "[HOST] Message from MCP App: {role: user, content: Array(1)}",
+    "[HOST] Message from MCP App: {role: user, content: Array(1)}",
+    "[HOST] Message from MCP App: {role: user, content: Array(1)}",
+    "[HOST] Theme changed: dark",
+    "[HOST] Theme changed: light",
+    "[HOST] Connecting to server: http://localhost:3001/mcp",
+    "[HOST] Connected via Streamable HTTP transport",
+    "[HOST] Server tools: [ack_group, build_training_set, describe_table, get_entity_features, get_feature_view, get_training_dataset, list_catalog_namespaces, list_catalogs, list_entities, list_namespace_",
+    "[HOST] Server resources: [ui://catalyst/lake-query, ui://catalyst/lakehouse-explorer, ui://catalyst/lakehouse-picker]",
+    "[HOST] Calling tool open_lake_query with input {sql: SELECT player_id, year_id, hr FROM mlb.lahman.batting ORDER BY hr DESC LIMIT 3}",
+    "[HOST] Reading UI resource: ui://catalyst/lake-query",
+    "[HOST] Resource content keys: [uri, mimeType, _meta, text]",
+    "[HOST] Resource content._meta: {io.splittingatom/contentHash: c6983c3a23351ee284ed00879286bb0e9a09ba81681d5909d321114d1043e8e3, ui: Object}",
+    "[HOST] Resource listing._meta: {ui: Object}",
+    "[HOST] Loading sandbox proxy... ",
+    "[HOST] Sandbox proxy loaded",
+    "[HOST] Sending UI resource HTML to MCP App  ",
+    "[HOST] Waiting for MCP App to initialize...",
+    "[HOST] MCP App initialized",
+    "[HOST] Sending tool call input to MCP App: {sql: SELECT player_id, year_id, hr FROM mlb.lahman.batting ORDER BY hr DESC LIMIT 3}",
+    "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}",
+    "[HOST] Sending tool call result to MCP App: {content: Array(1), structuredContent: Object}",
+    "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}",
+    "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}",
+    "[HOST] Message from MCP App: {role: user, content: Array(1)}",
+    "[HOST] Theme changed: dark",
+    "[HOST] Theme changed: light",
+    "[HOST] Connecting to server: http://localhost:3001/mcp",
+    "[HOST] Connected via Streamable HTTP transport",
+    "[HOST] Server tools: [ack_group, build_training_set, describe_table, get_entity_features, get_feature_view, get_training_dataset, list_catalog_namespaces, list_catalogs, list_entities, list_namespace_",
+    "[HOST] Server resources: [ui://catalyst/lake-query, ui://catalyst/lakehouse-explorer, ui://catalyst/lakehouse-picker]",
+    "[HOST] Calling tool open_lake_query with input {sql: DELETE FROM mlb.lahman.batting}",
+    "[HOST] Reading UI resource: ui://catalyst/lake-query",
+    "[HOST] Resource content keys: [uri, mimeType, _meta, text]",
+    "[HOST] Resource content._meta: {io.splittingatom/contentHash: c6983c3a23351ee284ed00879286bb0e9a09ba81681d5909d321114d1043e8e3, ui: Object}",
+    "[HOST] Resource listing._meta: {ui: Object}",
+    "[HOST] Loading sandbox proxy... ",
+    "[HOST] Sandbox proxy loaded",
+    "[HOST] Sending UI resource HTML to MCP App  ",
+    "[HOST] Waiting for MCP App to initialize...",
+    "[HOST] MCP App initialized",
+    "[HOST] Sending tool call input to MCP App: {sql: DELETE FROM mlb.lahman.batting}",
+    "[HOST] Sending tool call result to MCP App: {content: Array(1), structuredContent: Object, isError: true}",
+    "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}",
+    "[HOST] Model context update from MCP App: {content: Array(1), structuredContent: Object}"
+  ]
+}

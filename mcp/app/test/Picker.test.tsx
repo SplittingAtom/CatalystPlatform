@@ -1,0 +1,106 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { afterEach, describe, expect, it } from "vitest";
+import { Picker } from "../src/picker/Picker";
+import { fakeBridge, ok } from "./fakeBridge";
+
+afterEach(cleanup);
+
+const catalogs = [{ name: "mlb", namespace_count: 1 }];
+
+const responders = {
+  list_catalog_namespaces: ({ catalog }: Record<string, unknown>) => ok({ catalog, namespaces: [{ name: "lahman" }] }),
+  list_namespace_tables: () => ok({ catalog: "mlb", namespace: "lahman", quality: "gold", objects: [{ name: "batting", kind: "table" }, { name: "top_hitters", kind: "view" }] }),
+  open_lakehouse_picker: () => ok({ catalogs: [{ name: "fresh", namespace_count: 0 }], totals: { catalogs: 1, namespaces: 0 } }),
+};
+
+describe("Picker", () => {
+  it("expands with one tools/call per node and inserts exactly the backticked identifier", async () => {
+    const { bridge, calls, messages } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    fireEvent.click(await screen.findByLabelText("Expand lahman"));
+    fireEvent.click(await screen.findByText("batting"));
+    await waitFor(() => expect(messages).toEqual(["`mlb.lahman.batting`"]));
+    fireEvent.click(screen.getByText("top_hitters"));
+    fireEvent.click(screen.getByText("lahman"));
+    fireEvent.click(screen.getByText("mlb"));
+    await waitFor(() => expect(messages).toEqual(["`mlb.lahman.batting`", "`mlb.lahman.top_hitters`", "`mlb.lahman`", "`mlb`"]));
+    expect(calls.map((c) => c.name)).toEqual(["list_catalog_namespaces", "list_namespace_tables"]);
+    // Collapsing and re-expanding makes no further call.
+    fireEvent.click(screen.getByLabelText("Collapse mlb"));
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    expect(calls.length).toBe(2);
+    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
+  });
+
+  it("sends the text block unchanged plus one resource_link carrying the item kind (Kobe chips)", async () => {
+    const { bridge, sent } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    fireEvent.click(await screen.findByLabelText("Expand lahman"));
+    fireEvent.click(await screen.findByText("batting"));
+    await waitFor(() => expect(sent.length).toBe(1));
+    expect(sent[0]).toEqual([
+      { type: "text", text: "`mlb.lahman.batting`" },
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb/lahman/batting", name: "mlb.lahman.batting", title: "batting", _meta: { "io.kobe/item-kind": "table" } },
+    ]);
+    fireEvent.click(screen.getByText("top_hitters"));
+    fireEvent.click(screen.getByText("lahman"));
+    fireEvent.click(screen.getByText("mlb"));
+    await waitFor(() => expect(sent.length).toBe(4));
+    expect(sent.slice(1).map((c) => c[1])).toEqual([
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb/lahman/top_hitters", name: "mlb.lahman.top_hitters", title: "top_hitters", _meta: { "io.kobe/item-kind": "view" } },
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb/lahman", name: "mlb.lahman", title: "lahman", _meta: { "io.kobe/item-kind": "namespace" } },
+      { type: "resource_link", uri: "catalyst://lakehouse/mlb", name: "mlb", title: "mlb", _meta: { "io.kobe/item-kind": "catalog" } },
+    ]);
+    // One link per click, never more.
+    expect(sent.every((c) => c.length === 2)).toBe(true);
+    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
+  });
+
+  it("never publishes model context (the picker only inserts)", async () => {
+    const { bridge, contexts, messages } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByText("mlb"));
+    await waitFor(() => expect(messages.length).toBe(1));
+    expect(contexts).toEqual([]);
+  });
+
+  it("refreshes from open_lakehouse_picker", async () => {
+    const { bridge, calls } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("fresh")).toBeTruthy();
+    expect(calls.map((c) => c.name)).toEqual(["open_lakehouse_picker"]);
+  });
+
+  it("shows the host's refusal of an insert", async () => {
+    const { bridge } = fakeBridge(responders);
+    bridge.sendMessage = async () => {
+      throw new Error("composer closed");
+    };
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByText("mlb"));
+    expect(await screen.findByText("composer closed")).toBeTruthy();
+  });
+});
+
+describe("Picker guards", () => {
+  it("never renders, so never sends, names that fail the identifier rule", async () => {
+    const hostile = {
+      list_catalog_namespaces: () => ok({ namespaces: [{ name: "ok_ns" }, { name: "Bad Name`" }, { name: "x".repeat(300) }] }),
+      list_namespace_tables: () => ok({ objects: [{ name: "fine", kind: "table" }, { name: "`; DROP", kind: "table" }, { name: "weird", kind: "blob" }] }),
+    };
+    const { bridge, messages } = fakeBridge(hostile);
+    render(<Picker bridge={bridge} catalogs={[{ name: "mlb", namespace_count: 1 }]} />);
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    expect(await screen.findByText("ok_ns")).toBeTruthy();
+    expect(screen.queryByText("Bad Name`")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Expand ok_ns"));
+    expect(await screen.findByText("fine")).toBeTruthy();
+    expect(screen.queryByText("`; DROP")).toBeNull();
+    expect(screen.queryByText("weird")).toBeNull();
+    fireEvent.click(screen.getByText("fine"));
+    await waitFor(() => expect(messages).toEqual(["`mlb.ok_ns.fine`"]));
+  });
+});

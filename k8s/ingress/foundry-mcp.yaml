@@ -1,0 +1,57 @@
+# mcp.foundry.atom.splittingatom.io — public endpoint of the Foundry MCP server
+# (Service foundry-mcp:8820, k8s/system/foundry-mcp.yaml). Dedicated host, owner
+# decision 2026-10-23.
+#
+# APPLIED 2026-10-24 (F3, owner approval at G2 on 2026-10-23). Certificate
+# Ready after ~3 min (DNS-01); verified: TLS valid, unauthenticated POST /mcp
+# -> 401, /healthz -> 404 (not routed). Re-apply with:
+#   sudo kubectl apply -f ~/catalyst-src/k8s/ingress/foundry-mcp.yaml
+# Rollback = remove the route (the Certificate may stay):
+#   sudo kubectl delete ingressroute foundry-mcp -n catalyst
+#
+# Only the /mcp path is routed. /healthz, /readyz and /metrics are not matched
+# by this rule, so they stay in-cluster (probes and the Prometheus pod scrape
+# hit the pod directly). Any other path on this host gets Traefik's 404.
+# PathPrefix(`/mcp`) also matches /mcp/ (the server serves both).
+#
+# TLS: this host is TWO labels under the domain, so wildcard-atom-tls
+# (*.atom only) does NOT cover it. It needs its own Certificate, same pattern as
+# apps-foundry-tls in workspaces-ingress.yaml (ClusterIssuer letsencrypt-prod;
+# per docs/serving/RUN-LEDGER.md the issuer solves DNS-01). Apply the
+# Certificate first and wait for it to be Ready, or Traefik serves its default
+# cert on this host:
+#   sudo kubectl get certificate mcp-foundry-tls -n catalyst
+#
+# DNS: no new record is needed. Verified 2026-10-23 with
+#   dig +short mcp.foundry.atom.splittingatom.io   -> 192.168.1.80
+# (the same address as apps.foundry and foundry; the *.atom DNS wildcard spans
+# labels, TLS wildcards do not — hence the Certificate above).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mcp-foundry-tls
+  namespace: catalyst
+spec:
+  secretName: mcp-foundry-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - mcp.foundry.atom.splittingatom.io
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: foundry-mcp
+  namespace: catalyst
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`mcp.foundry.atom.splittingatom.io`) && PathPrefix(`/mcp`)
+      services:
+        - name: foundry-mcp
+          port: 8820
+  tls:
+    secretName: mcp-foundry-tls

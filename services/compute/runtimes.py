@@ -30,16 +30,14 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
 from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
+from services.compute.runtime_rows import (refresh_transitional_rows, serialize_runtime_row,
+                                            visible_to_member)
+from services.compute.workspace_membership import get_forgejo, member_workspace_refs
 
 logger = logging.getLogger(__name__)
 
 # Canonical surface.
 router = APIRouter(prefix="/runtimes", tags=["runtimes"])
-
-# Cap on how many transitional rows one list request will reconcile against
-# k8s — enough for any realistic "spinning up" set without letting a large
-# fleet turn the grid poll into a k8s fan-out.
-_LIST_REFRESH_MAX_ROWS = 5
 
 # Pause ships behind this flag, default off, until validated against every
 # catalog dev image (spec e9523fa8 D12).
@@ -62,70 +60,34 @@ alias_router = APIRouter(prefix="/instances", tags=["runtimes-deprecated"],
 async def _list_runtimes(all: bool, user: CurrentUser):
     """Runtimes visible to the caller.
 
-    With ``all=true`` every user's Runtimes are returned (with owner labels)
-    so shared-project members get visibility; lifecycle routes still enforce
-    per-Runtime ownership, and the portal checks project access first.
+    ``all=false``: the caller's own Runtimes plus whatever the repository
+    already grants (group / explicit access); super-admins see every row.
+
+    ``all=true`` exists so the portal BFF can show every member of a Project
+    every Runtime in it, so it must work for ordinary members -- but it never
+    widens beyond what the caller may see. A super-admin gets every row; anyone
+    else gets only rows they own plus rows attributed to a Forgejo org they are
+    a member of (``workspace_ref``, else the org of ``project_ref``,
+    case-insensitive). Unattributed rows are owner-only. Service accounts have
+    no Forgejo identity (own rows only); a Forgejo error fails closed to own
+    rows. Lifecycle routes still enforce per-Runtime ownership.
     """
+    is_admin = bool(getattr(user, "is_super_admin", False))
     # Offload the blocking psycopg query to the threadpool so it does not
     # serialize the single-worker asyncio event loop (Cycle 1 T1). The
     # repository borrows from a thread-safe ThreadedConnectionPool.
     workspaces = await run_in_threadpool(
         get_repository().list_workspaces_for_user,
         user.id,
-        is_super_admin=all or getattr(user, "is_super_admin", False),
+        is_super_admin=all or is_admin,
         include_terminated=False,
     )
+    if all and not is_admin:
+        member_refs = await member_workspace_refs(user, get_forgejo)
+        workspaces = visible_to_member(workspaces, user.id, member_refs)
 
-    # The portal grid polls THIS endpoint every 5s while a Runtime spins up.
-    # Without a refresh here, a transition only lands on the 60s reconciler
-    # tick, so users watch "provisioning" for up to a minute after the pod is
-    # ready. Opportunistically reconcile the (few) transitional rows, bounded
-    # and fail-soft so a k8s hiccup can never break listing.
-    transitional = [
-        w for w in workspaces
-        if str(getattr(w.status, "value", w.status)) in (
-            "pending", "provisioning", "starting", "stopping",
-        )
-    ][:_LIST_REFRESH_MAX_ROWS]
-    if transitional:
-        import asyncio
-
-        provisioner = ws_routes.get_provisioner()
-        refreshed = await asyncio.gather(
-            *(provisioner.refresh_workspace_runtime_status(w.id)
-              for w in transitional),
-            return_exceptions=True,
-        )
-        fresh_by_id = {
-            r.id: r for r in refreshed if not isinstance(r, BaseException)
-        }
-        workspaces = [fresh_by_id.get(w.id, w) for w in workspaces]
-
-    return [
-        {
-            "id": str(w.id), "slug": w.slug, "name": w.name, "status": w.status,
-            "type": getattr(w.type, "value", w.type),
-            "subdomain": w.subdomain,
-            "access_tier": getattr(w.access_tier, "value", w.access_tier),
-            "project_ref": getattr(w, "project_ref", None),
-            "container_id": str(w.runtime_id), "container": w.runtime_name,
-            "cpus": float(w.cpus), "memory_mb": int(w.memory_mb),
-            "storage_gb": int(w.storage_gb), "namespace": w.namespace,
-            "created_at": w.created_at.isoformat() if w.created_at else None,
-            "owner_id": str(w.owner_id),
-            "owner_name": w.owner_name,
-            "mine": w.owner_id == user.id,
-            "package": w.package_name,
-            "status_message": w.status_message,
-            "paused_at": w.paused_at.isoformat() if getattr(w, "paused_at", None) else None,
-            "app_command": w.app_command,
-            "app_port": w.app_port,
-            "app_health_path": w.app_health_path,
-            "config_source": w.config_source,
-            "ssh_nodeport": getattr(w, "ssh_nodeport", None),
-        }
-        for w in workspaces
-    ]
+    workspaces = await refresh_transitional_rows(workspaces, ws_routes.get_provisioner)
+    return [serialize_runtime_row(w, user) for w in workspaces]
 
 
 async def _runtime_metrics(runtime_id: str, user: CurrentUser):

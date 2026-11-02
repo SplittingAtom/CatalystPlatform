@@ -3,6 +3,7 @@ package health
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,5 +77,35 @@ func TestReadyzFailsWhenAPIIsDown(t *testing.T) {
 	c := NewChecker(http.DefaultClient, url, time.Second)
 	if code := get(t, c.Readyz); code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz with API down = %d, want 503", code)
+	}
+}
+
+// The Foundry compute service answers /healthz, not /health.
+func TestReadyzHonoursHealthPath(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path != "/healthz" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	base := NewChecker(api.Client(), api.URL, time.Second)
+	withPath := base.WithPath("/healthz")
+	if code := get(t, withPath.Readyz); code != http.StatusOK {
+		t.Fatalf("readyz with /healthz = %d, want 200", code)
+	}
+	// WithPath returns a copy; the original still probes /health.
+	if code := get(t, base.Readyz); code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz of the original checker = %d, want 503 from /health", code)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 2 || paths[0] != "/healthz" || paths[1] != "/health" {
+		t.Fatalf("upstream paths = %v, want [/healthz /health]", paths)
 	}
 }

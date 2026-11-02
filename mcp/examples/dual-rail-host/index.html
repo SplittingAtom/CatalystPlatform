@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Catalyst Lake Workbench (sample host)</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f5f4; --panel: #fff; --fg: #1c1917; --fg2: #57534e; --line: #e7e5e4; --accent: #1c1917; --accent-fg: #fafaf9; }
+  :root[data-theme="dark"] { --bg: #0c0a09; --panel: #1c1917; --fg: #fafaf9; --fg2: #a8a29e; --line: #44403c; --accent: #fafaf9; --accent-fg: #1c1917; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  header .status { color: var(--fg2); flex: 1; }
+  header button, header label { font: inherit; color: inherit; }
+  header button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
+  main { display: grid; grid-template-columns: 300px 1fr 320px; gap: 10px; padding: 10px; height: calc(100% - 42px); min-height: 0; }
+  section { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
+  section h2 { margin: 0; padding: 6px 10px; font-size: 12px; font-weight: 600; color: var(--fg2); border-bottom: 1px solid var(--line); }
+  iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: transparent; }
+  .composer { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 10px; min-height: 0; }
+  textarea { width: 100%; min-height: 110px; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: 12px/1.5 ui-monospace, Menlo, monospace; }
+  .log { flex: 1; overflow: auto; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font: 11px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: var(--fg2); }
+  .muted { color: var(--fg2); font-size: 12px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } iframe { height: 420px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Catalyst Lake Workbench</h1>
+  <span class="status" id="status">Connecting…</span>
+  <label><input type="checkbox" id="route" checked> Route picker clicks into Lake Query</label>
+  <button type="button" id="theme" title="Toggle theme">Theme</button>
+</header>
+<main>
+  <section><h2>Lakehouse Picker</h2><iframe id="picker" title="Lakehouse Picker"></iframe></section>
+  <section><h2>Lake Query</h2><iframe id="query" title="Lake Query"></iframe></section>
+  <section>
+    <h2>Chat composer (stand-in)</h2>
+    <div class="composer">
+      <p class="muted">A picker click lands here when routing is off, or when Lake Query has not opened yet. "Send to chat" from Lake Query always lands here.</p>
+      <textarea id="composer" placeholder="Composer draft…" aria-label="Composer"></textarea>
+      <h2 style="border:0;padding:0">Host log</h2>
+      <pre class="log" id="log" aria-label="Host log"></pre>
+    </div>
+  </section>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

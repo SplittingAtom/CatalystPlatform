@@ -108,6 +108,8 @@ func Register(server *mcp.Server, d Deps) []string {
 	nsCache := newNamespacesCache(time.Now) // shared: opening the Explorer and expanding a catalog cost one call
 	registerBrowse(r, d, nsCache)
 	registerExplorer(r, d, nsCache)
+	registerPicker(r, d, nsCache)
+	registerLakeQuery(r, d)
 	registerPreview(r, d)
 	return slices.Clone(r.names)
 }

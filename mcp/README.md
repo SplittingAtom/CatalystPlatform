@@ -47,6 +47,24 @@ database client in this layer). The API's own limits stay authoritative.
 
 Cache hints (spec M6): `tools/list` and `resources/list` → `ttlMs` 300000, `public`; `resources/read`
 of a `ui://` template → 3600000, `public`; everything else that carries cache fields → 0, `private`.
+
+## MCP Apps
+
+Three `ui://` templates are served (`resources/list`), each a single self-contained HTML file built
+from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded with its SHA-256:
+
+| Tool | Resource | Visibility | What it does |
+|---|---|---|---|
+| `open_lakehouse_explorer` | `ui://catalyst/lakehouse-explorer` | model, app | Tree of catalogs → namespaces → tables/views with schema and sample rows (CAT-230/231). |
+| `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | app only | Compact tree; clicking a name sends one `ui/message` with the backticked identifier (`` `mlb.lahman.batting` ``) as text for the host to insert into its composer (CAT-241), followed by one `resource_link` (`catalyst://lakehouse/<catalog>[/<ns>[/<name>]]`, `name` = dotted identifier, `title` = last segment, `_meta["io.kobe/item-kind"]` = `catalog`/`namespace`/`table`/`view`) so hosts that render chips know the item's kind. Hosts that ignore `resource_link` still get the text. |
+| `open_lake_query` | `ui://catalyst/lake-query` | model, app | SQL editor + results grid over `query_sql_readonly`. Optional `sql` opens it pre-filled and already run; the editor publishes its SQL via `ui/update-model-context` after every change of state, and accepts a host `tool-input` re-fill (CAT-242). |
+
+A host that shows the picker in one rail and Lake Query in another routes a picker click to the
+open Lake Query app by re-sending `tool-input {sql: <context sql> + <identifier>}`; otherwise the
+click lands in the composer. Both are host decisions (Kobe: KOBE-432); the server adds no protocol.
+
+Build all three: `cd mcp/app && npm ci && npm run build` (writes `internal/app/dist/*.html` and
+`*.sha256`; CI rebuilds and diffs them).
 Tool results carry none (2026-07-28).
 
 ## Credentials
@@ -88,3 +106,68 @@ binary, a stub API and `cmd/conformance-authproxy` (adds a CI-only credential), 
 go vet ./... && go test -race ./... && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 docker build -t catalyst-mcp ./   # distroless, runs as nonroot
 ```
+
+## Foundry MCP (foundry-mcp)
+
+A second binary from this module: the Foundry MCP server. Like `catalyst-mcp` it is a stateless proxy with no
+secrets and no authorization of its own, but it proxies the Foundry **compute** service instead of the datalake
+API. Every request's credential is still checked against the datalake API's `POST /auth/introspect`, then forwarded
+to compute, whose middleware decides each call. Phase 1 exposes the read-only tools `list_workspaces`, `list_projects`,
+`list_runtimes`, `get_runtime`, `get_runtime_logs`, `get_runtime_metrics`, `list_containers`, `get_capacity` and
+`get_quota`, plus the MCP App launch tool `open_workspace_picker` (ten read tools), frozen in
+`testdata/foundry-tools-list.json`. **Foundry Agents are out of scope by owner decision:** there is no Reactions tool
+and `agent` Runtimes are hidden from every tool (never listed, reported as not found by id).
+
+**Workspace Picker MCP App** (WS 79b07e43): this server serves one `ui://` template, `ui://foundry/workspace-picker`
+(`internal/app/dist/workspace-picker.html`, built from `app/src/foundry/`), and advertises the resources capability and
+the `io.modelcontextprotocol/ui` extension exactly as `catalyst-mcp` does for its lake apps. `open_workspace_picker`
+is app-only (`_meta.ui.visibility ["app"]`): an Apps host launches it from its rail; its output is `list_workspaces`'.
+The app is a lazy tree, workspaces → Projects (`list_projects`) → the applications deployed in each (`list_runtimes`
+with `type=application`), one `tools/call` per first expansion; clicking a name sends a `ui/message` with the
+backticked identifier (`` `acme` ``, `` `acme/site` ``, ``application `name` (runtime_id `…`) in `acme/site` ``) and a
+`catalyst://foundry/…` `resource_link` carrying `io.kobe/item-kind` (`workspace`, `project`, `application`).
+`list_projects` proxies compute's membership-enforced `GET /foundry/workspaces/{ref}/projects` (the workspace's
+Forgejo repositories, impersonated for members so restricted repositories stay hidden).
+
+Phase 2 (F4/F5, enabled live 2026-10-24) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true (14 tools in all): `start_runtime`,
+`stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your
+own Runtime needs `confirm_self=true`) and `create_runtime` (`development` or `application` only, never `agent` or
+`model`; `project_ref` is required and the clone URL is built from it; the caller's workspace membership is read
+first via `GET /foundry/workspaces/{ref}/runtimes`, a visibility gate, not an authorization decision; no credential
+is accepted or forwarded). Each mutation holds one
+of the caller's mutation slots (overflow: JSON-RPC `-32013`) and spends one call of a per-minute sliding window
+(spent: `-32014 rate_limited`, `data.retry_after_seconds`). There is no `run_workload`: Workloads are Runtimes and
+compute has no run endpoint.
+
+Build (same `mcp/` context, `BINARY` picks the command; `GIT_SHA` is stamped into the binary):
+
+```bash
+docker build --build-arg BINARY=foundry-mcp --build-arg GIT_SHA=<sha> \
+  -t localhost:30500/catalyst/foundry-mcp:latest ./mcp
+```
+
+Deployment: `k8s/system/foundry-mcp.yaml` (Service and Deployment `foundry-mcp`, port **8820**, digest-pinned like
+`mcp`). Public host `mcp.foundry.atom.splittingatom.io`, **`/mcp` path only** (`k8s/ingress/foundry-mcp.yaml`,
+applied by the owner in F3); `/healthz`, `/readyz` and `/metrics` stay in-cluster. Scrape job:
+`k8s/observability/prometheus-foundry-mcp-job.yaml`.
+
+The shared variables in the Configuration and Limits tables above apply unchanged. Values that differ for this server:
+
+| Variable | Default | Deployed | Meaning |
+|---|---|---|---|
+| `MCP_PROXY_BASE_URL` | `http://api:8000` | `http://compute:8000` | Foundry compute service every tool proxies to |
+| `MCP_INTROSPECT_URL` | `$MCP_PROXY_BASE_URL/auth/introspect` | `http://api:8000/auth/introspect` | must point at the datalake API (compute has no introspection) |
+| `MCP_PROXY_TIMEOUT_SECONDS` | `120` | `120` | upstream request timeout |
+| `MCP_PORT` | `8819` | `8820` | listen port |
+| `MCP_ALLOWED_HOSTS` | *(unset)* | public host + `foundry-mcp[.catalyst[.svc[.cluster.local]]]` | `/mcp` only; probes and `/metrics` are exempt |
+
+Foundry-specific variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_FOUNDRY_ENABLE_MUTATIONS` | `true` | `false` hides the mutating tools (read-only server) |
+| `MCP_FOUNDRY_MUTATION_CONCURRENCY` | `2` | concurrent mutating calls per principal (per pod) |
+| `MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE` | `10` | mutating calls per principal per minute (per pod) |
+| `MCP_FOUNDRY_LOG_TAIL_LINES` | `500` | maximum log lines a log tool returns |
+| `MCP_FOUNDRY_LOG_MAX_BYTES` | `262144` | maximum log bytes a log tool returns |
+| `MCP_FOUNDRY_GIT_BASE_URL` | `https://git.atom.splittingatom.io` | Forgejo base of `create_runtime`'s clone URL (`<base>/<workspace>/<repo>.git`, as the portal builds it); https, host only |
