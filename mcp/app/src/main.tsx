@@ -1,0 +1,33 @@
+// Bootstrap: connect to the host, theme from the host context, render the
+// Explorer with the catalogs of open_lakehouse_explorer's tool result.
+import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
+import { render } from "preact";
+import { appBridge } from "./bridge";
+import { Explorer } from "./Explorer";
+import { catalogsOf, type Catalog } from "./model";
+import "./styles.css";
+
+const app = new App({ name: "lakehouse-explorer", version: "1.0.0" }, { availableDisplayModes: ["inline", "fullscreen"] });
+const bridge = appBridge(app);
+const root = document.getElementById("root");
+
+function show(catalogs: Catalog[] | null) {
+  if (root) render(<Explorer bridge={bridge} catalogs={catalogs} />, root);
+}
+
+function theme(ctx: Partial<McpUiHostContext> | undefined) {
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+}
+
+// Listeners go in before connect so the initial notifications are not missed.
+app.addEventListener("toolresult", (r) => show(catalogsOf(r.structuredContent)));
+app.addEventListener("hostcontextchanged", (ctx) => theme(ctx));
+
+show(null);
+app
+  .connect()
+  .then(() => theme(app.getHostContext()))
+  .catch(() => {
+    if (root) render(<p class="error">Could not connect to the host.</p>, root);
+  });

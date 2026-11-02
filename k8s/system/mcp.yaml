@@ -1,0 +1,114 @@
+# mcp — the Catalyst MCP server (Go, mcp/; spec docs/mcp/SPEC.md).
+# A thin stateless proxy over the REST API: no secrets, no database, no
+# authorization (the API middleware decides every proxied call).
+#
+# Internal only until CAT-233: there is deliberately NO Ingress here. The
+# owner adds the /mcp path rule on catalyst-api.atom.splittingatom.io at
+# cutover (k8s/ingress/catalyst-ingress.yaml). Until then reach it with
+#   sudo kubectl port-forward svc/mcp 8819:8819 -n catalyst
+#
+# Deploy like api: build ./mcp, push, then pin the Deployment to the digest
+# (kubectl set image deployment/mcp mcp=localhost:30500/catalyst/mcp@sha256:…).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: mcp
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: catalyst
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mcp
+  ports:
+    - port: 8819
+      targetPort: 8819
+      name: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: mcp
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: catalyst
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mcp
+        app.kubernetes.io/component: mcp-server
+        app.kubernetes.io/part-of: catalyst
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: mcp
+      containers:
+        - name: mcp
+          image: localhost:30500/catalyst/mcp:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8819
+              name: http
+          env:
+            - name: MCP_PROXY_BASE_URL
+              value: "http://api:8000"
+            - name: MCP_PROXY_TIMEOUT_SECONDS
+              value: "120"
+            - name: MCP_PORT
+              value: "8819"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            # Headroom for a 16 MiB upstream body plus its indented text block.
+            limits:
+              memory: 512Mi
+              cpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3

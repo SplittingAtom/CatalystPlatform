@@ -110,7 +110,10 @@ class AuditEventType(str, Enum):
 # ============================================================================
 
 MAX_PERSONAL_KEYS_PER_USER = 3
-PERSONAL_KEY_MAX_EXPIRATION_DAYS = 30
+PERSONAL_KEY_MAX_EXPIRATION_DAYS = 365
+# Presets offered by the UI; the API accepts any 1..MAX value, or null for never.
+PERSONAL_KEY_EXPIRATION_PRESETS_DAYS = (1, 7, 14, 30, 180, 365)
+PERSONAL_KEY_DEFAULT_EXPIRATION_DAYS = 7
 
 
 # ============================================================================
@@ -531,11 +534,14 @@ class UserApiKeyBase(BaseModel):
 class UserApiKeyCreate(UserApiKeyBase):
     """Request model for creating a personal API key."""
 
-    expires_in_days: int = Field(
-        default=7,
+    expires_in_days: Optional[int] = Field(
+        default=PERSONAL_KEY_DEFAULT_EXPIRATION_DAYS,
         ge=1,
         le=PERSONAL_KEY_MAX_EXPIRATION_DAYS,
-        description=f"Days until expiration (1-{PERSONAL_KEY_MAX_EXPIRATION_DAYS})",
+        description=(
+            f"Days until expiration (1-{PERSONAL_KEY_MAX_EXPIRATION_DAYS}); "
+            "null means the key never expires"
+        ),
     )
 
 
@@ -547,7 +553,7 @@ class UserApiKey(UserApiKeyBase):
     key_prefix: str
     is_active: bool
     last_used_at: Optional[datetime] = None
-    expires_at: datetime
+    expires_at: Optional[datetime] = None  # None = never expires
     created_at: datetime
     updated_at: datetime
 

@@ -1,0 +1,90 @@
+# catalyst-mcp
+
+The Catalyst MCP server: a thin, stateless proxy over the Catalyst REST API, built on
+[`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk).
+It serves MCP 2026-07-28 (stateless) and the 2025-11-25 / 2025-06-18 handshake.
+Spec: [`docs/mcp/SPEC.md`](../docs/mcp/SPEC.md).
+
+## Run locally
+
+```bash
+cd mcp
+MCP_PROXY_BASE_URL=http://localhost:8000 go run ./cmd/catalyst-mcp
+# MCP endpoint: http://localhost:8819/mcp   health: /healthz   readiness: /readyz
+```
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_PROXY_BASE_URL` | `http://api:8000` | REST API every tool proxies to |
+| `MCP_PROXY_TIMEOUT_SECONDS` | `120` | upstream request timeout (`upstream_timeout`, −32010) |
+| `MCP_MAX_RESPONSE_BYTES` | `16777216` | upstream response cap (`response_too_large`, −32012) |
+| `MCP_INTROSPECT_URL` | `$MCP_PROXY_BASE_URL/auth/introspect` | credential check on every request (contract v1) |
+| `MCP_INTROSPECT_TIMEOUT_MS` | `3000` | a timeout denies (503) |
+| `MCP_INTROSPECT_CACHE_TTL_SECONDS` | `60` | reuse of an **active** result (1–60; inactive is never cached) |
+| `MCP_INTROSPECT_CACHE_MAX_ENTRIES` | `10000` | cache bound |
+| `MCP_INTROSPECT_MAX_INFLIGHT` | `64` | concurrent introspections per pod; beyond → 503 |
+| `MCP_ALLOWED_HOSTS` | *(unset)* | comma-separated; when set, `/mcp` rejects other `Host` values with 421 |
+| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8819` | listen address |
+
+## Limits (spec M16)
+
+| Limit | Default | Env | When exceeded |
+|---|---|---|---|
+| Request body | 1 MiB | `MCP_MAX_REQUEST_BODY_BYTES` | HTTP 413, before the credential is checked when `Content-Length` declares it, otherwise while reading |
+| Upstream response | 16 MiB | `MCP_MAX_RESPONSE_BYTES` | JSON-RPC −32012 `response_too_large` |
+| Upstream timeout | 120 s | `MCP_PROXY_TIMEOUT_SECONDS` | JSON-RPC −32010 `upstream_timeout` |
+| Requests per principal | 10/s, burst 50 | `MCP_RATE_LIMIT_RPS`, `MCP_RATE_LIMIT_BURST` | HTTP 429 + `Retry-After` (seconds) |
+| Concurrent query tools per principal | 4 | `MCP_QUERY_CONCURRENCY` | the call **waits** up to `MCP_QUERY_WAIT_SECONDS` (15) for a slot, then JSON-RPC −32013 `too_many_concurrent_queries`. Query tools: `query_sql`, `query_sql_readonly`, `query_event_log`, `build_training_set`, `preview_table` |
+| `preview_table` rows | 200 (default 50) | `MCP_PREVIEW_MAX_ROWS` | capped; a negative `limit` is −32602 |
+| Concurrent introspections | 64 | `MCP_INTROSPECT_MAX_INFLIGHT` | HTTP 503 |
+
+The principal is the `sub` returned by introspection. **Every limit is per pod.** With two replicas,
+a client can get up to twice the rate and twice the query slots. That is deliberate: a shared
+limiter would need Valkey, and the server keeps no state store (Event Hub D-12: no Valkey, S3 or
+database client in this layer). The API's own limits stay authoritative.
+
+Cache hints (spec M6): `tools/list` and `resources/list` → `ttlMs` 300000, `public`; `resources/read`
+of a `ui://` template → 3600000, `public`; everything else that carries cache fields → 0, `private`.
+Tool results carry none (2026-07-28).
+
+## Credentials
+
+Each request carries **one** credential: `X-API-Key: <key>` or `Authorization: Bearer <jwt|key>`.
+Two different values, a non-Bearer scheme or an empty value is HTTP 400 before any JSON-RPC.
+Before any JSON-RPC is read, the credential is checked against the API's `POST /auth/introspect`
+(active results cached ≤ 60 s by SHA-256): no or inactive credential → `401` with
+`WWW-Authenticate: Bearer realm="catalyst"`; introspection down → `503` (fail closed); introspection
+rate-limited → `429` with its `Retry-After`. The caller's `X-Forwarded-For` is passed on so each
+client spends its own introspection budget. The credential is then forwarded upstream normalized:
+`sk_live_`/`pk_live_` keys as `X-API-Key`, anything else as `Authorization: Bearer`. The server makes
+no authorization decision; the API does.
+
+## Observability (spec M15)
+
+- `GET /metrics` (Prometheus, outside the auth gate, in-cluster only): `catalyst_mcp_requests_total{mcp_method,tool,principal_type,outcome}`,
+  `catalyst_mcp_upstream_duration_seconds{tool}`, `catalyst_mcp_introspect_cache_total{result}`,
+  `catalyst_mcp_namespaces_cache_total{result}`, `catalyst_mcp_http_rejections_total{code}`,
+  `catalyst_mcp_errors_total{tool,error_class}` (`upstream_4xx`, `upstream_5xx`, `client`, `proxy`, `throttled`,
+  `internal`; the soak error rate counts `proxy|internal|upstream_5xx`), plus Go runtime and process metrics.
+  Scrape job: `k8s/observability/prometheus-mcp-job.yaml`.
+- One JSON log line per request on stdout: `request_id`, `trace_id`, `sub`, `mcp_method`, `tool`, `duration_ms`, `outcome`,
+  `upstream_status`. Never arguments, never credentials.
+- Tracing: W3C `traceparent`/`tracestate`/`baggage` are read from the request `_meta` (SEP-414; HTTP headers as fallback), a
+  server span is started, and the context continues as W3C headers on the upstream API request. The API logs
+  `trace_id=… method=… path=… status=…` for traced requests (`api/middleware/trace_log.py`). Spans are exported over OTLP/HTTP
+  only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+## Conformance
+
+`scripts/mcp/conformance.sh` runs the official suite (pinned in `mcp/conformance/`) against the
+binary, a stub API and `cmd/conformance-authproxy` (adds a CI-only credential), gated per check by
+`mcp/conformance/expected-failures.yaml`.
+
+## Checks (the `mcp` CI job)
+
+```bash
+go vet ./... && go test -race ./... && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+docker build -t catalyst-mcp ./   # distroless, runs as nonroot
+```

@@ -1,69 +1,55 @@
 """CAT-214: SELECT-only classification and the DuckDB read-only sandbox."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import duckdb
 import pytest
+import yaml
 
 from core.sql_guard import ReadOnlyViolation, lock_down, require_single_select
 
 
+CORPUS_PATH = Path(__file__).resolve().parents[1] / "sql_guard_corpus.yaml"
+
+
+def _load_corpus() -> list[dict]:
+    """The corpus shared with the Go classifier (mcp/internal/sqlguard, CAT-221)."""
+    with CORPUS_PATH.open(encoding="utf-8") as fh:
+        cases = yaml.safe_load(fh)["cases"]
+    assert cases, "empty SQL guard corpus"
+    return cases
+
+
+CORPUS = _load_corpus()
+
+
+def _case_id(case: dict) -> str:
+    return repr(case["sql"])[:60]
+
+
 class TestRequireSingleSelect:
-    @pytest.mark.parametrize("sql", [
-        "SELECT 1",
-        "select * from mlb.lahman.batting limit 10;",
-        "WITH a AS (SELECT 1 AS x) SELECT * FROM a",
-        "SELECT 1 UNION ALL SELECT 2",
-        "FROM mlb.lahman.batting LIMIT 5",
-        "VALUES (1), (2)",
-        "DESCRIBE mlb.lahman.batting",
-        "SHOW TABLES",
-        "SUMMARIZE mlb.lahman.batting",
-        "PRAGMA database_list",  # DuckDB rewrites read-only pragmas to SELECT
-        "SELECT ';' AS semicolon_in_a_literal",
-        "-- a comment\nSELECT 1",
-    ])
-    def test_allows_read_queries(self, sql):
-        require_single_select(sql)
+    @pytest.mark.parametrize(
+        "case", [c for c in CORPUS if c["python"] == "accept"], ids=_case_id
+    )
+    def test_corpus_accepts(self, case):
+        require_single_select(case["sql"])
 
-    @pytest.mark.parametrize("sql", [
-        "DROP TABLE t",
-        "DELETE FROM t",
-        "INSERT INTO t VALUES (1)",
-        "UPDATE t SET a = 1",
-        "CREATE TABLE t AS SELECT 1",
-        "WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a",
-        "COPY (SELECT 1) TO 'out.csv'",
-        "EXPORT DATABASE 'dir'",
-        "ATTACH 'x.db' AS x",
-        "INSTALL httpfs",
-        "LOAD httpfs",
-        "SET enable_external_access = true",
-        "CALL pragma_version()",
-        "EXPLAIN SELECT 1",
-    ])
-    def test_rejects_non_select_statements(self, sql):
-        with pytest.raises(ReadOnlyViolation, match="Only SELECT"):
-            require_single_select(sql)
+    @pytest.mark.parametrize(
+        "case", [c for c in CORPUS if c["python"] == "reject"], ids=_case_id
+    )
+    def test_corpus_rejects(self, case):
+        with pytest.raises(ReadOnlyViolation) as exc:
+            require_single_select(case["sql"])
+        if "error" in case:
+            assert case["error"] in str(exc.value)
 
-    @pytest.mark.parametrize("sql", [
-        "SELECT 1; DROP TABLE t",
-        "SELECT 1; SELECT 2",
-        "SELECT * FROM t WHERE 1=1; COPY (SELECT 1) TO 'x.csv'",
-        "PIVOT t ON a",  # a dynamic PIVOT expands to CREATE TYPE + SELECT
-    ])
-    def test_rejects_multiple_statements(self, sql):
-        with pytest.raises(ReadOnlyViolation, match="exactly one"):
-            require_single_select(sql)
-
-    @pytest.mark.parametrize("sql", ["", "   ", ";", "-- only a comment"])
-    def test_rejects_empty(self, sql):
-        with pytest.raises(ReadOnlyViolation):
-            require_single_select(sql)
-
-    def test_unparseable_sql_is_rejected(self):
-        with pytest.raises(ReadOnlyViolation, match="could not be parsed"):
-            require_single_select("SELEC 1 FROMM")
+    def test_corpus_is_well_formed(self):
+        for case in CORPUS:
+            assert case["python"] in ("accept", "reject"), case
+            if "go" in case:
+                assert case["go"] in ("accept", "reject"), case
+                assert case.get("why"), f"go override without why: {case}"
 
     def test_parser_crash_fails_closed(self):
         with patch("core.sql_guard.duckdb.extract_statements", side_effect=RuntimeError("boom")):

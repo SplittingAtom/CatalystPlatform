@@ -1,0 +1,159 @@
+# Shared read-only SQL corpus (CAT-214 classifier, CAT-221 Go port).
+#
+# Consumed by BOTH tests/unit/test_sql_guard.py (core/sql_guard.py, DuckDB's
+# parser) and mcp/internal/sqlguard (the Go tokenizer classifier), so the two
+# classifiers can never disagree silently.
+#
+#   sql:     the statement
+#   python:  accept | reject — require_single_select's verdict (DuckDB 1.5.5)
+#   error:   optional substring the Python ReadOnlyViolation message must contain
+#   go:      optional accept | reject — the Go verdict when it differs; omitted = python
+#   why:     required when go differs
+#
+# Invariant (enforced by the Go test): go may be STRICTER than python
+# (python accept, go reject) but never looser. Python verdicts are ground
+# truth: regenerate them by running the Python test, never by hand.
+
+cases:
+  # -- reads both classifiers accept -------------------------------------------
+  - {sql: "SELECT 1", python: accept}
+  - {sql: "select * from mlb.lahman.batting limit 10;", python: accept}
+  - {sql: "WITH a AS (SELECT 1 AS x) SELECT * FROM a", python: accept}
+  - {sql: "SELECT 1 UNION ALL SELECT 2", python: accept}
+  - {sql: "FROM mlb.lahman.batting LIMIT 5", python: accept}
+  - {sql: "VALUES (1), (2)", python: accept}
+  - {sql: "DESCRIBE mlb.lahman.batting", python: accept}
+  - {sql: "SHOW TABLES", python: accept}
+  - {sql: "SUMMARIZE mlb.lahman.batting", python: accept}
+  - {sql: "SELECT ';' AS semicolon_in_a_literal", python: accept}
+  - {sql: "-- a comment\nSELECT 1", python: accept}
+  - {sql: "SELECT 1;;", python: accept}
+  - {sql: "SELECT 1; -- trailing", python: accept}
+  - {sql: "SELECT 1 /* ; DROP TABLE t */", python: accept}
+  - {sql: "/* c */ SELECT 1", python: accept}
+  - {sql: "SELECT 1 -- ; DROP TABLE t", python: accept}
+  - {sql: "select 1 /* a */ /* b */", python: accept}
+  - {sql: "SELECT \"semi;colon\" FROM t", python: accept}
+  - {sql: "SELECT 'a;b';", python: accept}
+  - {sql: "SELECT * FROM t WHERE x = 'a'';DROP TABLE t;--'", python: accept}
+  - {sql: "SELECT 'it''s'", python: accept}
+  - sql: "SELECT E'it\\'s'"
+    python: accept
+    go: reject
+    why: any backslash inside a literal is refused (DuckDB and a tokenizer can split words before E'…' differently)
+  - {sql: "SELECT x'414243'", python: accept}
+  - {sql: "SELECT 1 AS \"a\"\"b\"", python: accept}
+  - {sql: "SELECT * FROM t WHERE \"update\" = 1", python: accept}
+  - {sql: "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<3) SELECT * FROM r", python: accept}
+  - {sql: "WITH a AS MATERIALIZED (SELECT 1) SELECT * FROM a", python: accept}
+  - {sql: "SELECT * FROM \"données\".\"täble\"", python: accept}
+  - sql: "SELECT ünï FROM t"
+    python: accept
+    go: reject
+    why: non-ASCII outside literals and quoted identifiers is refused (DuckDB lexes any non-ASCII byte as identifier)
+  - {sql: "(SELECT 1) UNION (SELECT 2)", python: accept}
+  - {sql: "TABLE t", python: accept}
+  - {sql: "DESCRIBE SELECT 1", python: accept}
+  - {sql: "SHOW ALL TABLES", python: accept}
+  - {sql: "FROM t SELECT a", python: accept}
+  - {sql: "SELECT 1 UNION ALL SELECT 2 ORDER BY 1", python: accept}
+  - {sql: "SELECT * FROM read_csv('x.csv')", python: accept}  # file access is blocked by lock_down, not the classifier
+  - {sql: "SELECT * FROM catalyst.system.events WHERE stream = 'events:catalog' QUALIFY ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY ingested_at) = 1 ORDER BY ts DESC LIMIT 100", python: accept}
+
+  # -- Python accepts, Go is deliberately stricter --------------------------------
+  - sql: "PRAGMA database_list"
+    python: accept
+    go: reject
+    why: DuckDB rewrites read-only pragmas to SELECT; a tokenizer cannot tell them from writing pragmas
+  - sql: "SELECT $$;DROP$$"
+    python: accept
+    go: reject
+    why: dollar quoting is not scanned; any $ outside a literal is refused
+  - sql: "SELECT * FROM t WHERE a = $1"
+    python: accept
+    go: reject
+    why: any $ outside a literal is refused
+  - sql: "SELECT `a` FROM t"
+    python: accept
+    go: reject
+    why: backtick identifiers are not scanned
+  - sql: "SELECT /* /* nested */ ; DROP TABLE t; */ 1"
+    python: accept
+    go: reject
+    why: DuckDB nests block comments; Go ends a comment at the first */, so the rest reads as a second statement (fails safe)
+  - sql: "UNPIVOT t ON a, b INTO NAME k VALUE v"
+    python: accept
+    go: reject
+    why: only SELECT/WITH/FROM/VALUES/DESCRIBE/SHOW/SUMMARIZE/TABLE/( may start a statement
+  - sql: "SELECT * FROM catalyst.system.events WHERE 1=1 -- QUALIFY ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY ingested_at) = 1 ORDER BY ts DESC LIMIT 100"
+    python: accept
+    # The classifier accepts this like DuckDB; query_event_log refuses the
+    # comment in its `where` before composing (owner decision 2026-10-18).
+
+  - sql: "SELECT 'a\\b'"
+    python: accept
+    go: reject
+    why: any backslash inside a literal is refused
+  - sql: "SELECT 1 /* a /* b */ c */"
+    python: accept
+    go: reject
+    why: any /* inside a block comment is refused (DuckDB nests block comments)
+  - {sql: "SELECT 1 --x\rFROM t", python: accept}  # DuckDB ends a line comment at CR
+
+  # -- non-SELECT statements --------------------------------------------------------
+  - {sql: "DROP TABLE t", python: reject, error: Only SELECT}
+  - {sql: "DELETE FROM t", python: reject, error: Only SELECT}
+  - {sql: "INSERT INTO t VALUES (1)", python: reject, error: Only SELECT}
+  - {sql: "UPDATE t SET a = 1", python: reject, error: Only SELECT}
+  - {sql: "CREATE TABLE t AS SELECT 1", python: reject, error: Only SELECT}
+  - {sql: "CREATE TEMP TABLE x AS SELECT 1", python: reject, error: Only SELECT}
+  - {sql: "WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a", python: reject, error: Only SELECT}
+  - {sql: "WITH a AS (SELECT 1) DELETE FROM t", python: reject, error: Only SELECT}
+  - {sql: "WITH a AS (SELECT 1) UPDATE t SET x = 1", python: reject, error: Only SELECT}
+  - {sql: "COPY (SELECT 1) TO 'out.csv'", python: reject, error: Only SELECT}
+  - {sql: "EXPORT DATABASE 'dir'", python: reject, error: Only SELECT}
+  - {sql: "ATTACH 'x.db' AS x", python: reject, error: Only SELECT}
+  - {sql: "DETACH x", python: reject, error: Only SELECT}
+  - {sql: "INSTALL httpfs", python: reject, error: Only SELECT}
+  - {sql: "LOAD httpfs", python: reject, error: Only SELECT}
+  - {sql: "SET enable_external_access = true", python: reject, error: Only SELECT}
+  - {sql: "SET search_path = 'x'", python: reject, error: Only SELECT}
+  - {sql: "USE memory", python: reject, error: Only SELECT}
+  - {sql: "PRAGMA threads = 4", python: reject, error: Only SELECT}
+  - {sql: "CALL pragma_version()", python: reject, error: Only SELECT}
+  - {sql: "CHECKPOINT", python: reject, error: Only SELECT}
+  - {sql: "VACUUM", python: reject, error: Only SELECT}
+  - {sql: "BEGIN TRANSACTION", python: reject, error: Only SELECT}
+  - {sql: "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE", python: reject, error: Only SELECT}
+  - {sql: "EXPLAIN SELECT 1", python: reject, error: Only SELECT}
+  - {sql: "ExPlAiN SELECT 1", python: reject, error: Only SELECT}
+
+  # -- several statements -----------------------------------------------------------
+  - {sql: "SELECT 1; DROP TABLE t", python: reject, error: exactly one}
+  - {sql: "SELECT 1; SELECT 2", python: reject, error: exactly one}
+  - {sql: "SELECT * FROM t WHERE 1=1; COPY (SELECT 1) TO 'x.csv'", python: reject, error: exactly one}
+  - {sql: "PIVOT t ON a", python: reject, error: exactly one}  # a dynamic PIVOT expands to CREATE TYPE + SELECT
+  - {sql: "SELECT * FROM (PIVOT t ON a USING sum(b))", python: reject, error: exactly one}
+  - {sql: "SELECT E'\\\\'; DROP TABLE t", python: reject, error: exactly one}
+  # query_event_log composed with where = "1=1; DROP TABLE x" (CAT-221 ac-3)
+  - {sql: "SELECT * FROM catalyst.system.events WHERE 1=1; DROP TABLE x QUALIFY ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY ingested_at) = 1 ORDER BY ts DESC LIMIT 100", python: reject}
+
+  # Bypasses found by the CAT-221 adversarial review: each was accepted by the
+  # first Go scanner while DuckDB parsed SELECT + DROP (and executed the DROP).
+  - {sql: "SELECT 1 --x\r; DROP TABLE t", python: reject, error: exactly one}
+  - {sql: "SELECT 1 /* /* */ ' */ ; DROP TABLE t; --'", python: reject, error: exactly one}
+  - {sql: "SELECT 1 /* /* */ \" */ ; DROP TABLE t; --\"", python: reject, error: exactly one}
+  - {sql: "SELECT ·E'\\' ; DROP TABLE t; --'", python: reject, error: exactly one}
+  # Found by the post-fix differential fuzz: "*/" overlapping "/*/*".
+  - {sql: "SELECT 1 /* /*/* x */ */ \" */ ; DROP TABLE t; --\"", python: reject, error: exactly one}
+  - {sql: "SELECT 1 /*/ x */", python: accept}  # the opener's own '*' must not close the comment
+
+  # -- empty, unparseable ---------------------------------------------------------
+  - {sql: "", python: reject}
+  - {sql: "   ", python: reject}
+  - {sql: ";", python: reject}
+  - {sql: "-- only a comment", python: reject}
+  - {sql: "SELEC 1 FROMM", python: reject, error: could not be parsed}
+  - {sql: "SELECT 1 /* unterminated", python: reject}
+  - {sql: "SELECT 'unterminated", python: reject}
+  - {sql: "SELECT 1; DROP TABLE t", python: reject}  # U+037E GREEK QUESTION MARK is not a semicolon

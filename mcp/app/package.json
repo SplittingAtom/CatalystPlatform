@@ -1,0 +1,26 @@
+{
+  "name": "catalyst-lakehouse-explorer",
+  "private": true,
+  "type": "module",
+  "description": "Lakehouse Explorer MCP App (spec M11/M19), built to one self-contained HTML file embedded by catalyst-mcp",
+  "scripts": {
+    "build": "tsc --noEmit && vite build && node scripts/check-artifact.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.3.0",
+    "@modelcontextprotocol/core": "2.3.0",
+    "@modelcontextprotocol/ext-apps": "2.0.3",
+    "preact": "11.0.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "2.10.6",
+    "@testing-library/preact": "3.2.4",
+    "happy-dom": "20.14.5",
+    "typescript": "7.0.2",
+    "vite": "8.3.2",
+    "vite-plugin-singlefile": "2.3.3",
+    "vitest": "5.0.3"
+  }
+}

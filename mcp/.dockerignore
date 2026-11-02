@@ -1,0 +1,7 @@
+**/*_test.go
+testdata/
+*.md
+Dockerfile
+.dockerignore
+conformance/
+app/

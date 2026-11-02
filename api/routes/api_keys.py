@@ -86,7 +86,7 @@ async def create_key(
     - The full API key is only returned ONCE in this response
     - Store it securely; it cannot be retrieved again
     - Maximum {max_keys} active keys allowed per user
-    - Maximum expiration is {max_days} days
+    - Expiration is 1-{max_days} days, or `expires_in_days: null` for a key that never expires
 
     Personal API keys:
     - Use the prefix `pk_live_` (vs `sk_live_` for service accounts)

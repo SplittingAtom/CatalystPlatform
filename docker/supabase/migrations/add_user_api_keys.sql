@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS user_api_keys (
     key_hash VARCHAR(255) NOT NULL,   -- bcrypt hash of the full key
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     last_used_at TIMESTAMPTZ,
-    expires_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ,            -- NULL = never expires
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
@@ -56,8 +56,8 @@ CREATE TRIGGER trigger_user_api_keys_updated_at
 -- COMMENTS
 -- ============================================================================
 
-COMMENT ON TABLE user_api_keys IS 'Personal API keys for programmatic access. Keys are user-scoped, expire within 30 days, and have restricted permissions.';
+COMMENT ON TABLE user_api_keys IS 'Personal API keys for programmatic access. Keys are user-scoped, expire within 365 days (or never, expires_at NULL), and have restricted permissions.';
 COMMENT ON COLUMN user_api_keys.key_prefix IS 'First 16+ chars of the key for identification (pk_live_xxx...). Used to look up the key for validation.';
 COMMENT ON COLUMN user_api_keys.key_hash IS 'bcrypt hash of the full API key. The actual key is only shown once at creation time.';
 COMMENT ON COLUMN user_api_keys.is_active IS 'If FALSE, the key has been revoked and cannot be used for authentication.';
-COMMENT ON COLUMN user_api_keys.expires_at IS 'Expiration timestamp. Keys cannot be created with expiration > 30 days from creation.';
+COMMENT ON COLUMN user_api_keys.expires_at IS 'Expiration timestamp (1-365 days from creation). NULL = never expires.';

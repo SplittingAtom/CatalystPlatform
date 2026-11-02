@@ -70,3 +70,43 @@ class TestInstanceKeyTagging:
 
         _, params = _executed_sql_and_params(mock_cursor)
         assert INSTANCE_KEY_DESCRIPTION in params
+
+
+class TestCreateKeyExpiration:
+    """Personal keys may expire in 1-365 days or never (expires_at NULL)."""
+
+    def _create(self, repo, mock_cursor, expires_in_days):
+        from models.auth import UserApiKeyCreate
+
+        mock_cursor.fetchone.return_value = {
+            "id": uuid4(),
+            "created_at": "2026-10-19T00:00:00Z",
+            "updated_at": "2026-10-19T00:00:00Z",
+        }
+        repo.get_active_key_count = MagicMock(return_value=0)
+        data = UserApiKeyCreate(name="My Key", expires_in_days=expires_in_days)
+        return repo.create_key(user_id=uuid4(), data=data)
+
+    def _inserted_expires_at(self, mock_cursor):
+        insert_call = next(
+            c for c in mock_cursor.execute.call_args_list
+            if "INSERT INTO public.user_api_keys" in c.args[0]
+        )
+        return insert_call.args[1][-1]
+
+    def test_never_expires_stores_null(self, repo, mock_cursor):
+        key = self._create(repo, mock_cursor, None)
+
+        assert self._inserted_expires_at(mock_cursor) is None
+        assert key.expires_at is None
+
+    @pytest.mark.parametrize("days", [180, 365])
+    def test_long_lived_keys_store_future_timestamp(self, repo, mock_cursor, days):
+        from datetime import datetime, timedelta, timezone
+
+        before = datetime.now(timezone.utc)
+        key = self._create(repo, mock_cursor, days)
+
+        expected = before + timedelta(days=days)
+        assert key.expires_at is not None
+        assert abs((key.expires_at - expected).total_seconds()) < 5

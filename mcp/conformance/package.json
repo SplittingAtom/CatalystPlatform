@@ -1,0 +1,8 @@
+{
+  "name": "catalyst-mcp-conformance",
+  "private": true,
+  "description": "Pinned MCP conformance CLI for scripts/mcp/conformance.sh (CAT-223)",
+  "devDependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0-alpha.12"
+  }
+}

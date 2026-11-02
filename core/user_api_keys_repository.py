@@ -55,6 +55,22 @@ def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
     return permissions
 
 
+def _resolve_expires_at(expires_in_days: Optional[int]) -> Optional[datetime]:
+    """Turn the requested lifetime into an absolute expiry.
+
+    ``None`` means the key never expires (stored as NULL). Values outside
+    1..PERSONAL_KEY_MAX_EXPIRATION_DAYS are rejected here as well as by the
+    Pydantic model so that callers bypassing the API model stay safe.
+    """
+    if expires_in_days is None:
+        return None
+    if expires_in_days < 1 or expires_in_days > PERSONAL_KEY_MAX_EXPIRATION_DAYS:
+        raise ValueError(
+            f"Expiration must be between 1 and {PERSONAL_KEY_MAX_EXPIRATION_DAYS} days"
+        )
+    return datetime.now(timezone.utc) + timedelta(days=expires_in_days)
+
+
 class UserApiKeysRepository(BaseRepository):
     """Repository for personal API key CRUD operations."""
 
@@ -247,15 +263,10 @@ class UserApiKeysRepository(BaseRepository):
                 f"Maximum {MAX_PERSONAL_KEYS_PER_USER} active API keys allowed per user"
             )
 
-        # Validate expiration
-        if data.expires_in_days > PERSONAL_KEY_MAX_EXPIRATION_DAYS:
-            raise ValueError(
-                f"Expiration cannot exceed {PERSONAL_KEY_MAX_EXPIRATION_DAYS} days"
-            )
+        expires_at = _resolve_expires_at(data.expires_in_days)
 
         # Generate the key
         full_key, key_prefix, key_hash = generate_personal_api_key()
-        expires_at = datetime.now(timezone.utc) + timedelta(days=data.expires_in_days)
 
         with self._get_cursor() as cursor:
             cursor.execute(
