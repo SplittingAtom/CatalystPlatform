@@ -25,6 +25,7 @@ SCHEDULER_JOBS_SKIPPED = Counter(
 SCHEDULER_QUEUE_DEPTH = Gauge(
     "catalyst_scheduler_queue_depth",
     "Number of pending messages in the scheduler queue",
+    multiprocess_mode="mostrecent",
 )
 
 # Job execution duration

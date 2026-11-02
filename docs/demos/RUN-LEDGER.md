@@ -68,3 +68,11 @@ Definition of done met: **3 end-to-end demos PASS** + full-soak measured under a
 - Admin JWT ~1h: `POST $API/auth/login {admin@splittingatom.com/Catalyst123}`. Prometheus 192.168.1.80:30090. Valkey DB **1**. App DB via `ssh compute1 → kubectl exec supabase-db-0 psql -U supabase -d supabase` (compute schema).
 - **Cascade chaining (Demo 3):** `ReactionMatch.data_equals` (matcher e0652a5, shipped in api image, live on compute) gates on `event.data[key]==value`. Every `agent.result` carries `data.reaction_id`=spawning reaction + source `correlation_id`, so `data_equals={reaction_id:<prev>}` = deterministic completion-driven chain, immune to other demos' shared-stream results, terminates (final result matches nobody). Event cascade advances on agent completion-OR-timeout (robust to slow models); data-level handoff needs generous `timeout_seconds` (600 for open models).
 - Ground truth: catalog `demo`; `system` reserved; headless agents refuse shared-lake mutation (own ns only); agent-tier keys 429-limited; residual risks (/runtimes?all=true escape, identity collision, SSE tenant leak, no fleet quota, no compute alerting) → ticket if tripped.
+
+## 2026-10-31 — decommissioned
+
+All three demos removed from the cluster (CronJobs, Secrets, ConfigMaps, 7
+Reactions, 2 service accounts, the whole `demo` catalog = 2,097 tables, ~27 GB
+S3). Reason: the per-batch table pattern had grown the catalog to 2,333 tables
+and the metrics sweep was re-reading all of them every 5 minutes. Manifests in
+`deploy/demos/` are reference-only now — see its README.

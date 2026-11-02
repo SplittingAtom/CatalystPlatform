@@ -57,6 +57,13 @@ RUN useradd -m -u 1000 catalyst
 # Create DuckDB temp directory
 RUN mkdir -p /mnt/duckdb-spillover && chown catalyst:catalyst /mnt/duckdb-spillover
 
+# prometheus_client multiprocess mode: uvicorn --workers 2 would otherwise expose
+# two unrelated per-worker registries on alternating scrapes (Prometheus reads
+# the flapping as counter resets -> bogus rate()). Values go to mmap files here
+# and /metrics merges them (core/metrics_registry.py). Fresh per container.
+RUN mkdir -p /tmp/prometheus_multiproc && chown catalyst:catalyst /tmp/prometheus_multiproc
+ENV PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus_multiproc
+
 USER catalyst
 
 ENV POLARS_RTCOMPAT=1

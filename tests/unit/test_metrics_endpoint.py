@@ -82,3 +82,63 @@ def test_daemon_tick_survives_collection_failure():
             await cm.stop_catalog_metrics_daemon()
 
     asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# Single-sweeper lock: with uvicorn --workers 2 every worker starts the daemon,
+# so the 2,000+-table sweep ran twice per interval. Only the lock holder sweeps;
+# a standby worker takes over if the holder dies.
+# ---------------------------------------------------------------------------
+
+def test_sweep_leader_lock_is_exclusive_per_path(tmp_path):
+    path = str(tmp_path / "sweep.lock")
+    first = cm.SweepLeaderLock(path)
+    second = cm.SweepLeaderLock(path)
+    assert first.try_acquire() is True
+    assert first.try_acquire() is True  # re-entrant for the holder
+    assert second.try_acquire() is False
+    first.release()
+    assert second.try_acquire() is True
+    second.release()
+
+
+def test_daemon_skips_sweep_when_not_leader():
+    calls = {"count": 0}
+
+    def fake_collect(force=False):
+        calls["count"] += 1
+        return True
+
+    async def _run():
+        collector = cm.get_catalog_metrics_collector()
+        with patch.object(collector, "collect_metrics", side_effect=fake_collect), \
+             patch.object(cm, "_sweep_lock") as lock:
+            lock.try_acquire.return_value = False
+            cm.start_catalog_metrics_daemon()
+            await asyncio.sleep(0.05)
+            await cm.stop_catalog_metrics_daemon()
+            assert lock.try_acquire.called
+            lock.release.assert_called()
+
+    asyncio.run(_run())
+    assert calls["count"] == 0
+
+
+def test_daemon_sweeps_when_leader():
+    calls = {"count": 0}
+
+    def fake_collect(force=False):
+        calls["count"] += 1
+        return True
+
+    async def _run():
+        collector = cm.get_catalog_metrics_collector()
+        with patch.object(collector, "collect_metrics", side_effect=fake_collect), \
+             patch.object(cm, "_sweep_lock") as lock:
+            lock.try_acquire.return_value = True
+            cm.start_catalog_metrics_daemon()
+            await asyncio.sleep(0.05)
+            await cm.stop_catalog_metrics_daemon()
+
+    asyncio.run(_run())
+    assert calls["count"] == 1

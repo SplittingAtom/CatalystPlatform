@@ -150,9 +150,35 @@ sudo kubectl get secret wildcard-atom-splittingatom-io-tls -n kube-system -o yam
   | sudo kubectl apply -f -
 ```
 
+## Ingress Client IP (Traefik)
+
+Traefik is customized through a `HelmChartConfig`
+([k8s/ingress/traefik-helmchartconfig.yaml](../k8s/ingress/traefik-helmchartconfig.yaml)).
+It sets `externalTrafficPolicy: Local` so the API sees the real client IP in
+`X-Forwarded-For`. With the k3s default (`Cluster`) every external request
+arrived as the node CNI address (`10.42.0.1`) and the per-IP login rate limiter
+throttled all users as one client.
+
+```bash
+sudo kubectl apply -f k8s/ingress/traefik-helmchartconfig.yaml
+sudo kubectl get svc traefik -n kube-system -o jsonpath='{.spec.externalTrafficPolicy}'
+# the API-side view: login limiter keys carry the client IP
+sudo kubectl exec valkey-0 -n catalyst -- valkey-cli --scan --pattern 'ratelimit:*login:ip:*'
+```
+
+Only nodes running a traefik pod accept traffic under `Local`; the DNS target
+(compute1) does. Do not set k3s `node-external-ip` on any node.
+
 ## Monitoring
 
 ### Prometheus
+
+The API runs `uvicorn --workers 2` with prometheus_client in multiprocess mode
+(`PROMETHEUS_MULTIPROC_DIR`, set in the Dockerfile). `/metrics` merges every
+worker's values, so `rate()`/`increase()` on `catalyst_*` counters are reliable.
+Before 2026-10-31 each worker exposed its own registry and scrapes alternated
+between them, which Prometheus read as constant counter resets.
+
 
 - **URL:** http://192.168.1.80:30090
 - **Retention:** 15 days

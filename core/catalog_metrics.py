@@ -8,8 +8,10 @@ Provides:
 """
 
 import asyncio
+import fcntl
 import functools
 import logging
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -47,17 +49,20 @@ catalog_namespaces_by_domain = Gauge(
     "catalyst_catalog_namespaces_by_domain",
     "Number of namespaces per domain (catalog)",
     ["domain"],
+    multiprocess_mode="mostrecent",
 )
 
 catalog_tables_by_tier = Gauge(
     "catalyst_catalog_tables_by_tier",
     "Number of tables per domain and tier",
     ["domain", "tier"],
+    multiprocess_mode="mostrecent",
 )
 
 catalog_snapshots_total = Gauge(
     "catalyst_catalog_snapshots_total",
     "Total number of snapshots across all tables",
+    multiprocess_mode="mostrecent",
 )
 
 # =============================================================================
@@ -91,6 +96,7 @@ catalog_issues_total = Gauge(
     "catalyst_catalog_issues_total",
     "Total open catalog issues by severity",
     ["severity"],
+    multiprocess_mode="mostrecent",
 )
 
 catalog_repairs_total = Counter(
@@ -102,6 +108,7 @@ catalog_repairs_total = Counter(
 catalog_health_status = Gauge(
     "catalyst_catalog_health_status",
     "Overall catalog health status (0=unknown, 1=healthy, 2=warning, 3=error)",
+    multiprocess_mode="mostrecent",
 )
 
 # =============================================================================
@@ -351,6 +358,53 @@ def get_catalog_metrics_collector() -> CatalogMetricsCollector:
 
 _daemon_task: Optional["asyncio.Task"] = None
 
+# uvicorn --workers N starts this daemon in EVERY worker, so the full-catalog
+# sweep (2,000+ get_table calls) used to run N times per interval. An advisory
+# file lock elects one sweeper per pod; standby workers re-try every tick and
+# take over automatically if the holder dies (the kernel drops its flock).
+SWEEP_LOCK_ENV = "CATALYST_CATALOG_SWEEP_LOCK"
+DEFAULT_SWEEP_LOCK_PATH = "/tmp/catalyst-catalog-sweep.lock"
+
+
+class SweepLeaderLock:
+    """Non-blocking, process-scoped ``flock`` on a lock file.
+
+    ``try_acquire`` is idempotent for the holder and never blocks; ``release``
+    drops the lock so another process can win it.
+    """
+
+    def __init__(self, path: str):
+        self._path = path
+        self._fd: Optional[int] = None
+
+    def try_acquire(self) -> bool:
+        if self._fd is not None:
+            return True
+        try:
+            fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as e:
+            logger.warning("catalog sweep lock: cannot open %s: %s", self._path, e)
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self._fd = fd
+        return True
+
+    def release(self) -> None:
+        if self._fd is None:
+            return
+        try:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self._fd)
+            self._fd = None
+
+
+_sweep_lock = SweepLeaderLock(os.environ.get(SWEEP_LOCK_ENV, DEFAULT_SWEEP_LOCK_PATH))
+
 # Dedicated single-thread executor for the sweep. The sweep holds one thread for
 # ~15-30s per run; keeping it OFF the shared default executor prevents it from
 # head-of-line-blocking other run_in_executor(None) work (auth-flag miss reads,
@@ -381,9 +435,14 @@ async def _metrics_collection_loop() -> None:
     interval = CatalogMetricsCollector.COLLECTION_INTERVAL_SECONDS
     while True:
         try:
-            # force=True: the daemon is the sole scheduler, so its own cadence
-            # (not the rate-limit floor) drives collection.
-            await loop.run_in_executor(executor, collector.collect_metrics, True)
+            if _sweep_lock.try_acquire():
+                # force=True: the daemon is the sole scheduler, so its own
+                # cadence (not the rate-limit floor) drives collection.
+                await loop.run_in_executor(
+                    executor, collector.collect_metrics, True
+                )
+            else:
+                logger.debug("catalog metrics daemon: standby (another worker sweeps)")
         except asyncio.CancelledError:
             raise
         except Exception as e:  # a bad tick must never kill the daemon
@@ -420,6 +479,7 @@ async def stop_catalog_metrics_daemon() -> None:
         pass
     except Exception as e:  # surface a genuine shutdown error for diagnosis
         logger.warning(f"catalog metrics daemon stop error: {e}")
+    _sweep_lock.release()
     _daemon_task = None
     if _daemon_executor is not None:
         _daemon_executor.shutdown(wait=False)

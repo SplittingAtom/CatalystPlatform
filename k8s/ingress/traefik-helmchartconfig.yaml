@@ -1,0 +1,29 @@
+# k3s-managed Traefik: customize via HelmChartConfig (never edit the bundled
+# traefik.yaml — k3s rewrites it). Applied live 2026-10-31.
+#
+# externalTrafficPolicy: Local preserves the client source IP. With the k3s
+# default (Cluster) every external request reached the API with
+# X-Forwarded-For = the node CNI address (10.42.0.1), so per-IP controls — the
+# login rate limiter (5/min, 60/h per IP) and auth audit IPs — lumped every
+# human and automation client into ONE bucket. Local keeps the real IP
+# (verified: ratelimit:*:login:ip:192.168.1.50 after the change).
+#
+# Caveats (docs.k3s.io/networking/networking-services): with Local, only nodes
+# that run a traefik pod accept traffic — the DNS target (compute1) does; do
+# NOT set k3s `node-external-ip` on any node when using Local.
+#
+#   sudo kubectl apply -f k8s/ingress/traefik-helmchartconfig.yaml
+#   sudo kubectl get svc traefik -n kube-system -o jsonpath='{.spec.externalTrafficPolicy}'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetescrd:
+        allowCrossNamespace: true
+    service:
+      spec:
+        externalTrafficPolicy: Local

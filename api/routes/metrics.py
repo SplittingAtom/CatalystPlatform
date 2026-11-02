@@ -3,7 +3,7 @@
 import logging
 
 from fastapi import APIRouter, Response
-from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from core.metrics_registry import CONTENT_TYPE_LATEST, render_metrics
 
 router = APIRouter(tags=["Metrics"])
 logger = logging.getLogger(__name__)
@@ -20,8 +20,13 @@ async def metrics():
     every scrape is cheap and no scrape can ever block the event loop (C0-F4 /
     CAT-109). The sweep that once ran here — even the rare rate-limited one —
     now lives on the daemon's own cadence.
+
+    With ``PROMETHEUS_MULTIPROC_DIR`` set (uvicorn ``--workers 2``), the
+    registry is a ``MultiProcessCollector`` merge of every worker's mmap files,
+    so the pod exposes ONE monotonic counter set instead of alternating between
+    two per-worker registries (which inflated Prometheus ``rate()``).
     """
     return Response(
-        content=generate_latest(),
+        content=render_metrics(),
         media_type=CONTENT_TYPE_LATEST,
     )
