@@ -1,7 +1,21 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, it } from "vitest";
+import { DRAG_MIME } from "../src/picker/drag";
 import { Picker } from "../src/picker/Picker";
 import { fakeBridge, ok } from "./fakeBridge";
+
+/** happy-dom's DataTransfer: setData/getData/types/effectAllowed/setDragImage, as a browser's. */
+const transfer = () => new DataTransfer();
+
+/**
+ * Dispatches dragstart with exactly this transfer. fireEvent.dragStart would build its own
+ * DataTransfer and copy the given one's fields onto it read-only, hiding effectAllowed writes.
+ */
+function dragStart(el: Element, dt?: DataTransfer) {
+  const ev = new Event("dragstart", { bubbles: true, cancelable: true });
+  if (dt) Object.defineProperty(ev, "dataTransfer", { value: dt });
+  el.dispatchEvent(ev);
+}
 
 afterEach(cleanup);
 
@@ -30,7 +44,6 @@ describe("Picker", () => {
     fireEvent.click(screen.getByLabelText("Collapse mlb"));
     fireEvent.click(screen.getByLabelText("Expand mlb"));
     expect(calls.length).toBe(2);
-    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
   });
 
   it("sends the text block unchanged plus one resource_link carrying the item kind (Kobe chips)", async () => {
@@ -55,7 +68,6 @@ describe("Picker", () => {
     ]);
     // One link per click, never more.
     expect(sent.every((c) => c.length === 2)).toBe(true);
-    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
   });
 
   it("never publishes model context (the picker only inserts)", async () => {
@@ -66,12 +78,19 @@ describe("Picker", () => {
     expect(contexts).toEqual([]);
   });
 
-  it("refreshes from open_lakehouse_picker", async () => {
-    const { bridge, calls } = fakeBridge(responders);
-    render(<Picker bridge={bridge} catalogs={catalogs} />);
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await screen.findByText("fresh")).toBeTruthy();
-    expect(calls.map((c) => c.name)).toEqual(["open_lakehouse_picker"]);
+  it("is just the tree: no header, hint, refresh button or insert confirmation", async () => {
+    const { bridge, calls, messages } = fakeBridge(responders);
+    const { container } = render(<Picker bridge={bridge} catalogs={catalogs} />);
+    expect(container.querySelector("header")).toBeNull();
+    expect(screen.queryByText("Catalyst · Picker")).toBeNull();
+    expect(screen.queryByText("Click a name to insert it into the chat")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByText("mlb"));
+    await waitFor(() => expect(messages).toEqual(["`mlb`"]));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/^Inserted /)).toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it("shows the host's refusal of an insert", async () => {
@@ -82,6 +101,43 @@ describe("Picker", () => {
     render(<Picker bridge={bridge} catalogs={catalogs} />);
     fireEvent.click(screen.getByText("mlb"));
     expect(await screen.findByText("composer closed")).toBeTruthy();
+  });
+});
+
+describe("Picker drag", () => {
+  it("every name is draggable and dragstart fills the transfer with the item's text and JSON", async () => {
+    const { bridge, messages } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    fireEvent.click(await screen.findByLabelText("Expand lahman"));
+    const batting = await screen.findByText("batting");
+    const row = batting.closest("button");
+    expect(row?.getAttribute("draggable")).toBe("true");
+    const dt = transfer();
+    dragStart(row!, dt);
+    expect(dt.effectAllowed).toBe("copy");
+    expect(dt.getData("text/plain")).toBe("`mlb.lahman.batting`");
+    expect(JSON.parse(dt.getData(DRAG_MIME))).toEqual({ kind: "table", catalog: "mlb", namespace: "lahman", name: "batting", identifier: "mlb.lahman.batting", uri: "catalyst://lakehouse/mlb/lahman/batting" });
+    // A drag sends nothing through the bridge; only a click does.
+    expect(messages).toEqual([]);
+    for (const [name, kind] of [["top_hitters", "view"], ["lahman", "namespace"], ["mlb", "catalog"]] as const) {
+      const t = transfer();
+      const el = screen.getByText(name).closest("button")!;
+      expect(el.getAttribute("draggable")).toBe("true");
+      dragStart(el, t);
+      expect(JSON.parse(t.getData(DRAG_MIME)).kind).toBe(kind);
+    }
+    expect(messages).toEqual([]);
+    // Chevrons are not drag handles.
+    expect(screen.getByLabelText("Collapse mlb").getAttribute("draggable")).toBeNull();
+    // The ghost is part of the tree, off-screen, and names the last dragged item.
+    expect(document.querySelector(".drag-ghost")?.textContent).toBe("`mlb`");
+  });
+
+  it("dragstart without a DataTransfer is harmless", async () => {
+    const { bridge } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    expect(() => dragStart(screen.getByText("mlb").closest("button")!)).not.toThrow();
   });
 });
 

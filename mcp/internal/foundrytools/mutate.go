@@ -1,6 +1,7 @@
 package foundrytools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -88,4 +89,33 @@ func postRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, path, ro
 		return Runtime{}, unexpected(route)
 	}
 	return rt, nil
+}
+
+// postJSON sends one mutating POST; see callRuntime.
+func postJSON(ctx context.Context, req *mcp.CallToolRequest, d Deps, path, route string, body any) (map[string]any, error) {
+	return callRuntime(ctx, req, d, http.MethodPost, path, route, body)
+}
+
+// callRuntime sends one mutating request (any method) with the caller's
+// credential (D-12: compute decides) under the mutation guardrails and
+// returns the JSON object compute answers with; an empty success body (a
+// 204) is an empty object. Statuses >= 400 come back as the usual scrubbed
+// failure; a non-empty body that is not an object is unexpected.
+func callRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, method, path, route string, body any) (map[string]any, error) {
+	release, err := admitMutation(ctx, req, d)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	resp, err := d.Proxy.CallRaw(ctx, req, proxy.Request{Method: method, Path: path, Route: route, JSON: body})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status >= 400 {
+		return nil, failureFrom(resp)
+	}
+	if len(bytes.TrimSpace(resp.Body)) == 0 {
+		return map[string]any{}, nil
+	}
+	return decodeObject(resp.Body, route)
 }

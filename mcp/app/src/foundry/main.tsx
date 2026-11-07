@@ -2,14 +2,15 @@
 // context, render the tree from open_workspace_picker's tool result.
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { render } from "preact";
-import { appBridge } from "../bridge";
+import { foundryBridge } from "./bridge";
+import "./foundry.css";
 import "../styles.css";
 import "../picker/picker.css";
 import { workspacesOf, type Workspace } from "./model";
 import { WorkspacePicker } from "./WorkspacePicker";
 
 const app = new App({ name: "workspace-picker", version: "1.0.0" }, { availableDisplayModes: ["inline"] });
-const bridge = appBridge(app);
+const bridge = foundryBridge(app);
 const root = document.getElementById("root");
 
 function show(workspaces: Workspace[] | null) {

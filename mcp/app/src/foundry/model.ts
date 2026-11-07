@@ -1,6 +1,8 @@
 // Pure model of the Workspace Picker: guards for the untrusted tool results the
-// host hands back, and the ui/message content of one click. No DOM, no bridge.
-import { ITEM_KIND_META, MAX_LINK_NAME, MAX_LINK_URI, type TextBlock } from "../model";
+// host hands back. No DOM, no bridge. (Clicks no longer insert anything into the
+// chat — owner decision 2026-11-07: a workspace or project expands, an
+// application opens.)
+import { MAX_LINK_URI } from "../model";
 
 export const FOUNDRY_TOOLS = {
   picker: "open_workspace_picker",
@@ -8,7 +10,6 @@ export const FOUNDRY_TOOLS = {
   runtimes: "list_runtimes",
 } as const;
 
-export const FOUNDRY_URI_PREFIX = "catalyst://foundry/";
 const MAX_NAME = 200;
 
 const WORKSPACE_REF = /^[a-z0-9][a-z0-9._-]{0,99}$/;
@@ -28,6 +29,15 @@ export interface Application {
   id: string;
   name: string;
   status: string;
+  /** https://<subdomain>.<apps domain>, from the server; absent until provisioned. */
+  url?: string;
+}
+
+// An application URL as foundry-mcp builds it: https and a bare host, nothing else.
+const APP_URL = /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+export function validAppURL(v: unknown): v is string {
+  return typeof v === "string" && v.length <= MAX_LINK_URI && APP_URL.test(v);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -69,36 +79,8 @@ export function applicationsOf(v: unknown): Application[] {
         typeof r.status === "string" && STATUS.test(r.status) &&
         (r.type === undefined || r.type === "application"),
     )
-    .map((r) => ({ id: r.id as string, name: r.name as string, status: r.status as string }));
-}
-
-export type FoundryTarget =
-  | { kind: "workspace"; workspace: string }
-  | { kind: "project"; workspace: string; project: string }
-  | { kind: "application"; workspace: string; project: string; id: string; name: string };
-
-/** Drops backticks and control characters so a name cannot break the inserted code span. */
-export function sanitizeName(name: string): string {
-  // eslint-disable-next-line no-control-regex
-  return name.replace(/[`\u0000-\u001f\u007f-\u009f]/g, "");
-}
-
-function segments(t: FoundryTarget): string[] {
-  return t.kind === "workspace" ? [t.workspace] : t.kind === "project" ? [t.workspace, t.project] : [t.workspace, t.project, t.id];
-}
-
-export function foundryText(t: FoundryTarget): string {
-  if (t.kind === "application") return "application `" + sanitizeName(t.name) + "` (runtime_id `" + t.id + "`) in `" + t.workspace + "/" + t.project + "`";
-  return "`" + segments(t).join("/") + "`";
-}
-
-/** The ui/message content of one click: text, then a resource_link unless a cap would be exceeded. */
-export function foundryContent(t: FoundryTarget) {
-  const text: TextBlock = { type: "text", text: foundryText(t) };
-  const parts = segments(t);
-  const name = parts.join("/");
-  const uri = FOUNDRY_URI_PREFIX + parts.map(encodeURIComponent).join("/");
-  if (name.length > MAX_LINK_NAME || uri.length > MAX_LINK_URI) return [text];
-  const title = t.kind === "workspace" ? t.workspace : t.kind === "project" ? t.project : sanitizeName(t.name);
-  return [text, { type: "resource_link" as const, uri, name, title, _meta: { [ITEM_KIND_META]: t.kind } }];
+    .map((r) => ({
+      id: r.id as string, name: r.name as string, status: r.status as string,
+      ...(validAppURL(r.url) ? { url: r.url } : {}),
+    }));
 }

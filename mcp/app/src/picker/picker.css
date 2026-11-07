@@ -7,6 +7,7 @@
 .picker .pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; cursor: pointer; }
 .picker .pick:hover { background: var(--bg-2); }
 .picker .pick.leaf { padding-left: 46px; }
+/* Used by the Workspace Picker only; the Lakehouse Picker is just the tree. */
 .picker .status { margin: 4px 10px; font-size: var(--font-text-xs-size, 12px); }
 /* A rail is narrow by design: the Explorer's phone-width rule (max-height 220px
    on .tree, bottom border) must not cap the picker's tree. */

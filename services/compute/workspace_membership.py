@@ -32,7 +32,9 @@ def get_forgejo() -> ForgejoAuthz:
     global _forgejo
     if _forgejo is None:
         s = get_compute_settings()
-        _forgejo = ForgejoAuthz(s.forgejo_url, s.forgejo_admin_token)
+        _forgejo = ForgejoAuthz(s.forgejo_url, s.forgejo_admin_token,
+                                admin_user=s.forgejo_admin_user,
+                                admin_password=s.forgejo_admin_password)
     return _forgejo
 
 

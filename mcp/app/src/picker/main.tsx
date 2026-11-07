@@ -7,6 +7,7 @@ import { catalogsOf, type Catalog } from "../model";
 import "../styles.css";
 import { Picker } from "./Picker";
 import "./picker.css";
+import "./drag.css";
 
 const app = new App({ name: "lakehouse-picker", version: "1.0.0" }, { availableDisplayModes: ["inline"] });
 const bridge = appBridge(app);

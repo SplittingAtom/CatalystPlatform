@@ -166,3 +166,62 @@ async def test_project_admin_allowed_only_at_own_project():
     assert not await authorize_scope(u, EnvScopeLevel.WORKSPACE, "acme", fj)
     # not another project
     assert not await authorize_scope(u, EnvScopeLevel.PROJECT, "acme/api", fj)
+
+
+# ---- _request wire shape (Foundry MCP Phase 3) ------------------------------
+
+
+def _capture(monkeypatch, status=200, body=None):
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(status, json=body if body is not None else {})
+
+    real = httpx.AsyncClient
+
+    def client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(forgejo_authz.httpx, "AsyncClient", client)
+    return seen
+
+
+async def test_request_token_auth_with_sudo(monkeypatch):
+    seen = _capture(monkeypatch, 201, {"ok": 1})
+    fj = ForgejoAuthz("http://forge", "admin-token", admin_user="root", admin_password="pw")
+    status, body = await fj._request("POST", "/orgs", sudo="alice", json={"username": "x"})
+    assert (status, body) == (201, {"ok": 1})
+    assert seen[0].headers["Authorization"] == "token admin-token"
+    assert seen[0].headers["Sudo"] == "alice"
+    assert seen[0].url.path == "/api/v1/orgs"
+
+
+async def test_request_basic_auth_never_sends_token(monkeypatch):
+    seen = _capture(monkeypatch)
+    fj = ForgejoAuthz("http://forge", "admin-token", admin_user="root", admin_password="pw")
+    await fj._request("GET", "/users/alice/tokens", basic=True)
+    assert seen[0].headers["Authorization"].startswith("Basic ")
+    assert "admin-token" not in seen[0].headers["Authorization"]
+
+
+async def test_request_transport_error_is_unavailable(monkeypatch):
+    import httpx
+
+    def boom(request):
+        raise httpx.ConnectError("nope")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(forgejo_authz.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(boom), **kw))
+    fj = ForgejoAuthz("http://forge", "admin-token")
+    with pytest.raises(forgejo_authz.ForgejoUnavailable):
+        await fj._request("GET", "/users/alice")
+
+
+def test_basic_enabled_requires_user_and_password():
+    assert not ForgejoAuthz("http://f", "t").basic_enabled
+    assert not ForgejoAuthz("http://f", "t", admin_user="root").basic_enabled
+    assert ForgejoAuthz("http://f", "t", admin_user="root", admin_password="pw").basic_enabled

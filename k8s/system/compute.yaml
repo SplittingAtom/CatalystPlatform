@@ -211,8 +211,15 @@ spec:
           value: localhost:30500/catalyst/kaniko-executor@sha256:14e65d8bb0a1a28efb7b62620553767e655b5f8a2a501a3284817373200b0497
         - name: COMPUTE_STORAGE_CLASS
           value: longhorn
+        # Legacy TOTAL cap (counts every non-terminated row of any type, stopped
+        # and hibernated included). Disabled 2026-11-07: it contradicted the D3
+        # per-type RUNNING caps (COMPUTE_MAX_RUNNING_PER_USER=3 dev,
+        # _APPLICATION_RUNTIMES=5, _AGENT_RUNTIMES=5, _MODEL_RUNTIMES=12, all
+        # defaults) and blocked non-super-admin credentials (personal API keys
+        # are never super-admin) with "Workspace quota reached (6 of 5)" even
+        # with zero running apps. WS dc140ad6.
         - name: COMPUTE_MAX_WORKSPACES_PER_USER
-          value: '5'
+          value: '0'
         - name: COMPUTE_TOKEN_ENCRYPTION_KEY
           valueFrom:
             secretKeyRef:
@@ -278,6 +285,20 @@ spec:
             secretKeyRef:
               name: workspaces-bff-secrets
               key: FORGEJO_ADMIN_TOKEN
+              optional: true
+        # Basic-auth admin credential — Forgejo token minting rejects token
+        # auth. Mints read-only clone tokens for Runtimes (WS b4378503).
+        - name: FORGEJO_ADMIN_USER
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-admin
+              key: username
+              optional: true
+        - name: FORGEJO_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-admin
+              key: password
               optional: true
         # Wrapping key for env-var secret encryption (Helm-provisioned Secret;
         # see deploy/catalyst compute.enabled). Optional so compute still boots

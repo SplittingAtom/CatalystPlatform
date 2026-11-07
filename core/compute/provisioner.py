@@ -1708,6 +1708,18 @@ class WorkspaceProvisioner:
         assert refreshed is not None
         return refreshed
 
+    async def reapply_workspace_deployment(self, workspace_id: UUID, actor_id: UUID) -> Workspace:
+        """Re-render and re-apply a live Runtime's workload from its DB row.
+
+        Used after run settings / sizing change (WS ba749f67). Reuses the
+        resume path verbatim — tear down the workload (PVC retained), then
+        ``start_workspace`` rebuilds the pod spec (command, port, readiness
+        probe, resources, Service/Ingress) from the updated row — so there is
+        exactly one render path and nothing can drift between them.
+        """
+        await self.stop_workspace(workspace_id, actor_id)
+        return await self.start_workspace(workspace_id, actor_id)
+
     # ------------------------------------------------------------------
     # Workspace SSH access (authorized_keys sync)
     # ------------------------------------------------------------------
