@@ -46,3 +46,7 @@ Phase 3 steps (workspace → project → two commits → application Runtime rea
 - `upgrade_runtime` only works for Containers with versioned builds; the builtin `python-app` / `node-app` have none, so agents get a clean 409.
 - `update_runtime` on a live app is a stop + start: the app is briefly down and its lake/model/serving credentials rotate, exactly like a resume.
 - Compute's DELETE leaves the namespace and PVC for the reaper; after purging the DB row by hand, delete the namespace by hand too.
+
+## Addendum (same day): `get_app_url` + Workspace Picker opens applications
+
+WS be5bb56f. foundry-mcp `@sha256:5e8e70217ea6c9ef15c0ebbade63de4b52e17eccf1d2794d03c9e29161bff283` (2/2), **24 tools**. `get_app_url` returns the application URL, its access tier text and `verified` once ready; `list_runtimes` / `get_runtime` carry `url` on application rows. The Workspace Picker opens an application in a new window on click (ui/open-link via a Foundry-only bridge) and keeps an `insert` button; the three lake bundles are byte-identical. Live: public tools/list 24 as admin@; E2E `get_app_url` step passes as claude@ (url `https://<ws>.app.foundry.atom.splittingatom.io`, `verified: true`). Not run: ext-apps basic-host Playwright (owed).
