@@ -30,7 +30,6 @@ describe("Picker", () => {
     fireEvent.click(screen.getByLabelText("Collapse mlb"));
     fireEvent.click(screen.getByLabelText("Expand mlb"));
     expect(calls.length).toBe(2);
-    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
   });
 
   it("sends the text block unchanged plus one resource_link carrying the item kind (Kobe chips)", async () => {
@@ -55,7 +54,6 @@ describe("Picker", () => {
     ]);
     // One link per click, never more.
     expect(sent.every((c) => c.length === 2)).toBe(true);
-    expect(await screen.findByText("Inserted `mlb`")).toBeTruthy();
   });
 
   it("never publishes model context (the picker only inserts)", async () => {
@@ -66,12 +64,19 @@ describe("Picker", () => {
     expect(contexts).toEqual([]);
   });
 
-  it("refreshes from open_lakehouse_picker", async () => {
-    const { bridge, calls } = fakeBridge(responders);
-    render(<Picker bridge={bridge} catalogs={catalogs} />);
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await screen.findByText("fresh")).toBeTruthy();
-    expect(calls.map((c) => c.name)).toEqual(["open_lakehouse_picker"]);
+  it("is just the tree: no header, hint, refresh button or insert confirmation", async () => {
+    const { bridge, calls, messages } = fakeBridge(responders);
+    const { container } = render(<Picker bridge={bridge} catalogs={catalogs} />);
+    expect(container.querySelector("header")).toBeNull();
+    expect(screen.queryByText("Catalyst · Picker")).toBeNull();
+    expect(screen.queryByText("Click a name to insert it into the chat")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByText("mlb"));
+    await waitFor(() => expect(messages).toEqual(["`mlb`"]));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/^Inserted /)).toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it("shows the host's refusal of an insert", async () => {
