@@ -136,6 +136,11 @@ spec:
             # (<base>/<workspace>/<repo>.git, as the portal BFF does).
             - name: MCP_FOUNDRY_GIT_BASE_URL
               value: "https://git.atom.splittingatom.io"
+            # write_project_files accepts 4 MiB of decoded content per call
+            # (Phase 3); as base64 inside JSON that is ~5.6 MiB, above the
+            # 1 MiB default request-body cap, so the cap is 8 MiB here.
+            - name: MCP_MAX_REQUEST_BODY_BYTES
+              value: "8388608"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

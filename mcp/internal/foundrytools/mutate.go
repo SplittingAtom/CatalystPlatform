@@ -89,3 +89,23 @@ func postRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, path, ro
 	}
 	return rt, nil
 }
+
+// postJSON sends one mutating POST with the caller's credential (D-12:
+// compute decides) under the mutation guardrails and returns the JSON object
+// compute answers with. Statuses >= 400 come back as the usual scrubbed
+// failure; a body that is not an object is unexpected.
+func postJSON(ctx context.Context, req *mcp.CallToolRequest, d Deps, path, route string, body any) (map[string]any, error) {
+	release, err := admitMutation(ctx, req, d)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	resp, err := d.Proxy.CallRaw(ctx, req, proxy.Request{Method: http.MethodPost, Path: path, Route: route, JSON: body})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status >= 400 {
+		return nil, failureFrom(resp)
+	}
+	return decodeObject(resp.Body, route)
+}

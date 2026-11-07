@@ -217,8 +217,8 @@ func TestFoundryInitializeIdentity(t *testing.T) {
 // 4 F4 mutation tools only when it is true (its default).
 const (
 	readTools     = "get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker"
-	allTools      = "create_runtime,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker,start_runtime,stop_runtime"
-	mutationNames = "create_runtime,hibernate_runtime,start_runtime,stop_runtime"
+	allTools      = "create_project,create_runtime,create_workspace,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker,start_runtime,stop_runtime,write_project_files"
+	mutationNames = "create_project,create_runtime,create_workspace,hibernate_runtime,start_runtime,stop_runtime,write_project_files"
 	// uiTool is the one tool with a _meta (the Workspace Picker's ui.resourceUri).
 	uiTool = "open_workspace_picker"
 )

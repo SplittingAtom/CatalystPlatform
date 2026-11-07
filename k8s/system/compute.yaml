@@ -279,6 +279,20 @@ spec:
               name: workspaces-bff-secrets
               key: FORGEJO_ADMIN_TOKEN
               optional: true
+        # Basic-auth admin credential — Forgejo token minting rejects token
+        # auth. Mints read-only clone tokens for Runtimes (WS b4378503).
+        - name: FORGEJO_ADMIN_USER
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-admin
+              key: username
+              optional: true
+        - name: FORGEJO_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: forgejo-admin
+              key: password
+              optional: true
         # Wrapping key for env-var secret encryption (Helm-provisioned Secret;
         # see deploy/catalyst compute.enabled). Optional so compute still boots
         # if unset — creating a type=secret var then fails loudly (503).

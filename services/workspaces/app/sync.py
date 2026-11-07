@@ -36,7 +36,10 @@ class ForgeSync:
     # ── shadow users ────────────────────────────────────────────────────
 
     async def ensure_user(self, email: str, display_name: str, active: bool) -> str:
-        """Ensure the shadow user exists and matches active state. Returns username."""
+        """Ensure the shadow user exists and matches active state. Returns username.
+
+        PAIRED with core/compute/forgejo_authz.py ``ForgejoAuthz.ensure_user``
+        (compute's Foundry MCP write path) — keep the create semantics in sync."""
         username = forgejo_username_for(email)
         existing = await self._forgejo.admin("GET", f"/users/{username}")
         if existing.status_code == 404:
@@ -72,6 +75,9 @@ class ForgeSync:
         v1 GBAC mapping: creator → Owners; a write-level 'members' team is
         provisioned for group sync (full role→unit mapping arrives with the
         portal's workspace-membership UI).
+
+        PAIRED with services/compute/foundry_write.py (``POST /foundry/workspaces``)
+        and ``forgejo_authz.MEMBERS_TEAM`` — keep org/team semantics in sync.
         """
         created = await self._forgejo.sudo("POST", "/orgs", creator_username,
                                            json={"username": org})
