@@ -3,6 +3,7 @@
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { render } from "preact";
 import { foundryBridge } from "./bridge";
+import "./foundry.css";
 import "../styles.css";
 import "../picker/picker.css";
 import { workspacesOf, type Workspace } from "./model";

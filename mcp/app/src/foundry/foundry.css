@@ -1,0 +1,8 @@
+/* Workspace Picker rows: whole-row expand buttons and application links. */
+.picker .node { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.picker .node:hover { background: var(--bg-2); }
+.picker a.node { text-decoration: none; }
+.picker a.node:hover .name { text-decoration: underline; }
+.picker .node.inert { cursor: default; color: var(--fg-2); }
+.picker .node.inert:hover { background: transparent; }
+.picker .chev { display: inline-flex; color: var(--fg-2); }
