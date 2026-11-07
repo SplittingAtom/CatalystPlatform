@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Bridge } from "../bridge";
 import { Icon } from "../icons";
-import { TOOLS, namespacesOf, objectsOf, pickContent, type Catalog, type PickTarget } from "../model";
+import { TOOLS, namespacesOf, objectsOf, pickContent, pickText, type Catalog, type PickTarget } from "../model";
 import { catalogNodes, updateCatalog, updateNamespace, type CatalogNode, type NamespaceNode } from "../tree";
+import { GHOST_CLASS, fillDrag, setDragGhost } from "./drag";
 
 interface Props {
   bridge: Bridge;
@@ -15,13 +16,16 @@ interface Props {
  * hint, refresh control or details pane. The chevron expands a node (one
  * tools/call per first expansion); the name inserts the backticked identifier
  * into the chat via ui/message, with a resource_link after it so hosts that
- * render chips (Kobe) know the item's kind. The only chrome outside the tree
- * is an error line when the host refuses an insert.
+ * render chips (Kobe) know the item's kind. A name can also be dragged out of
+ * the frame: dragstart fills the DataTransfer (drag.ts) and the host page
+ * decides whether to accept the drop. The only chrome outside the tree is an
+ * error line when the host refuses an insert.
  */
 export function Picker({ bridge, catalogs }: Props) {
   const [nodes, setNodes] = useState<CatalogNode[]>([]);
   const [pickError, setPickError] = useState<string | null>(null);
   const inflight = useRef(new Set<string>());
+  const ghost = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (catalogs) setNodes(catalogNodes(catalogs));
@@ -84,9 +88,21 @@ export function Picker({ bridge, catalogs }: Props) {
     [bridge],
   );
 
+  /** Attributes that make a pick button a drag source for its item. */
+  const dragProps = (target: PickTarget) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent) => {
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      fillDrag(dt, target);
+      setDragGhost(dt, ghost.current, pickText(target));
+    },
+  });
+
   return (
     <div class="explorer picker">
       {pickError && <p class="error" role="alert">{pickError}</p>}
+      <span class={GHOST_CLASS} ref={ghost} aria-hidden="true" />
       <nav class="tree picker-tree" aria-label="Lake">
         {catalogs === null ? (
           <p class="muted">Loading catalogs…</p>
@@ -98,7 +114,7 @@ export function Picker({ bridge, catalogs }: Props) {
                   <button type="button" class="toggle" onClick={() => toggleCatalog(c.catalog.name)} aria-label={c.open ? `Collapse ${c.catalog.name}` : `Expand ${c.catalog.name}`}>
                     <Icon name="chevron" title={c.open ? "Collapse" : "Expand"} class={c.open ? "open" : ""} />
                   </button>
-                  <button type="button" class="pick" onClick={() => pick({ kind: "catalog", catalog: c.catalog.name })}>
+                  <button type="button" class="pick" onClick={() => pick({ kind: "catalog", catalog: c.catalog.name })} {...dragProps({ kind: "catalog", catalog: c.catalog.name })}>
                     <Icon name="catalog" title="Catalog" />
                     <span class="name">{c.catalog.name}</span>
                     <span class="count" title="Namespaces">{c.catalog.namespace_count}</span>
@@ -114,7 +130,8 @@ export function Picker({ bridge, catalogs }: Props) {
                           <button type="button" class="toggle" onClick={() => toggleNamespace(c.catalog.name, n.ns.name)} aria-label={n.open ? `Collapse ${n.ns.name}` : `Expand ${n.ns.name}`}>
                             <Icon name="chevron" title={n.open ? "Collapse" : "Expand"} class={n.open ? "open" : ""} />
                           </button>
-                          <button type="button" class="pick" onClick={() => pick({ kind: "namespace", catalog: c.catalog.name, namespace: n.ns.name })}>
+                          <button type="button" class="pick" onClick={() => pick({ kind: "namespace", catalog: c.catalog.name, namespace: n.ns.name })}
+                            {...dragProps({ kind: "namespace", catalog: c.catalog.name, namespace: n.ns.name })}>
                             <Icon name="namespace" title="Namespace" />
                             <span class="name">{n.ns.name}</span>
                             {n.quality && <span class="badge" title="Quality tier">{n.quality}</span>}
@@ -129,7 +146,7 @@ export function Picker({ bridge, catalogs }: Props) {
                               const target: PickTarget = { kind: o.kind, catalog: c.catalog.name, namespace: n.ns.name, name: o.name };
                               return (
                                 <li key={o.name} role="treeitem">
-                                  <button type="button" class="pick leaf indent" onClick={() => pick(target)}>
+                                  <button type="button" class="pick leaf indent" onClick={() => pick(target)} {...dragProps(target)}>
                                     <Icon name={o.kind === "view" ? "view" : "table"} title={o.kind === "view" ? "View" : "Table"} />
                                     <span class="name">{o.name}</span>
                                   </button>

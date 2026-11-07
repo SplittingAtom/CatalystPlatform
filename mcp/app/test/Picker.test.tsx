@@ -1,7 +1,21 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, it } from "vitest";
+import { DRAG_MIME } from "../src/picker/drag";
 import { Picker } from "../src/picker/Picker";
 import { fakeBridge, ok } from "./fakeBridge";
+
+/** happy-dom's DataTransfer: setData/getData/types/effectAllowed/setDragImage, as a browser's. */
+const transfer = () => new DataTransfer();
+
+/**
+ * Dispatches dragstart with exactly this transfer. fireEvent.dragStart would build its own
+ * DataTransfer and copy the given one's fields onto it read-only, hiding effectAllowed writes.
+ */
+function dragStart(el: Element, dt?: DataTransfer) {
+  const ev = new Event("dragstart", { bubbles: true, cancelable: true });
+  if (dt) Object.defineProperty(ev, "dataTransfer", { value: dt });
+  el.dispatchEvent(ev);
+}
 
 afterEach(cleanup);
 
@@ -87,6 +101,43 @@ describe("Picker", () => {
     render(<Picker bridge={bridge} catalogs={catalogs} />);
     fireEvent.click(screen.getByText("mlb"));
     expect(await screen.findByText("composer closed")).toBeTruthy();
+  });
+});
+
+describe("Picker drag", () => {
+  it("every name is draggable and dragstart fills the transfer with the item's text and JSON", async () => {
+    const { bridge, messages } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    fireEvent.click(screen.getByLabelText("Expand mlb"));
+    fireEvent.click(await screen.findByLabelText("Expand lahman"));
+    const batting = await screen.findByText("batting");
+    const row = batting.closest("button");
+    expect(row?.getAttribute("draggable")).toBe("true");
+    const dt = transfer();
+    dragStart(row!, dt);
+    expect(dt.effectAllowed).toBe("copy");
+    expect(dt.getData("text/plain")).toBe("`mlb.lahman.batting`");
+    expect(JSON.parse(dt.getData(DRAG_MIME))).toEqual({ kind: "table", catalog: "mlb", namespace: "lahman", name: "batting", identifier: "mlb.lahman.batting", uri: "catalyst://lakehouse/mlb/lahman/batting" });
+    // A drag sends nothing through the bridge; only a click does.
+    expect(messages).toEqual([]);
+    for (const [name, kind] of [["top_hitters", "view"], ["lahman", "namespace"], ["mlb", "catalog"]] as const) {
+      const t = transfer();
+      const el = screen.getByText(name).closest("button")!;
+      expect(el.getAttribute("draggable")).toBe("true");
+      dragStart(el, t);
+      expect(JSON.parse(t.getData(DRAG_MIME)).kind).toBe(kind);
+    }
+    expect(messages).toEqual([]);
+    // Chevrons are not drag handles.
+    expect(screen.getByLabelText("Collapse mlb").getAttribute("draggable")).toBeNull();
+    // The ghost is part of the tree, off-screen, and names the last dragged item.
+    expect(document.querySelector(".drag-ghost")?.textContent).toBe("`mlb`");
+  });
+
+  it("dragstart without a DataTransfer is harmless", async () => {
+    const { bridge } = fakeBridge(responders);
+    render(<Picker bridge={bridge} catalogs={catalogs} />);
+    expect(() => dragStart(screen.getByText("mlb").closest("button")!)).not.toThrow();
   });
 });
 
