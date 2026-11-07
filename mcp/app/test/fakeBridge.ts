@@ -1,5 +1,6 @@
 import type { Bridge, DisplayMode, MessageContent, ToolOutcome } from "../src/bridge";
 import type { ModelContext } from "../src/model";
+import type { PickerBridge } from "../src/picker/pickerBridge";
 
 export interface Call {
   name: string;
@@ -17,7 +18,13 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
   /** Full content of every ui/message, in order. */
   const sent: MessageContent[] = [];
   const modes: DisplayMode[] = [];
-  const bridge: Bridge = {
+  /** Every drag notification as [method suffix, params], in order. */
+  const drags: [string, Record<string, unknown>][] = [];
+  const bridge: PickerBridge = {
+    dragStart: (item, x, y) => void drags.push(["start", { item, x, y }]),
+    dragMove: (x, y) => void drags.push(["move", { x, y }]),
+    dragEnd: (x, y) => void drags.push(["end", { x, y }]),
+    dragCancel: () => void drags.push(["cancel", {}]),
     async callTool<T>(name: string, args: Record<string, unknown>) {
       calls.push({ name, args });
       const r = responders[name];
@@ -38,7 +45,7 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
       return mode;
     },
   };
-  return { bridge, calls, contexts, messages, sent, modes };
+  return { bridge, calls, contexts, messages, sent, modes, drags };
 }
 
 export const ok = <T,>(value: T): ToolOutcome<T> => ({ ok: true, value });
