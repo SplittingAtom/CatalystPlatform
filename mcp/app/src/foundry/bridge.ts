@@ -10,6 +10,8 @@ import { appBridge, type Bridge } from "../bridge";
  * scripts/artifact-rules.mjs enforces per source file.
  */
 export interface FoundryBridge extends Bridge {
+  /** Whether the host implements ui/open-link (Kobe does not, as of 2026-11-07). */
+  canOpenLinks(): boolean;
   /** Asks the host to open an https URL outside the app. */
   openLink(url: string): Promise<void>;
 }
@@ -17,6 +19,9 @@ export interface FoundryBridge extends Bridge {
 export function foundryBridge(app: App): FoundryBridge {
   return {
     ...appBridge(app),
+    canOpenLinks() {
+      return app.getHostCapabilities()?.openLinks !== undefined;
+    },
     async openLink(url) {
       const r = await app.openLink({ url });
       if (r.isError) throw new Error("The host did not open the link.");

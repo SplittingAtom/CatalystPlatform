@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { FoundryBridge } from "./bridge";
 import { FoundryIcon as Icon } from "./icons";
-import { FOUNDRY_TOOLS, applicationsOf, foundryContent, foundryText, projectsOf, workspacesOf, type Application, type FoundryTarget, type Workspace } from "./model";
+import { FOUNDRY_TOOLS, appLinkContent, applicationsOf, foundryContent, foundryText, projectsOf, workspacesOf, type Application, type FoundryTarget, type Workspace } from "./model";
 import { updateProject, updateWorkspace, workspaceNodes, type ProjectNode, type WorkspaceNode } from "./tree";
 
 interface Props {
@@ -16,8 +16,10 @@ interface Props {
  * workspace or project name inserts a backticked reference into the chat via
  * ui/message with a resource_link for hosts that render chips. An application
  * with a URL opens in a new browser window via ui/open-link (owner ask
- * 2026-11-07); its small "insert" button still inserts the reference, and an
- * application without a URL yet inserts on click. Agents are never listed.
+ * 2026-11-07) when the host offers it; a host without ui/open-link (Kobe)
+ * gets a clickable link to the app inserted into the chat instead, and the
+ * URL is shown. The small "insert" button still inserts the reference, and
+ * an application without a URL yet inserts on click. Agents are never listed.
  */
 export function WorkspacePicker({ bridge, workspaces }: Props) {
   const [nodes, setNodes] = useState<WorkspaceNode[]>([]);
@@ -88,12 +90,24 @@ export function WorkspacePicker({ bridge, workspaces }: Props) {
 
   const open = useCallback(
     async (app: Application) => {
-      if (!app.url) return;
+      const url = app.url;
+      if (!url) return;
+      if (!bridge.canOpenLinks()) {
+        // The host cannot open links from an app: hand the link to the chat,
+        // where the host renders it, and show the URL so it can be copied.
+        try {
+          await bridge.sendMessage(appLinkContent({ ...app, url }));
+          setStatus({ text: `This host cannot open links from apps; a link to ${app.name} was inserted into the chat: ${url}`, error: false });
+        } catch (err) {
+          setStatus({ text: `${err instanceof Error ? err.message : "The host did not accept the insert."} ${app.name} is at ${url}`, error: true });
+        }
+        return;
+      }
       try {
-        await bridge.openLink(app.url);
+        await bridge.openLink(url);
         setStatus({ text: `Opened ${app.name} in a new window`, error: false });
       } catch (err) {
-        setStatus({ text: err instanceof Error ? err.message : "The host did not open the link.", error: true });
+        setStatus({ text: `${err instanceof Error ? err.message : "The host did not open the link."} ${app.name} is at ${url}`, error: true });
       }
     },
     [bridge],
@@ -174,7 +188,7 @@ export function WorkspacePicker({ bridge, workspaces }: Props) {
                                           type="button"
                                           class="pick leaf indent"
                                           onClick={() => (a.url ? open(a) : pick(at))}
-                                          title={a.url ? `Open ${a.name} in a new window (${a.url})` : `Insert ${foundryText(at)}`}
+                                          title={a.url ? (bridge.canOpenLinks() ? `Open ${a.name} in a new window (${a.url})` : `Insert a link to ${a.name} (${a.url}) into the chat`) : `Insert ${foundryText(at)}`}
                                         >
                                           <Icon name="application" title="Application" />
                                           <span class="name">{a.name}</span>

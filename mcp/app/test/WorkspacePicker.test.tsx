@@ -80,6 +80,25 @@ describe("WorkspacePicker", () => {
     expect(opened).toHaveLength(1);
   });
 
+  it("inserts a link into the chat when the host cannot open links (Kobe)", async () => {
+    const withURL = {
+      ...responders,
+      list_runtimes: () => ok({ runtimes: [{ id: ID, name: "my-app", type: "application", status: "ready", url: "https://circle.app.foundry.example" }] }),
+    };
+    const { bridge, sent, opened } = fakeBridge(withURL, { openLinks: false });
+    render(<WorkspacePicker bridge={bridge} workspaces={workspaces} />);
+    fireEvent.click(screen.getByLabelText("Expand acme"));
+    fireEvent.click(await screen.findByLabelText("Expand site"));
+    fireEvent.click(await screen.findByText("my-app"));
+    await waitFor(() => expect(sent.length).toBe(1));
+    expect(opened).toEqual([]);
+    expect(sent[0]).toEqual([
+      { type: "text", text: "Open my-app: https://circle.app.foundry.example" },
+      { type: "resource_link", uri: "https://circle.app.foundry.example", name: "my-app", title: "my-app", _meta: { "io.kobe/item-kind": "application" } },
+    ]);
+    expect((await screen.findByRole("status")).textContent).toContain("https://circle.app.foundry.example");
+  });
+
   it("ignores a URL the server did not shape as an app host", async () => {
     const bad = {
       ...responders,

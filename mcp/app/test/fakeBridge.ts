@@ -10,7 +10,7 @@ export interface Call {
 type Responder = (args: Record<string, unknown>) => ToolOutcome<unknown> | Promise<ToolOutcome<unknown>>;
 
 /** A Bridge that records every host interaction and answers tools from a table. */
-export function fakeBridge(responders: Record<string, Responder>, opts: { fullscreen?: boolean } = {}) {
+export function fakeBridge(responders: Record<string, Responder>, opts: { fullscreen?: boolean; openLinks?: boolean } = {}) {
   const calls: Call[] = [];
   const contexts: ModelContext[] = [];
   /** Text of every ui/message (the first text block), in order. */
@@ -41,6 +41,7 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
       modes.push(mode);
       return mode;
     },
+    canOpenLinks: () => opts.openLinks ?? true,
     async openLink(url) {
       opened.push(url);
     },

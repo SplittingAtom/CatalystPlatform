@@ -89,6 +89,18 @@ export type FoundryTarget =
   | { kind: "project"; workspace: string; project: string }
   | { kind: "application"; workspace: string; project: string; id: string; name: string };
 
+/**
+ * The ui/message that stands in for opening an application when the host
+ * cannot open links itself: a sentence with the URL (hosts render it as a
+ * link) plus a resource_link to the URL for hosts that render chips.
+ */
+export function appLinkContent(app: Application & { url: string }) {
+  const name = sanitizeName(app.name);
+  const text: TextBlock = { type: "text", text: `Open ${name}: ${app.url}` };
+  if (name.length > MAX_LINK_NAME || app.url.length > MAX_LINK_URI) return [text];
+  return [text, { type: "resource_link" as const, uri: app.url, name, title: name, _meta: { [ITEM_KIND_META]: "application" } }];
+}
+
 /** Drops backticks and control characters so a name cannot break the inserted code span. */
 export function sanitizeName(name: string): string {
   // eslint-disable-next-line no-control-regex
