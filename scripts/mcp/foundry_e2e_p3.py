@@ -337,6 +337,9 @@ def main() -> int:
             print(f"    ... status {status}", flush=True)
         summary["status"] = status
         run.step("Runtime becomes ready", status in ("ready", "running"), f"final status {status}")
+        run.must("get_app_url names the app's URL (verified once ready)", "get_app_url", {"workspace_ref": ws, "runtime_id": rid},
+                 lambda s: None if (s or {}).get("url", "").startswith(f"https://{ws}.") and (s or {}).get("verified") is True
+                 else f"url {s}")
         logs = call(cfg, "get_runtime_logs", {"workspace_ref": ws, "runtime_id": rid, "tail": 50})
         text = json.dumps(logs.structured)[:600] if logs.structured else logs.text[:600]
         run.step("get_runtime_logs answers", not logs.is_error, text)

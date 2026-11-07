@@ -42,6 +42,11 @@ const ALLOWED_URLS = new Set([
 
 // Our own source must not reach for raw HTML injection either.
 const FORBIDDEN_IN_SOURCE = ["dangerouslySetInnerHTML", "innerHTML", "openLink", "downloadFile"];
+// openLink (ui/open-link, the host opens a tab) is allowed ONLY under
+// src/foundry/ (the Workspace Picker and its own bridge; owner ask
+// 2026-11-07: clicking an application opens it). The shared bridge and the
+// lake apps stay link-free (spec M11) and their bundles unchanged.
+const OPEN_LINK_ALLOWED = /[\/]foundry[\/]/;
 
 /** Problems with the built artifact; empty when it passes. */
 export function artifactProblems(html, byteLength) {
@@ -66,5 +71,7 @@ export function artifactProblems(html, byteLength) {
 
 /** Problems with one of the app's own source files. */
 export function sourceProblems(name, text) {
-  return FORBIDDEN_IN_SOURCE.filter((f) => text.includes(f)).map((f) => `${name} uses ${f}`);
+  return FORBIDDEN_IN_SOURCE.filter((f) => text.includes(f))
+    .filter((f) => !(f === "openLink" && OPEN_LINK_ALLOWED.test(name)))
+    .map((f) => `${name} uses ${f}`);
 }

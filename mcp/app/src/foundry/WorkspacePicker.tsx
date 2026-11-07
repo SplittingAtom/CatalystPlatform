@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { Bridge } from "../bridge";
+import type { FoundryBridge } from "./bridge";
 import { FoundryIcon as Icon } from "./icons";
-import { FOUNDRY_TOOLS, applicationsOf, foundryContent, foundryText, projectsOf, workspacesOf, type FoundryTarget, type Workspace } from "./model";
+import { FOUNDRY_TOOLS, applicationsOf, foundryContent, foundryText, projectsOf, workspacesOf, type Application, type FoundryTarget, type Workspace } from "./model";
 import { updateProject, updateWorkspace, workspaceNodes, type ProjectNode, type WorkspaceNode } from "./tree";
 
 interface Props {
-  bridge: Bridge;
+  bridge: FoundryBridge;
   /** Workspaces from open_workspace_picker's tool result; null until it arrives. */
   workspaces: Workspace[] | null;
 }
 
 /**
  * Workspace Picker: Foundry workspaces -> projects (repositories) ->
- * applications, lazily loaded (one tools/call per first expansion). The name
- * inserts a backticked reference into the chat via ui/message with a
- * resource_link for hosts that render chips. Agents are never listed.
+ * applications, lazily loaded (one tools/call per first expansion). A
+ * workspace or project name inserts a backticked reference into the chat via
+ * ui/message with a resource_link for hosts that render chips. An application
+ * with a URL opens in a new browser window via ui/open-link (owner ask
+ * 2026-11-07); its small "insert" button still inserts the reference, and an
+ * application without a URL yet inserts on click. Agents are never listed.
  */
 export function WorkspacePicker({ bridge, workspaces }: Props) {
   const [nodes, setNodes] = useState<WorkspaceNode[]>([]);
@@ -83,6 +86,19 @@ export function WorkspacePicker({ bridge, workspaces }: Props) {
     [bridge],
   );
 
+  const open = useCallback(
+    async (app: Application) => {
+      if (!app.url) return;
+      try {
+        await bridge.openLink(app.url);
+        setStatus({ text: `Opened ${app.name} in a new window`, error: false });
+      } catch (err) {
+        setStatus({ text: err instanceof Error ? err.message : "The host did not open the link.", error: true });
+      }
+    },
+    [bridge],
+  );
+
   const refresh = useCallback(async () => {
     setRefreshError(null);
     const r = await bridge.callTool<unknown>(FOUNDRY_TOOLS.picker, {});
@@ -98,7 +114,7 @@ export function WorkspacePicker({ bridge, workspaces }: Props) {
     <div class="explorer picker">
       <header class="bar">
         <span class="wordmark">Foundry · Workspaces</span>
-        <span class="muted small" style="flex:1">Click a name to insert it into the chat</span>
+        <span class="muted small" style="flex:1">Click a name to insert it into the chat; click an application to open it</span>
         <button type="button" class="ghost" onClick={refresh} title="Refresh" aria-label="Refresh">
           <Icon name="refresh" title="Refresh" />
         </button>
@@ -153,11 +169,23 @@ export function WorkspacePicker({ bridge, workspaces }: Props) {
                                   const at: FoundryTarget = { kind: "application", workspace: ref, project: p.project.ref, id: a.id, name: a.name };
                                   return (
                                     <li key={a.id} role="treeitem">
-                                      <button type="button" class="pick leaf indent" onClick={() => pick(at)} title={`Insert ${foundryText(at)}`}>
-                                        <Icon name="application" title="Application" />
-                                        <span class="name">{a.name}</span>
-                                        <span class="badge" title="Status">{a.status}</span>
-                                      </button>
+                                      <div class="row">
+                                        <button
+                                          type="button"
+                                          class="pick leaf indent"
+                                          onClick={() => (a.url ? open(a) : pick(at))}
+                                          title={a.url ? `Open ${a.name} in a new window (${a.url})` : `Insert ${foundryText(at)}`}
+                                        >
+                                          <Icon name="application" title="Application" />
+                                          <span class="name">{a.name}</span>
+                                          <span class="badge" title="Status">{a.status}</span>
+                                        </button>
+                                        {a.url && (
+                                          <button type="button" class="ghost small" onClick={() => pick(at)} title={`Insert ${foundryText(at)}`} aria-label={`Insert ${a.name}`}>
+                                            insert
+                                          </button>
+                                        )}
+                                      </div>
                                     </li>
                                   );
                                 })}

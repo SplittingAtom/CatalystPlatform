@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -15,14 +16,21 @@ const (
 	defaultFoundryLogMaxBytes     = 256 << 10 // 262144
 	// defaultFoundryGitBaseURL is the public Forgejo the portal builds clone
 	// URLs from (services/workspaces/app/routes/instances.py:202).
-	defaultFoundryGitBaseURL  = "https://git.atom.splittingatom.io"
-	envFoundryEnableMutations = "MCP_FOUNDRY_ENABLE_MUTATIONS"
-	envFoundryMutationSlots   = "MCP_FOUNDRY_MUTATION_CONCURRENCY"
-	envFoundryMutationRate    = "MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE"
-	envFoundryLogTailLines    = "MCP_FOUNDRY_LOG_TAIL_LINES"
-	envFoundryLogMaxBytes     = "MCP_FOUNDRY_LOG_MAX_BYTES"
-	envFoundryGitBaseURL      = "MCP_FOUNDRY_GIT_BASE_URL"
+	defaultFoundryGitBaseURL = "https://git.atom.splittingatom.io"
+	// defaultFoundryAppsBaseDomain is where application Runtimes serve
+	// (<subdomain>.<domain>; compute's COMPUTE_APPS_BASE_DOMAIN default).
+	defaultFoundryAppsBaseDomain = "app.foundry.atom.splittingatom.io"
+	envFoundryEnableMutations    = "MCP_FOUNDRY_ENABLE_MUTATIONS"
+	envFoundryMutationSlots      = "MCP_FOUNDRY_MUTATION_CONCURRENCY"
+	envFoundryMutationRate       = "MCP_FOUNDRY_MUTATION_RATE_PER_MINUTE"
+	envFoundryLogTailLines       = "MCP_FOUNDRY_LOG_TAIL_LINES"
+	envFoundryLogMaxBytes        = "MCP_FOUNDRY_LOG_MAX_BYTES"
+	envFoundryGitBaseURL         = "MCP_FOUNDRY_GIT_BASE_URL"
+	envFoundryAppsBaseDomain     = "MCP_FOUNDRY_APPS_BASE_DOMAIN"
 )
+
+// appsDomainPattern is a lower-case DNS name of at least two labels.
+var appsDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // Foundry are the foundry-mcp-only knobs.
 type Foundry struct {
@@ -39,6 +47,9 @@ type Foundry struct {
 	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
 	// URL from (<base>/<workspace>/<repo>.git): https://<host>[:port].
 	GitBaseURL string
+	// AppsBaseDomain is the domain application Runtimes serve under
+	// (get_app_url builds https://<subdomain>.<AppsBaseDomain>).
+	AppsBaseDomain string
 }
 
 // foundryConfig reads the MCP_FOUNDRY_* knobs, or returns the zero Foundry
@@ -71,8 +82,12 @@ func (d Defaults) foundryConfig(getenv func(string) string) (Foundry, error) {
 	if err != nil {
 		return Foundry{}, err
 	}
+	appsDomain := strings.ToLower(strings.TrimSpace(valueOr(getenv(envFoundryAppsBaseDomain), defaultFoundryAppsBaseDomain)))
+	if !appsDomainPattern.MatchString(appsDomain) {
+		return Foundry{}, fmt.Errorf("%s must be a DNS name such as app.foundry.example", envFoundryAppsBaseDomain)
+	}
 	return Foundry{EnableMutations: enable, MutationConcurrency: int(slots), MutationRatePerMinute: int(rate),
-		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase}, nil
+		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase, AppsBaseDomain: appsDomain}, nil
 }
 
 // parseGitBaseURL accepts an https URL that is a host (and optional port)

@@ -82,3 +82,13 @@ const descListDeploys = "List an application Runtime's recent deploys, newest fi
 	"last 5 deploys, each with sha, ref, at and an optional note (for example rollback); pass a sha to " +
 	"rollback_runtime. Compute decides whether you may (the Runtime's owner or a super-admin; a non-owner's " +
 	"refusal is passed through). A Runtime outside workspace_ref, or an Agent Runtime, is reported as not found."
+
+// descGetAppURL describes the application URL read tool.
+const descGetAppURL = "Get the URL where an application Runtime is served.\n\n" +
+	"workspace_ref is the workspace's slug and runtime_id the id list_runtimes or create_runtime returned. " +
+	"Application Runtimes only: the URL is https://<subdomain>.<apps domain>; when the Runtime is ready the " +
+	"server confirms it with compute (verified=true), otherwise it is where the app will be once ready. " +
+	"access says who can open it (private: the owner; workspace: members after signing in to Catalyst; " +
+	"authenticated: any Catalyst login; public: anyone). Development Runtimes are refused: they open through " +
+	"the portal with a session credential this server never returns. A Runtime outside workspace_ref, or an " +
+	"Agent Runtime, is reported as not found."

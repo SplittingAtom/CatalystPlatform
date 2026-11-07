@@ -60,6 +60,7 @@ type Runtime struct {
 	Package       string   `json:"package,omitempty"`
 	AccessTier    string   `json:"access_tier,omitempty"`
 	Subdomain     string   `json:"subdomain,omitempty"`
+	URL           string   `json:"url,omitempty" jsonschema:"where an application Runtime is served (https://<subdomain>.<apps domain>); applications only, see get_app_url"`
 	OwnerName     string   `json:"owner_name,omitempty"`
 	Mine          *bool    `json:"mine,omitempty" jsonschema:"whether the caller owns the Runtime (list_runtimes only)"`
 	CPUs          *float64 `json:"cpus,omitempty"`

@@ -44,6 +44,10 @@ type Deps struct {
 	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
 	// URL from (MCP_FOUNDRY_GIT_BASE_URL).
 	GitBaseURL string
+	// AppsBaseDomain is the domain application Runtimes serve under;
+	// get_app_url builds https://<subdomain>.<AppsBaseDomain>
+	// (MCP_FOUNDRY_APPS_BASE_DOMAIN).
+	AppsBaseDomain string
 	// EnableMutations registers the mutating tool groups (kill switch,
 	// MCP_FOUNDRY_ENABLE_MUTATIONS).
 	EnableMutations bool
@@ -67,6 +71,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerCapacity(r, d)
 	registerQuota(r, d)
 	registerListDeploys(r, d)
+	registerAppURL(r, d)
 	if d.EnableMutations {
 		registerLifecycle(r, d)
 		registerCreate(r, d)

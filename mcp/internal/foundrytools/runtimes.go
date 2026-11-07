@@ -116,7 +116,7 @@ func listRuntimes(ctx context.Context, req *mcp.CallToolRequest, d Deps, in list
 			out.Truncated = true
 			break
 		}
-		out.Runtimes = append(out.Runtimes, rt)
+		out.Runtimes = append(out.Runtimes, withAppURL(rt, d.AppsBaseDomain))
 	}
 	out.Count = len(out.Runtimes)
 	return out, nil
@@ -157,7 +157,7 @@ func fetchRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, workspa
 	if !ok || hiddenRuntime(rt) || rt.ID != runtimeID || rt.WorkspaceRef != workspaceRef {
 		return Runtime{}, runtimeNotFound()
 	}
-	return rt, nil
+	return withAppURL(rt, d.AppsBaseDomain), nil
 }
 
 // agentRuntimeType is the Runtime type of Foundry Agents (headless and

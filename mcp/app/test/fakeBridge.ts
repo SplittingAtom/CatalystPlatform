@@ -1,4 +1,5 @@
-import type { Bridge, DisplayMode, MessageContent, ToolOutcome } from "../src/bridge";
+import type { DisplayMode, MessageContent, ToolOutcome } from "../src/bridge";
+import type { FoundryBridge } from "../src/foundry/bridge";
 import type { ModelContext } from "../src/model";
 
 export interface Call {
@@ -17,7 +18,10 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
   /** Full content of every ui/message, in order. */
   const sent: MessageContent[] = [];
   const modes: DisplayMode[] = [];
-  const bridge: Bridge = {
+  /** Every URL the app asked the host to open, in order. */
+  const opened: string[] = [];
+  // FoundryBridge is a superset of Bridge, so every app's tests can use it.
+  const bridge: FoundryBridge = {
     async callTool<T>(name: string, args: Record<string, unknown>) {
       calls.push({ name, args });
       const r = responders[name];
@@ -37,8 +41,11 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
       modes.push(mode);
       return mode;
     },
+    async openLink(url) {
+      opened.push(url);
+    },
   };
-  return { bridge, calls, contexts, messages, sent, modes };
+  return { bridge, calls, contexts, messages, sent, modes, opened };
 }
 
 export const ok = <T,>(value: T): ToolOutcome<T> => ({ ok: true, value });

@@ -22,6 +22,9 @@
 
 **Phase 4 — deploy and manage workloads (enabled 2026-11-07; owner amended the spec's v1 non-goals):** six more tools over compute's existing, owner-only lifecycle routes: `deploy_runtime` (check out a branch, tag or sha in a running application and restart it; this is how a pushed commit reaches a running app), `list_deploys` (read-only, last 5), `rollback_runtime`, `update_runtime` (start command, port, health path, CPU, memory; a live Runtime is re-rolled), `upgrade_runtime` (newer Container version, volume kept) and `delete_runtime` (destructive; refused without `confirm: true`). Compute still decides: these act only on Runtimes you own (or as a super-admin), and refusals are passed through. The complete tool list is now **23** (11 read-only + 12 mutations); pinned clients must re-pin.
 
-**What changes for existing users:** the tool list grows from 8 to 23. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
+**Application URLs (2026-11-07, later the same day):** a read-only `get_app_url` returns where an application Runtime is served (`https://<subdomain>.app.foundry…`), who can open it (its access tier) and, once the Runtime is ready, confirms the URL with compute; `list_runtimes` and `get_runtime` now carry the same `url` on application rows. Development Runtimes are refused (their open URL carries a session credential this server never returns). The **Workspace Picker** opens an application in a new browser window when you click it (a small `insert` button keeps the insert-reference behaviour); workspaces and projects still insert. Tool count **24** (12 read-only + 12 mutations); the picker artifact hash changed, the three lake artifacts did not.
+
+
+**What changes for existing users:** the tool list grows from 8 to 24. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
 
 **Questions / problems:** Hadron project WS, spec e369bd69 (tickets F0–F5, Phase 3: 9cdd66a6, 240d627b, 98aa26ea, b4378503; Phase 4: 524ea98b, ba749f67, 92441a34).

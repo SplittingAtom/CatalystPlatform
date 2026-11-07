@@ -45,6 +45,11 @@ describe("applicationsOf", () => {
     ] };
     expect(applicationsOf(v)).toEqual([{ id: ID, name: "my-app", status: "running" }]);
     expect(applicationsOf(null)).toEqual([]);
+    expect(applicationsOf({ runtimes: [{ id: ID, name: "a", status: "ready", url: "https://circle.app.foundry.example" }] }))
+      .toEqual([{ id: ID, name: "a", status: "ready", url: "https://circle.app.foundry.example" }]);
+    for (const url of ["http://circle.app.foundry.example", "https://circle.app.foundry.example/x", "https://u:p@h.example", "https://h.example?q=1", 42]) {
+      expect(applicationsOf({ runtimes: [{ id: ID, name: "a", status: "ready", url }] })).toEqual([{ id: ID, name: "a", status: "ready" }]);
+    }
   });
   it("accepts a result with no type field only when the type is application", () => {
     expect(applicationsOf({ runtimes: [{ id: ID, name: "a", status: "stopped" }] })).toEqual([{ id: ID, name: "a", status: "stopped" }]);

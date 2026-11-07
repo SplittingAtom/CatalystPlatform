@@ -40,6 +40,10 @@ describe("artifact rules", () => {
   it("refuses raw HTML injection and host side effects in our source", () => {
     expect(sourceProblems("x.tsx", "<div dangerouslySetInnerHTML={x} />")).toHaveLength(1);
     expect(sourceProblems("x.ts", "app.openLink(u); app.downloadFile(f)")).toHaveLength(2);
+    expect(sourceProblems("src/bridge.ts", "app.openLink(u)")).toHaveLength(1);
+    expect(sourceProblems("src/foundry/bridge.ts", "app.openLink(u)")).toEqual([]);
+    expect(sourceProblems("src/foundry/WorkspacePicker.tsx", "bridge.openLink(u)")).toEqual([]);
+    expect(sourceProblems("src/explorer/Explorer.tsx", "bridge.openLink(u)")).toHaveLength(1);
     expect(sourceProblems("x.ts", "render(<p>{name}</p>)")).toEqual([]);
   });
 });

@@ -28,6 +28,15 @@ export interface Application {
   id: string;
   name: string;
   status: string;
+  /** https://<subdomain>.<apps domain>, from the server; absent until provisioned. */
+  url?: string;
+}
+
+// An application URL as foundry-mcp builds it: https and a bare host, nothing else.
+const APP_URL = /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+export function validAppURL(v: unknown): v is string {
+  return typeof v === "string" && v.length <= MAX_LINK_URI && APP_URL.test(v);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -69,7 +78,10 @@ export function applicationsOf(v: unknown): Application[] {
         typeof r.status === "string" && STATUS.test(r.status) &&
         (r.type === undefined || r.type === "application"),
     )
-    .map((r) => ({ id: r.id as string, name: r.name as string, status: r.status as string }));
+    .map((r) => ({
+      id: r.id as string, name: r.name as string, status: r.status as string,
+      ...(validAppURL(r.url) ? { url: r.url } : {}),
+    }));
 }
 
 export type FoundryTarget =

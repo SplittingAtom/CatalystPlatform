@@ -62,6 +62,39 @@ describe("WorkspacePicker", () => {
     expect(await screen.findByText("Inserted `acme`")).toBeTruthy();
   });
 
+  it("opens an application that has a URL in a new window and still offers insert", async () => {
+    const withURL = {
+      ...responders,
+      list_runtimes: () => ok({ runtimes: [{ id: ID, name: "my-app", type: "application", status: "ready", url: "https://circle.app.foundry.example" }] }),
+    };
+    const { bridge, sent, opened } = fakeBridge(withURL);
+    render(<WorkspacePicker bridge={bridge} workspaces={workspaces} />);
+    fireEvent.click(screen.getByLabelText("Expand acme"));
+    fireEvent.click(await screen.findByLabelText("Expand site"));
+    fireEvent.click(await screen.findByText("my-app"));
+    await waitFor(() => expect(opened).toEqual(["https://circle.app.foundry.example"]));
+    expect(sent).toEqual([]);
+    expect(await screen.findByText("Opened my-app in a new window")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Insert my-app"));
+    await waitFor(() => expect(sent.length).toBe(1));
+    expect(opened).toHaveLength(1);
+  });
+
+  it("ignores a URL the server did not shape as an app host", async () => {
+    const bad = {
+      ...responders,
+      list_runtimes: () => ok({ runtimes: [{ id: ID, name: "my-app", type: "application", status: "ready", url: "https://evil.example/x?y=1" }] }),
+    };
+    const { bridge, sent, opened } = fakeBridge(bad);
+    render(<WorkspacePicker bridge={bridge} workspaces={workspaces} />);
+    fireEvent.click(screen.getByLabelText("Expand acme"));
+    fireEvent.click(await screen.findByLabelText("Expand site"));
+    fireEvent.click(await screen.findByText("my-app"));
+    await waitFor(() => expect(sent.length).toBe(1));
+    expect(opened).toEqual([]);
+    expect(screen.queryByLabelText("Insert my-app")).toBeNull();
+  });
+
   it("refreshes from open_workspace_picker", async () => {
     const { bridge, calls } = fakeBridge(responders);
     render(<WorkspacePicker bridge={bridge} workspaces={workspaces} />);

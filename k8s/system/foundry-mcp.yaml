@@ -141,6 +141,10 @@ spec:
             # 1 MiB default request-body cap, so the cap is 8 MiB here.
             - name: MCP_MAX_REQUEST_BODY_BYTES
               value: "8388608"
+            # get_app_url builds https://<subdomain>.<this domain> for
+            # application Runtimes (compute's COMPUTE_APPS_BASE_DOMAIN).
+            - name: MCP_FOUNDRY_APPS_BASE_DOMAIN
+              value: "app.foundry.atom.splittingatom.io"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

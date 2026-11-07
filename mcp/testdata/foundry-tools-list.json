@@ -50,6 +50,16 @@
     }
   },
   {
+    "name": "get_app_url",
+    "description": "Get the URL where an application Runtime is served.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes or create_runtime returned. Application Runtimes only: the URL is https://\u003csubdomain\u003e.\u003capps domain\u003e; when the Runtime is ready the server confirms it with compute (verified=true), otherwise it is where the app will be once ready. access says who can open it (private: the owner; workspace: members after signing in to Catalyst; authenticated: any Catalyst login; public: anyone). Development Runtimes are refused: they open through the portal with a session credential this server never returns. A Runtime outside workspace_ref, or an Agent Runtime, is reported as not found.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    }
+  },
+  {
     "name": "get_capacity",
     "description": "Get the Foundry cluster's capacity rollup.\n\nTakes no arguments. Returns the node count (ready and total), CPU cores and memory in use against the cluster total, and the number and provisioned size of Runtime volumes. The figures are cluster-wide aggregates across all tenants, not limited to your Runtimes, and cached for a few seconds. They come from Prometheus; when it is down compute still answers with all zeros, which metrics_available=false flags (an empty cluster is not what zeros mean).",
     "annotations": {
