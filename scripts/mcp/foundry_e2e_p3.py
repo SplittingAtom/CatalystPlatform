@@ -238,7 +238,9 @@ def main() -> int:
                  {"workspace_ref": ws, "project_ref": project,
                   "files": [{"path": "app.py", "content": APP_V1}, {"path": "README.md", "content": README}],
                   "message": "e2e: initial app"},
-                 lambda s: None if {f["operation"] for f in (s or {}).get("files", [])} == {"created"} else f"ops {s}")
+                 # auto_init seeds README.md, so that one is an update
+                 lambda s: None if {(f["path"], f["operation"]) for f in (s or {}).get("files", [])}
+                 == {("app.py", "created"), ("README.md", "updated")} else f"ops {s}")
         run.must("write_project_files (update app.py, delete README.md)", "write_project_files",
                  {"workspace_ref": ws, "project_ref": project,
                   "files": [{"path": "app.py", "content": APP_V2},
