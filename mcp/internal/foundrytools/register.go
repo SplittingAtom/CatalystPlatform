@@ -66,12 +66,17 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerContainers(r, d)
 	registerCapacity(r, d)
 	registerQuota(r, d)
+	registerListDeploys(r, d)
 	if d.EnableMutations {
 		registerLifecycle(r, d)
 		registerCreate(r, d)
 		registerCreateWorkspace(r, d)
 		registerCreateProject(r, d)
 		registerWriteProjectFiles(r, d)
+		registerDeploys(r, d)
+		registerDeleteRuntime(r, d)
+		registerUpgradeRuntime(r, d)
+		registerUpdateRuntime(r, d)
 	}
 	return slices.Clone(r.names)
 }

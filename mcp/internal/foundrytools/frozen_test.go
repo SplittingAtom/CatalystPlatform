@@ -46,6 +46,7 @@ func canonical(t *testing.T, raw []byte) string {
 // EnableMutations, and the only tools without readOnlyHint.
 var mutationTools = map[string]bool{
 	"create_project": true, "create_runtime": true, "create_workspace": true, "hibernate_runtime": true, "write_project_files": true, "start_runtime": true, "stop_runtime": true,
+	"deploy_runtime": true, "rollback_runtime": true, "delete_runtime": true, "upgrade_runtime": true, "update_runtime": true,
 }
 
 // appTools are the MCP App launch tools: the only tools with a _meta (its

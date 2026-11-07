@@ -14,7 +14,10 @@ Runs inside the cluster like foundry_probe.py (ship via stdin):
 Environment: FOUNDRY_MCP_URL, API_URL, FOUNDRY_LOGIN_EMAIL/PASSWORD or FOUNDRY_API_KEY,
 E2E_SUFFIX (default: utc stamp), E2E_CONTAINER (Container name to match, default python-app),
 E2E_NONMEMBER_WS (default ml-lab), E2E_KEEP=1 to skip deleting the Runtime,
-E2E_READY_TIMEOUT (seconds, default 480).
+E2E_READY_TIMEOUT (seconds, default 480). E2E_PHASE4=1 adds the workload lifecycle
+tools (deploy_runtime, list_deploys, rollback_runtime, update_runtime, upgrade_runtime,
+delete_runtime); E2E_FOREIGN_WS + E2E_FOREIGN_RID name a teammate's Runtime for the
+non-owner refusal checks.
 
 Prints one JSON summary line at the end (prefixed SUMMARY ) with the ids the operator
 needs for Forgejo cleanup (org + repo are NOT deleted here: no tool deletes them).
@@ -200,6 +203,66 @@ def find_container(containers: list[dict], want: str) -> dict | None:
     return None
 
 
+def wait_ready(cfg: Config, ws: str, rid: str, timeout: float) -> str:
+    """Poll get_runtime until ready (a roll passes through starting/provisioning)."""
+    time.sleep(15)
+    deadline, status = time.time() + timeout, ""
+    while time.time() < deadline:
+        out = call(cfg, "get_runtime", {"workspace_ref": ws, "runtime_id": rid})
+        status = ((out.structured or {}).get("runtime") or {}).get("status") if not out.is_error else status
+        if status in ("ready", "running", "error", "failed"):
+            break
+        time.sleep(10)
+    return status or "unknown"
+
+
+def _same_commit(short: str, full: str) -> bool:
+    return bool(short) and bool(full) and (full.startswith(short) or short.startswith(full))
+
+
+def phase4(run: "Run", cfg: Config, ws: str, rid: str, sha_v1: str, sha_v2: str, summary: dict) -> None:
+    """Workload lifecycle: deploy, history, rollback, update, upgrade, delete."""
+    env = os.environ.get
+    base = {"workspace_ref": ws, "runtime_id": rid}
+    ready_timeout = float(env("E2E_READY_TIMEOUT", "480"))
+    d1 = run.must("deploy_runtime ref=main (picks up the v2 commit)", "deploy_runtime", {**base, "ref": "main"},
+                  lambda s: None if _same_commit((s or {}).get("commit_sha", ""), sha_v2) else f"sha {s}")
+    run.step("Runtime ready again after the deploy roll", wait_ready(cfg, ws, rid, ready_timeout) in ("ready", "running"))
+    run.must("deploy_runtime ref=<v1 sha>", "deploy_runtime", {**base, "ref": sha_v1[:12]},
+             lambda s: None if _same_commit((s or {}).get("commit_sha", ""), sha_v1) else f"sha {s}")
+    run.must("list_deploys shows 2 deploys", "list_deploys", base,
+             lambda s: None if (s or {}).get("count") == 2 else f"count {s}")
+    run.must("rollback_runtime (defaults to the previous deploy = v2)", "rollback_runtime", base,
+             lambda s: None if _same_commit((s or {}).get("commit_sha", ""), sha_v2) else f"sha {s}")
+    run.must("list_deploys shows 3 deploys, newest a rollback", "list_deploys", base,
+             lambda s: None if (s or {}).get("count") == 3 and (s["deploys"][0].get("note") == "rollback") else f"{s}")
+    run.step("Runtime ready again after rollback", wait_ready(cfg, ws, rid, ready_timeout) in ("ready", "running"))
+    out = call(cfg, "delete_runtime", base)
+    run.step("delete_runtime without confirm is refused locally", out.is_error and "confirm" in out.text, out.text[:200])
+    run.must("update_runtime (port 8502, new command, memory 1024)", "update_runtime",
+             {**base, "app_command": "foundry-app-run -- env PORT=8502 python app.py", "app_port": 8502,
+              "app_health_path": "/", "memory_mb": 1024},
+             lambda s: None if (s or {}).get("rolled") is True else f"rolled {s}")
+    run.step("Runtime ready again after update", wait_ready(cfg, ws, rid, ready_timeout) in ("ready", "running"))
+    up = call(cfg, "upgrade_runtime", base)
+    run.step("upgrade_runtime (active Container version, or 409 when none exists)",
+             (not up.is_error) or "no Container version" in up.text, up.text[:200])
+    if env("E2E_FOREIGN_WS") and env("E2E_FOREIGN_RID"):
+        foreign = {"workspace_ref": env("E2E_FOREIGN_WS"), "runtime_id": env("E2E_FOREIGN_RID")}
+        # Compute's own 403 ("not your runtime"), not the MCP gate's 404. No
+        # non-owner delete attempt: compute's DELETE also honours share admins.
+        for tool, args in (("deploy_runtime", {**foreign, "ref": "main"}),
+                           ("update_runtime", {**foreign, "memory_mb": 1024})):
+            out = call(cfg, tool, args)
+            run.step(f"non-owner {tool} is refused by compute (403)",
+                     out.is_error and '"status_code": 403' in out.text, out.text[:160])
+    run.must("delete_runtime confirm=true", "delete_runtime", {**base, "confirm": True},
+             lambda s: None if (s or {}).get("deleted") is True else f"{s}")
+    gone = call(cfg, "get_runtime", base)
+    run.step("get_runtime after delete is not found", gone.is_error and "404" in gone.text, gone.text[:160])
+    summary["runtime_id"] = None  # already deleted; skip the compute cleanup
+
+
 def main() -> int:
     env = os.environ.get
     timeout = float(env("E2E_TIMEOUT", "60"))
@@ -234,14 +297,14 @@ def main() -> int:
                  lambda s: None if (s or {}).get("project", {}).get("ref") == project else f"unexpected {s}")
         run.refused("create_project in a non-member workspace is refused", "create_project",
                     {"workspace_ref": nonmember, "name": f"e2e-{suffix}"}, 403)
-        run.must("write_project_files (create app.py + README.md)", "write_project_files",
+        w1 = run.must("write_project_files (create app.py + README.md)", "write_project_files",
                  {"workspace_ref": ws, "project_ref": project,
                   "files": [{"path": "app.py", "content": APP_V1}, {"path": "README.md", "content": README}],
                   "message": "e2e: initial app"},
                  # auto_init seeds README.md, so that one is an update
                  lambda s: None if {(f["path"], f["operation"]) for f in (s or {}).get("files", [])}
                  == {("app.py", "created"), ("README.md", "updated")} else f"ops {s}")
-        run.must("write_project_files (update app.py, delete README.md)", "write_project_files",
+        w2 = run.must("write_project_files (update app.py, delete README.md)", "write_project_files",
                  {"workspace_ref": ws, "project_ref": project,
                   "files": [{"path": "app.py", "content": APP_V2},
                             {"path": "README.md", "operation": "delete"}],
@@ -277,6 +340,8 @@ def main() -> int:
         logs = call(cfg, "get_runtime_logs", {"workspace_ref": ws, "runtime_id": rid, "tail": 50})
         text = json.dumps(logs.structured)[:600] if logs.structured else logs.text[:600]
         run.step("get_runtime_logs answers", not logs.is_error, text)
+        if env("E2E_PHASE4") == "1":
+            phase4(run, cfg, ws, rid, w1.get("commit_sha") or "", w2.get("commit_sha") or "", summary)
     except E2EError as exc:
         print(f"ABORT: {exc}", file=sys.stderr)
     finally:

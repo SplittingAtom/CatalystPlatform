@@ -18,6 +18,7 @@ Capacity) stay in ``native.py`` unchanged.
 import asyncio
 import json
 import logging
+import re
 import shlex
 from uuid import UUID
 
@@ -745,6 +746,11 @@ async def runtime_git(runtime_id: str, files: bool = False,
     return await _runtime_git_status(runtime_id, files, user)
 
 
+# A git ref as deploy accepts it: starts with a letter/digit (never "-", so it
+# cannot read as an option), then letters, digits, "." "_" "/" "-"; 1-200 chars.
+_DEPLOY_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+
+
 async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = ""):
     """Check out a git ref in the app's PV working copy, sync deps into the PV
     venv, record the SHA (last-5 history), and roll the Deployment (D6)."""
@@ -760,12 +766,16 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
         raise HTTPException(status_code=403, detail="not your runtime")
     if getattr(ws.type, "value", ws.type) != "application":
         raise HTTPException(status_code=409, detail="deploys apply to Application Runtimes only")
+    if not _DEPLOY_REF_RE.fullmatch(ref) or ".." in ref or ref.endswith("/") or ref.endswith(".lock"):
+        raise HTTPException(status_code=400, detail="'ref' is not a valid branch, tag or sha")
     safe_ref = shlex.quote(ref)
     script = (
         "cd /home/workspace 2>/dev/null || exit 3; "
         "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
         "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
-        f"git fetch --all --tags --quiet && git checkout {safe_ref} --quiet 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
+        # `--` keeps git from reading the ref as a path (a path checkout would
+        # silently discard working-copy changes instead of switching commits).
+        f"git fetch --all --tags --quiet && git checkout --quiet {safe_ref} -- 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
         "git pull --quiet 2>/dev/null || true; "
         # Dependency sync into the PV venv (D6). Python apps only; no-op otherwise.
         "if [ -f requirements.txt ]; then "

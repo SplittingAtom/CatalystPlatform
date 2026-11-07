@@ -30,6 +30,26 @@
     }
   },
   {
+    "name": "delete_runtime",
+    "description": "Permanently delete a Runtime.\n\nDestroys the Runtime's volume and any app URL; this cannot be undone. Without confirm=true nothing is sent and the refusal names the Runtime. Compute decides whether you may (the Runtime's owner or a super-admin); refusals are passed through. Returns the Runtime's name and deleted=true. A Runtime outside workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "deploy_runtime",
+    "description": "Deploy a branch, tag or commit of a Project to a running application Runtime.\n\nAfter write_project_files, a running application does not pick up the new commit until you deploy it: call deploy_runtime with ref=main (or a tag/sha). ref is 1-200 characters, no whitespace, not starting with '-'. Compute checks the ref out, syncs dependencies, records the commit and restarts the pod; application Runtimes only. Compute decides whether you may (the Runtime's owner or a super-admin); refusals are passed through. Returns the ref, commit_sha and recent history (see list_deploys; undo with rollback_runtime). A Runtime outside workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 at a time and 10 a minute).",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
     "name": "get_capacity",
     "description": "Get the Foundry cluster's capacity rollup.\n\nTakes no arguments. Returns the node count (ready and total), CPU cores and memory in use against the cluster total, and the number and provisioned size of Runtime volumes. The figures are cluster-wide aggregates across all tenants, not limited to your Runtimes, and cached for a few seconds. They come from Prometheus; when it is down compute still answers with all zeros, which metrics_available=false flags (an empty cluster is not what zeros mean).",
     "annotations": {
@@ -100,6 +120,16 @@
     }
   },
   {
+    "name": "list_deploys",
+    "description": "List an application Runtime's recent deploys, newest first.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. Returns at most the last 5 deploys, each with sha, ref, at and an optional note (for example rollback); pass a sha to rollback_runtime. Compute decides whether you may (the Runtime's owner or a super-admin; a non-owner's refusal is passed through). A Runtime outside workspace_ref, or an Agent Runtime, is reported as not found.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    }
+  },
+  {
     "name": "list_projects",
     "description": "List the Projects (repositories) in one Foundry workspace.\n\nworkspace_ref is the workspace's slug (its Forgejo organization, for example acme). Each Project comes with its ref (the repository name, which list_runtimes takes as project_ref), its project_ref (\u003cworkspace_ref\u003e/\u003crepo\u003e, as Runtimes carry it), description, whether it is private and when it was last updated. Visibility is workspace membership: a non-member gets a 403, and a member sees the repositories Forgejo lets them see. Call list_workspaces first to find your workspaces, then list_runtimes with project_ref for what is deployed in a Project.",
     "annotations": {
@@ -148,6 +178,16 @@
     }
   },
   {
+    "name": "rollback_runtime",
+    "description": "Roll an application Runtime back to a previous deploy.\n\nsha is optional (4-64 hex characters, from list_deploys): default the previous deploy; it must be among the last 5 deploys. Compute decides whether you may (the Runtime's owner or a super-admin) and passes refusals through (for example when there is no previous deploy). Restarts the pod; returns the restored ref, commit_sha and history. A Runtime outside workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
     "name": "start_runtime",
     "description": "Start (resume) a stopped Runtime.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. Compute decides whether you may: it needs editor access to the Runtime (its owner, or a group grant), and the Runtime must be stopped or in error; otherwise, or while it is already starting, compute's refusal is passed through. Returns the Runtime as compute answered (status starting). The Runtime is looked up in workspace_ref first: one outside it, or a Foundry Agent Runtime, is reported as not found and nothing is sent. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
     "annotations": {
@@ -162,6 +202,26 @@
     "description": "Stop a running Runtime.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. Stopping tears the Runtime's pod down and revokes its Model Gateway key; its volume is kept, so start_runtime resumes it, but any open session in it ends. Compute decides whether you may: it needs editor access to the Runtime and refuses a locked one. Stopping a Runtime you own needs confirm_self=true, since it may be the one this session runs in; without it nothing is sent. A Runtime outside workspace_ref, or a Foundry Agent Runtime, is reported as not found and nothing is sent. Compute's refusals are passed through. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
     "annotations": {
       "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "update_runtime",
+    "description": "Change a Runtime's start command, port, health path or sizing.\n\nGive at least one of app_command (at most 4000 characters), app_port (1-65535), app_health_path (starts with /), cpus (above 0, at most 64), memory_mb (128-262144); only the fields given change. Compute decides whether you may (the Runtime's owner or a super-admin) and whether the pod is re-rolled now or the values apply on next start (rolled). Returns the Runtime. A Runtime outside workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "upgrade_runtime",
+    "description": "Upgrade a Runtime to a newer version of its Container.\n\nversion_id is optional (a Container version UUID): default the latest. The Runtime's volume is kept and the pod restarts. Compute decides whether you may (the Runtime's owner or a super-admin); refusals are passed through. Returns the version id and number and whether the volume was retained; image references are never returned. A Runtime outside workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 at a time and 10 a minute).",
+    "annotations": {
+      "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": false,
       "readOnlyHint": false

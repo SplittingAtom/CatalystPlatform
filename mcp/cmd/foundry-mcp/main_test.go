@@ -216,9 +216,9 @@ func TestFoundryInitializeIdentity(t *testing.T) {
 // Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 10 read tools always, the
 // 4 F4 mutation tools only when it is true (its default).
 const (
-	readTools     = "get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker"
-	allTools      = "create_project,create_runtime,create_workspace,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_projects,list_runtimes,list_workspaces,open_workspace_picker,start_runtime,stop_runtime,write_project_files"
-	mutationNames = "create_project,create_runtime,create_workspace,hibernate_runtime,start_runtime,stop_runtime,write_project_files"
+	readTools     = "get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_workspace_picker"
+	allTools      = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_workspace_picker,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
+	mutationNames = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,hibernate_runtime,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
 	// uiTool is the one tool with a _meta (the Workspace Picker's ui.resourceUri).
 	uiTool = "open_workspace_picker"
 )

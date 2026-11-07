@@ -1,4 +1,4 @@
-# Foundry MCP — rollout notice (Phase 1 read-only + Phase 2 mutations, wording approved by the owner at G3, 2026-10-24; Phase 3 workspace/project/code tools, 2026-11-07)
+# Foundry MCP — rollout notice (Phase 1 read-only + Phase 2 mutations, wording approved by the owner at G3, 2026-10-24; Phase 3 workspace/project/code tools and Phase 4 workload lifecycle tools, 2026-11-07)
 
 **What:** Catalyst Foundry now has its own MCP server, read-only in Phase 1.
 
@@ -20,6 +20,8 @@
 
 **Phase 3 — workspaces, Projects and code (enabled 2026-11-07):** three more mutation tools so an external agent can build from nothing: `create_workspace` (a new Foundry workspace, you become its owner), `create_project` (a repository in a workspace you belong to; private by default) and `write_project_files` (up to 100 file writes/deletes as ONE Git commit, 4 MiB decoded, utf-8 or base64). Every write is impersonated as your own Foundry identity, so Forgejo's own permissions are the second gate; service-account keys are refused. The usual flow is `create_workspace` → `create_project` → `write_project_files` → `create_runtime` (type `application`, with `app_command` / `app_port`, or a `foundry.yaml` in the repository). The complete tool list is now **17** (10 read-only + 7 mutations); clients that pin the tool list by hash must re-pin. The request-body cap on the Foundry host is 8 MiB.
 
-**What changes for existing users:** the tool list grows from 8 to 17. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
+**Phase 4 — deploy and manage workloads (enabled 2026-11-07; owner amended the spec's v1 non-goals):** six more tools over compute's existing, owner-only lifecycle routes: `deploy_runtime` (check out a branch, tag or sha in a running application and restart it; this is how a pushed commit reaches a running app), `list_deploys` (read-only, last 5), `rollback_runtime`, `update_runtime` (start command, port, health path, CPU, memory; a live Runtime is re-rolled), `upgrade_runtime` (newer Container version, volume kept) and `delete_runtime` (destructive; refused without `confirm: true`). Compute still decides: these act only on Runtimes you own (or as a super-admin), and refusals are passed through. The complete tool list is now **23** (11 read-only + 12 mutations); pinned clients must re-pin.
 
-**Questions / problems:** Hadron project WS, spec e369bd69 (tickets F0–F5, Phase 3: 9cdd66a6, 240d627b, 98aa26ea, b4378503).
+**What changes for existing users:** the tool list grows from 8 to 23. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
+
+**Questions / problems:** Hadron project WS, spec e369bd69 (tickets F0–F5, Phase 3: 9cdd66a6, 240d627b, 98aa26ea, b4378503; Phase 4: 524ea98b, ba749f67, 92441a34).

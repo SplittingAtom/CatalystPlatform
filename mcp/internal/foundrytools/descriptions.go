@@ -75,3 +75,10 @@ const (
 		"starting a Runtime is re-checked by compute. A service-account key has no running Runtimes of its own, " +
 		"so its counts are 0."
 )
+
+// descListDeploys describes the Phase 4 deploy-history read tool.
+const descListDeploys = "List an application Runtime's recent deploys, newest first.\n\n" +
+	"workspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. Returns at most the " +
+	"last 5 deploys, each with sha, ref, at and an optional note (for example rollback); pass a sha to " +
+	"rollback_runtime. Compute decides whether you may (the Runtime's owner or a super-admin; a non-owner's " +
+	"refusal is passed through). A Runtime outside workspace_ref, or an Agent Runtime, is reported as not found."

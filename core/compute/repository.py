@@ -386,6 +386,38 @@ class ComputeRepository(BaseRepository):
                 params,
             )
 
+    def update_workspace_settings(
+        self,
+        workspace_id: UUID,
+        *,
+        app_command: Optional[str] = None,
+        app_port: Optional[int] = None,
+        app_health_path: Optional[str] = None,
+        cpus: Optional[float] = None,
+        memory_mb: Optional[int] = None,
+    ) -> None:
+        """Update only the given run-setting / sizing columns (WS ba749f67).
+
+        Changing any ``app_*`` run setting also stamps ``config_source='panel'``
+        so the row records that the panel/API, not foundry.yaml or the
+        Container default, now owns the run config. Bumps ``updated_at``.
+        """
+        fields = {"app_command": app_command, "app_port": app_port,
+                  "app_health_path": app_health_path, "cpus": cpus,
+                  "memory_mb": memory_mb}
+        given = {k: v for k, v in fields.items() if v is not None}
+        if not given:
+            return
+        if given.keys() & {"app_command", "app_port", "app_health_path"}:
+            given = {**given, "config_source": "panel"}
+        sets = ", ".join(f"{col} = %s" for col in given)
+        params = [*given.values(), str(workspace_id)]
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE compute_workspaces SET {sets}, updated_at = now() WHERE id = %s",
+                params,
+            )
+
     def count_active_workspaces_for_owner(self, owner_id: UUID) -> int:
         """Count non-terminated workspaces owned by a user (for quota enforcement)."""
         with self._get_cursor() as cursor:

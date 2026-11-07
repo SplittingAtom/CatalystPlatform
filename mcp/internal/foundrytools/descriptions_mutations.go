@@ -61,3 +61,41 @@ const (
 		"commit sha and each file's outcome. Next call create_runtime. Mutations are limited per caller (by " +
 		"default 2 at a time and 10 a minute); past that the call fails with a retryable error."
 )
+
+// Descriptions of the Phase 4 tools (deploy and manage Runtimes).
+const (
+	descDeployRuntime = "Deploy a branch, tag or commit of a Project to a running application Runtime.\n\n" +
+		"After write_project_files, a running application does not pick up the new commit until you deploy it: " +
+		"call deploy_runtime with ref=main (or a tag/sha). ref is 1-200 characters, no whitespace, not starting " +
+		"with '-'. Compute checks the ref out, syncs dependencies, records the commit and restarts the pod; " +
+		"application Runtimes only. Compute decides whether you may (the Runtime's owner or a super-admin); " +
+		"refusals are passed through. Returns the ref, commit_sha and recent history (see list_deploys; undo " +
+		"with rollback_runtime). A Runtime outside workspace_ref, or an Agent Runtime, is not found. " +
+		"Mutations are limited per caller (by default 2 at a time and 10 a minute)."
+	descRollbackRuntime = "Roll an application Runtime back to a previous deploy.\n\n" +
+		"sha is optional (4-64 hex characters, from list_deploys): default the previous deploy; it must be among " +
+		"the last 5 deploys. Compute decides whether you may (the Runtime's owner or a super-admin) and passes " +
+		"refusals through (for example when there is no previous deploy). Restarts the pod; returns the " +
+		"restored ref, commit_sha and history. A Runtime outside workspace_ref, or an Agent Runtime, is not " +
+		"found. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call " +
+		"fails with a retryable error."
+	descDeleteRuntime = "Permanently delete a Runtime.\n\n" +
+		"Destroys the Runtime's volume and any app URL; this cannot be undone. Without confirm=true nothing is " +
+		"sent and the refusal names the Runtime. Compute decides whether you may (the Runtime's owner or a " +
+		"super-admin); refusals are passed through. Returns the Runtime's name and deleted=true. A Runtime " +
+		"outside workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by " +
+		"default 2 at a time and 10 a minute); past that the call fails with a retryable error."
+	descUpgradeRuntime = "Upgrade a Runtime to a newer version of its Container.\n\n" +
+		"version_id is optional (a Container version UUID): default the latest. The Runtime's volume is " +
+		"kept and the pod restarts. Compute decides whether you may (the Runtime's owner or a super-admin); " +
+		"refusals are passed through. Returns the version id and number and whether the volume was retained; " +
+		"image references are never returned. A Runtime outside workspace_ref, or an Agent Runtime, is not " +
+		"found. Mutations are limited per caller (by default 2 at a time and 10 a minute)."
+	descUpdateRuntime = "Change a Runtime's start command, port, health path or sizing.\n\n" +
+		"Give at least one of app_command (at most 4000 characters), app_port (1-65535), app_health_path " +
+		"(starts with /), cpus (above 0, at most 64), memory_mb (128-262144); only the fields given change. " +
+		"Compute decides whether you may (the Runtime's owner or a super-admin) and whether the pod is " +
+		"re-rolled now or the values apply on next start (rolled). Returns the Runtime. A Runtime outside " +
+		"workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 " +
+		"at a time and 10 a minute); past that the call fails with a retryable error."
+)

@@ -43,6 +43,7 @@ from services.compute.native import router as native_router
 from services.compute.reactions import router as reactions_router
 from services.compute.runtimes import alias_router as instances_alias_router
 from services.compute.runtimes import router as runtimes_router
+from services.compute.runtime_settings import router as runtime_settings_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ app.include_router(compute_ws.router)
 
 # Canonical Foundry Runtime surface + deprecated /instances alias.
 app.include_router(runtimes_router)
+app.include_router(runtime_settings_router)
 app.include_router(instances_alias_router)
 
 # PV artifact source for Model Serving (spec fb278c86 D7): owner-only,
