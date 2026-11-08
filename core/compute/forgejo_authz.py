@@ -52,6 +52,11 @@ class ForgejoUnavailable(Exception):
 # (WS b4378503). The name carries the UTC issue stamp so stale ones can be pruned.
 CLONE_TOKEN_PREFIX = "catalyst-clone-"
 CLONE_TOKEN_SCOPES = ["read:repository"]
+# Per-commit push tokens (WS c234101b): minted right before the portal's
+# Commit pushes, revoked right after; the same stamp lets leftovers be pruned.
+PUSH_TOKEN_PREFIX = "catalyst-push-"
+PUSH_TOKEN_SCOPES = ["write:repository"]
+_MANAGED_TOKEN_PREFIXES = (CLONE_TOKEN_PREFIX, PUSH_TOKEN_PREFIX)
 _STAMP_FMT = "%Y%m%d%H%M%S"
 _STAMP_LEN = 14
 # PAIRED with services/workspaces/app/routes/identity.py create_workspace /
@@ -302,27 +307,45 @@ class ForgejoAuthz:
 
     # ── clone tokens (WS b4378503; basic auth) ──────────────────────────
 
-    async def mint_clone_token(self, username: str,
-                               now: Optional[datetime] = None) -> Optional[str]:
-        """A ``read:repository`` token for ``username``; None if not configured
-        or refused. The token is returned to the caller only, never logged."""
+    async def mint_token(self, username: str, *, prefix: str, scopes: "list[str]",
+                         now: Optional[datetime] = None) -> "Optional[tuple[int, str]]":
+        """Mint a ``<prefix><stamp>-<rand>`` token with ``scopes`` for ``username``
+        -> ``(id, token)``; None if not configured or refused. The token is
+        returned to the caller only, never logged."""
         if not (self.basic_enabled and username):
             return None
         # Forgejo token names are unique per user: a random tail lets two
-        # Runtimes be created in the same second.
+        # mints happen in the same second.
         stamp = (now or datetime.now(timezone.utc)).strftime(_STAMP_FMT)
-        name = f"{CLONE_TOKEN_PREFIX}{stamp}-{secrets.token_hex(3)}"
+        name = f"{prefix}{stamp}-{secrets.token_hex(3)}"
         status, body = await self._request(
             "POST", f"/users/{username}/tokens", basic=True,
-            json={"name": name, "scopes": list(CLONE_TOKEN_SCOPES)})
+            json={"name": name, "scopes": list(scopes)})
         token = body.get("sha1") if status == 201 and isinstance(body, dict) else None
         if not token:
-            logger.warning("clone token mint for %s -> HTTP %s", username, status)
-        return token or None
+            logger.warning("%s token mint for %s -> HTTP %s", prefix.rstrip("-"), username, status)
+            return None
+        token_id = body.get("id")
+        return (int(token_id) if isinstance(token_id, int) else -1, str(token))
+
+    async def mint_clone_token(self, username: str,
+                               now: Optional[datetime] = None) -> Optional[str]:
+        """A ``read:repository`` token for ``username``; None if not configured
+        or refused."""
+        minted = await self.mint_token(username, prefix=CLONE_TOKEN_PREFIX,
+                                       scopes=CLONE_TOKEN_SCOPES, now=now)
+        return minted[1] if minted else None
+
+    async def delete_token(self, username: str, token_id: int) -> bool:
+        """Revoke one of ``username``'s tokens (basic auth). True on 204."""
+        if not (self.basic_enabled and username) or token_id is None or token_id < 0:
+            return False
+        status, _ = await self._request("DELETE", f"/users/{username}/tokens/{token_id}", basic=True)
+        return status == 204
 
     async def prune_clone_tokens(self, username: str, max_age: timedelta,
                                  now: Optional[datetime] = None) -> int:
-        """Delete ``username``'s ``catalyst-clone-*`` tokens older than ``max_age``."""
+        """Delete ``username``'s ``catalyst-clone-*`` / ``catalyst-push-*`` tokens older than ``max_age``."""
         if not (self.basic_enabled and username):
             return 0
         status, body = await self._request("GET", f"/users/{username}/tokens", basic=True)
@@ -352,11 +375,13 @@ def _same_identity(user: dict, email: str) -> bool:
 
 
 def _clone_token_issued(name: Any, cutoff: datetime) -> bool:
-    """True iff ``name`` is a clone token whose stamp is before ``cutoff``."""
+    """True iff ``name`` is a compute-managed (clone or push) token whose stamp
+    is before ``cutoff``."""
     name = str(name or "")
-    if not name.startswith(CLONE_TOKEN_PREFIX):
+    prefix = next((p for p in _MANAGED_TOKEN_PREFIXES if name.startswith(p)), None)
+    if prefix is None:
         return False
-    stamp = name[len(CLONE_TOKEN_PREFIX):][:_STAMP_LEN]
+    stamp = name[len(prefix):][:_STAMP_LEN]
     try:
         issued = datetime.strptime(stamp, _STAMP_FMT)
     except ValueError:

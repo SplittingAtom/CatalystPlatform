@@ -177,6 +177,9 @@ from these tools: development Runtimes open through the Foundry portal
 (`https://foundry.atom.splittingatom.io`, the workspace's Project page), so
 point the user there once the status is `ready`. Idle development Runtimes are
 hibernated automatically; `start_runtime` resumes them with the volume intact.
+Code edited inside a Runtime reaches the Project through the portal's Commit
+action (it pushes as the user); a Runtime that was deployed or rolled back by
+commit sha is detached, so deploy `main` first if the user wants to commit from it.
 
 ## Lifecycle and cleanup
 
