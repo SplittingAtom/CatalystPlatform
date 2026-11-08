@@ -109,10 +109,88 @@ async def _runtime_metrics(runtime_id: str, user: CurrentUser):
     }
 
 
+# Runtime artifacts that must never ride along in a portal Commit: the
+# python-app venv and package target, the node cache, and the pod's gitconfig.
+# Written to .git/info/exclude (local, affects untracked files only).
+COMMIT_EXCLUDES = (".foundry-venv/", ".packages/", ".gitconfig", "node_modules/", ".npm/")
+
+
+def _commit_script(email: str, message: str, token: "str | None") -> str:
+    """The in-pod shell for Commit: exclude artifacts, stage, commit, push.
+    With ``token`` the push goes to the origin URL stripped of its stored
+    credential and re-keyed with ``oauth2:<token>@`` on the command line only
+    (.git/config is never touched); without it, to ``origin`` as before. Markers:
+    NOGIT, DETACHED, NOTHING_TO_COMMIT, COMMIT_FAIL, LOCAL:<sha>, PUSH_FAIL:<msg>,
+    COMMITTED:<sha>."""
+    excludes = " ".join(shlex.quote(e) for e in COMMIT_EXCLUDES)
+    if token:
+        push_target = (
+            'PUSH_URL=$(git remote get-url origin 2>/dev/null | sed -E "s#^(https?://)([^/@]*@)?#\\1#"); '
+            'case "$PUSH_URL" in '
+            'https://*) PUSH_URL="https://oauth2:$PUSH_TOKEN@${PUSH_URL#https://}";; '
+            'http://*) PUSH_URL="http://oauth2:$PUSH_TOKEN@${PUSH_URL#http://}";; '
+            '*) echo "PUSH_FAIL:origin is not an http(s) remote"; exit 8;; esac; '
+            'PUSH_OUT=$(git push -q "$PUSH_URL" "HEAD:refs/heads/$BRANCH" 2>&1)'
+        )
+        prefix = "PUSH_TOKEN=" + shlex.quote(token) + "; "
+    else:
+        push_target = 'PUSH_OUT=$(git push -q origin "HEAD:refs/heads/$BRANCH" 2>&1)'
+        prefix = ""
+    return (
+        prefix +
+        "cd /home/workspace 2>/dev/null || exit 3; "
+        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
+        "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
+        "BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
+        'if [ -z "$BRANCH" ] || [ "$BRANCH" = HEAD ]; then echo DETACHED; exit 6; fi; '
+        "mkdir -p .git/info; touch .git/info/exclude; "
+        f"for e in {excludes}; do "
+        'grep -qxF -- "$e" .git/info/exclude || echo "$e" >> .git/info/exclude; done; '
+        "git config user.email " + shlex.quote(email) + " && "
+        "git config user.name " + shlex.quote(email.split("@")[0]) + " && "
+        "git add -A && "
+        "if git diff --cached --quiet; then echo NOTHING_TO_COMMIT; exit 0; fi; "
+        "git commit -q -m " + shlex.quote(message) + " || { echo COMMIT_FAIL; exit 7; }; "
+        'echo "LOCAL:$(git rev-parse --short HEAD)"; '
+        + push_target +
+        ' || { echo "PUSH_FAIL:$(printf %s "$PUSH_OUT" | sed -E "s#//[^/@]*@#//***@#g" | tail -c 300)"; exit 8; }; '
+        # A push by URL does not move the remote-tracking ref; set it so the
+        # portal's ahead/behind badge does not report the commit as unpushed.
+        'git update-ref "refs/remotes/origin/$BRANCH" HEAD; '
+        'echo "COMMITTED:$(git rev-parse --short HEAD)"'
+    )
+
+
+def _commit_outcome(out: str) -> dict:
+    """Translate the commit script's markers into the route's answer or error."""
+    out = (out or "").strip()
+    if "NOGIT" in out:
+        raise HTTPException(status_code=409, detail="no git repo in this Runtime")
+    if "DETACHED" in out:
+        raise HTTPException(status_code=409, detail=(
+            "the working copy is at a pinned commit (deployed by sha), not on a branch; "
+            "deploy a branch such as main before committing"))
+    if "NOTHING_TO_COMMIT" in out:
+        return {"committed": False, "detail": "nothing to commit"}
+    if "COMMITTED:" in out:
+        return {"committed": True, "commit_sha": _marker(out, "COMMITTED")}
+    local = _marker(out, "LOCAL")
+    if "PUSH_FAIL:" in out:
+        reason = out.rsplit("PUSH_FAIL:", 1)[1].strip()
+        if "403" in reason or "Forbidden" in reason:
+            raise HTTPException(status_code=403, detail=(
+                f"commit {local} is saved in the Runtime but the Git host refused the push (403): "
+                "your account cannot write to this Project"))
+        raise HTTPException(status_code=502, detail=f"commit {local} is saved in the Runtime but the push failed: {reason[-300:]}")
+    raise HTTPException(status_code=502, detail=f"git failed: {_without_markers(out)[-300:]}")
+
+
 async def _commit_runtime(runtime_id: str, body: dict, user: CurrentUser):
     """Commit & push the project files inside a RUNNING Runtime back to its
-    repo (rescues uncommitted work). Owner only."""
+    repo (rescues uncommitted work). Owner only. Pushes with a per-commit
+    write token for the caller's shadow user (see services/compute/push_token)."""
     from core.compute.k8s_client import get_k8s_client
+    from services.compute import push_token
 
     ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
     if ws is None:
@@ -121,28 +199,17 @@ async def _commit_runtime(runtime_id: str, body: dict, user: CurrentUser):
         raise HTTPException(status_code=403, detail="not your runtime")
     message = str(body.get("message") or "checkpoint from Catalyst Foundry")[:200]
     email = getattr(user, "email", "") or "workspaces@catalyst.local"
-    script = (
-        "cd /home/workspace && "
-        "git config --global --add safe.directory /home/workspace && "
-        "git config user.email " + shlex.quote(email) + " && "
-        "git config user.name " + shlex.quote(email.split("@")[0]) + " && "
-        "git add -A && "
-        "if git diff --cached --quiet; then echo NOTHING_TO_COMMIT; else "
-        "git commit -q -m " + shlex.quote(message) + " && git push -q origin HEAD && "
-        "echo COMMITTED:$(git rev-parse --short HEAD); fi"
-    )
+    cred = await push_token.mint_push_token(user)
     try:
-        out = await get_k8s_client().exec_in_workspace(
-            ws.namespace, ws.slug, ["sh", "-c", script])
-    except RuntimeError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    out = (out or "").strip()
-    if "NOTHING_TO_COMMIT" in out:
-        return {"committed": False, "detail": "nothing to commit"}
-    if "COMMITTED:" in out:
-        sha = out.rsplit("COMMITTED:", 1)[1].strip().splitlines()[0]
-        return {"committed": True, "commit_sha": sha}
-    raise HTTPException(status_code=502, detail=f"git failed: {out[-300:]}")
+        try:
+            out = await get_k8s_client().exec_in_workspace(
+                ws.namespace, ws.slug, ["sh", "-c", _commit_script(email, message, cred.token if cred else None)])
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return _commit_outcome(out)
+    finally:
+        if cred:
+            await push_token.revoke_push_token(cred)
 
 
 async def _runtime_git_status(runtime_id: str, files: bool, user: CurrentUser):
@@ -751,6 +818,38 @@ async def runtime_git(runtime_id: str, files: bool = False,
 _DEPLOY_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 
+def _marker(out: str, name: str) -> str:
+    """The value of an `echo NAME:value` line in a deploy script's output ("" when absent)."""
+    for line in out.splitlines():
+        if line.startswith(f"{name}:"):
+            return line[len(name) + 1:].strip()
+    return ""
+
+
+def _without_markers(out: str) -> str:
+    """The script output minus the bookkeeping lines, for a message a caller reads."""
+    return "\n".join(line for line in out.splitlines()
+                     if not line.startswith(("PREV:", "PREVREF:", "SHA:"))).strip()
+
+
+def _record_deploy_baseline(repo, ws, out: str, new_sha: str, at: str) -> None:
+    """Record the commit that was running before this deploy when the history
+    does not already head at it. The provisioned clone is never recorded by
+    itself, so without this the first rollback finds a one-entry history and
+    refuses; a working copy moved by hand is captured the same way. A deploy
+    that lands on the commit already running records nothing extra."""
+    prev = _marker(out, "PREV")
+    if not prev or prev == new_sha:
+        return
+    history = repo.get_deploys(ws.id)
+    if history and history[0].get("sha") == prev:
+        return
+    note = "provision" if not history else "baseline"
+    started = getattr(ws, "ready_at", None) or getattr(ws, "last_started_at", None)
+    baseline_at = started.isoformat() if hasattr(started, "isoformat") else at
+    repo.append_deploy(ws.id, prev, _marker(out, "PREVREF") or "HEAD", baseline_at, note)
+
+
 async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = ""):
     """Check out a git ref in the app's PV working copy, sync deps into the PV
     venv, record the SHA (last-5 history), and roll the Deployment (D6)."""
@@ -773,6 +872,11 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
         "cd /home/workspace 2>/dev/null || exit 3; "
         "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
         "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
+        # The commit running NOW, read before anything moves: it becomes the
+        # history baseline when it is not recorded yet (the provisioned clone
+        # never is), so the first rollback has somewhere to go (WS abde2124).
+        "echo PREV:$(git rev-parse --short HEAD 2>/dev/null); "
+        "echo PREVREF:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
         # `--` keeps git from reading the ref as a path (a path checkout would
         # silently discard working-copy changes instead of switching commits).
         f"git fetch --all --tags --quiet && git checkout --quiet {safe_ref} -- 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
@@ -793,9 +897,10 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
     if "NOGIT" in out:
         raise HTTPException(status_code=409, detail="no git repo in this app")
     if "CHECKOUT_FAIL" in out or "SHA:" not in out:
-        raise HTTPException(status_code=400, detail=f"deploy failed: {out[-300:]}")
+        raise HTTPException(status_code=400, detail=f"deploy failed: {_without_markers(out)[-300:]}")
     sha = out.rsplit("SHA:", 1)[1].strip().splitlines()[0]
     now = datetime.now(timezone.utc)
+    _record_deploy_baseline(repo, ws, out, sha, now.isoformat())
     history = repo.append_deploy(runtime_id, sha, ref, now.isoformat(), note)
     try:
         await get_k8s_client().restart_workspace_deployment(

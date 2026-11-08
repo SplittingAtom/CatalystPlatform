@@ -11,6 +11,15 @@ set -eu
 
 cd /home/workspace
 
+# Keep runtime artifacts out of portal commits: the venv/packages/caches live in
+# the repo working tree, so mark them excluded (local, untracked files only).
+if [ -d .git ]; then
+    mkdir -p .git/info && touch .git/info/exclude
+    for e in .foundry-venv/ .packages/ .gitconfig node_modules/ .npm/; do
+        grep -qxF -- "$e" .git/info/exclude || echo "$e" >> .git/info/exclude
+    done
+fi
+
 while [ "${1:-}" = "--ensure" ]; do
     shift 2
 done
