@@ -627,7 +627,7 @@ Personal API keys allow users to create their own keys for automation and script
 | Feature | Value |
 |---------|-------|
 | Prefix | `pk_live_` |
-| Max per user | 3 active keys |
+| Max per user | 20 active keys |
 | Max expiration | 30 days |
 | Permissions | Inherits user's permissions |
 | Super admin | **Never** (always `false`) |

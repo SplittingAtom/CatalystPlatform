@@ -270,7 +270,7 @@ class TestGroupUpdate:
 
 class TestPersonalApiKeyConstants:
     def test_max_keys_per_user(self):
-        assert MAX_PERSONAL_KEYS_PER_USER == 3
+        assert MAX_PERSONAL_KEYS_PER_USER == 20
 
     def test_max_expiration_days(self):
         assert PERSONAL_KEY_MAX_EXPIRATION_DAYS == 365

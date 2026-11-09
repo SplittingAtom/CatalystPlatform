@@ -14,7 +14,7 @@ import { CreateApiKeyDialog } from "./create-api-key-dialog";
 export function ApiKeysSection() {
   const { authEnabled, user, isLoading: isAuthLoading } = useAuth();
   const [keys, setKeys] = useState<PersonalApiKey[]>([]);
-  const [maxAllowed, setMaxAllowed] = useState(3);
+  const [maxAllowed, setMaxAllowed] = useState(20);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
