@@ -126,7 +126,7 @@ curl http://192.168.1.18:8000/api-keys \
     }
   ],
   "total": 1,
-  "max_allowed": 3
+  "max_allowed": 20
 }
 ```
 
@@ -161,7 +161,7 @@ Returns `204 No Content` on success.
 
 | Limit | Value |
 |-------|-------|
-| Maximum active keys | 3 per user |
+| Maximum active keys | 20 per user |
 | Maximum expiration | 365 days, or never (`expires_in_days: null`) |
 | Key name length | 2-100 characters |
 | Key name characters | Alphanumeric, spaces, underscores, hyphens |
@@ -273,7 +273,7 @@ curl -s "http://192.168.1.18:8000/query/sql" \
 
 ## Troubleshooting
 
-### "Maximum 3 active API keys allowed"
+### "Maximum 20 active API keys allowed"
 
 You have reached the limit. Revoke an existing key before creating a new one:
 

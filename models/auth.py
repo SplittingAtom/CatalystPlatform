@@ -109,7 +109,7 @@ class AuditEventType(str, Enum):
 # Personal API Key Constants
 # ============================================================================
 
-MAX_PERSONAL_KEYS_PER_USER = 3
+MAX_PERSONAL_KEYS_PER_USER = 20
 PERSONAL_KEY_MAX_EXPIRATION_DAYS = 365
 # Presets offered by the UI; the API accepts any 1..MAX value, or null for never.
 PERSONAL_KEY_EXPIRATION_PRESETS_DAYS = (1, 7, 14, 30, 180, 365)

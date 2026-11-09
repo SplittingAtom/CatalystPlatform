@@ -662,7 +662,7 @@ List all personal API keys for the current user.
     }
   ],
   "total": 1,
-  "max_allowed": 3
+  "max_allowed": 20
 }
 ```
 
